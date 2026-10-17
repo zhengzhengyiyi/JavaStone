@@ -1,0 +1,338 @@
+#include "client/gui/Screen.h"
+#include "util/text/TextPackage.h"
+
+#include <algorithm>
+#include <chrono>
+#include <cmath>
+#include <utility>
+
+namespace Client::Gui {
+namespace {
+
+std::string translated(const std::string& key) {
+    return Texts::TranslatableText(key).getString();
+}
+
+void renderWidgetText(const DrawContext& context, const std::string& text,
+                      int x, int y, int width, int height,
+                      unsigned int color, int scale, bool marquee) {
+    if (!context.text) return;
+    scale = std::max(scale, 1);
+    const int availableWidth = std::max(0, width - 12);
+    const int measuredWidth = context.textWidth ? context.textWidth(text, scale)
+                                                : static_cast<int>(text.size()) * 8 * scale;
+    const int textY = y + (height - 8 * scale) / 2;
+    if (marquee && measuredWidth > availableWidth && context.clippedText) {
+        static const auto marqueeEpoch = std::chrono::steady_clock::now();
+        const double elapsed = std::chrono::duration<double>(
+            std::chrono::steady_clock::now() - marqueeEpoch).count();
+        const int travel = measuredWidth + availableWidth;
+        const int offset = travel > 0 ? static_cast<int>(std::fmod(elapsed * 36.0, travel)) : 0;
+        context.clippedText(text, x + 6 - measuredWidth + offset, textY, color, scale,
+                            x + 6, y, availableWidth, height);
+    } else {
+        context.text(text, x + width / 2, textY, color, true, scale);
+    }
+}
+
+}
+
+bool Widget::isMouseOver(double mouseX, double mouseY) const {
+    return active_ && visible_ && mouseX >= x_ && mouseY >= y_ &&
+           mouseX < x_ + width_ && mouseY < y_ + height_;
+}
+
+bool Widget::mouseMoved(double, double) { return false; }
+bool Widget::mouseReleased(double, double, int) { return false; }
+
+void Widget::setBounds(int x, int y, int width, int height) {
+    x_ = x;
+    y_ = y;
+    width_ = std::max(0, width);
+    height_ = std::max(0, height);
+}
+
+void Widget::setVisible(bool visible) { visible_ = visible; }
+void Widget::setActive(bool active) { active_ = active; }
+bool Widget::isVisible() const { return visible_; }
+bool Widget::isActive() const { return active_; }
+bool Widget::isFocused() const { return focused_; }
+
+ButtonWidget::ButtonWidget(int x, int y, int width, int height, std::string label, PressAction action)
+    : label_(std::move(label)), action_(std::move(action)) {
+    setBounds(x, y, width, height);
+}
+
+void ButtonWidget::render(const DrawContext& context, double mouseX, double mouseY) {
+    if (!visible_) return;
+    const bool hovered = isMouseOver(mouseX, mouseY) || focused_;
+    if (context.image) {
+        const int imageState = !active_ ? 0 : hovered ? 2 : 1;
+        const int textureY = 46 + imageState * 20;
+        context.image("minecraft/textures/gui/widgets.png", x_, y_, width_ / 2, height_,
+                      0, textureY, 100, 20, 256, 256, 0xffffffffu);
+        context.image("minecraft/textures/gui/widgets.png", x_ + width_ / 2, y_, width_ - width_ / 2, height_,
+                      100, textureY, 100, 20, 256, 256, 0xffffffffu);
+    } else if (context.fill) {
+        const unsigned int background = !active_ ? 0xff555555u : hovered ? 0xff777777u : 0xff333333u;
+        context.fill(x_, y_, width_, height_, background);
+    }
+    if (context.text) {
+        const unsigned int color = active_ ? 0xffffffffu : 0xffaaaaaau;
+        const int heightScale = std::max(1, height_ / 20);
+        const int widthScale = label_.empty() ? heightScale : std::max(1, (width_ - 12) / (static_cast<int>(label_.size()) * 8));
+        const int textScale = textScale_ > 0 ? textScale_ : std::min({6, heightScale, widthScale});
+        renderWidgetText(context, label_, x_, y_, width_, height_, color, textScale, marquee_);
+    }
+}
+
+bool ButtonWidget::mouseClicked(double mouseX, double mouseY, int button) {
+    if (button != 0 || !isMouseOver(mouseX, mouseY)) return false;
+    if (action_) action_();
+    return true;
+}
+
+bool ButtonWidget::keyPressed(int key) {
+    if (!active_ || !visible_ || !focused_ || (key != 257 && key != 32 && key != 335)) return false;
+    if (action_) action_();
+    return true;
+}
+
+bool ButtonWidget::changeFocus(bool focused) {
+    if (!active_ || !visible_) return false;
+    focused_ = focused;
+    return focused_;
+}
+
+const std::string& ButtonWidget::getLabel() const { return label_; }
+void ButtonWidget::setLabel(std::string label) { label_ = std::move(label); }
+void ButtonWidget::setTextScale(int scale) { textScale_ = std::max(1, scale); }
+void ButtonWidget::setMarquee(bool enabled) { marquee_ = enabled; }
+
+SliderWidget::SliderWidget(int x, int y, int width, int height, std::string label,
+                           float minimum, float maximum, float value, ChangeAction onChange)
+    : label_(std::move(label)), minimum_(minimum), maximum_(maximum), value_(value),
+      onChange_(std::move(onChange)) {
+    setBounds(x, y, width, height);
+    setValue(value);
+}
+
+void SliderWidget::render(const DrawContext& context, double mouseX, double mouseY) {
+    if (!visible_) return;
+    const bool hovered = isMouseOver(mouseX, mouseY) || focused_;
+    const unsigned int background = !active_ ? 0xff555555u : hovered ? 0xff777777u : 0xff333333u;
+    if (context.fill) context.fill(x_, y_, width_, height_, background);
+    if (context.fill && maximum_ > minimum_) {
+        const int trackWidth = std::max(0, width_ - 12);
+        const int trackX = x_ + 6;
+        const int trackY = y_ + height_ - 6;
+        context.fill(trackX, trackY, trackWidth, 3, 0xff202020u);
+        const float fraction = (value_ - minimum_) / (maximum_ - minimum_);
+        context.fill(trackX, trackY, static_cast<int>(trackWidth * fraction), 3, 0xff70b5d9u);
+    }
+    if (context.text) {
+        const std::string message = label_ + ": " + std::to_string(static_cast<int>(std::lround(value_)));
+        renderWidgetText(context, message, x_, y_, width_, height_,
+                         active_ ? 0xffffffffu : 0xffaaaaaau, 2, true);
+    }
+}
+
+bool SliderWidget::mouseClicked(double mouseX, double mouseY, int button) {
+    if (button != 0 || !isMouseOver(mouseX, mouseY)) return false;
+    dragging_ = true;
+    updateFromMouse(mouseX);
+    return true;
+}
+
+bool SliderWidget::mouseMoved(double mouseX, double mouseY) {
+    if (!dragging_) return false;
+    updateFromMouse(mouseX);
+    return true;
+}
+
+bool SliderWidget::mouseReleased(double, double, int button) {
+    if (button != 0 || !dragging_) return false;
+    dragging_ = false;
+    return true;
+}
+
+bool SliderWidget::keyPressed(int key) {
+    if (!active_ || !focused_ || (key != 263 && key != 262)) return false;
+    setValue(value_ + (key == 263 ? -1.0f : 1.0f));
+    return true;
+}
+
+bool SliderWidget::changeFocus(bool focused) {
+    if (!active_ || !visible_) return false;
+    focused_ = focused;
+    return focused_;
+}
+
+float SliderWidget::getValue() const { return value_; }
+void SliderWidget::setValue(float value) {
+    const float clamped = std::clamp(value, minimum_, maximum_);
+    if (clamped == value_) return;
+    value_ = clamped;
+    if (onChange_) onChange_(value_);
+}
+
+void SliderWidget::updateFromMouse(double mouseX) {
+    if (width_ <= 12 || maximum_ <= minimum_) return;
+    const double fraction = std::clamp((mouseX - (x_ + 6.0)) / (width_ - 12.0), 0.0, 1.0);
+    setValue(minimum_ + static_cast<float>(fraction) * (maximum_ - minimum_));
+}
+
+ToggleWidget::ToggleWidget(int x, int y, int width, int height, std::string label,
+                           bool value, ChangeAction onChange)
+    : label_(std::move(label)), value_(value), onChange_(std::move(onChange)) {
+    setBounds(x, y, width, height);
+}
+
+void ToggleWidget::render(const DrawContext& context, double mouseX, double mouseY) {
+    if (!visible_) return;
+    const bool hovered = isMouseOver(mouseX, mouseY) || focused_;
+    const int imageState = !active_ ? 0 : hovered ? 2 : 1;
+    const int textureY = 46 + imageState * 20;
+    if (context.image) {
+        context.image("minecraft/textures/gui/widgets.png", x_, y_, width_ / 2, height_,
+                      0, textureY, 100, 20, 256, 256, 0xffffffffu);
+        context.image("minecraft/textures/gui/widgets.png", x_ + width_ / 2, y_, width_ - width_ / 2, height_,
+                      100, textureY, 100, 20, 256, 256, 0xffffffffu);
+    } else if (context.fill) {
+        context.fill(x_, y_, width_, height_, hovered ? 0xff777777u : 0xff333333u);
+    }
+    if (context.text) {
+        const std::string message = label_ + ": " + translated(value_ ? "options.on" : "options.off");
+        renderWidgetText(context, message, x_, y_, width_, height_,
+                         active_ ? 0xffffffffu : 0xffaaaaaau, 2, true);
+    }
+}
+
+bool ToggleWidget::mouseClicked(double mouseX, double mouseY, int button) {
+    if (button != 0 || !isMouseOver(mouseX, mouseY)) return false;
+    setValue(!value_);
+    return true;
+}
+
+bool ToggleWidget::keyPressed(int key) {
+    if (!active_ || !focused_ || (key != 257 && key != 32 && key != 335)) return false;
+    setValue(!value_);
+    return true;
+}
+
+bool ToggleWidget::changeFocus(bool focused) {
+    if (!active_ || !visible_) return false;
+    focused_ = focused;
+    return focused_;
+}
+
+bool ToggleWidget::getValue() const { return value_; }
+void ToggleWidget::setValue(bool value) {
+    if (value_ == value) return;
+    value_ = value;
+    if (onChange_) onChange_(value_);
+}
+
+Screen::Screen(std::string title) : title_(std::move(title)) {}
+
+void Screen::init(int width, int height) {
+    width_ = std::max(0, width);
+    height_ = std::max(0, height);
+    children_.clear();
+    focusableWidgets_.clear();
+    focusedIndex_ = static_cast<std::size_t>(-1);
+    initWidgets();
+    initialized_ = true;
+}
+
+void Screen::tick() {}
+
+void Screen::render(const DrawContext& context, double mouseX, double mouseY) {
+    for (const auto& child : children_) child->render(context, mouseX, mouseY);
+}
+
+void Screen::removed() {}
+bool Screen::shouldCloseOnEscape() const { return true; }
+
+bool Screen::mouseClicked(double mouseX, double mouseY, int button) {
+    for (auto child = children_.rbegin(); child != children_.rend(); ++child) {
+        if ((*child)->mouseClicked(mouseX, mouseY, button)) return true;
+    }
+    return false;
+}
+
+bool Screen::mouseMoved(double mouseX, double mouseY) {
+    bool handled = false;
+    for (const auto& child : children_) handled = child->mouseMoved(mouseX, mouseY) || handled;
+    for (std::size_t index = 0; index < focusableWidgets_.size(); ++index) {
+        if (focusableWidgets_[index]->isMouseOver(mouseX, mouseY)) {
+            focusedIndex_ = index;
+            for (std::size_t other = 0; other < focusableWidgets_.size(); ++other) {
+                focusableWidgets_[other]->changeFocus(other == index);
+            }
+            return true;
+        }
+    }
+    return handled;
+}
+
+bool Screen::mouseReleased(double mouseX, double mouseY, int button) {
+    bool handled = false;
+    for (const auto& child : children_) handled = child->mouseReleased(mouseX, mouseY, button) || handled;
+    return handled;
+}
+
+bool Screen::keyPressed(int key) {
+    if (key == 256 && shouldCloseOnEscape()) {
+        removed();
+        return true;
+    }
+    if (key == 258 || key == 264) return changeFocus(true);
+    if (key == 265) return changeFocus(false);
+    if (focusedIndex_ < focusableWidgets_.size() && focusableWidgets_[focusedIndex_]->keyPressed(key)) return true;
+    for (const auto& child : children_) {
+        if (child->keyPressed(key)) return true;
+    }
+    return false;
+}
+
+bool Screen::resize(int width, int height) {
+    if (width < 0 || height < 0) return false;
+    init(width, height);
+    return true;
+}
+
+const std::string& Screen::getTitle() const { return title_; }
+int Screen::getWidth() const { return width_; }
+int Screen::getHeight() const { return height_; }
+bool Screen::isInitialized() const { return initialized_; }
+const std::vector<std::shared_ptr<Widget>>& Screen::getChildren() const { return children_; }
+
+std::shared_ptr<Widget> Screen::addWidget(std::shared_ptr<Widget> widget) {
+    children_.push_back(widget);
+    focusableWidgets_.push_back(std::move(widget));
+    return children_.back();
+}
+
+std::shared_ptr<ButtonWidget> Screen::addButton(std::shared_ptr<ButtonWidget> button) {
+    addWidget(button);
+    return button;
+}
+
+void Screen::initWidgets() {}
+
+bool Screen::changeFocus(bool forward) {
+    if (focusableWidgets_.empty()) return false;
+    const std::size_t count = focusableWidgets_.size();
+    for (std::size_t attempt = 0; attempt < count; ++attempt) {
+        if (focusedIndex_ < count) focusableWidgets_[focusedIndex_]->changeFocus(false);
+        if (focusedIndex_ >= count) focusedIndex_ = forward ? 0 : count - 1;
+        else if (forward) focusedIndex_ = (focusedIndex_ + 1) % count;
+        else focusedIndex_ = focusedIndex_ == 0 ? count - 1 : focusedIndex_ - 1;
+        if (focusableWidgets_[focusedIndex_]->changeFocus(true)) return true;
+    }
+    focusedIndex_ = static_cast<std::size_t>(-1);
+    return false;
+}
+
+}

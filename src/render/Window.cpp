@@ -1,0 +1,86 @@
+#include "render/Window.h"
+#include <GLFW/glfw3.h>
+
+#include <stdexcept>
+
+namespace Render {
+
+Window::Window(int width, int height, const char* title, bool fullscreen) : m_window(nullptr) {
+    if (glfwInit() != GLFW_TRUE) {
+        throw std::runtime_error("Failed to initialize GLFW");
+    }
+    glfwWindowHint(GLFW_CONTEXT_VERSION_MAJOR, 3);
+    glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR, 3);
+    glfwWindowHint(GLFW_OPENGL_PROFILE, GLFW_OPENGL_CORE_PROFILE);
+    glfwWindowHint(GLFW_OPENGL_FORWARD_COMPAT, GL_TRUE);
+
+    GLFWmonitor* monitor = fullscreen ? glfwGetPrimaryMonitor() : nullptr;
+    if (fullscreen && monitor) {
+        const GLFWvidmode* mode = glfwGetVideoMode(monitor);
+        if (mode) {
+            if (width <= 0) width = mode->width;
+            if (height <= 0) height = mode->height;
+        }
+    }
+    m_window = glfwCreateWindow(width, height, title, monitor, nullptr);
+    if (!m_window) {
+        glfwTerminate();
+        throw std::runtime_error("Failed to create GLFW window");
+    }
+    glfwMakeContextCurrent(m_window);
+    glfwSetWindowUserPointer(m_window, this);
+    glfwSetKeyCallback(m_window, &Window::onKey);
+}
+
+Window::~Window() {
+    if (m_window) {
+        glfwDestroyWindow(m_window);
+    }
+    glfwTerminate();
+}
+
+bool Window::shouldClose() const {
+    return glfwWindowShouldClose(m_window);
+}
+
+void Window::getFramebufferSize(int& width, int& height) const {
+    glfwGetFramebufferSize(m_window, &width, &height);
+}
+
+void Window::getWindowSize(int& width, int& height) const {
+    glfwGetWindowSize(m_window, &width, &height);
+}
+
+void Window::getCursorPosition(double& x, double& y) const {
+    glfwGetCursorPos(m_window, &x, &y);
+}
+
+bool Window::isMouseButtonDown(int button) const {
+    return glfwGetMouseButton(m_window, button) == GLFW_PRESS;
+}
+
+std::vector<int> Window::consumeKeyPresses() {
+    std::vector<int> result;
+    result.swap(keyPresses_);
+    return result;
+}
+
+void Window::requestClose() {
+    glfwSetWindowShouldClose(m_window, GLFW_TRUE);
+}
+
+void Window::swapBuffers() {
+    glfwSwapBuffers(m_window);
+}
+
+void Window::pollEvents() {
+    glfwPollEvents();
+}
+
+void Window::onKey(GLFWwindow* window, int key, int, int action, int) {
+    if (action != GLFW_PRESS) return;
+    auto* instance = static_cast<Window*>(glfwGetWindowUserPointer(window));
+    if (instance) instance->keyPresses_.push_back(key);
+}
+
+}

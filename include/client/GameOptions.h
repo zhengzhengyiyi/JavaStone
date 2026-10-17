@@ -1,0 +1,83 @@
+#pragma once
+
+#include <filesystem>
+#include <string>
+#include <vector>
+
+namespace Client {
+
+class GameOptions {
+public:
+    // Graphics settings
+    double mouseSensitivity = 0.5;
+    int viewDistance = 12;
+    int maxFps = 120;
+    int guiScale = 0;
+    double fov = 70.0;
+    double gamma = 0.0;
+    bool fullscreen = false;
+    bool vsync = true;
+    bool fancyGraphics = true;
+    bool entityShadows = true;
+    int mipmapLevels = 4;
+    
+    // Audio settings
+    double masterVolume = 1.0;
+    double musicVolume = 0.7;
+    double soundVolume = 1.0;
+    
+    // Gameplay settings
+    bool autoJump = true;
+    bool invertYMouse = false;
+    bool discreteMouseScroll = false;
+    bool holdToAttack = true;
+    
+    // UI settings
+    double chatScale = 1.0;
+    double chatWidth = 1.0;
+    double chatHeightUnfocused = 0.44366195797920227;
+    double chatHeightFocused = 1.0;
+    double chatOpacity = 1.0;
+    double textBackgroundOpacity = 0.5;
+    bool showSubtitles = false;
+    bool advancedItemTooltips = true;
+    bool heldItemTooltips = true;
+    
+    // Misc settings
+    bool realmsNotifications = true;
+    bool reducedDebugInfo = false;
+    bool autoSuggestions = true;
+    bool chatColors = true;
+    bool chatLinks = true;
+    bool chatLinksPrompt = true;
+    bool forceUnicodeFont = false;
+    bool bobView = true;
+    bool backgroundForChatOnly = true;
+    
+    // Language
+    std::string language = "en_us";
+    
+    // Resource packs
+    std::vector<std::string> resourcePacks;
+    std::vector<std::string> incompatibleResourcePacks;
+    
+    // Display settings
+    std::string fullscreenResolution;
+    int overrideWidth = 0;
+    int overrideHeight = 0;
+    
+    GameOptions(const std::filesystem::path& gameDirectory);
+    ~GameOptions() = default;
+    
+    void load();
+    void save();
+    
+private:
+    std::filesystem::path optionsFile_;
+    
+    static float parseFloat(const std::string& value);
+    static bool parseBool(const std::string& value);
+    static int parseInt(const std::string& value);
+};
+
+}

@@ -1,0 +1,59 @@
+#pragma once
+
+#include "client/gui/Screen.h"
+#include "render/TextureManager.h"
+
+#include <chrono>
+#include <memory>
+#include <filesystem>
+#include <string>
+#include <vector>
+
+namespace Render {
+
+class ShaderProgram;
+
+class Renderer {
+public:
+    Renderer();
+    ~Renderer();
+
+    Renderer(const Renderer&) = delete;
+    Renderer& operator=(const Renderer&) = delete;
+
+    void initialize(const std::filesystem::path& assetRoot = "assets");
+    void shutdown();
+    void clear();
+    void beginGui(int width, int height);
+    Client::Gui::DrawContext createDrawContext();
+    void flushGui();
+
+private:
+    void addRectangle(float x, float y, float width, float height, unsigned int color);
+    void addImage(const std::string& asset, int x, int y, int width, int height,
+                  int u, int v, int sourceWidth, int sourceHeight,
+                  int textureWidth, int textureHeight, unsigned int tint);
+    void addText(const std::string& text, int x, int y, unsigned int color, bool centered, int scale);
+    unsigned int loadTexture(const std::string& asset);
+    void loadPanorama();
+    void updatePanoramaVertices(float panoramaTime);
+    void renderPanorama();
+
+    std::unique_ptr<ShaderProgram> guiProgram_;
+    std::unique_ptr<ShaderProgram> panoramaProgram_;
+    std::unique_ptr<TextureManager> textureManager_;
+    unsigned int guiVertexArray_ = 0;
+    unsigned int guiVertexBuffer_ = 0;
+    unsigned int panoramaVertexArray_ = 0;
+    unsigned int panoramaVertexBuffer_ = 0;
+    std::vector<float> guiVertices_;
+    std::filesystem::path assetRoot_;
+    int batchTexture_ = -1;
+    std::string batchTextureKey_;
+    bool panoramaLoaded_ = false;
+    int guiWidth_ = 0;
+    int guiHeight_ = 0;
+    std::chrono::steady_clock::time_point panoramaStart_{};
+};
+
+}
