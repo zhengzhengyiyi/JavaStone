@@ -19,10 +19,6 @@ std::string translated(const std::string& key) {
 SkinOptionsScreen::SkinOptionsScreen(GameOptions& options, DoneAction onDone, OpenScreenAction openScreen)
     : Screen("options.skinCustomisation.title"), options_(options), onDone_(std::move(onDone)), openScreen_(std::move(openScreen)) {}
 
-void SkinOptionsScreen::setParent(std::weak_ptr<Screen> parent) {
-    parent_ = parent;
-}
-
 void SkinOptionsScreen::initWidgets() {
     const int center = width_ / 2;
     const int left = center - COLUMN_CENTER_OFFSET - OPTION_WIDTH / 2;
@@ -40,11 +36,7 @@ void SkinOptionsScreen::initWidgets() {
 
     auto doneButton = std::make_shared<ButtonWidget>(center - OPTION_WIDTH / 2,
         top + rowStep, OPTION_WIDTH, OPTION_HEIGHT, translated("gui.done"),
-        [this] {
-            if (auto parent = parent_.lock()) {
-                if (openScreen_) openScreen_(parent);
-            }
-        });
+        [this] { if (onDone_) onDone_(); });
     doneButton->setTextScale(2);
     addButton(std::move(doneButton));
 }

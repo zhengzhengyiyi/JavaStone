@@ -3,9 +3,12 @@
 #include "client/GameOptions.h"
 #include "client/MainArguments.h"
 #include "client/MusicTracker.h"
+#include "client/gui/CreateWorldScreen.h"
+#include "client/gui/MultiplayerScreen.h"
 #include "client/gui/Overlay.h"
 #include "client/gui/Screen.h"
 #include "client/gui/SettingsScreen.h"
+#include "client/gui/SingleplayerScreen.h"
 #include "client/gui/TitleScreen.h"
 #include "util/text/TranslationStorage.h"
 

@@ -1,8 +1,8 @@
 # Java to C++ Implementation Status - Complete File List
 
 **Total Java Files:** 3120
-**Total C++ Header Files (.h):** 35
-**Total C++ Source Files (.cpp):** 35
+**Total C++ Header Files (.h):** 49
+**Total C++ Source Files (.cpp):** 41
 
 ---
 
@@ -32,13 +32,13 @@
 | `net/minecraft/client/util/Window.java` | `render/Window.h` | `render/Window.cpp` | COMPLETE |
 | `net/minecraft/client/ClientBrandRetriever.java` | `-` | `-` | NOT_STARTED |
 | `net/minecraft/client/ClientGameSession.java` | `-` | `-` | NOT_STARTED |
-| `net/minecraft/client/Keyboard.java` | `-` | `-` | NOT_STARTED |
+| `net/minecraft/client/Keyboard.java` | `client/Keyboard.h` | `client/Keyboard.cpp` | COMPLETE |
 | `net/minecraft/client/MinecraftClientGame.java` | `-` | `-` | NOT_STARTED |
-| `net/minecraft/client/Mouse.java` | `-` | `-` | NOT_STARTED |
-| `net/minecraft/client/RunArgs.java` | `-` | `-` | NOT_STARTED |
-| `net/minecraft/client/WindowEventHandler.java` | `-` | `-` | NOT_STARTED |
-| `net/minecraft/client/WindowSettings.java` | `-` | `-` | NOT_STARTED |
-| `net/minecraft/client/block/ChestAnimationProgress.java` | `-` | `-` | NOT_STARTED |
+| `net/minecraft/client/Mouse.java` | `client/Mouse.h` | `client/Mouse.cpp` | COMPLETE |
+| `net/minecraft/client/RunArgs.java` | `client/RunArgs.h` | `-` | PARTIAL |
+| `net/minecraft/client/WindowEventHandler.java` | `client/WindowEventHandler.h` | `-` | PARTIAL |
+| `net/minecraft/client/WindowSettings.java` | `client/WindowSettings.h` | `-` | PARTIAL |
+| `net/minecraft/client/block/ChestAnimationProgress.java` | `client/ChestAnimationProgress.h` | `-` | PARTIAL |
 | `net/minecraft/client/color/block/BlockColorProvider.java` | `-` | `-` | NOT_STARTED |
 | `net/minecraft/client/color/block/BlockColors.java` | `-` | `-` | NOT_STARTED |
 | `net/minecraft/client/color/item/ItemColorProvider.java` | `-` | `-` | NOT_STARTED |
@@ -964,11 +964,11 @@
 | `net/minecraft/entity/data/TrackedData.java` | `-` | `-` | NOT_STARTED |
 | `net/minecraft/entity/data/TrackedDataHandler.java` | `-` | `-` | NOT_STARTED |
 | `net/minecraft/entity/data/TrackedDataHandlerRegistry.java` | `-` | `-` | NOT_STARTED |
-| `net/minecraft/util/ActionResult.java` | `-` | `-` | NOT_STARTED |
-| `net/minecraft/util/Arm.java` | `-` | `-` | NOT_STARTED |
-| `net/minecraft/util/BlockMirror.java` | `-` | `-` | NOT_STARTED |
-| `net/minecraft/util/BlockRotation.java` | `-` | `-` | NOT_STARTED |
-| `net/minecraft/util/BooleanBiFunction.java` | `-` | `-` | NOT_STARTED |
+| `net/minecraft/util/ActionResult.java` | `util/ActionResult.h` | `-` | COMPLETE |
+| `net/minecraft/util/Arm.java` | `util/Arm.h` | `-` | COMPLETE |
+| `net/minecraft/util/BlockMirror.java` | `util/BlockMirror.h` | `-` | COMPLETE |
+| `net/minecraft/util/BlockRotation.java` | `util/BlockRotation.h` | `-` | COMPLETE |
+| `net/minecraft/util/BooleanBiFunction.java` | `util/BooleanBiFunction.h` | `-` | COMPLETE |
 | `net/minecraft/util/BoundedIntUnaryOperator.java` | `-` | `-` | NOT_STARTED |
 | `net/minecraft/util/ChatUtil.java` | `-` | `-` | NOT_STARTED |
 | `net/minecraft/util/ChunkPosDistanceLevelPropagator.java` | `-` | `-` | NOT_STARTED |
@@ -976,16 +976,16 @@
 | `net/minecraft/util/CsvWriter.java` | `-` | `-` | NOT_STARTED |
 | `net/minecraft/util/CuboidBlockIterator.java` | `-` | `-` | NOT_STARTED |
 | `net/minecraft/util/DebugPrintStreamLogger.java` | `-` | `-` | NOT_STARTED |
-| `net/minecraft/util/DefaultedList.java` | `-` | `-` | NOT_STARTED |
+| `net/minecraft/util/DefaultedList.java` | `util/DefaultedList.h` | `-` | COMPLETE |
 | `net/minecraft/util/DyeColor.java` | `-` | `-` | NOT_STARTED |
 | `net/minecraft/util/DynamicDeserializer.java` | `-` | `-` | NOT_STARTED |
 | `net/minecraft/util/DynamicSerializable.java` | `-` | `-` | NOT_STARTED |
 | `net/minecraft/util/EightWayDirection.java` | `-` | `-` | NOT_STARTED |
 | `net/minecraft/util/FileNameUtil.java` | `-` | `-` | NOT_STARTED |
-| `net/minecraft/util/Formatting.java` | `-` | `-` | NOT_STARTED |
+| `net/minecraft/util/Formatting.java` | `util/Formatting.h` | `-` | COMPLETE |
 | `net/minecraft/util/GlobalPos.java` | `-` | `-` | NOT_STARTED |
-| `net/minecraft/util/Hand.java` | `-` | `-` | NOT_STARTED |
-| `net/minecraft/util/IdList.java` | `-` | `-` | NOT_STARTED |
+| `net/minecraft/util/Hand.java` | `util/Hand.h` | `-` | COMPLETE |
+| `net/minecraft/util/IdList.java` | `util/IdList.h` | `-` | COMPLETE |
 | `net/minecraft/util/Identifier.java` | `-` | `-` | NOT_STARTED |
 | `net/minecraft/util/IndexedIterable.java` | `-` | `-` | NOT_STARTED |
 | `net/minecraft/util/Int2ObjectBiMap.java` | `-` | `-` | NOT_STARTED |
@@ -1003,21 +1003,21 @@
 | `net/minecraft/util/OffsetDoubleList.java` | `-` | `-` | NOT_STARTED |
 | `net/minecraft/util/PackedIntegerArray.java` | `-` | `-` | NOT_STARTED |
 | `net/minecraft/util/PacketByteBuf.java` | `-` | `-` | NOT_STARTED |
-| `net/minecraft/util/Pair.java` | `-` | `-` | NOT_STARTED |
+| `net/minecraft/util/Pair.java` | `util/Pair.h` | `-` | COMPLETE |
 | `net/minecraft/util/PrintStreamLogger.java` | `-` | `-` | NOT_STARTED |
 | `net/minecraft/util/ProgressListener.java` | `-` | `-` | NOT_STARTED |
-| `net/minecraft/util/Rarity.java` | `-` | `-` | NOT_STARTED |
+| `net/minecraft/util/Rarity.java` | `util/Rarity.h` | `-` | COMPLETE |
 | `net/minecraft/util/ReusableStream.java` | `-` | `-` | NOT_STARTED |
 | `net/minecraft/util/SectionDistanceLevelPropagator.java` | `-` | `-` | NOT_STARTED |
 | `net/minecraft/util/StringIdentifiable.java` | `-` | `-` | NOT_STARTED |
 | `net/minecraft/util/Tickable.java` | `-` | `-` | NOT_STARTED |
 | `net/minecraft/util/Timestamp.java` | `-` | `-` | NOT_STARTED |
 | `net/minecraft/util/TypeFilterableList.java` | `-` | `-` | NOT_STARTED |
-| `net/minecraft/util/TypedActionResult.java` | `-` | `-` | NOT_STARTED |
+| `net/minecraft/util/TypedActionResult.java` | `util/TypedActionResult.h` | `-` | COMPLETE |
 | `net/minecraft/util/UncaughtExceptionHandler.java` | `-` | `-` | NOT_STARTED |
 | `net/minecraft/util/UncaughtExceptionLogger.java` | `-` | `-` | NOT_STARTED |
 | `net/minecraft/util/Unit.java` | `-` | `-` | NOT_STARTED |
-| `net/minecraft/util/UseAction.java` | `-` | `-` | NOT_STARTED |
+| `net/minecraft/util/UseAction.java` | `util/UseAction.h` | `-` | COMPLETE |
 | `net/minecraft/util/UserCache.java` | `-` | `-` | NOT_STARTED |
 | `net/minecraft/util/Util.java` | `-` | `-` | NOT_STARTED |
 | `net/minecraft/util/WeightedList.java` | `-` | `-` | NOT_STARTED |
@@ -1025,24 +1025,24 @@
 | `net/minecraft/util/crash/CrashCallable.java` | `-` | `-` | NOT_STARTED |
 | `net/minecraft/util/crash/CrashException.java` | `-` | `-` | NOT_STARTED |
 | `net/minecraft/util/crash/CrashReportSection.java` | `-` | `-` | NOT_STARTED |
-| `net/minecraft/util/hit/BlockHitResult.java` | `-` | `-` | NOT_STARTED |
-| `net/minecraft/util/hit/EntityHitResult.java` | `-` | `-` | NOT_STARTED |
-| `net/minecraft/util/hit/HitResult.java` | `-` | `-` | NOT_STARTED |
+| `net/minecraft/util/hit/BlockHitResult.java` | `util/hit/BlockHitResult.h` | `util/hit/BlockHitResult.cpp` | COMPLETE |
+| `net/minecraft/util/hit/EntityHitResult.java` | `util/hit/EntityHitResult.h` | `-` | COMPLETE |
+| `net/minecraft/util/hit/HitResult.java` | `util/hit/HitResult.h` | `util/hit/HitResult.cpp` | COMPLETE |
 | `net/minecraft/util/math/AxisCycleDirection.java` | `-` | `-` | NOT_STARTED |
 | `net/minecraft/util/math/BlockBox.java` | `-` | `-` | NOT_STARTED |
 | `net/minecraft/util/math/BlockPointer.java` | `-` | `-` | NOT_STARTED |
 | `net/minecraft/util/math/BlockPointerImpl.java` | `-` | `-` | NOT_STARTED |
-| `net/minecraft/util/math/ChunkPos.java` | `-` | `-` | NOT_STARTED |
+| `net/minecraft/util/math/ChunkPos.java` | `util/math/ChunkPos.h` | `util/math/ChunkPos.cpp` | COMPLETE |
 | `net/minecraft/util/math/ChunkSectionPos.java` | `-` | `-` | NOT_STARTED |
 | `net/minecraft/util/math/ColumnPos.java` | `-` | `-` | NOT_STARTED |
-| `net/minecraft/util/math/Direction.java` | `-` | `-` | NOT_STARTED |
+| `net/minecraft/util/math/Direction.java` | `util/math/Direction.h` | `util/math/Direction.cpp` | COMPLETE |
 | `net/minecraft/util/math/EulerAngle.java` | `-` | `-` | NOT_STARTED |
 | `net/minecraft/util/math/MathHelper.java` | `-` | `-` | NOT_STARTED |
 | `net/minecraft/util/math/Position.java` | `-` | `-` | NOT_STARTED |
 | `net/minecraft/util/math/PositionImpl.java` | `-` | `-` | NOT_STARTED |
 | `net/minecraft/util/math/Quaternion.java` | `-` | `-` | NOT_STARTED |
 | `net/minecraft/util/math/Vec2f.java` | `-` | `-` | NOT_STARTED |
-| `net/minecraft/util/math/Vec3d.java` | `-` | `-` | NOT_STARTED |
+| `net/minecraft/util/math/Vec3d.java` | `util/math/Vec3d.h` | `util/math/Vec3d.cpp` | COMPLETE |
 | `net/minecraft/util/math/WorldPosition.java` | `-` | `-` | NOT_STARTED |
 | `net/minecraft/util/math/WorldPositionPointer.java` | `-` | `-` | NOT_STARTED |
 | `net/minecraft/util/math/noise/NoiseSampler.java` | `-` | `-` | NOT_STARTED |

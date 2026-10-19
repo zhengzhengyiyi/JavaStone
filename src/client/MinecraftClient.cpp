@@ -1,4 +1,6 @@
 #include "client/MinecraftClient.h"
+#include "client/gui/MultiplayerScreen.h"
+#include "client/gui/SingleplayerScreen.h"
 #include "client/gui/SplashScreen.h"
 #include "audio/AudioSystem.h"
 #include "render/Renderer.h"
@@ -262,8 +264,37 @@ void MinecraftClient::showTitleScreen(Render::Window& window) {
 			}, [this](std::shared_ptr<Gui::Screen> screen) {
 				openScreen(screen);
 			}, musicTracker_.get());
-			settingsScreen->setSelf(settingsScreen);
 			openScreen(settingsScreen);
+		} else if (action == Gui::TitleScreen::Action::Singleplayer) {
+			auto singleplayerScreen = std::make_shared<Gui::SingleplayerScreen>(
+				[this, &window] {
+					// Back handler - return to title screen
+					showTitleScreen(window);
+				},
+				[this](const Gui::LevelSummary& level) {
+					// TODO: Load and play the selected world
+					std::cout << "Loading world: " << level.name << std::endl;
+				},
+				[this](std::shared_ptr<Gui::Screen> screen) {
+					// Open screen handler - open a new screen
+					openScreen(screen);
+				}
+			);
+			singleplayerScreen->setSelf(singleplayerScreen);
+			openScreen(singleplayerScreen);
+		} else if (action == Gui::TitleScreen::Action::Multiplayer) {
+			auto multiplayerScreen = std::make_shared<Gui::MultiplayerScreen>(
+				[this, &window] {
+					// Back handler - return to title screen
+					showTitleScreen(window);
+				},
+				[this](const Gui::ServerInfo& server) {
+					// TODO: Connect to the selected server
+					std::cout << "Connecting to server: " << server.name << " at " << server.ip << ":" << server.port << std::endl;
+				}
+			);
+			multiplayerScreen->setSelf(multiplayerScreen);
+			openScreen(multiplayerScreen);
 		}
 	});
 	openScreen(titleScreen);

@@ -114,6 +114,29 @@ private:
     ChangeAction onChange_;
 };
 
+class TextFieldWidget final : public Widget {
+public:
+    using ChangeAction = std::function<void(const std::string&)>;
+
+    TextFieldWidget(int x, int y, int width, int height, std::string label,
+                    std::string text = "", ChangeAction onChange = {});
+    void render(const DrawContext& context, double mouseX, double mouseY) override;
+    bool mouseClicked(double mouseX, double mouseY, int button) override;
+    bool keyPressed(int key) override;
+    bool changeFocus(bool focused) override;
+
+    const std::string& getText() const;
+    void setText(std::string text);
+    const std::string& getLabel() const;
+
+private:
+    std::string label_;
+    std::string text_;
+    ChangeAction onChange_;
+    int cursorPosition_ = 0;
+    int scrollOffset_ = 0;
+};
+
 class Screen : public std::enable_shared_from_this<Screen> {
 public:
     explicit Screen(std::string title);
@@ -140,6 +163,7 @@ public:
 protected:
     std::shared_ptr<Widget> addWidget(std::shared_ptr<Widget> widget);
     std::shared_ptr<ButtonWidget> addButton(std::shared_ptr<ButtonWidget> button);
+    std::shared_ptr<TextFieldWidget> addTextField(std::shared_ptr<TextFieldWidget> textField);
     virtual void initWidgets();
     bool changeFocus(bool forward);
 

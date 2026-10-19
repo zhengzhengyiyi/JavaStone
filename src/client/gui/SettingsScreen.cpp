@@ -30,10 +30,6 @@ std::string translated(const std::string& key) {
 SettingsScreen::SettingsScreen(GameOptions& options, DoneAction onDone, OpenScreenAction openScreen, MusicTracker* musicTracker)
     : Screen("Options"), options_(options), onDone_(std::move(onDone)), openScreen_(std::move(openScreen)), musicTracker_(musicTracker) {}
 
-void SettingsScreen::setSelf(std::shared_ptr<Screen> self) {
-    self_ = self;
-}
-
 void SettingsScreen::initWidgets() {
     const int center = width_ / 2;
     const int left = center - COLUMN_CENTER_OFFSET - OPTION_WIDTH / 2;
@@ -65,74 +61,62 @@ void SettingsScreen::initWidgets() {
 
     addCategory(left, top + rowStep, translated("options.skinCustomisation"),
         [this] {
-            auto screen = std::make_shared<SkinOptionsScreen>(options_, [this] {
-                if (auto self = self_.lock()) {
-                    if (openScreen_) openScreen_(self);
-                }
+            auto self = shared_from_this();
+            auto screen = std::make_shared<SkinOptionsScreen>(options_, [this, self] {
+                if (openScreen_) openScreen_(self);
             }, [this](std::shared_ptr<Screen> s) {
                 if (openScreen_) openScreen_(s);
             });
-            if (auto self = self_.lock()) screen->setParent(self);
             return screen;
         });
     addCategory(right, top + rowStep, translated("options.sounds"),
         [this] {
-            auto screen = std::make_shared<SoundOptionsScreen>(options_, [this] {
-                if (auto self = self_.lock()) {
-                    if (openScreen_) openScreen_(self);
-                }
+            auto self = shared_from_this();
+            auto screen = std::make_shared<SoundOptionsScreen>(options_, [this, self] {
+                if (openScreen_) openScreen_(self);
             }, [this](std::shared_ptr<Screen> s) {
                 if (openScreen_) openScreen_(s);
             }, musicTracker_);
-            if (auto self = self_.lock()) screen->setParent(self);
             return screen;
         });
     addCategory(left, top + rowStep * 2, translated("options.video"),
         [this] {
-            auto screen = std::make_shared<VideoOptionsScreen>(options_, [this] {
-                if (auto self = self_.lock()) {
-                    if (openScreen_) openScreen_(self);
-                }
+            auto self = shared_from_this();
+            auto screen = std::make_shared<VideoOptionsScreen>(options_, [this, self] {
+                if (openScreen_) openScreen_(self);
             }, [this](std::shared_ptr<Screen> s) {
                 if (openScreen_) openScreen_(s);
             });
-            if (auto self = self_.lock()) screen->setParent(self);
             return screen;
         });
     addCategory(right, top + rowStep * 2, translated("options.controls"),
         [this] {
-            auto screen = std::make_shared<ControlsOptionsScreen>(options_, [this] {
-                if (auto self = self_.lock()) {
-                    if (openScreen_) openScreen_(self);
-                }
+            auto self = shared_from_this();
+            auto screen = std::make_shared<ControlsOptionsScreen>(options_, [this, self] {
+                if (openScreen_) openScreen_(self);
             }, [this](std::shared_ptr<Screen> s) {
                 if (openScreen_) openScreen_(s);
             });
-            if (auto self = self_.lock()) screen->setParent(self);
             return screen;
         });
     addCategory(left, top + rowStep * 3, translated("options.language"),
         [this] {
-            auto screen = std::make_shared<LanguageOptionsScreen>(options_, [this] {
-                if (auto self = self_.lock()) {
-                    if (openScreen_) openScreen_(self);
-                }
+            auto self = shared_from_this();
+            auto screen = std::make_shared<LanguageOptionsScreen>(options_, [this, self] {
+                if (openScreen_) openScreen_(self);
             }, [this](std::shared_ptr<Screen> s) {
                 if (openScreen_) openScreen_(s);
             });
-            if (auto self = self_.lock()) screen->setParent(self);
             return screen;
         });
     addCategory(right, top + rowStep * 3, translated("options.chat.title"),
         [this] {
-            auto screen = std::make_shared<ChatOptionsScreen>(options_, [this] {
-                if (auto self = self_.lock()) {
-                    if (openScreen_) openScreen_(self);
-                }
+            auto self = shared_from_this();
+            auto screen = std::make_shared<ChatOptionsScreen>(options_, [this, self] {
+                if (openScreen_) openScreen_(self);
             }, [this](std::shared_ptr<Screen> s) {
                 if (openScreen_) openScreen_(s);
             });
-            if (auto self = self_.lock()) screen->setParent(self);
             return screen;
         });
     addCategory(left, top + rowStep * 4, translated("options.resourcepack"),
@@ -143,14 +127,12 @@ void SettingsScreen::initWidgets() {
         });
     addCategory(right, top + rowStep * 4, translated("options.accessibility.title"),
         [this] {
-            auto screen = std::make_shared<AccessibilityScreen>(options_, [this] {
-                if (auto self = self_.lock()) {
-                    if (openScreen_) openScreen_(self);
-                }
+            auto self = shared_from_this();
+            auto screen = std::make_shared<AccessibilityScreen>(options_, [this, self] {
+                if (openScreen_) openScreen_(self);
             }, [this](std::shared_ptr<Screen> s) {
                 if (openScreen_) openScreen_(s);
             });
-            if (auto self = self_.lock()) screen->setParent(self);
             return screen;
         });
 

@@ -20,7 +20,6 @@ public:
     using OpenScreenAction = std::function<void(std::shared_ptr<Screen>)>;
 
     SettingsScreen(GameOptions& options, DoneAction onDone, OpenScreenAction openScreen, MusicTracker* musicTracker = nullptr);
-    void setSelf(std::shared_ptr<Screen> self);
     void render(const DrawContext& context, double mouseX, double mouseY) override;
     bool keyPressed(int key) override;
 
@@ -31,7 +30,6 @@ private:
     GameOptions& options_;
     DoneAction onDone_;
     OpenScreenAction openScreen_;
-    std::weak_ptr<Screen> self_;
     MusicTracker* musicTracker_;
     std::string statusMessage_;
 };

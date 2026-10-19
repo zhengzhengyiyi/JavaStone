@@ -233,6 +233,125 @@ void ToggleWidget::setValue(bool value) {
     if (onChange_) onChange_(value_);
 }
 
+TextFieldWidget::TextFieldWidget(int x, int y, int width, int height, std::string label,
+                                   std::string text, ChangeAction onChange)
+    : label_(std::move(label)), text_(std::move(text)), onChange_(std::move(onChange)) {
+    setBounds(x, y, width, height);
+    cursorPosition_ = static_cast<int>(text_.size());
+}
+
+void TextFieldWidget::render(const DrawContext& context, double mouseX, double mouseY) {
+    if (!visible_) return;
+    const bool hovered = isMouseOver(mouseX, mouseY) || focused_;
+    const unsigned int background = !active_ ? 0xff555555u : focused_ ? 0xff808080u : hovered ? 0xff777777u : 0xff333333u;
+    if (context.fill) context.fill(x_, y_, width_, height_, background);
+    
+    if (context.text) {
+        const int textY = y_ + (height_ - 8 * 2) / 2;
+        
+        // Render label above the text field
+        if (!label_.empty()) {
+            context.text(label_, x_, y_ - 12, 0xffffffffu, false, 1);
+        }
+        
+        // Render text
+        const int availableWidth = width_ - 8;
+        const int measuredWidth = context.textWidth ? context.textWidth(text_, 2) : static_cast<int>(text_.size()) * 8 * 2;
+        
+        // Calculate scroll offset
+        int cursorX = context.textWidth ? context.textWidth(text_.substr(0, cursorPosition_), 2) : cursorPosition_ * 8 * 2;
+        if (cursorX > availableWidth) {
+            scrollOffset_ = cursorX - availableWidth;
+        } else if (cursorX < scrollOffset_) {
+            scrollOffset_ = cursorX;
+        }
+        
+        // Render visible portion of text
+        if (context.clippedText) {
+            context.clippedText(text_, x_ + 4, textY, active_ ? 0xffffffffu : 0xffaaaaaau, 2,
+                               x_ + 4, y_, availableWidth, height_);
+        } else {
+            context.text(text_, x_ + 4, textY, active_ ? 0xffffffffu : 0xffaaaaaau, false, 2);
+        }
+        
+        // Render cursor if focused
+        if (focused_ && context.fill) {
+            const int cursorScreenX = x_ + 4 + cursorX - scrollOffset_;
+            context.fill(cursorScreenX, textY + 2, 1, 14, 0xffffffffu);
+        }
+    }
+}
+
+bool TextFieldWidget::mouseClicked(double mouseX, double mouseY, int button) {
+    if (button != 0 || !isMouseOver(mouseX, mouseY)) return false;
+    return true;
+}
+
+bool TextFieldWidget::keyPressed(int key) {
+    if (!active_ || !visible_ || !focused_) return false;
+    
+    if (key == 259) { // Backspace
+        if (cursorPosition_ > 0) {
+            text_.erase(cursorPosition_ - 1, 1);
+            cursorPosition_--;
+            if (onChange_) onChange_(text_);
+        }
+        return true;
+    }
+    
+    if (key == 261) { // Delete
+        if (cursorPosition_ < static_cast<int>(text_.size())) {
+            text_.erase(cursorPosition_, 1);
+            if (onChange_) onChange_(text_);
+        }
+        return true;
+    }
+    
+    if (key == 263) { // Left arrow
+        if (cursorPosition_ > 0) cursorPosition_--;
+        return true;
+    }
+    
+    if (key == 262) { // Right arrow
+        if (cursorPosition_ < static_cast<int>(text_.size())) cursorPosition_++;
+        return true;
+    }
+    
+    if (key == 268) { // Home
+        cursorPosition_ = 0;
+        return true;
+    }
+    
+    if (key == 269) { // End
+        cursorPosition_ = static_cast<int>(text_.size());
+        return true;
+    }
+    
+    // Handle printable characters
+    if (key >= 32 && key <= 126) {
+        text_.insert(cursorPosition_, 1, static_cast<char>(key));
+        cursorPosition_++;
+        if (onChange_) onChange_(text_);
+        return true;
+    }
+    
+    return false;
+}
+
+bool TextFieldWidget::changeFocus(bool focused) {
+    if (!active_ || !visible_) return false;
+    focused_ = focused;
+    return focused_;
+}
+
+const std::string& TextFieldWidget::getText() const { return text_; }
+void TextFieldWidget::setText(std::string text) {
+    text_ = std::move(text);
+    cursorPosition_ = static_cast<int>(text_.size());
+    if (onChange_) onChange_(text_);
+}
+const std::string& TextFieldWidget::getLabel() const { return label_; }
+
 Screen::Screen(std::string title) : title_(std::move(title)) {}
 
 void Screen::init(int width, int height) {
@@ -317,6 +436,11 @@ std::shared_ptr<Widget> Screen::addWidget(std::shared_ptr<Widget> widget) {
 std::shared_ptr<ButtonWidget> Screen::addButton(std::shared_ptr<ButtonWidget> button) {
     addWidget(button);
     return button;
+}
+
+std::shared_ptr<TextFieldWidget> Screen::addTextField(std::shared_ptr<TextFieldWidget> textField) {
+    addWidget(textField);
+    return textField;
 }
 
 void Screen::initWidgets() {}
