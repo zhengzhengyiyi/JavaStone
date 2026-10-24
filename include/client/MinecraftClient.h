@@ -11,6 +11,8 @@
 #include "client/gui/SingleplayerScreen.h"
 #include "client/gui/TitleScreen.h"
 #include "util/text/TranslationStorage.h"
+#include "world/level/LevelInfo.h"
+#include "world/level/storage/LevelStorage.h"
 
 #include <chrono>
 #include <cstdint>
@@ -38,11 +40,17 @@ public:
     int getScreenWidth() const { return screenWidth_; }
     int getScreenHeight() const { return screenHeight_; }
 
+    // Mirrors Java MinecraftClient.startIntegratedServer
+    void startIntegratedServer(const std::string& name, const std::string& displayName,
+                               world::level::LevelInfo* levelInfo);
+    world::level::storage::LevelStorage& getLevelStorage() { return *levelStorage_; }
+
 private:
     void showTitleScreen(Render::Window& window);
 
     MainArguments arguments_;
     GameOptions gameOptions_;
+    std::unique_ptr<world::level::storage::LevelStorage> levelStorage_;
     std::shared_ptr<Texts::TranslationStorage> translationStorage_;
     std::shared_ptr<Gui::Screen> currentScreen_;
     std::shared_ptr<Gui::Overlay> overlay_;

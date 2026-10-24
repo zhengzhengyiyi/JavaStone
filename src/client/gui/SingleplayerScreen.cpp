@@ -1,12 +1,24 @@
 #include "client/gui/SingleplayerScreen.h"
 #include "client/gui/CreateWorldScreen.h"
+#include "client/gui/LevelLoadingScreen.h"
+#include "client/MinecraftClient.h"
+#include "nbt/NbtIo.h"
+#include "util/FileNameUtil.h"
 #include "util/text/TextPackage.h"
+#include "world/GameMode.h"
+#include "world/level/LevelGeneratorType.h"
+#include "world/level/LevelInfo.h"
+
+#include <iostream>
+#include <memory>
 
 #include <algorithm>
 #include <chrono>
+#include <cstdint>
 #include <ctime>
 #include <fstream>
 #include <iostream>
+#include <random>
 #include <sstream>
 #include <system_error>
 
@@ -51,9 +63,18 @@ std::string formatTimestamp(long long timestamp) {
 
 }
 
-SingleplayerScreen::SingleplayerScreen(BackHandler backHandler, SelectHandler selectHandler, OpenScreenHandler openScreenHandler)
-    : Screen("menu.singleplayer"), backHandler_(std::move(backHandler)), selectHandler_(std::move(selectHandler)), openScreenHandler_(std::move(openScreenHandler)) {
-    savesDirectory_ = "minecraft/saves";
+SingleplayerScreen::SingleplayerScreen(BackHandler backHandler, SelectHandler selectHandler,
+                                       OpenScreenHandler openScreenHandler, MinecraftClient* client)
+    : Screen("menu.singleplayer")
+    , backHandler_(std::move(backHandler))
+    , selectHandler_(std::move(selectHandler))
+    , openScreenHandler_(std::move(openScreenHandler))
+    , client_(client) {
+    if (client_ != nullptr) {
+        savesDirectory_ = client_->getLevelStorage().getSavesDirectory();
+    } else {
+        savesDirectory_ = "minecraft/saves";
+    }
 }
 
 void SingleplayerScreen::setSelf(std::shared_ptr<Screen> self) {
@@ -232,44 +253,28 @@ void SingleplayerScreen::scanSavesDirectory() {
 
 LevelSummary SingleplayerScreen::parseLevelDat(const std::filesystem::path& levelDatPath) {
     LevelSummary summary;
-    
-    std::ifstream file(levelDatPath, std::ios::binary);
-    if (!file.is_open()) {
-        summary.name = "Unknown World";
-        summary.gameMode = "survival";
-        summary.hardcore = false;
-        summary.cheatsEnabled = false;
-        summary.lastPlayed = 0;
-        summary.version = 0;
-        return summary;
-    }
-
-    std::string content((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
-    
-    // Parse NBT data (simplified - in real implementation would use proper NBT parser)
-    // For now, we'll try to extract basic info from the raw data
-    size_t namePos = content.find("LevelName");
-    if (namePos != std::string::npos) {
-        size_t nameStart = content.find('\0', namePos);
-        if (nameStart != std::string::npos) {
-            nameStart++;
-            size_t nameEnd = content.find('\0', nameStart);
-            if (nameEnd != std::string::npos) {
-                summary.name = content.substr(nameStart, nameEnd - nameStart);
-            }
-        }
-    }
-    
-    if (summary.name.empty()) {
-        summary.name = "New World";
-    }
-
+    summary.name = "Unknown World";
     summary.gameMode = "survival";
     summary.hardcore = false;
     summary.cheatsEnabled = false;
-    summary.lastPlayed = std::chrono::duration_cast<std::chrono::milliseconds>(
-        std::chrono::system_clock::now().time_since_epoch()).count();
-    summary.version = 19133;
+    summary.lastPlayed = 0;
+    summary.version = 0;
+
+    try {
+        nbt::CompoundTag root = nbt::NbtIo::readCompressed(levelDatPath);
+        const nbt::CompoundTag* data = root.getCompound("Data");
+        if (data == nullptr) return summary;
+
+        summary.name = data->getString("LevelName");
+        if (summary.name.empty()) summary.name = "New World";
+        summary.gameMode = world::getName(world::byId(data->getInt("GameType")));
+        summary.hardcore = data->getBoolean("hardcore");
+        summary.cheatsEnabled = data->getBoolean("allowCommands");
+        summary.lastPlayed = data->getLong("LastPlayed");
+        summary.version = data->getInt("version");
+    } catch (const std::exception& ex) {
+        std::cerr << "Failed to parse " << levelDatPath << ": " << ex.what() << std::endl;
+    }
 
     return summary;
 }
@@ -281,21 +286,82 @@ void SingleplayerScreen::selectLevel(int index) {
 }
 
 void SingleplayerScreen::createNewWorld() {
-    if (openScreenHandler_) {
-        auto createWorldScreen = std::make_shared<CreateWorldScreen>(
-            [this] {
-                // Back handler - reload world list and return to singleplayer screen
-                needsReload_ = true;
-            },
-            [this](const std::string& worldName, const std::string& seed, const std::string& gameMode, bool cheatsEnabled) {
-                // Create handler - just mark needs reload for now (world generation not implemented)
-                needsReload_ = true;
-                std::cout << "World creation requested: " << worldName << " (seed: " << seed << ", mode: " << gameMode << ", cheats: " << cheatsEnabled << ")" << std::endl;
+    if (!openScreenHandler_) return;
+
+    // Capture everything we need by value to avoid dangling pointers
+    auto openScreenHandler = openScreenHandler_;
+    auto clientPtr = client_;
+    auto savesDir = savesDirectory_;
+
+    std::cout << "SingleplayerScreen::createNewWorld - clientPtr=" << clientPtr << ", savesDir=" << savesDir << std::endl;
+
+    auto createWorldScreen = std::make_shared<CreateWorldScreen>(
+        [this, openScreenHandler] {
+            needsReload_ = true;
+            if (auto self = self_.lock()) {
+                openScreenHandler(self);
             }
-        );
-        createWorldScreen->setSelf(createWorldScreen);
-        openScreenHandler_(createWorldScreen);
-    }
+        },
+        [openScreenHandler, clientPtr, savesDir](const std::string& worldName, const std::string& seedText, const std::string& gameMode, bool cheatsEnabled) {
+            std::cout << "SingleplayerScreen: Create handler called with worldName=" << worldName << std::endl;
+            std::cout << "SingleplayerScreen: clientPtr=" << clientPtr << ", savesDir=" << savesDir << std::endl;
+
+            if (clientPtr == nullptr) {
+                std::cout << "SingleplayerScreen: ERROR - client is null, cannot create world!" << std::endl;
+                return;
+            }
+
+            std::int64_t seed = static_cast<std::int64_t>(std::random_device{}());
+            if (!seedText.empty()) {
+                try {
+                    seed = std::stoll(seedText);
+                    if (seed == 0) seed = static_cast<std::int64_t>(std::hash<std::string>{}(seedText));
+                } catch (...) {
+                    seed = static_cast<std::int64_t>(std::hash<std::string>{}(seedText));
+                }
+            }
+
+            const std::string folderName =
+                util::FileNameUtil::getNextUniqueName(savesDir, worldName.empty() ? "New World" : worldName, "");
+
+            world::level::LevelInfo levelInfo(seed, world::byName(gameMode), true, false,
+                                              &world::level::LevelGeneratorType::DEFAULT);
+            if (cheatsEnabled) {
+                levelInfo.enableCommands();
+            }
+
+            std::cout << "SingleplayerScreen: Creating LevelLoadingScreen" << std::endl;
+            // Show loading screen while generating world
+            auto levelInfoPtr = std::make_shared<world::level::LevelInfo>(levelInfo);
+
+            auto loadingScreen = std::make_shared<LevelLoadingScreen>(
+                [openScreenHandler, clientPtr, folderName, worldName, levelInfoPtr]() {
+                    // This callback runs after loading screen completes
+                    std::cout << "SingleplayerScreen: Loading screen completion callback called, clientPtr=" << clientPtr << std::endl;
+                    if (clientPtr != nullptr) {
+                        clientPtr->startIntegratedServer(folderName, worldName.empty() ? "New World" : worldName, levelInfoPtr.get());
+                    } else {
+                        std::cout << "SingleplayerScreen: ERROR - client is null in completion callback!" << std::endl;
+                    }
+                    // Reload the world list
+                    if (openScreenHandler) {
+                        // For now, just return to singleplayer screen (in real implementation, would reload)
+                    }
+                },
+                LevelLoadingScreen::Reason::NEW_WORLD
+            );
+
+            std::cout << "SingleplayerScreen: Attempting to open LevelLoadingScreen" << std::endl;
+            if (openScreenHandler) {
+                std::cout << "SingleplayerScreen: Calling openScreenHandler with LevelLoadingScreen" << std::endl;
+                openScreenHandler(loadingScreen);
+            } else {
+                std::cout << "SingleplayerScreen: ERROR - openScreenHandler is null!" << std::endl;
+            }
+        }
+    );
+    createWorldScreen->setSelf(createWorldScreen);
+    openScreenHandler_(createWorldScreen);
 }
 
 void SingleplayerScreen::editWorld() {

@@ -24,6 +24,10 @@ public:
     int getStartZ() const;
     int getEndX() const;
     int getEndZ() const;
+    int getRegionX() const { return x >> 5; }
+    int getRegionZ() const { return z >> 5; }
+    int getRegionRelativeX() const { return x & 31; }
+    int getRegionRelativeZ() const { return z & 31; }
 
     bool operator==(const ChunkPos& other) const;
     bool operator!=(const ChunkPos& other) const;
