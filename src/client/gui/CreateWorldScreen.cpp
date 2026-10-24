@@ -2,6 +2,7 @@
 #include "util/text/TextPackage.h"
 
 #include <algorithm>
+#include <iostream>
 
 namespace Client::Gui {
 namespace {
@@ -139,8 +140,14 @@ void CreateWorldScreen::initWidgets() {
 }
 
 void CreateWorldScreen::createWorld() {
+    std::cout << "CreateWorldScreen::createWorld() called with: name=" << worldName_
+              << ", seed=" << seed_ << ", mode=" << gameMode_
+              << ", cheats=" << cheatsEnabled_ << std::endl;
     if (createHandler_) {
+        std::cout << "CreateWorldScreen: Calling createHandler_" << std::endl;
         createHandler_(worldName_, seed_, gameMode_, cheatsEnabled_);
+    } else {
+        std::cout << "CreateWorldScreen: createHandler_ is null!" << std::endl;
     }
 }
 

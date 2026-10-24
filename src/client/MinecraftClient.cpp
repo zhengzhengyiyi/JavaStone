@@ -7,6 +7,8 @@
 #include "render/Window.h"
 #include "resource/ResourceReloadMonitor.h"
 #include "util/text/TranslationStorage.h"
+#include "world/gen/WorldGenerator.h"
+#include "world/level/LevelProperties.h"
 
 #include <cstdint>
 #include <filesystem>
@@ -61,6 +63,10 @@ MinecraftClient::MinecraftClient(MainArguments arguments)
     : arguments_(std::move(arguments)), gameOptions_(arguments_.gameDirectory) {
     // Load game options on startup
     gameOptions_.load();
+
+    const std::filesystem::path minecraftDir = arguments_.gameDirectory / "minecraft";
+    levelStorage_ = std::make_unique<world::level::storage::LevelStorage>(
+        minecraftDir / "saves", minecraftDir / "backups", nullptr);
     
     // Initialize audio system and music tracker
     auto audioSystem = std::make_shared<Audio::SimpleAudioSystem>();
@@ -254,6 +260,29 @@ std::shared_ptr<Gui::Overlay> MinecraftClient::getOverlay() const {
 	return overlay_;
 }
 
+void MinecraftClient::startIntegratedServer(const std::string& name, const std::string& displayName,
+                                            world::level::LevelInfo* levelInfo) {
+	std::cout << "MinecraftClient::startIntegratedServer called with name=" << name
+	          << ", displayName=" << displayName << ", levelInfo=" << levelInfo << std::endl;
+
+	world::WorldSaveHandler worldSaveHandler = levelStorage_->createSaveHandler(name, nullptr);
+	world::level::LevelProperties* levelProperties = worldSaveHandler.readProperties();
+
+	if (levelProperties == nullptr && levelInfo != nullptr) {
+		std::cout << "Creating new world with LevelInfo" << std::endl;
+		auto created = std::make_unique<world::level::LevelProperties>(*levelInfo, displayName);
+		worldSaveHandler.saveWorld(created.get());
+		world::gen::generateAndSaveSpawnChunks(worldSaveHandler, *created);
+		std::cout << "Created world '" << displayName << "' (" << name << ") under "
+		          << worldSaveHandler.getWorldDir() << std::endl;
+	} else if (levelProperties != nullptr) {
+		std::cout << "Loading existing world '" << levelProperties->getLevelName() << "' (" << name << ")"
+		          << std::endl;
+	} else {
+		std::cerr << "Failed to start integrated server for world '" << name << "'" << std::endl;
+	}
+}
+
 void MinecraftClient::showTitleScreen(Render::Window& window) {
 	auto titleScreen = std::make_shared<Gui::TitleScreen>([this, &window](Gui::TitleScreen::Action action) {
 		if (action == Gui::TitleScreen::Action::Quit) {
@@ -272,13 +301,13 @@ void MinecraftClient::showTitleScreen(Render::Window& window) {
 					showTitleScreen(window);
 				},
 				[this](const Gui::LevelSummary& level) {
-					// TODO: Load and play the selected world
-					std::cout << "Loading world: " << level.name << std::endl;
+					startIntegratedServer(level.levelId, level.name, nullptr);
 				},
 				[this](std::shared_ptr<Gui::Screen> screen) {
 					// Open screen handler - open a new screen
 					openScreen(screen);
-				}
+				},
+				this
 			);
 			singleplayerScreen->setSelf(singleplayerScreen);
 			openScreen(singleplayerScreen);

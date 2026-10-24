@@ -1,8 +1,8 @@
 # Java to C++ Implementation Status - Complete File List
 
 **Total Java Files:** 3120
-**Total C++ Header Files (.h):** 49
-**Total C++ Source Files (.cpp):** 41
+**Total C++ Header Files (.h):** 67
+**Total C++ Source Files (.cpp):** 52
 
 ---
 
@@ -993,6 +993,23 @@
 | `net/minecraft/util/ItemScatterer.java` | `-` | `-` | NOT_STARTED |
 | `net/minecraft/util/JsonHelper.java` | `-` | `-` | NOT_STARTED |
 | `net/minecraft/util/Language.java` | `-` | `-` | NOT_STARTED |
+| `net/minecraft/util/math/ChunkPos.java` | `util/math/ChunkPos.h` | `util/math/ChunkPos.cpp` | COMPLETE |
+| `net/minecraft/util/math/Direction.java` | `util/math/Direction.h` | `-` | COMPLETE |
+| `net/minecraft/util/math/Direction$Transformation.java` | `util/math/DirectionTransformation.h` | `-` | COMPLETE |
+| `net/minecraft/util/math/FieldContainer.java` | `-` | `-` | NOT_STARTED |
+| `net/minecraft/util/math/FloatQuaternion.java` | `-` | `-` | NOT_STARTED |
+| `net/minecraft/util/MathHelper.java` | `util/math/MathHelper.h` | `util/math/MathHelper.cpp` | COMPLETE |
+| `net/minecraft/util/Random.java` | `util/Random.h` | `util/Random.cpp` | COMPLETE |
+| `net/minecraft/util/math/Matrix3f.java` | `-` | `-` | NOT_STARTED |
+| `net/minecraft/util/math/Matrix4f.java` | `-` | `-` | NOT_STARTED |
+| `net/minecraft/util/math/Quaternion.java` | `-` | `-` | NOT_STARTED |
+| `net/minecraft/util/math/Vec3d.java` | `util/math/Vec3d.h` | `util/math/Vec3d.cpp` | COMPLETE |
+| `net/minecraft/util/math/Vec3f.java` | `util/math/Vec3f.h` | `util/math/Vec3f.cpp` | COMPLETE |
+| `net/minecraft/util/math/noise/PerlinNoiseSampler.java` | `util/noise/NoiseSampler.h` | `util/noise/NoiseSampler.cpp` | COMPLETE |
+| `net/minecraft/util/math/noise/OctavePerlinNoiseSampler.java` | `util/noise/NoiseSampler.h` | `util/noise/NoiseSampler.cpp` | COMPLETE |
+| `net/minecraft/util/math/noise/SimplexNoiseSampler.java` | `util/noise/NoiseSampler.h` | `util/noise/NoiseSampler.cpp` | COMPLETE |
+| `net/minecraft/util/Random.java` | `util/Random.h` | `util/Random.cpp` | COMPLETE |
+| `net/minecraft/util/Pair.java` | `util/Pair.h` | `-` | COMPLETE |
 | `net/minecraft/util/Lazy.java` | `-` | `-` | NOT_STARTED |
 | `net/minecraft/util/LowercaseEnumTypeAdapterFactory.java` | `-` | `-` | NOT_STARTED |
 | `net/minecraft/util/LowercaseMap.java` | `-` | `-` | NOT_STARTED |
@@ -1096,6 +1113,40 @@
 | `net/minecraft/world/biome/layer/util/NorthWestCoordinateTransformer.java` | `-` | `-` | NOT_STARTED |
 
 **Total:** 148 files
+
+---
+
+## WORLD_GEN
+
+|| Java Source | C++ Header | C++ Source | Status |
+||-------------|------------|------------|--------|
+|| `net/minecraft/world/World.java` | `world/World.h` | `world/World.cpp` | COMPLETE |
+|| `net/minecraft/world/WorldSaveHandler.java` | `world/WorldSaveHandler.h` | `world/WorldSaveHandler.cpp` | COMPLETE |
+|| `net/minecraft/world/chunk/Chunk.java` | `world/chunk/Chunk.h` | `world/chunk/Chunk.cpp` | COMPLETE |
+|| `net/minecraft/world/chunk/ChunkSection.java` | `world/chunk/ChunkSection.h` | `world/chunk/ChunkSection.cpp` | COMPLETE |
+|| `net/minecraft/world/chunk/WorldChunk.java` | `world/chunk/WorldChunk.h` | `world/chunk/WorldChunk.cpp` | COMPLETE |
+|| `net/minecraft/world/gen/ChunkRandom.java` | `world/gen/ChunkRandom.h` | `world/gen/ChunkRandom.cpp` | COMPLETE |
+|| `net/minecraft/world/gen/ProbabilityConfig.java` | `world/gen/ProbabilityConfig.h` | `world/gen/ProbabilityConfig.cpp` | COMPLETE |
+|| `net/minecraft/world/gen/chunk/ChunkGenerator.java` | `world/gen/chunk/ChunkGenerator.h` | `world/gen/chunk/ChunkGenerator.cpp` | COMPLETE |
+|| `net/minecraft/world/gen/chunk/ChunkGeneratorConfig.java` | `world/gen/chunk/ChunkGeneratorConfig.h` | `world/gen/chunk/ChunkGeneratorConfig.cpp` | COMPLETE |
+|| `net/minecraft/world/gen/chunk/OverworldChunkGenerator.java` | `world/gen/chunk/OverworldChunkGenerator.h` | `world/gen/chunk/OverworldChunkGenerator.cpp` | COMPLETE |
+|| `net/minecraft/world/gen/chunk/FlatChunkGenerator.java` | `world/gen/chunk/FlatChunkGenerator.h` | `world/gen/chunk/FlatChunkGenerator.cpp` | COMPLETE |
+|| `net/minecraft/world/gen/chunk/DebugChunkGenerator.java` | `world/gen/chunk/DebugChunkGenerator.h` | `world/gen/chunk/DebugChunkGenerator.cpp` | COMPLETE |
+|| `net/minecraft/world/gen/BiomeSource.java` | `world/gen/BiomeSource.h` | `world/gen/BiomeSource.cpp` | COMPLETE |
+|| `net/minecraft/world/gen/decorator/DecoratorConfig.java` | `world/gen/decorator/DecoratorConfig.h` | `world/gen/decorator/DecoratorConfig.cpp` | COMPLETE |
+|| `net/minecraft/world/gen/decorator/Decorator.java` | `world/gen/decorator/Decorator.h` | `world/gen/decorator/Decorator.cpp` | COMPLETE |
+
+**Total:** 15 files
+
+---
+
+## BLOCK
+
+|| Java Source | C++ Header | C++ Source | Status |
+||-------------|------------|------------|--------|
+|| `net/minecraft/block/Block.java` | `block/Block.h` | `block/Block.cpp` | COMPLETE |
+
+**Total:** 1 file
 
 ---
 
