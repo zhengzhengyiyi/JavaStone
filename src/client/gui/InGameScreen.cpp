@@ -99,8 +99,14 @@ void InGameScreen::maybeRechunk() {
         }
     }
 
-    // Don't fire another request while one is in flight
+    // Don't fire another request while:
+    //   (a) a world fetch is still in flight, or
+    //   (b) the renderer is still building the mesh for the current snapshot.
+    // Waiting for the mesh means we never swap snapshots mid-build, which
+    // eliminates the one-frame flicker where the old mesh (possibly missing
+    // a tree) re-appears between the upload of snapshot N and snapshot N+1.
     if (pendingSnapshot_.valid()) return;
+    if (gameRenderer_ && gameRenderer_->isMeshPending()) return;
 
     const int dx = static_cast<int>(playerX_) - snapshotCentreX_;
     const int dz = static_cast<int>(playerZ_) - snapshotCentreZ_;
