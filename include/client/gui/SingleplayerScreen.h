@@ -8,10 +8,6 @@
 #include <string>
 #include <vector>
 
-namespace Client {
-class MinecraftClient;
-}
-
 namespace Client::Gui {
 
 struct LevelSummary {
@@ -30,9 +26,10 @@ public:
     using BackHandler = std::function<void()>;
     using SelectHandler = std::function<void(const LevelSummary&)>;
     using OpenScreenHandler = std::function<void(std::shared_ptr<Screen>)>;
+    // Called when a new world should be created and entered
+    using StartNewWorldHandler = std::function<void(const std::string& worldName, const std::string& seed, const std::string& gameMode, bool cheatsEnabled)>;
 
-    explicit SingleplayerScreen(BackHandler backHandler = {}, SelectHandler selectHandler = {},
-                                OpenScreenHandler openScreenHandler = {}, MinecraftClient* client = nullptr);
+    explicit SingleplayerScreen(BackHandler backHandler = {}, SelectHandler selectHandler = {}, OpenScreenHandler openScreenHandler = {}, StartNewWorldHandler startNewWorldHandler = {});
 
     void setSelf(std::shared_ptr<Screen> self);
     void init(int width, int height) override;
@@ -60,7 +57,7 @@ private:
     BackHandler backHandler_;
     SelectHandler selectHandler_;
     OpenScreenHandler openScreenHandler_;
-    MinecraftClient* client_;
+    StartNewWorldHandler startNewWorldHandler_;
     std::weak_ptr<Screen> self_;
     std::vector<LevelSummary> levels_;
     int selectedIndex_ = -1;

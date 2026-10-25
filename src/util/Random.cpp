@@ -3,17 +3,21 @@
 #include <ctime>
 
 Random::Random() {
-    seed_ = static_cast<int64_t>(std::time(nullptr));
+    // Java: new Random() seeds with nanoTime equivalent — use time
+    setSeed(static_cast<int64_t>(std::time(nullptr)));
 }
 
-Random::Random(int seed) : seed_(seed) {
+Random::Random(int seed) {
+    setSeed(static_cast<int64_t>(seed));
 }
 
-Random::Random(int64_t seed) : seed_(seed) {
+Random::Random(int64_t seed) {
+    setSeed(seed);
 }
 
 void Random::setSeed(int64_t seed) {
-    seed_ = seed;
+    // Java: this.seed = (seed ^ 0x5DEECE66DL) & ((1L<<48)-1)
+    seed_ = (seed ^ 0x5DEECE66DLL) & ((1LL << 48) - 1);
 }
 
 int Random::next(int bits) {

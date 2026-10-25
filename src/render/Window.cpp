@@ -34,6 +34,7 @@ Window::Window(int width, int height, const char* title, bool fullscreen) : m_wi
 
 Window::~Window() {
     if (m_window) {
+        setCursorLocked(false);
         glfwDestroyWindow(m_window);
     }
     glfwTerminate();
@@ -55,8 +56,41 @@ void Window::getCursorPosition(double& x, double& y) const {
     glfwGetCursorPos(m_window, &x, &y);
 }
 
+void Window::getMouseDelta(double& deltaX, double& deltaY) {
+    deltaX = 0.0;
+    deltaY = 0.0;
+    double cursorX = 0.0;
+    double cursorY = 0.0;
+    glfwGetCursorPos(m_window, &cursorX, &cursorY);
+    if (!cursorLocked_) {
+        hasCursorSample_ = false;
+        return;
+    }
+    if (hasCursorSample_) {
+        deltaX = cursorX - previousCursorX_;
+        deltaY = cursorY - previousCursorY_;
+    }
+    previousCursorX_ = cursorX;
+    previousCursorY_ = cursorY;
+    hasCursorSample_ = true;
+}
+
+void Window::setCursorLocked(bool locked) {
+    cursorLocked_ = locked;
+    hasCursorSample_ = false;
+    glfwSetInputMode(m_window, GLFW_CURSOR, locked ? GLFW_CURSOR_DISABLED : GLFW_CURSOR_NORMAL);
+}
+
+bool Window::isCursorLocked() const {
+    return cursorLocked_;
+}
+
 bool Window::isMouseButtonDown(int button) const {
     return glfwGetMouseButton(m_window, button) == GLFW_PRESS;
+}
+
+bool Window::isKeyDown(int key) const {
+    return glfwGetKey(m_window, key) == GLFW_PRESS;
 }
 
 std::vector<int> Window::consumeKeyPresses() {

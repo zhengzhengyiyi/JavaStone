@@ -15,10 +15,14 @@ std::string translated(const std::string& key) {
 
 }
 
-LevelLoadingScreen::LevelLoadingScreen(CompletionCallback onComplete, Reason reason)
-    : Screen("levelLoading"), onComplete_(std::move(onComplete)), reason_(reason) {
+LevelLoadingScreen::LevelLoadingScreen(CompletionCallback onComplete, Reason reason,
+                                       const std::string& worldName, const std::string& gameMode,
+                                       std::int64_t worldSeed)
+    : Screen("levelLoading"), onComplete_(std::move(onComplete)), reason_(reason),
+      worldName_(worldName), gameMode_(gameMode), worldSeed_(worldSeed) {
     std::cout << "LevelLoadingScreen constructed with reason: "
-              << (reason == Reason::NEW_WORLD ? "NEW_WORLD" : "LOAD_WORLD") << std::endl;
+              << (reason == Reason::NEW_WORLD ? "NEW_WORLD" : "LOAD_WORLD")
+              << ", worldName: " << worldName << ", seed: " << worldSeed << std::endl;
 }
 
 void LevelLoadingScreen::init(int width, int height) {

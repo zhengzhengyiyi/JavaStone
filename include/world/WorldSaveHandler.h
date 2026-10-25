@@ -1,63 +1,58 @@
 #pragma once
 
-#include "world/level/LevelProperties.h"
-
 #include <cstdint>
-#include <filesystem>
 #include <string>
 #include <vector>
+#include <filesystem>
 
+// Forward declarations (placeholder types)
 class DataFixer;
 class PlayerEntity;
+class CompoundTag;
 class MinecraftServer;
 class StructureManager;
-
-namespace nbt {
-class CompoundTag;
-}
+class LevelProperties;
 
 namespace world {
 
 /**
  * WorldSaveHandler handles saving and loading world data.
  * This mirrors the Java WorldSaveHandler class from Minecraft.
+ *
+ * NOTE: Full implementation requires NBT (Named Binary Tag) system.
+ * Current implementation handles directory structure and session locking,
+ * but actual data serialization will be added once NBT is implemented.
  */
 class WorldSaveHandler {
 public:
-    WorldSaveHandler(const std::filesystem::path& worldsDirectory, const std::string& worldName,
-                     MinecraftServer* server, DataFixer* dataFixer);
-    ~WorldSaveHandler();
+    // Constructor
+    WorldSaveHandler(const std::string& worldName, MinecraftServer* server, DataFixer* dataFixer);
 
-    WorldSaveHandler(const WorldSaveHandler&) = delete;
-    WorldSaveHandler& operator=(const WorldSaveHandler&) = delete;
-    WorldSaveHandler(WorldSaveHandler&& other) noexcept;
-    WorldSaveHandler& operator=(WorldSaveHandler&& other) noexcept;
+    // World save/load methods
+    void saveWorld(LevelProperties* levelProperties, CompoundTag* compoundTag);
+    void saveWorld(LevelProperties* levelProperties);
 
-    void saveWorld(level::LevelProperties* levelProperties, const nbt::CompoundTag* compoundTag);
-    void saveWorld(level::LevelProperties* levelProperties);
-
+    // Session lock methods
     void writeSessionLock();
     void checkSessionLock();
 
-    level::LevelProperties* readProperties();
+    // Properties read
+    LevelProperties* readProperties();
 
+    // Player data methods
     void savePlayerData(PlayerEntity* playerEntity);
-    nbt::CompoundTag* loadPlayerData(PlayerEntity* playerEntity);
+    CompoundTag* loadPlayerData(PlayerEntity* playerEntity);
     std::vector<std::string> getSavedPlayerIds();
 
+    // Accessors
     StructureManager* getStructureManager();
     DataFixer* getDataFixer();
-    const std::filesystem::path& getWorldDir() const { return worldDir_; }
-    const std::string& getWorldName() const { return worldName_; }
 
 private:
-    std::filesystem::path worldDir_;
-    std::filesystem::path playerDataDir_;
     std::string worldName_;
     std::int64_t saveStartTime_;
     StructureManager* structureManager_;
     DataFixer* dataFixer_;
-    level::LevelProperties* cachedProperties_ = nullptr;
 };
 
 } // namespace world

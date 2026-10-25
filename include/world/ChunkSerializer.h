@@ -1,19 +1,21 @@
 #pragma once
 
-#include "nbt/CompoundTag.h"
-#include "util/math/ChunkPos.h"
-
 #include <cstdint>
+#include <vector>
 
 namespace world {
 
 /**
- * ChunkSerializer serializes chunks to NBT for Anvil region storage.
+ * ChunkSerializer serializes generated terrain into block and biome arrays.
  * This mirrors the Java ChunkSerializer class from Minecraft.
  */
 class ChunkSerializer {
 public:
-    static nbt::CompoundTag serializeGeneratedChunk(const util::math::ChunkPos& chunkPos, std::int64_t seed);
+    static std::vector<std::uint16_t> generateBlockVolume(std::int64_t worldSeed, int originX, int originZ,
+                                                          int width, int depth, int minY, int height);
+    static std::vector<std::uint8_t> generateBiomeMap(std::int64_t worldSeed, int originX, int originZ,
+                                                      int width, int depth);
+    static int findSpawnHeight(std::int64_t worldSeed, int spawnX, int spawnZ);
 };
 
 } // namespace world
