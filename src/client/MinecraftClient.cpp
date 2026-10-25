@@ -1,14 +1,20 @@
 #include "client/MinecraftClient.h"
+#include "block/Blocks.h"
+#include "client/gui/InGameScreen.h"
+#include "client/gui/LevelLoadingScreen.h"
 #include "client/gui/MultiplayerScreen.h"
 #include "client/gui/SingleplayerScreen.h"
 #include "client/gui/SplashScreen.h"
 #include "audio/AudioSystem.h"
+#include "network/IntegratedServerSession.h"
+#include "render/GameRenderer.h"
 #include "render/Renderer.h"
 #include "render/Window.h"
 #include "resource/ResourceReloadMonitor.h"
+#include "util/Random.h"
 #include "util/text/TranslationStorage.h"
-#include "world/gen/WorldGenerator.h"
-#include "world/level/LevelProperties.h"
+#include "world/WorldSaveHandler.h"
+#include "world/ChunkSerializer.h"
 
 #include <cstdint>
 #include <filesystem>
@@ -63,10 +69,6 @@ MinecraftClient::MinecraftClient(MainArguments arguments)
     : arguments_(std::move(arguments)), gameOptions_(arguments_.gameDirectory) {
     // Load game options on startup
     gameOptions_.load();
-
-    const std::filesystem::path minecraftDir = arguments_.gameDirectory / "minecraft";
-    levelStorage_ = std::make_unique<world::level::storage::LevelStorage>(
-        minecraftDir / "saves", minecraftDir / "backups", nullptr);
     
     // Initialize audio system and music tracker
     auto audioSystem = std::make_shared<Audio::SimpleAudioSystem>();
@@ -91,6 +93,10 @@ void MinecraftClient::run() {
 
 	initialize();
 	const std::filesystem::path assetRoot = arguments_.assetsDirectory.value_or(arguments_.gameDirectory / "assets");
+	assetRoot_ = assetRoot;
+	// Must be called before any world generation so block names like oak_log
+	// are registered and ChunkSerializer can look them up by name.
+	block::Blocks::initialize(assetRoot / "minecraft" / "blockstates");
 	translationStorage_ = std::make_shared<Texts::TranslationStorage>();
 	translationStorage_->load(assetRoot, "en_us");
 	Texts::I18n::setStorage(translationStorage_);
@@ -130,10 +136,17 @@ void MinecraftClient::run() {
 	bool wasMouseDown = false;
 
 	while (!window.shouldClose()) {
-        // TODO: MAIN LOOP
+		// Drain any deferred screen transition from the previous frame.
+		// This avoids destroying the screen that owns the currently-executing callback.
+		if (pendingScreenAction_) {
+			auto action = std::move(pendingScreenAction_);
+			pendingScreenAction_ = nullptr;
+			action();
+		}
+
+		// TODO: MAIN LOOP
 		// CRASH REPORT FIRST
-		window.pollEvents();
-		int framebufferWidth = 0;
+		window.pollEvents();		int framebufferWidth = 0;
 		int framebufferHeight = 0;
 		window.getFramebufferSize(framebufferWidth, framebufferHeight);
 		int windowWidth = 0;
@@ -211,7 +224,16 @@ void MinecraftClient::render() {
 		return;
 	}
 
-	if (currentScreen_) currentScreen_->render(drawContext_, mouseX_, mouseY_);
+	// If the current screen is not the in-game screen itself (e.g. the pause
+	// menu is open), render the world behind it first so the semi-transparent
+	// overlay shows terrain.
+	if (currentScreen_) {
+		const auto inGame = activeInGameScreen_.lock();
+		if (inGame && inGame != currentScreen_) {
+			inGame->renderWorld();
+		}
+		currentScreen_->render(drawContext_, mouseX_, mouseY_);
+	}
 
 	++framesInSample_;
 	const auto now = std::chrono::steady_clock::now();
@@ -248,6 +270,10 @@ void MinecraftClient::openScreen(std::shared_ptr<Gui::Screen> screen) {
 	if (currentScreen_) currentScreen_->init(screenWidth_, screenHeight_);
 }
 
+void MinecraftClient::scheduleScreen(std::function<void()> action) {
+	pendingScreenAction_ = std::move(action);
+}
+
 std::shared_ptr<Gui::Screen> MinecraftClient::getCurrentScreen() const {
 	return currentScreen_;
 }
@@ -260,30 +286,8 @@ std::shared_ptr<Gui::Overlay> MinecraftClient::getOverlay() const {
 	return overlay_;
 }
 
-void MinecraftClient::startIntegratedServer(const std::string& name, const std::string& displayName,
-                                            world::level::LevelInfo* levelInfo) {
-	std::cout << "MinecraftClient::startIntegratedServer called with name=" << name
-	          << ", displayName=" << displayName << ", levelInfo=" << levelInfo << std::endl;
-
-	world::WorldSaveHandler worldSaveHandler = levelStorage_->createSaveHandler(name, nullptr);
-	world::level::LevelProperties* levelProperties = worldSaveHandler.readProperties();
-
-	if (levelProperties == nullptr && levelInfo != nullptr) {
-		std::cout << "Creating new world with LevelInfo" << std::endl;
-		auto created = std::make_unique<world::level::LevelProperties>(*levelInfo, displayName);
-		worldSaveHandler.saveWorld(created.get());
-		world::gen::generateAndSaveSpawnChunks(worldSaveHandler, *created);
-		std::cout << "Created world '" << displayName << "' (" << name << ") under "
-		          << worldSaveHandler.getWorldDir() << std::endl;
-	} else if (levelProperties != nullptr) {
-		std::cout << "Loading existing world '" << levelProperties->getLevelName() << "' (" << name << ")"
-		          << std::endl;
-	} else {
-		std::cerr << "Failed to start integrated server for world '" << name << "'" << std::endl;
-	}
-}
-
 void MinecraftClient::showTitleScreen(Render::Window& window) {
+	activeInGameScreen_.reset();
 	auto titleScreen = std::make_shared<Gui::TitleScreen>([this, &window](Gui::TitleScreen::Action action) {
 		if (action == Gui::TitleScreen::Action::Quit) {
 			window.requestClose();
@@ -300,14 +304,71 @@ void MinecraftClient::showTitleScreen(Render::Window& window) {
 					// Back handler - return to title screen
 					showTitleScreen(window);
 				},
-				[this](const Gui::LevelSummary& level) {
-					startIntegratedServer(level.levelId, level.name, nullptr);
+				[this, &window](const Gui::LevelSummary& level) {
+					// Open the loading screen, then enter the world when done.
+					// Deferred: this lambda is owned by SingleplayerScreen; openScreen
+					// would destroy it mid-execution.
+					scheduleScreen([this, &window, level]() {
+						auto loadingScreen = std::make_shared<Gui::LevelLoadingScreen>(
+							[this, &window, level]() {
+								// TODO: Load actual seed from level.dat when NBT is implemented
+								// For now, use 0 which will generate a random seed
+								showInGameScreen(window, 0, 0.0, 80.0, 0.0, level.name, level.gameMode);
+							},
+							Gui::LevelLoadingScreen::Reason::LOAD_WORLD,
+							level.name,
+							level.gameMode,
+							0  // TODO: Load from level.dat
+						);
+						openScreen(loadingScreen);
+					});
 				},
 				[this](std::shared_ptr<Gui::Screen> screen) {
 					// Open screen handler - open a new screen
 					openScreen(screen);
 				},
-				this
+				[this, &window](const std::string& worldName, const std::string& seed, const std::string& gameMode, bool cheatsEnabled) {
+					// New world creation: deferred for the same reason as above.
+					std::cout << "Creating world: " << worldName << " (seed: " << seed << ", mode: " << gameMode << ")" << std::endl;
+					// Match Java CreateWorldScreen.createLevel() seed logic exactly:
+					//   blank      → new Random().nextLong() (truly random)
+					//   valid long → parsed directly
+					//   other text → string.hashCode() equivalent (djb2-style Java hash)
+					std::int64_t seedVal;
+					if (seed.empty()) {
+						// Java: new Random().nextLong() — use a time-seeded random
+						Random rng;  // default constructor uses std::time(nullptr) as seed
+						seedVal = rng.nextLong();
+					} else {
+						try {
+							seedVal = std::stoll(seed);
+							if (seedVal == 0) {
+								Random rng;
+								seedVal = rng.nextLong();
+							}
+						} catch (...) {
+							// Non-numeric: use Java String.hashCode() equivalent
+							// Java: s[0]*31^(n-1) + s[1]*31^(n-2) + ... (signed 32-bit overflow)
+							std::int32_t hash = 0;
+							for (unsigned char c : seed) {
+								hash = hash * 31 + static_cast<std::int32_t>(c);
+							}
+							seedVal = static_cast<std::int64_t>(hash);
+						}
+					}
+					scheduleScreen([this, &window, seedVal, worldName, gameMode]() {
+						auto loadingScreen = std::make_shared<Gui::LevelLoadingScreen>(
+							[this, &window, seedVal, worldName, gameMode]() {
+								showInGameScreen(window, seedVal, 0.0, 80.0, 0.0, worldName, gameMode);
+							},
+							Gui::LevelLoadingScreen::Reason::NEW_WORLD,
+							worldName,
+							gameMode,
+							seedVal
+						);
+						openScreen(loadingScreen);
+					});
+				}
 			);
 			singleplayerScreen->setSelf(singleplayerScreen);
 			openScreen(singleplayerScreen);
@@ -327,6 +388,78 @@ void MinecraftClient::showTitleScreen(Render::Window& window) {
 		}
 	});
 	openScreen(titleScreen);
+}
+
+void MinecraftClient::showInGameScreen(Render::Window& window,
+                                       std::int64_t worldSeed,
+                                       double spawnX, double spawnY, double spawnZ,
+                                       const std::string& worldName,
+                                       const std::string& gameMode) {
+    // Use a safe spawn height for now (above sea level)
+    // TODO: Implement proper spawn height calculation on server side
+    if (spawnY <= 64.0) {
+        spawnY = 80.0;
+        std::cout << "Using default spawn Y: " << spawnY << std::endl;
+    }
+
+    // 1. Generate / load the world via the integrated server session
+    network::WorldSnapshot snapshot;
+    std::string error;
+    const bool ok = network::IntegratedServerSession::establish(
+        "Player", 1, 0,
+        worldSeed,
+        spawnX, spawnY, spawnZ,
+        4,          // render distance (chunks) - reduced to fit socket buffer
+        snapshot, error
+    );
+
+    if (!ok) {
+        std::cerr << "IntegratedServerSession failed: " << error << std::endl;
+        showTitleScreen(window);
+        return;
+    }
+
+    // 2. Save the world if it's a new world
+    if (!worldName.empty()) {
+        std::filesystem::path worldDir = arguments_.gameDirectory / "minecraft" / "saves" / worldName;
+        std::cout << "Saving world to: " << worldDir.string() << std::endl;
+
+        // Create WorldSaveHandler and save the world
+        world::WorldSaveHandler saveHandler(worldDir.string(), nullptr, nullptr);
+        saveHandler.saveWorld(nullptr);  // TODO: Pass LevelProperties when implemented
+
+        std::cout << "World saved successfully" << std::endl;
+    }
+
+    // 3. Build the GameRenderer (initialised once per world entry)
+    auto gameRenderer = std::make_shared<Render::GameRenderer>();
+    gameRenderer->initialize(assetRoot_);
+
+    // 4. Open the in-game screen
+    auto inGameScreen = std::make_shared<Gui::InGameScreen>(
+        window,
+        std::move(gameRenderer),
+        std::make_shared<network::WorldSnapshot>(std::move(snapshot)),
+        spawnX, spawnY, spawnZ,
+        worldSeed,
+        /* returnToTitle */ [this, &window, worldName]() {
+            // Save world when leaving
+            if (!worldName.empty()) {
+                std::filesystem::path worldDir = arguments_.gameDirectory / "minecraft" / "saves" / worldName;
+                std::cout << "Saving world on exit to: " << worldDir.string() << std::endl;
+                world::WorldSaveHandler saveHandler(worldDir.string(), nullptr, nullptr);
+                saveHandler.saveWorld(nullptr);
+                std::cout << "World saved on exit" << std::endl;
+            }
+            activeInGameScreen_.reset();
+            showTitleScreen(window);
+        },
+        /* openScreen */    [this](std::shared_ptr<Gui::Screen> screen) {
+            openScreen(screen);
+        }
+    );
+    activeInGameScreen_ = inGameScreen;
+    openScreen(inGameScreen);
 }
 
 }

@@ -46,7 +46,7 @@ void VideoOptionsScreen::initWidgets() {
         translated("options.fullscreen"), options_.fullscreen,
         [this](bool enabled) { options_.fullscreen = enabled; }));
     addWidget(std::make_shared<SliderWidget>(left, top + rowStep * 3, OPTION_WIDTH, OPTION_HEIGHT,
-        translated("options.renderDistance"), 2.0f, 32.0f, static_cast<float>(options_.viewDistance),
+        translated("options.renderDistance"), 3.0f, 32.0f, static_cast<float>(options_.viewDistance),
         [this](float value) { options_.viewDistance = static_cast<int>(value); }));
     addWidget(std::make_shared<SliderWidget>(right, top + rowStep * 3, OPTION_WIDTH, OPTION_HEIGHT,
         translated("options.gamma"), 0.0f, 1.0f, options_.gamma,

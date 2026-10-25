@@ -11,15 +11,16 @@
 #include "client/gui/SingleplayerScreen.h"
 #include "client/gui/TitleScreen.h"
 #include "util/text/TranslationStorage.h"
-#include "world/level/LevelInfo.h"
-#include "world/level/storage/LevelStorage.h"
 
 #include <chrono>
 #include <cstdint>
+#include <filesystem>
+#include <functional>
 #include <memory>
 #include <string>
 
 namespace Render { class Window; }
+namespace Client::Gui { class InGameScreen; }
 
 namespace Client {
 
@@ -34,26 +35,31 @@ public:
     void render();
     void tick();
     void openScreen(std::shared_ptr<Gui::Screen> screen);
+    // Defers a screen transition to the next frame so it is safe to call
+    // from inside a callback that is owned by the current screen.
+    void scheduleScreen(std::function<void()> action);
     std::shared_ptr<Gui::Screen> getCurrentScreen() const;
     void setOverlay(std::shared_ptr<Gui::Overlay> overlay);
     std::shared_ptr<Gui::Overlay> getOverlay() const;
     int getScreenWidth() const { return screenWidth_; }
     int getScreenHeight() const { return screenHeight_; }
 
-    // Mirrors Java MinecraftClient.startIntegratedServer
-    void startIntegratedServer(const std::string& name, const std::string& displayName,
-                               world::level::LevelInfo* levelInfo);
-    world::level::storage::LevelStorage& getLevelStorage() { return *levelStorage_; }
-
 private:
     void showTitleScreen(Render::Window& window);
+    void showInGameScreen(Render::Window& window,
+                          std::int64_t worldSeed,
+                          double spawnX, double spawnY, double spawnZ,
+                          const std::string& worldName = "",
+                          const std::string& gameMode = "survival");
 
     MainArguments arguments_;
     GameOptions gameOptions_;
-    std::unique_ptr<world::level::storage::LevelStorage> levelStorage_;
+    std::filesystem::path assetRoot_;   // set in run(), used by showInGameScreen()
     std::shared_ptr<Texts::TranslationStorage> translationStorage_;
     std::shared_ptr<Gui::Screen> currentScreen_;
     std::shared_ptr<Gui::Overlay> overlay_;
+    // Kept alive so the pause menu can render the world behind it
+    std::weak_ptr<Gui::InGameScreen> activeInGameScreen_;
     Gui::DrawContext drawContext_;
     int screenWidth_ = 0;
     int screenHeight_ = 0;
@@ -65,6 +71,9 @@ private:
     std::uint64_t memoryMegabytes_ = 0;
     bool splashScreenCompleted_ = false;
     std::shared_ptr<MusicTracker> musicTracker_;
+    // Screen action deferred to the top of the next loop iteration to avoid
+    // destroying the screen that owns the currently-executing callback.
+    std::function<void()> pendingScreenAction_;
 };
 
 }
