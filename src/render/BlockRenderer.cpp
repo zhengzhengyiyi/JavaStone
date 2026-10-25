@@ -301,7 +301,10 @@ void BlockRenderer::render(std::shared_ptr<const network::WorldSnapshot> worldSn
                          requestedMinY_ != world.minY || requestedWidth_ != world.width ||
                          requestedDepth_ != world.depth || requestedHeight_ != world.height ||
                          requestedRevision_ != world.revision;
-    if (changed && !pendingMesh_.valid()) requestMesh(std::move(worldSnapshot));
+    // Always re-request when the snapshot changes, even if a build is already
+    // in flight.  Dropping the stale future is safe — the thread keeps running
+    // but its result is discarded and we start fresh with the current snapshot.
+    if (changed) requestMesh(std::move(worldSnapshot));
 
     if (!hasMesh_) return;
 
@@ -341,8 +344,12 @@ void BlockRenderer::render(std::shared_ptr<const network::WorldSnapshot> worldSn
     glDisable(GL_DEPTH_TEST);
 }
 
-void BlockRenderer::shutdown() {
-    if (vertexBuffer_ != 0) glDeleteBuffers(1, &vertexBuffer_);
+bool BlockRenderer::isMeshPending() const {
+    return pendingMesh_.valid() &&
+           pendingMesh_.wait_for(std::chrono::seconds(0)) != std::future_status::ready;
+}
+
+void BlockRenderer::shutdown() {    if (vertexBuffer_ != 0) glDeleteBuffers(1, &vertexBuffer_);
     if (vertexArray_ != 0) glDeleteVertexArrays(1, &vertexArray_);
     vertexBuffer_ = 0;
     vertexArray_ = 0;

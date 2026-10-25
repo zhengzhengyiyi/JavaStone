@@ -27,6 +27,8 @@ public:
                 double playerX, double playerY, double playerZ, float yaw, float pitch);
     void shutdown();
 
+    // True while a background mesh build is in progress
+    bool isMeshPending() const;
 private:
     struct MeshData {
         struct Batch {
