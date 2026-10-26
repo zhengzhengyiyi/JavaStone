@@ -7,6 +7,8 @@
 #include <map>
 #include <memory>
 #include <set>
+#include <string>
+#include <unordered_map>
 #include <vector>
 #include <future>
 
@@ -60,6 +62,7 @@ private:
     unsigned int vertexArray_ = 0;
     std::map<std::pair<int, int>, ChunkGpuMesh> chunkMeshes_;
     std::set<std::pair<int, int>> requestedChunkMeshes_;
+    std::unordered_map<std::uint16_t, std::string> materialTextures_;
     std::future<ChunkMeshData> pendingChunkMesh_;
     std::uint64_t uploadedRevision_ = 0;
     bool initialized_ = false;

@@ -140,6 +140,40 @@ Matrix4 makeViewProjection(float aspect, const Vec3& eye, float yawDegrees, floa
     return multiply(projection, view);
 }
 
+bool isChunkVisible(const Matrix4& matrix, int chunkX, int chunkZ) {
+    const float minX = static_cast<float>(chunkX * 16);
+    const float maxX = minX + 16.0f;
+    const float minZ = static_cast<float>(chunkZ * 16);
+    const float maxZ = minZ + 16.0f;
+    bool outsideLeft = true;
+    bool outsideRight = true;
+    bool outsideBottom = true;
+    bool outsideTop = true;
+    bool outsideNear = true;
+    bool outsideFar = true;
+
+    for (int ySide = 0; ySide < 2; ++ySide) {
+        const float y = ySide == 0 ? 0.0f : 256.0f;
+        for (int zSide = 0; zSide < 2; ++zSide) {
+            const float z = zSide == 0 ? minZ : maxZ;
+            for (int xSide = 0; xSide < 2; ++xSide) {
+                const float x = xSide == 0 ? minX : maxX;
+                const float clipX = matrix[0] * x + matrix[4] * y + matrix[8] * z + matrix[12];
+                const float clipY = matrix[1] * x + matrix[5] * y + matrix[9] * z + matrix[13];
+                const float clipZ = matrix[2] * x + matrix[6] * y + matrix[10] * z + matrix[14];
+                const float clipW = matrix[3] * x + matrix[7] * y + matrix[11] * z + matrix[15];
+                outsideLeft &= clipX < -clipW;
+                outsideRight &= clipX > clipW;
+                outsideBottom &= clipY < -clipW;
+                outsideTop &= clipY > clipW;
+                outsideNear &= clipZ < -clipW;
+                outsideFar &= clipZ > clipW;
+            }
+        }
+    }
+    return !(outsideLeft || outsideRight || outsideBottom || outsideTop || outsideNear || outsideFar);
+}
+
 constexpr std::uint16_t GRASS_TOP_MATERIAL = 0xfff0;
 constexpr std::uint16_t GRASS_SIDE_MATERIAL = 0xfff1;
 
@@ -219,8 +253,9 @@ BlockRenderer::ChunkMeshData BlockRenderer::buildChunkMesh(
     mesh.chunkX = chunkX;
     mesh.chunkZ = chunkZ;
     std::map<std::uint16_t, std::vector<float>> materialVertices;
-    auto pos = [](int x, int y, int z) -> Vec3 {
-        return {static_cast<float>(x), static_cast<float>(y), static_cast<float>(z)};
+    auto pos = [chunkX, chunkZ](int x, int y, int z) -> Vec3 {
+        return {static_cast<float>(chunkX * 16 + x - 1), static_cast<float>(y),
+                static_cast<float>(chunkZ * 16 + z - 1)};
     };
 
     auto blockAt = [&blocks](int x, int y, int z) -> std::uint16_t {
@@ -373,11 +408,16 @@ void BlockRenderer::render(std::shared_ptr<const network::WorldSnapshot> worldSn
     glDepthFunc(GL_LEQUAL);
     program_->use();
     program_->setUniform("blockTexture", 0);
+    const Vec3 eye = {static_cast<float>(playerX), static_cast<float>(playerY + 1.62),
+                      static_cast<float>(playerZ)};
+    const Matrix4 viewProjection = makeViewProjection(static_cast<float>(width) / height, eye, yaw, pitch);
+    program_->setUniformMatrix4("viewProjection", viewProjection.data());
     glBindVertexArray(vertexArray_);
     glActiveTexture(GL_TEXTURE0);
     constexpr GLsizei stride = static_cast<GLsizei>(8 * sizeof(float));
+    std::string boundTexture;
     for (auto& [chunkPos, gpuMesh] : chunkMeshes_) {
-        if (gpuMesh.vertexBuffer == 0) continue;
+        if (gpuMesh.vertexBuffer == 0 || !isChunkVisible(viewProjection, chunkPos.first, chunkPos.second)) continue;
         glBindBuffer(GL_ARRAY_BUFFER, gpuMesh.vertexBuffer);
         glEnableVertexAttribArray(0);
         glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, stride, nullptr);
@@ -387,25 +427,26 @@ void BlockRenderer::render(std::shared_ptr<const network::WorldSnapshot> worldSn
         glEnableVertexAttribArray(2);
         glVertexAttribPointer(2, 3, GL_FLOAT, GL_FALSE, stride,
                               reinterpret_cast<const void*>(5 * sizeof(float)));
-        const Vec3 eye = {static_cast<float>(playerX - chunkPos.first * 16),
-                          static_cast<float>(playerY + 1.62),
-                          static_cast<float>(playerZ - chunkPos.second * 16)};
-        const Matrix4 viewProjection = makeViewProjection(static_cast<float>(width) / height, eye, yaw, pitch);
-        program_->setUniformMatrix4("viewProjection", viewProjection.data());
         for (const ChunkMeshData::Batch& batch : gpuMesh.batches) {
             if (batch.vertexCount == 0) continue;
             const bool isWater = batch.material == static_cast<std::uint16_t>(block::BlockId::WATER);
-            std::string texturePath = textureForMaterial(batch.material);
-            if (!std::filesystem::exists(assetRoot_ / texturePath)) {
-                texturePath = "minecraft/textures/block/stone.png";
-            } else if (!textures_->getTexture(texturePath)) {
-                textures_->loadTexture(texturePath);
+            auto texture = materialTextures_.find(batch.material);
+            if (texture == materialTextures_.end()) {
+                std::string path = textureForMaterial(batch.material);
+                if (!std::filesystem::exists(assetRoot_ / path)) {
+                    path = "minecraft/textures/block/stone.png";
+                }
+                if (!textures_->getTexture(path)) textures_->loadTexture(path);
+                texture = materialTextures_.emplace(batch.material, std::move(path)).first;
+            }
+            if (boundTexture != texture->second) {
+                textures_->bindTexture(texture->second);
+                boundTexture = texture->second;
             }
             if (isWater) {
                 glEnable(GL_BLEND);
                 glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
             }
-            textures_->bindTexture(texturePath);
             glDrawArrays(GL_TRIANGLES, batch.firstVertex, batch.vertexCount);
             if (isWater) glDisable(GL_BLEND);
         }
@@ -432,6 +473,7 @@ void BlockRenderer::shutdown() {
     skyProgram_.reset();
     chunkMeshes_.clear();
     requestedChunkMeshes_.clear();
+    materialTextures_.clear();
     initialized_ = false;
 }
 
