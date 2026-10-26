@@ -10,7 +10,9 @@ namespace chunk {
 /**
  * OverworldChunkGenerator generates standard overworld chunks.
  * This mirrors the Java OverworldChunkGenerator class from Minecraft.
+ * DISABLED: Requires template-based ChunkGenerator, currently using simplified version
  */
+/*
 class OverworldChunkGenerator : public ChunkGenerator<ChunkGeneratorConfig> {
 public:
     OverworldChunkGenerator(IWorld* world, BiomeSource* biomeSource, ChunkGeneratorConfig* config);
@@ -27,6 +29,7 @@ public:
 private:
     bool amplified_;
 };
+*/
 
 } // namespace chunk
 } // namespace gen

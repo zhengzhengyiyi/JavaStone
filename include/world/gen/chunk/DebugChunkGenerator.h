@@ -10,7 +10,9 @@ namespace chunk {
 /**
  * DebugChunkGenerator generates debug worlds with all block states.
  * This mirrors the Java DebugChunkGenerator class from Minecraft.
+ * DISABLED: Requires template-based ChunkGenerator, currently using simplified version
  */
+/*
 class DebugChunkGenerator : public ChunkGenerator<ChunkGeneratorConfig> {
 public:
     DebugChunkGenerator(IWorld* world, BiomeSource* biomeSource, ChunkGeneratorConfig* config);
@@ -27,6 +29,7 @@ public:
     // Static method to get block state at position
     static void* getBlockState(int x, int z);
 };
+*/
 
 } // namespace chunk
 } // namespace gen

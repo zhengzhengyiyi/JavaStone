@@ -415,6 +415,10 @@ bool Screen::keyPressed(int key) {
     return false;
 }
 
+bool Screen::charTyped(char) {
+    return false;
+}
+
 bool Screen::resize(int width, int height) {
     if (width < 0 || height < 0) return false;
     init(width, height);

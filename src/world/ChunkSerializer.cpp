@@ -5,6 +5,7 @@
 #include "util/noise/NoiseSampler.h"
 #include "world/Heightmap.h"
 #include "world/gen/BiomeRegistry.h"
+#include "world/structure/StructureManager.h"
 
 #include <algorithm>
 #include <array>
@@ -577,6 +578,15 @@ std::vector<std::uint16_t> ChunkSerializer::generateBlockVolume(
                 static_cast<std::uint16_t>(block::BlockId::BEDROCK);
         }
     }
+
+    // ---- Structure starts and pieces ----
+    structure::StructureContext structureContext{
+        blocks, worldSurface, oceanFloor, originX, originZ, W, D, minY, H, seed,
+        [&](int worldX, int worldZ) -> const gen::BiomeDefinition& {
+            return biomeAt(tN, rN, cN, eN, worldX, worldZ);
+        }
+    };
+    structure::StructureManager::generateStructures(structureContext);
 
     // ---- Tree pass ----
     loadTreeIds();

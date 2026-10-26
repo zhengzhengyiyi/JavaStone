@@ -1,14 +1,25 @@
 #include "client/gui/InGameScreen.h"
 #include "client/gui/GameMenuScreen.h"
+#include "client/gui/ChatScreen.h"
+#include "client/IntegratedClient.h"
+#include "server/IntegratedServer.h"
 #include "render/Window.h"
 #include "world/ChunkDistance.h"
+#include "world/ChunkSerializer.h"
 #include "world/WorldSaveHandler.h"
+#include "world/gen/BiomeRegistry.h"
+#include "world/structure/StructureManager.h"
+#include "network/PacketRegistry.h"
+#include "network/PacketByteBuf.h"
 
 #include <GLFW/glfw3.h>
 #include <algorithm>
 #include <cmath>
+#include <cctype>
 #include <iostream>
+#include <sstream>
 #include <set>
+#include <sstream>
 #include <string>
 
 namespace Client::Gui {
@@ -35,6 +46,48 @@ InGameScreen::InGameScreen(Render::Window& window,
     , returnToTitle_(std::move(returnToTitle))
     , openScreen_(std::move(openScreen))
 {
+    // Initialize packet registry
+    network::initializePacketRegistry();
+
+    // Create network components
+    networkBridge_ = std::make_shared<network::InMemoryNetworkBridge>();
+    integratedClient_ = std::make_shared<client::IntegratedClient>();
+    integratedServer_ = std::make_shared<server::IntegratedServer>();
+
+    // Initialize server with world data
+    auto biomeLookup = [this](int worldX, int worldZ) -> const world::gen::BiomeDefinition& {
+        const std::vector<std::uint8_t> biome =
+            world::ChunkSerializer::generateBiomeMap(worldSeed_, worldX, worldZ, 1, 1);
+        return world::gen::BiomeRegistry::fromRawId(biome.front());
+    };
+    integratedServer_->initialize(worldSeed_, biomeLookup);
+
+    // Connect client and server via bridge
+    integratedClient_->connectToNetwork(*networkBridge_);
+    integratedServer_->connectToNetwork(*networkBridge_);
+
+    // Set up chat message callback
+    integratedClient_->setChatMessageCallback([this](const std::string& message) {
+        chatMessages_.push_back(message);
+        if (chatMessages_.size() > 10) {
+            chatMessages_.erase(chatMessages_.begin());
+        }
+    });
+
+    // Set up chunk data callback - receive chunks from server
+    integratedClient_->setChunkDataCallback([this](int chunkX, int chunkZ,
+                                                   const std::vector<std::uint16_t>& blocks,
+                                                   const std::vector<std::uint8_t>& biomes) {
+        LoadedChunk chunk;
+        chunk.chunkX = chunkX;
+        chunk.chunkZ = chunkZ;
+        chunk.blocks = blocks;
+        chunk.biomes = biomes;
+
+        std::lock_guard<std::mutex> lock(chunkLoadQueue_->mutex);
+        chunkLoadQueue_->chunks.push_back(std::move(chunk));
+    });
+
     if (snapshot_) {
         snapshot_->revision = nextRevision_++;
         snapshotCentreX_ = snapshot_->originX + snapshot_->width / 2;
@@ -61,6 +114,15 @@ void InGameScreen::setClientViewDistance(int distance) {
 }
 
 void InGameScreen::tick() {
+    // Update server with player position
+    integratedServer_->updatePlayerPosition(playerX_, playerZ_);
+
+    if (viewDistanceChanged_) {
+        pendingSnapshotViewDistance_ = clientViewDistance_;
+        maybeRechunk();
+        viewDistanceChanged_ = false;
+    }
+
     double dx = 0.0, dy = 0.0;
     window_.getMouseDelta(dx, dy);
     yaw_ += static_cast<float>(dx) * kMouseSensitivity;
@@ -135,7 +197,8 @@ void InGameScreen::maybeRechunk() {
     if (gameRenderer_ && gameRenderer_->isMeshPending()) return;
 
     prepareSnapshot(centerChunkX, centerChunkZ, watchDistance);
-    startChunkLoad(centerChunkX, centerChunkZ, watchDistance);
+    // Request chunks from server instead of generating locally (async)
+    integratedServer_->requestChunksAroundPlayer(playerX_, playerZ_, watchDistance);
 }
 
 void InGameScreen::prepareSnapshot(int centerChunkX, int centerChunkZ, int radius) {
@@ -195,42 +258,10 @@ void InGameScreen::prepareSnapshot(int centerChunkX, int centerChunkZ, int radiu
 }
 
 void InGameScreen::startChunkLoad(int centerChunkX, int centerChunkZ, int radius) {
-    const std::int64_t seed = worldSeed_;
-    const auto saveHandler = saveHandler_;
-    const auto queue = chunkLoadQueue_;
-    std::set<std::pair<int, int>> alreadyLoaded;
-    if (snapshot_ && !snapshot_->loadedChunks.empty()) {
-        const int columns = snapshot_->width / 16;
-        for (int z = 0; z < snapshot_->depth / 16; ++z) {
-            for (int x = 0; x < columns; ++x) {
-                if (!snapshot_->loadedChunks[static_cast<std::size_t>(z) * columns + x]) continue;
-                alreadyLoaded.emplace(snapshot_->originX / 16 + x, snapshot_->originZ / 16 + z);
-            }
-        }
-    }
-    pendingSnapshotViewDistance_ = clientViewDistance_;
-    viewDistanceChanged_ = false;
-    pendingSnapshot_ = std::async(std::launch::async,
-        [seed, centerChunkX, centerChunkZ, radius, saveHandler, queue,
-         alreadyLoaded = std::move(alreadyLoaded)]() {
-            network::WorldSnapshot loaded;
-            loaded.originX = (centerChunkX - radius) * 16;
-            loaded.originZ = (centerChunkZ - radius) * 16;
-            loaded.minY = 0;
-            loaded.width = (radius * 2 + 1) * 16;
-            loaded.depth = (radius * 2 + 1) * 16;
-            loaded.height = 256;
-            loaded.blocks.resize(static_cast<std::size_t>(loaded.width) * loaded.depth * loaded.height);
-            loaded.biomes.resize(static_cast<std::size_t>(loaded.width) * loaded.depth);
-            const auto publishNew = [queue, &alreadyLoaded](int chunkX, int chunkZ,
-                    std::vector<std::uint16_t> blocks, std::vector<std::uint8_t> biomes) {
-                if (alreadyLoaded.count({chunkX, chunkZ}) != 0) return;
-                std::lock_guard<std::mutex> lock(queue->mutex);
-                queue->chunks.push_back({chunkX, chunkZ, std::move(blocks), std::move(biomes)});
-            };
-            return saveHandler && saveHandler->loadOrGenerateChunks(
-                loaded, seed, centerChunkX, centerChunkZ, radius, true, publishNew);
-        });
+    // Chunks are now sent from server via network packets
+    // This old client-side generation is no longer used
+    // pendingSnapshot_ = std::async(std::launch::async, ...);
+    pendingSnapshot_ = std::async(std::launch::async, []() { return true; });
 }
 
 void InGameScreen::applyLoadedChunks() {
@@ -297,8 +328,15 @@ void InGameScreen::render(const DrawContext& context, double /*mouseX*/, double 
             std::to_string(static_cast<int>(playerY_)) + " / " +
             std::to_string(static_cast<int>(playerZ_));
         context.text(pos, 4, 4, 0xffffffff, false, 1);
-        context.text("WASD: move  Space/Shift: up/down  Esc: menu",
+        context.text("WASD: move  Space/Shift: up/down  T: chat  Esc: menu",
                      4, height_ - 12, 0xffaaaa00, false, 1);
+    }
+
+    // Display chat messages
+    int chatY = height_ - 40;
+    for (const auto& msg : chatMessages_) {
+        if (context.text) context.text(msg, 4, chatY, 0xffffffff, false, 1);
+        chatY -= 12;
     }
 }
 
@@ -307,7 +345,26 @@ bool InGameScreen::keyPressed(int key) {
         openPauseMenu();
         return true;
     }
+    if (key == GLFW_KEY_T || key == GLFW_KEY_SLASH) {
+        openChatScreen();
+        return true;
+    }
     return false;
+}
+
+bool InGameScreen::charTyped(char character) {
+    return false;
+}
+
+void InGameScreen::openChatScreen() {
+    window_.setCursorLocked(false);
+    auto chatScreen = std::make_shared<ChatScreen>(
+        integratedClient_->getNetworkHandler(),
+        [this]() {
+            window_.setCursorLocked(true);
+        }
+    );
+    openScreen_(chatScreen);
 }
 
 void InGameScreen::openPauseMenu() {

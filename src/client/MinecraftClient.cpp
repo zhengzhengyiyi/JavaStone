@@ -172,6 +172,7 @@ void MinecraftClient::run() {
 			if (!mouseDown && wasMouseDown) activeScreen->mouseReleased(mouseX, mouseY, 0);
 			wasMouseDown = mouseDown;
 			for (const int key : window.consumeKeyPresses()) activeScreen->keyPressed(key);
+			for (const char character : window.consumeCharacterInput()) activeScreen->charTyped(character);
 		}
 		tick();
 		renderer.clear();
