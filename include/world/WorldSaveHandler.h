@@ -12,6 +12,7 @@ class CompoundTag;
 class MinecraftServer;
 class StructureManager;
 class LevelProperties;
+namespace network { struct WorldSnapshot; }
 
 namespace world {
 
@@ -31,6 +32,9 @@ public:
     // World save/load methods
     void saveWorld(LevelProperties* levelProperties, CompoundTag* compoundTag);
     void saveWorld(LevelProperties* levelProperties);
+    bool saveChunks(const network::WorldSnapshot& snapshot, std::int64_t lastUpdate = 0);
+    bool loadChunk(network::WorldSnapshot& snapshot, int chunkX, int chunkZ) const;
+    bool loadOrGenerateChunks(network::WorldSnapshot& snapshot, std::int64_t worldSeed);
 
     // Session lock methods
     void writeSessionLock();

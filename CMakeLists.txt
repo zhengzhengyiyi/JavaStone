@@ -14,13 +14,14 @@ include_directories(${PROJECT_SOURCE_DIR}/include)
 find_package(OpenGL REQUIRED)
 find_package(glfw3 REQUIRED)
 find_package(PNG REQUIRED)
+find_package(ZLIB REQUIRED)
 
 file(GLOB_RECURSE SOURCES CONFIGURE_DEPENDS "src/*.cpp")
 file(GLOB_RECURSE HEADERS CONFIGURE_DEPENDS "include/*.h")
 
 add_executable(${PROJECT_NAME} ${SOURCES} ${HEADERS})
 
-target_link_libraries(${PROJECT_NAME} PRIVATE OpenGL::GL glfw PNG::PNG)
+target_link_libraries(${PROJECT_NAME} PRIVATE OpenGL::GL glfw PNG::PNG ZLIB::ZLIB)
 
 add_custom_command(TARGET ${PROJECT_NAME} POST_BUILD
     COMMAND ${CMAKE_COMMAND} -E copy_directory
