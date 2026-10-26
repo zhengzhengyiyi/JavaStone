@@ -411,18 +411,18 @@ void MinecraftClient::showInGameScreen(Render::Window& window,
 	auto saveHandler = std::make_shared<world::WorldSaveHandler>(worldDir.string(), nullptr, nullptr);
     network::WorldSnapshot snapshot;
 	const int clientViewDistance = world::ChunkDistance::clampClientViewDistance(gameOptions_.viewDistance);
-	const int radius = world::ChunkDistance::getServerWatchDistance(clientViewDistance);
+	constexpr int initialChunkCount = 2;
 	const int spawnChunkX = static_cast<int>(std::floor(spawnX / 16.0));
 	const int spawnChunkZ = static_cast<int>(std::floor(spawnZ / 16.0));
-	snapshot.originX = (spawnChunkX - radius) * 16;
-	snapshot.originZ = (spawnChunkZ - radius) * 16;
+	snapshot.originX = (spawnChunkX - 1) * 16;
+	snapshot.originZ = (spawnChunkZ - 1) * 16;
 	snapshot.minY = 0;
-	snapshot.width = (radius * 2 + 1) * 16;
-	snapshot.depth = (radius * 2 + 1) * 16;
+	snapshot.width = initialChunkCount * 16;
+	snapshot.depth = initialChunkCount * 16;
 	snapshot.height = 256;
 	snapshot.blocks.resize(static_cast<std::size_t>(snapshot.width) * snapshot.depth * snapshot.height);
 	snapshot.biomes.resize(static_cast<std::size_t>(snapshot.width) * snapshot.depth);
-	if (!saveHandler->loadOrGenerateChunks(snapshot, worldSeed)) {
+	if (!saveHandler->loadOrGenerateChunks(snapshot, worldSeed, spawnChunkX, spawnChunkZ, 1, false)) {
 		std::cerr << "Could not load or save world chunks in " << worldDir.string() << std::endl;
         showTitleScreen(window);
         return;

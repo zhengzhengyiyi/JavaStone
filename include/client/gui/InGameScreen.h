@@ -5,9 +5,11 @@
 #include "render/GameRenderer.h"
 
 #include <atomic>
+#include <deque>
 #include <functional>
 #include <future>
 #include <memory>
+#include <mutex>
 #include <string>
 
 namespace Render { class Window; }
@@ -47,8 +49,23 @@ public:
     void renderWorld();
 
 private:
+    struct LoadedChunk {
+        int chunkX = 0;
+        int chunkZ = 0;
+        std::vector<std::uint16_t> blocks;
+        std::vector<std::uint8_t> biomes;
+    };
+
+    struct ChunkLoadQueue {
+        std::mutex mutex;
+        std::deque<LoadedChunk> chunks;
+    };
+
     void openPauseMenu();
     void maybeRechunk();
+    void prepareSnapshot(int centerChunkX, int centerChunkZ, int radius);
+    void startChunkLoad(int centerChunkX, int centerChunkZ, int radius);
+    void applyLoadedChunks();
 
     Render::Window& window_;
     std::shared_ptr<Render::GameRenderer> gameRenderer_;
@@ -65,13 +82,19 @@ private:
     std::int64_t worldSeed_ = 0;
     int clientViewDistance_ = 12;
     bool viewDistanceChanged_ = false;
+    int pendingSnapshotViewDistance_ = 0;
+    bool initialMeshSubmitted_ = false;
+    bool expandedSnapshotPrepared_ = false;
 
     ReturnToTitleCallback returnToTitle_;
     OpenScreenCallback    openScreen_;
 
     // Re-chunk: fire establish() on a background thread when the player walks
     // far enough from the current snapshot centre.
-    std::future<std::shared_ptr<network::WorldSnapshot>> pendingSnapshot_;
+    std::shared_ptr<ChunkLoadQueue> chunkLoadQueue_ = std::make_shared<ChunkLoadQueue>();
+    std::future<bool> pendingSnapshot_;
+    int pendingCenterChunkX_ = 0;
+    int pendingCenterChunkZ_ = 0;
     // Snapshot centre tracked to decide when to re-request
     int snapshotCentreX_ = 0;
     int snapshotCentreZ_ = 0;

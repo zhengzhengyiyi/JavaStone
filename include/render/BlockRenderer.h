@@ -4,10 +4,11 @@
 
 #include <cstdint>
 #include <filesystem>
-#include <future>
 #include <map>
 #include <memory>
+#include <set>
 #include <vector>
+#include <future>
 
 namespace Render {
 
@@ -30,7 +31,7 @@ public:
     // True while a background mesh build is in progress
     bool isMeshPending() const;
 private:
-    struct MeshData {
+    struct ChunkMeshData {
         struct Batch {
             std::uint16_t material = 0;
             int firstVertex = 0;
@@ -38,42 +39,28 @@ private:
         };
         std::vector<float> vertices;
         std::vector<Batch> batches;
-        std::int32_t originX = 0;
-        std::int32_t originZ = 0;
-        std::int32_t minY = 0;
-        std::int32_t width = 0;
-        std::int32_t depth = 0;
-        std::int32_t height = 0;
-        std::uint64_t revision = 0;
+        int chunkX = 0;
+        int chunkZ = 0;
     };
 
-    static MeshData buildMesh(std::shared_ptr<const network::WorldSnapshot> world);
-    void uploadMesh(MeshData mesh);
-    void requestMesh(std::shared_ptr<const network::WorldSnapshot> world);
-    void applyCompletedMesh();
+    struct ChunkGpuMesh {
+        unsigned int vertexBuffer = 0;
+        std::vector<ChunkMeshData::Batch> batches;
+    };
+
+    static ChunkMeshData buildChunkMesh(int chunkX, int chunkZ, std::vector<std::uint16_t> blocks);
+    void requestNextChunkMesh(const network::WorldSnapshot& world);
+    void uploadCompletedChunkMesh();
+    bool isChunkLoaded(const network::WorldSnapshot& world, int chunkX, int chunkZ) const;
 
     std::unique_ptr<ShaderProgram> program_;
     std::unique_ptr<ShaderProgram> skyProgram_;
     std::unique_ptr<TextureManager> textures_;
     std::filesystem::path assetRoot_;
     unsigned int vertexArray_ = 0;
-    unsigned int vertexBuffer_ = 0;
-    std::vector<MeshData::Batch> batches_;
-    std::future<MeshData> pendingMesh_;
-    std::int32_t requestedOriginX_ = 0;
-    std::int32_t requestedOriginZ_ = 0;
-    std::int32_t requestedMinY_ = 0;
-    std::int32_t requestedWidth_ = 0;
-    std::int32_t requestedDepth_ = 0;
-    std::int32_t requestedHeight_ = 0;
-    std::uint64_t requestedRevision_ = 0;
-    bool hasMesh_ = false;
-    std::int32_t uploadedOriginX_ = 0;
-    std::int32_t uploadedOriginZ_ = 0;
-    std::int32_t uploadedMinY_ = 0;
-    std::int32_t uploadedWidth_ = 0;
-    std::int32_t uploadedDepth_ = 0;
-    std::int32_t uploadedHeight_ = 0;
+    std::map<std::pair<int, int>, ChunkGpuMesh> chunkMeshes_;
+    std::set<std::pair<int, int>> requestedChunkMeshes_;
+    std::future<ChunkMeshData> pendingChunkMesh_;
     std::uint64_t uploadedRevision_ = 0;
     bool initialized_ = false;
 };

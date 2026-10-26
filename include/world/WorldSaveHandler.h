@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <functional>
 #include <string>
 #include <vector>
 #include <filesystem>
@@ -35,6 +36,10 @@ public:
     bool saveChunks(const network::WorldSnapshot& snapshot, std::int64_t lastUpdate = 0);
     bool loadChunk(network::WorldSnapshot& snapshot, int chunkX, int chunkZ) const;
     bool loadOrGenerateChunks(network::WorldSnapshot& snapshot, std::int64_t worldSeed);
+    bool loadOrGenerateChunks(network::WorldSnapshot& snapshot, std::int64_t worldSeed,
+                              int centerChunkX, int centerChunkZ, int radius, bool circular,
+                              const std::function<void(int, int, std::vector<std::uint16_t>,
+                                                       std::vector<std::uint8_t>)>& onChunkLoaded = {});
 
     // Session lock methods
     void writeSessionLock();

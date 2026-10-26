@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <cmath>
 #include <iostream>
+#include <set>
 #include <string>
 
 namespace Client::Gui {
@@ -38,6 +39,7 @@ InGameScreen::InGameScreen(Render::Window& window,
         snapshot_->revision = nextRevision_++;
         snapshotCentreX_ = snapshot_->originX + snapshot_->width / 2;
         snapshotCentreZ_ = snapshot_->originZ + snapshot_->depth / 2;
+        viewDistanceChanged_ = true;
     }
 }
 
@@ -93,47 +95,177 @@ void InGameScreen::tick() {
 void InGameScreen::maybeRechunk() {
     if (pendingSnapshot_.valid() &&
         pendingSnapshot_.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
-        auto newSnapshot = pendingSnapshot_.get();
-        if (newSnapshot && newSnapshot->isValid()) {
-            snapshot_ = std::move(newSnapshot);
-            snapshotCentreX_ = snapshot_->originX + snapshot_->width / 2;
-            snapshotCentreZ_ = snapshot_->originZ + snapshot_->depth / 2;
-            viewDistanceChanged_ = false;
+        if (!pendingSnapshot_.get()) {
+            std::cerr << "Chunk loading failed" << std::endl;
+            viewDistanceChanged_ = true;
+        } else if (pendingSnapshotViewDistance_ != clientViewDistance_) {
+            viewDistanceChanged_ = true;
         }
     }
-    if (pendingSnapshot_.valid()) return;
+
+    if (initialMeshSubmitted_ && !expandedSnapshotPrepared_ &&
+        (!gameRenderer_ || !gameRenderer_->isMeshPending())) {
+        const int radius = world::ChunkDistance::getServerWatchDistance(clientViewDistance_);
+        const int centerChunkX = static_cast<int>(std::floor(playerX_ / 16.0));
+        const int centerChunkZ = static_cast<int>(std::floor(playerZ_ / 16.0));
+        prepareSnapshot(centerChunkX, centerChunkZ, radius);
+        expandedSnapshotPrepared_ = true;
+        viewDistanceChanged_ = true;
+    }
+
+    if (expandedSnapshotPrepared_ && (!gameRenderer_ || !gameRenderer_->isMeshPending())) {
+        applyLoadedChunks();
+    }
+    if (pendingSnapshot_.valid() || !expandedSnapshotPrepared_) return;
+
+    {
+        std::lock_guard<std::mutex> lock(chunkLoadQueue_->mutex);
+        if (!chunkLoadQueue_->chunks.empty()) return;
+    }
+
+    const int watchDistance = world::ChunkDistance::getServerWatchDistance(clientViewDistance_);
+    const int centerChunkX = static_cast<int>(std::floor(playerX_ / 16.0));
+    const int centerChunkZ = static_cast<int>(std::floor(playerZ_ / 16.0));
+    const int dx = centerChunkX - pendingCenterChunkX_;
+    const int dz = centerChunkZ - pendingCenterChunkZ_;
+    const int recenterThreshold = std::max(1, watchDistance / 2);
+    const bool shouldRecenter = std::abs(dx) >= recenterThreshold || std::abs(dz) >= recenterThreshold;
+    const bool dimensionsChanged = snapshot_->width != (watchDistance * 2 + 1) * 16;
+    if (!viewDistanceChanged_ && !shouldRecenter && !dimensionsChanged) return;
     if (gameRenderer_ && gameRenderer_->isMeshPending()) return;
 
-    const int dx = static_cast<int>(playerX_) - snapshotCentreX_;
-    const int dz = static_cast<int>(playerZ_) - snapshotCentreZ_;
-    const int watchDistance = world::ChunkDistance::getServerWatchDistance(clientViewDistance_);
-    const int rechunkThreshold = std::max(16, watchDistance * 8);
-    if (!viewDistanceChanged_ && std::abs(dx) < rechunkThreshold && std::abs(dz) < rechunkThreshold) return;
+    prepareSnapshot(centerChunkX, centerChunkZ, watchDistance);
+    startChunkLoad(centerChunkX, centerChunkZ, watchDistance);
+}
 
-    const std::int64_t seed = worldSeed_;
-    const double playerX = playerX_;
-    const double playerZ = playerZ_;
-    const auto saveHandler = saveHandler_;
-    pendingSnapshot_ = std::async(std::launch::async,
-        [seed, playerX, playerZ, watchDistance, saveHandler, revision = nextRevision_++]() {
-            auto snapshot = std::make_shared<network::WorldSnapshot>();
-            const int chunkX = static_cast<int>(std::floor(playerX / 16.0));
-            const int chunkZ = static_cast<int>(std::floor(playerZ / 16.0));
-            snapshot->originX = (chunkX - watchDistance) * 16;
-            snapshot->originZ = (chunkZ - watchDistance) * 16;
-            snapshot->minY = 0;
-            snapshot->width = (watchDistance * 2 + 1) * 16;
-            snapshot->depth = (watchDistance * 2 + 1) * 16;
-            snapshot->height = 256;
-            snapshot->blocks.resize(static_cast<std::size_t>(snapshot->width) * snapshot->depth * snapshot->height);
-            snapshot->biomes.resize(static_cast<std::size_t>(snapshot->width) * snapshot->depth);
-            if (!saveHandler || !saveHandler->loadOrGenerateChunks(*snapshot, seed)) {
-                std::cerr << "Re-chunk failed: could not load or save chunk data" << std::endl;
-                return std::shared_ptr<network::WorldSnapshot>{};
+void InGameScreen::prepareSnapshot(int centerChunkX, int centerChunkZ, int radius) {
+    auto expanded = std::make_shared<network::WorldSnapshot>();
+    expanded->originX = (centerChunkX - radius) * 16;
+    expanded->originZ = (centerChunkZ - radius) * 16;
+    expanded->minY = 0;
+    expanded->width = (radius * 2 + 1) * 16;
+    expanded->depth = (radius * 2 + 1) * 16;
+    expanded->height = 256;
+    expanded->blocks.resize(static_cast<std::size_t>(expanded->width) * expanded->depth * expanded->height);
+    expanded->biomes.resize(static_cast<std::size_t>(expanded->width) * expanded->depth);
+    expanded->loadedChunks.assign(static_cast<std::size_t>(expanded->width / 16) * (expanded->depth / 16), 0);
+
+    if (snapshot_ && !snapshot_->loadedChunks.empty()) {
+        for (int oldChunkZ = 0; oldChunkZ < snapshot_->depth / 16; ++oldChunkZ) {
+            for (int oldChunkX = 0; oldChunkX < snapshot_->width / 16; ++oldChunkX) {
+                const std::size_t oldChunkIndex = static_cast<std::size_t>(oldChunkZ) * (snapshot_->width / 16) + oldChunkX;
+                if (!snapshot_->loadedChunks[oldChunkIndex]) continue;
+                const int worldChunkX = snapshot_->originX / 16 + oldChunkX;
+                const int worldChunkZ = snapshot_->originZ / 16 + oldChunkZ;
+                const int distanceX = worldChunkX - centerChunkX;
+                const int distanceZ = worldChunkZ - centerChunkZ;
+                if (!world::ChunkDistance::isWithinCircularViewDistance(distanceX, distanceZ, radius)) continue;
+                const int newChunkX = worldChunkX - expanded->originX / 16;
+                const int newChunkZ = worldChunkZ - expanded->originZ / 16;
+                if (newChunkX < 0 || newChunkX >= expanded->width / 16 ||
+                    newChunkZ < 0 || newChunkZ >= expanded->depth / 16) continue;
+                const std::size_t newChunkIndex = static_cast<std::size_t>(newChunkZ) *
+                    (expanded->width / 16) + newChunkX;
+                expanded->loadedChunks[newChunkIndex] = 1;
+                for (int y = 0; y < 256; ++y) {
+                    for (int z = 0; z < 16; ++z) {
+                        for (int x = 0; x < 16; ++x) {
+                            expanded->blocks[(static_cast<std::size_t>(y) * expanded->depth + newChunkZ * 16 + z) *
+                                                 expanded->width + newChunkX * 16 + x] =
+                                snapshot_->getBlock(oldChunkX * 16 + x, y, oldChunkZ * 16 + z);
+                        }
+                    }
+                }
+                for (int z = 0; z < 16; ++z) {
+                    for (int x = 0; x < 16; ++x) {
+                        expanded->biomes[static_cast<std::size_t>(newChunkZ * 16 + z) * expanded->width +
+                                         newChunkX * 16 + x] = snapshot_->biomes[
+                            static_cast<std::size_t>(oldChunkZ * 16 + z) * snapshot_->width + oldChunkX * 16 + x];
+                    }
+                }
             }
-            snapshot->revision = revision;
-            return snapshot;
+        }
+    }
+    expanded->revision = nextRevision_++;
+    snapshot_ = std::move(expanded);
+    snapshotCentreX_ = centerChunkX * 16;
+    snapshotCentreZ_ = centerChunkZ * 16;
+    pendingCenterChunkX_ = centerChunkX;
+    pendingCenterChunkZ_ = centerChunkZ;
+}
+
+void InGameScreen::startChunkLoad(int centerChunkX, int centerChunkZ, int radius) {
+    const std::int64_t seed = worldSeed_;
+    const auto saveHandler = saveHandler_;
+    const auto queue = chunkLoadQueue_;
+    std::set<std::pair<int, int>> alreadyLoaded;
+    if (snapshot_ && !snapshot_->loadedChunks.empty()) {
+        const int columns = snapshot_->width / 16;
+        for (int z = 0; z < snapshot_->depth / 16; ++z) {
+            for (int x = 0; x < columns; ++x) {
+                if (!snapshot_->loadedChunks[static_cast<std::size_t>(z) * columns + x]) continue;
+                alreadyLoaded.emplace(snapshot_->originX / 16 + x, snapshot_->originZ / 16 + z);
+            }
+        }
+    }
+    pendingSnapshotViewDistance_ = clientViewDistance_;
+    viewDistanceChanged_ = false;
+    pendingSnapshot_ = std::async(std::launch::async,
+        [seed, centerChunkX, centerChunkZ, radius, saveHandler, queue,
+         alreadyLoaded = std::move(alreadyLoaded)]() {
+            network::WorldSnapshot loaded;
+            loaded.originX = (centerChunkX - radius) * 16;
+            loaded.originZ = (centerChunkZ - radius) * 16;
+            loaded.minY = 0;
+            loaded.width = (radius * 2 + 1) * 16;
+            loaded.depth = (radius * 2 + 1) * 16;
+            loaded.height = 256;
+            loaded.blocks.resize(static_cast<std::size_t>(loaded.width) * loaded.depth * loaded.height);
+            loaded.biomes.resize(static_cast<std::size_t>(loaded.width) * loaded.depth);
+            const auto publishNew = [queue, &alreadyLoaded](int chunkX, int chunkZ,
+                    std::vector<std::uint16_t> blocks, std::vector<std::uint8_t> biomes) {
+                if (alreadyLoaded.count({chunkX, chunkZ}) != 0) return;
+                std::lock_guard<std::mutex> lock(queue->mutex);
+                queue->chunks.push_back({chunkX, chunkZ, std::move(blocks), std::move(biomes)});
+            };
+            return saveHandler && saveHandler->loadOrGenerateChunks(
+                loaded, seed, centerChunkX, centerChunkZ, radius, true, publishNew);
         });
+}
+
+void InGameScreen::applyLoadedChunks() {
+    bool changed = false;
+    for (int count = 0; count < 1; ++count) {
+        LoadedChunk chunk;
+        {
+            std::lock_guard<std::mutex> lock(chunkLoadQueue_->mutex);
+            if (chunkLoadQueue_->chunks.empty()) break;
+            chunk = std::move(chunkLoadQueue_->chunks.front());
+            chunkLoadQueue_->chunks.pop_front();
+        }
+        const int localX = chunk.chunkX * 16 - snapshot_->originX;
+        const int localZ = chunk.chunkZ * 16 - snapshot_->originZ;
+        if (localX < 0 || localZ < 0 || localX + 16 > snapshot_->width || localZ + 16 > snapshot_->depth ||
+            chunk.blocks.size() != 16 * 16 * 256) continue;
+        for (int y = 0; y < 256; ++y) {
+            for (int z = 0; z < 16; ++z) {
+                const std::size_t destination =
+                    (static_cast<std::size_t>(y) * snapshot_->depth + localZ + z) * snapshot_->width + localX;
+                const std::size_t source = (static_cast<std::size_t>(y) * 16 + z) * 16;
+                std::copy_n(chunk.blocks.begin() + source, 16, snapshot_->blocks.begin() + destination);
+            }
+        }
+        if (chunk.biomes.size() == 256) {
+            for (int z = 0; z < 16; ++z) {
+                std::copy_n(chunk.biomes.begin() + z * 16, 16,
+                            snapshot_->biomes.begin() + static_cast<std::size_t>(localZ + z) * snapshot_->width + localX);
+            }
+        }
+        const std::size_t chunkIndex = static_cast<std::size_t>(localZ / 16) * (snapshot_->width / 16) + localX / 16;
+        snapshot_->loadedChunks[chunkIndex] = 1;
+        changed = true;
+    }
+    if (changed) snapshot_->revision = nextRevision_++;
 }
 
 void InGameScreen::renderWorld() {
@@ -141,6 +273,7 @@ void InGameScreen::renderWorld() {
         gameRenderer_->render(snapshot_, width_, height_,
                               playerX_, playerY_, playerZ_,
                               yaw_, pitch_);
+        initialMeshSubmitted_ = true;
     }
 }
 
