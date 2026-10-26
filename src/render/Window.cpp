@@ -2,6 +2,7 @@
 #include <GLFW/glfw3.h>
 
 #include <stdexcept>
+#include <utility>
 
 namespace Render {
 
@@ -30,6 +31,7 @@ Window::Window(int width, int height, const char* title, bool fullscreen) : m_wi
     glfwMakeContextCurrent(m_window);
     glfwSetWindowUserPointer(m_window, this);
     glfwSetKeyCallback(m_window, &Window::onKey);
+    glfwSetCharCallback(m_window, &Window::onCharacter);
 }
 
 Window::~Window() {
@@ -99,6 +101,12 @@ std::vector<int> Window::consumeKeyPresses() {
     return result;
 }
 
+std::string Window::consumeCharacterInput() {
+    std::string result;
+    result.swap(characterInput_);
+    return result;
+}
+
 void Window::requestClose() {
     glfwSetWindowShouldClose(m_window, GLFW_TRUE);
 }
@@ -115,6 +123,12 @@ void Window::onKey(GLFWwindow* window, int key, int, int action, int) {
     if (action != GLFW_PRESS) return;
     auto* instance = static_cast<Window*>(glfwGetWindowUserPointer(window));
     if (instance) instance->keyPresses_.push_back(key);
+}
+
+void Window::onCharacter(GLFWwindow* window, unsigned int codepoint) {
+    auto* instance = static_cast<Window*>(glfwGetWindowUserPointer(window));
+    if (!instance || codepoint < 32 || codepoint > 126) return;
+    instance->characterInput_.push_back(static_cast<char>(codepoint));
 }
 
 }

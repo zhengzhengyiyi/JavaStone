@@ -1,0 +1,198 @@
+#include "world/structure/StructureManager.h"
+
+#include "world/structure/BuriedTreasureGenerator.h"
+#include "world/structure/DesertTempleGenerator.h"
+#include "world/structure/JungleTempleGenerator.h"
+#include "world/structure/SwampHutGenerator.h"
+#include "world/structure/StructureFeature.h"
+#include "world/gen/ChunkRandom.h"
+
+#include <algorithm>
+#include <cmath>
+#include <cctype>
+#include <limits>
+
+namespace world::structure {
+namespace {
+
+std::string canonicalName(std::string name) {
+    std::transform(name.begin(), name.end(), name.begin(), [](unsigned char c) {
+        return static_cast<char>(std::tolower(c));
+    });
+    if (name.rfind("minecraft:", 0) == 0) name.erase(0, 10);
+    if (name == "desert_pyramid") return "desert_pyramid";
+    if (name == "jungle_pyramid" || name == "jungle_temple") return "jungle_pyramid";
+    if (name == "swamp_hut") return "swamp_hut";
+    if (name == "buried_treasure") return "buried_treasure";
+    if (name == "mineshaft") return "mineshaft";
+    if (name == "pillager_outpost") return "pillager_outpost";
+    if (name == "fortress") return "fortress";
+    if (name == "stronghold") return "stronghold";
+    if (name == "ocean_ruin") return "ocean_ruin";
+    if (name == "igloo") return "igloo";
+    if (name == "monument") return "monument";
+    if (name == "end_city") return "end_city";
+    if (name == "mansion") return "mansion";
+    if (name == "shipwreck") return "shipwreck";
+    if (name == "village") return "village";
+    return {};
+}
+
+bool hasValidBiome(const std::string& name, const std::string& biome) {
+    if (name == "desert_pyramid") {
+        return biome == "desert" || biome == "desert_hills" || biome == "desert_lakes";
+    }
+    if (name == "jungle_pyramid") {
+        return biome == "jungle" || biome == "jungle_hills" || biome == "jungle_edge" ||
+               biome == "modified_jungle" || biome == "modified_jungle_edge" ||
+               biome == "bamboo_jungle" || biome == "bamboo_jungle_hills";
+    }
+    if (name == "swamp_hut") return biome == "swamp" || biome == "swamp_hills";
+    if (name == "buried_treasure") {
+        return biome == "beach" || biome == "snowy_beach" || biome == "stone_shore";
+    }
+    if (name == "mineshaft") return true;
+    if (name == "pillager_outpost") {
+        return biome == "plains" || biome == "desert" || biome == "savanna" ||
+               biome == "taiga" || biome == "snowy_tundra" || biome == "snowy_taiga";
+    }
+    if (name == "fortress") return true;
+    if (name == "stronghold") return true;
+    if (name == "ocean_ruin") {
+        return biome == "ocean" || biome == "deep_ocean" || biome == "cold_ocean" ||
+               biome == "deep_cold_ocean" || biome == "warm_ocean" || biome == "deep_warm_ocean" ||
+               biome == "lukewarm_ocean" || biome == "deep_lukewarm_ocean" ||
+               biome == "frozen_ocean" || biome == "deep_frozen_ocean";
+    }
+    if (name == "igloo") {
+        return biome == "snowy_tundra" || biome == "snowy_taiga" || biome == "snowy_mountains";
+    }
+    if (name == "monument") {
+        return biome == "ocean" || biome == "deep_ocean" || biome == "cold_ocean" ||
+               biome == "deep_cold_ocean" || biome == "frozen_ocean" || biome == "deep_frozen_ocean";
+    }
+    if (name == "end_city") return true;
+    if (name == "mansion") {
+        return biome == "dark_forest" || biome == "dark_forest_hills";
+    }
+    if (name == "shipwreck") {
+        return biome == "ocean" || biome == "deep_ocean" || biome == "cold_ocean" ||
+               biome == "deep_cold_ocean" || biome == "warm_ocean" || biome == "deep_warm_ocean" ||
+               biome == "lukewarm_ocean" || biome == "deep_lukewarm_ocean" ||
+               biome == "frozen_ocean" || biome == "deep_frozen_ocean" ||
+               biome == "beach" || biome == "snowy_beach" || biome == "stone_shore";
+    }
+    if (name == "village") {
+        return biome == "plains" || biome == "desert" || biome == "savanna" ||
+               biome == "taiga" || biome == "snowy_tundra";
+    }
+    return false;
+}
+
+std::pair<int, int> startFor(const std::string& name, std::int64_t seed, int chunkX, int chunkZ) {
+    if (name == "buried_treasure") return {chunkX, chunkZ};
+    if (name == "mineshaft") return StructureFeature::getSpacedStartChunk(seed, chunkX, chunkZ, 1, 0, 0);
+    if (name == "pillager_outpost") return StructureFeature::getSpacedStartChunk(seed, chunkX, chunkZ, 32, 8, 165745296);
+    if (name == "fortress") return StructureFeature::getSpacedStartChunk(seed, chunkX, chunkZ, 27, 9, 30084232);
+    if (name == "stronghold") return StructureFeature::getSpacedStartChunk(seed, chunkX, chunkZ, 0, 0, 0);
+    if (name == "ocean_ruin") return StructureFeature::getSpacedStartChunk(seed, chunkX, chunkZ, 20, 8, 14357921);
+    if (name == "igloo") return StructureFeature::getSpacedStartChunk(seed, chunkX, chunkZ, 32, 8, 14357618);
+    if (name == "monument") return StructureFeature::getSpacedStartChunk(seed, chunkX, chunkZ, 32, 5, 10387313);
+    if (name == "end_city") return StructureFeature::getSpacedStartChunk(seed, chunkX, chunkZ, 20, 11, 10387313);
+    if (name == "mansion") return StructureFeature::getSpacedStartChunk(seed, chunkX, chunkZ, 80, 20, 10387319);
+    if (name == "shipwreck") return StructureFeature::getSpacedStartChunk(seed, chunkX, chunkZ, 16, 4, 165745295);
+    if (name == "village") return StructureFeature::getSpacedStartChunk(seed, chunkX, chunkZ, 32, 8, 10387312);
+    const int modifier = name == "desert_pyramid" ? 14357617 :
+                         name == "jungle_pyramid" ? 14357619 : 14357620;
+    return StructureFeature::getSpacedStartChunk(seed, chunkX, chunkZ, 32, 8, modifier);
+}
+
+bool passesStartChance(const std::string& name, std::int64_t seed, int chunkX, int chunkZ) {
+    if (name == "buried_treasure") {
+        gen::ChunkRandom random;
+        random.setStructureSeed(seed, chunkX, chunkZ, 10387320);
+        return random.nextFloat() < 0.01f;
+    }
+    if (name == "mineshaft") {
+        gen::ChunkRandom random;
+        random.setStructureSeed(seed, chunkX, chunkZ, 0);
+        return random.nextFloat() < 0.004f;
+    }
+    if (name == "pillager_outpost") {
+        gen::ChunkRandom random;
+        random.setStructureSeed(seed, chunkX, chunkZ, 165745296);
+        return random.nextFloat() < 0.05f;
+    }
+    if (name == "ocean_ruin") {
+        gen::ChunkRandom random;
+        random.setStructureSeed(seed, chunkX, chunkZ, 14357921);
+        return random.nextFloat() < 0.02f;
+    }
+    if (name == "shipwreck") {
+        gen::ChunkRandom random;
+        random.setStructureSeed(seed, chunkX, chunkZ, 165745295);
+        return random.nextFloat() < 0.02f;
+    }
+    if (name == "igloo") {
+        gen::ChunkRandom random;
+        random.setStructureSeed(seed, chunkX, chunkZ, 14357618);
+        return random.nextFloat() < 0.05f;
+    }
+    if (name == "village") {
+        gen::ChunkRandom random;
+        random.setStructureSeed(seed, chunkX, chunkZ, 10387312);
+        return random.nextFloat() < 0.25f;
+    }
+    return true;
+}
+
+} // namespace
+
+void StructureManager::generateStructures(StructureContext& context) {
+    BuriedTreasureGenerator::generate(context);
+    DesertTempleGenerator::generate(context);
+    SwampHutGenerator::generate(context);
+    JungleTempleGenerator::generate(context);
+}
+
+std::optional<LocatedStructure> StructureManager::locateStructure(const std::string& requestedName,
+                                                                  std::int64_t worldSeed,
+                                                                  int originX, int originZ,
+                                                                  int radiusChunks,
+                                                                  const BiomeLookup& biomeAt) {
+    const std::string name = canonicalName(requestedName);
+    if (name.empty() || radiusChunks < 0) return std::nullopt;
+    const int centerChunkX = StructureFeature::floorDiv(originX, 16);
+    const int centerChunkZ = StructureFeature::floorDiv(originZ, 16);
+    const int maxChunkX = centerChunkX + radiusChunks;
+    const int maxChunkZ = centerChunkZ + radiusChunks;
+    std::optional<LocatedStructure> nearest;
+    std::int64_t nearestDistanceSquared = std::numeric_limits<std::int64_t>::max();
+
+    for (int ring = 0; ring <= radiusChunks; ++ring) {
+        for (int offsetX = -ring; offsetX <= ring; ++offsetX) {
+            for (int offsetZ = -ring; offsetZ <= ring; ++offsetZ) {
+                if (std::max(std::abs(offsetX), std::abs(offsetZ)) != ring) continue;
+                const int chunkX = centerChunkX + offsetX;
+                const int chunkZ = centerChunkZ + offsetZ;
+                const auto [startX, startZ] = startFor(name, worldSeed, chunkX, chunkZ);
+                if (startX != chunkX || startZ != chunkZ ||
+                    !passesStartChance(name, worldSeed, chunkX, chunkZ)) continue;
+                if (!hasValidBiome(name, biomeAt(chunkX * 16 + 9, chunkZ * 16 + 9).name)) continue;
+
+                const std::int64_t distanceSquared =
+                    static_cast<std::int64_t>(offsetX) * offsetX + static_cast<std::int64_t>(offsetZ) * offsetZ;
+                if (distanceSquared >= nearestDistanceSquared) continue;
+                nearestDistanceSquared = distanceSquared;
+                const int positionOffset = name == "buried_treasure" ? 9 : 0;
+                nearest = LocatedStructure{name, chunkX * 16 + positionOffset,
+                                           chunkZ * 16 + positionOffset,
+                                           static_cast<int>(std::sqrt(static_cast<double>(distanceSquared) * 256.0))};
+            }
+        }
+        if (nearest) break;
+    }
+    return nearest;
+}
+
+} // namespace world::structure

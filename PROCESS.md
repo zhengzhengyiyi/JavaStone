@@ -1,8 +1,8 @@
 # Java to C++ Implementation Status - Complete File List
 
-**Total Java Files:** 3120
-**Total C++ Header Files (.h):** 67
-**Total C++ Source Files (.cpp):** 52
+**Total Java Files:** 3159
+**Total C++ Header Files (.h):** 106
+**Total C++ Source Files (.cpp):** 85
 
 ---
 
@@ -843,7 +843,7 @@
 | `net/minecraft/server/command/KickCommand.java` | `-` | `-` | NOT_STARTED |
 | `net/minecraft/server/command/KillCommand.java` | `-` | `-` | NOT_STARTED |
 | `net/minecraft/server/command/ListCommand.java` | `-` | `-` | NOT_STARTED |
-| `net/minecraft/server/command/LocateCommand.java` | `-` | `-` | NOT_STARTED |
+| `net/minecraft/server/command/LocateCommand.java` | `client/gui/InGameScreen.h` | `client/gui/InGameScreen.cpp` | PARTIAL |
 | `net/minecraft/server/command/LootCommand.java` | `-` | `-` | NOT_STARTED |
 | `net/minecraft/server/command/MeCommand.java` | `-` | `-` | NOT_STARTED |
 | `net/minecraft/server/command/MessageCommand.java` | `-` | `-` | NOT_STARTED |
@@ -1135,8 +1135,19 @@
 || `net/minecraft/world/gen/BiomeSource.java` | `world/gen/BiomeSource.h` | `world/gen/BiomeSource.cpp` | COMPLETE |
 || `net/minecraft/world/gen/decorator/DecoratorConfig.java` | `world/gen/decorator/DecoratorConfig.h` | `world/gen/decorator/DecoratorConfig.cpp` | COMPLETE |
 || `net/minecraft/world/gen/decorator/Decorator.java` | `world/gen/decorator/Decorator.h` | `world/gen/decorator/Decorator.cpp` | COMPLETE |
+|| `net/minecraft/structure/BuriedTreasureGenerator.java` | `world/structure/BuriedTreasureGenerator.h` | `world/structure/BuriedTreasureGenerator.cpp` | PARTIAL ||
+|| `net/minecraft/structure/DesertTempleGenerator.java` | `world/structure/DesertTempleGenerator.h` | `world/structure/DesertTempleGenerator.cpp` | PARTIAL ||
+|| `net/minecraft/structure/SwampHutGenerator.java` | `world/structure/SwampHutGenerator.h` | `world/structure/SwampHutGenerator.cpp` | PARTIAL ||
+|| `net/minecraft/structure/JungleTempleGenerator.java` | `world/structure/JungleTempleGenerator.h` | `world/structure/JungleTempleGenerator.cpp` | PARTIAL ||
+|| `net/minecraft/world/gen/feature/StructureFeature.java` | `world/structure/StructureFeature.h` | `world/structure/StructureFeature.cpp` | PARTIAL ||
 
-**Total:** 15 files
+**Total:** 20 files
+
+Structure-generation notes:
+- `world/structure/StructureManager.h/.cpp` and `StructureContext.h` are C++ support files. This C++ `StructureManager` currently dispatches the implemented generators; it is not equivalent to Java's `net/minecraft/structure/StructureManager`, which loads and saves NBT structure templates.
+- Buried treasure, desert pyramids, jungle temples, and swamp huts use Java-inspired biome checks and placement seeds, but their piece behavior is partial. Treasure has no chest block entity or loot table; temples and huts use simplified block layouts rather than Java's complete structure pieces.
+- `/locate` supports all 15 Java structure types (Buried_Treasure, Desert_Pyramid, Jungle_Pyramid, Swamp_Hut, Mineshaft, Pillager_Outpost, Fortress, Stronghold, Ocean_Ruin, Igloo, Monument, EndCity, Mansion, Shipwreck, Village) with Java-inspired biome checks, spacing, and chance calculations, but Java's permission checks, Brigadier registration, clickable feedback, and complete structure set remain unimplemented.
+- Other Java structures, structure starts/references, template processing, and cross-chunk piece persistence remain unimplemented.
 
 ---
 
@@ -2660,13 +2671,13 @@
 | `net/minecraft/state/property/IntProperty.java` | `-` | `-` | NOT_STARTED |
 | `net/minecraft/state/property/Properties.java` | `-` | `-` | NOT_STARTED |
 | `net/minecraft/state/property/Property.java` | `-` | `-` | NOT_STARTED |
-| `net/minecraft/structure/BuriedTreasureGenerator.java` | `-` | `-` | NOT_STARTED |
-| `net/minecraft/structure/DesertTempleGenerator.java` | `-` | `-` | NOT_STARTED |
+| `net/minecraft/structure/BuriedTreasureGenerator.java` | `world/structure/BuriedTreasureGenerator.h` | `world/structure/BuriedTreasureGenerator.cpp` | PARTIAL |
+| `net/minecraft/structure/DesertTempleGenerator.java` | `world/structure/DesertTempleGenerator.h` | `world/structure/DesertTempleGenerator.cpp` | PARTIAL |
 | `net/minecraft/structure/DesertVillageData.java` | `-` | `-` | NOT_STARTED |
 | `net/minecraft/structure/EndCityGenerator.java` | `-` | `-` | NOT_STARTED |
 | `net/minecraft/structure/IglooGenerator.java` | `-` | `-` | NOT_STARTED |
 | `net/minecraft/structure/JigsawJunction.java` | `-` | `-` | NOT_STARTED |
-| `net/minecraft/structure/JungleTempleGenerator.java` | `-` | `-` | NOT_STARTED |
+| `net/minecraft/structure/JungleTempleGenerator.java` | `world/structure/JungleTempleGenerator.h` | `world/structure/JungleTempleGenerator.cpp` | PARTIAL |
 | `net/minecraft/structure/MineshaftGenerator.java` | `-` | `-` | NOT_STARTED |
 | `net/minecraft/structure/NetherFortressGenerator.java` | `-` | `-` | NOT_STARTED |
 | `net/minecraft/structure/OceanMonumentGenerator.java` | `-` | `-` | NOT_STARTED |
@@ -2687,7 +2698,7 @@
 | `net/minecraft/structure/StructurePieceWithDimensions.java` | `-` | `-` | NOT_STARTED |
 | `net/minecraft/structure/StructurePlacementData.java` | `-` | `-` | NOT_STARTED |
 | `net/minecraft/structure/StructureStart.java` | `-` | `-` | NOT_STARTED |
-| `net/minecraft/structure/SwampHutGenerator.java` | `-` | `-` | NOT_STARTED |
+| `net/minecraft/structure/SwampHutGenerator.java` | `world/structure/SwampHutGenerator.h` | `world/structure/SwampHutGenerator.cpp` | PARTIAL |
 | `net/minecraft/structure/TaigaVillageData.java` | `-` | `-` | NOT_STARTED |
 | `net/minecraft/structure/VillageGenerator.java` | `-` | `-` | NOT_STARTED |
 | `net/minecraft/structure/VillageStructureStart.java` | `-` | `-` | NOT_STARTED |
@@ -3155,7 +3166,7 @@
 | `net/minecraft/world/gen/feature/SpringFeatureConfig.java` | `-` | `-` | NOT_STARTED |
 | `net/minecraft/world/gen/feature/SpruceTreeFeature.java` | `-` | `-` | NOT_STARTED |
 | `net/minecraft/world/gen/feature/StrongholdFeature.java` | `-` | `-` | NOT_STARTED |
-| `net/minecraft/world/gen/feature/StructureFeature.java` | `-` | `-` | NOT_STARTED |
+| `net/minecraft/world/gen/feature/StructureFeature.java` | `world/structure/StructureFeature.h` | `world/structure/StructureFeature.cpp` | PARTIAL |
 | `net/minecraft/world/gen/feature/SwampFlowerFeature.java` | `-` | `-` | NOT_STARTED |
 | `net/minecraft/world/gen/feature/SwampHutFeature.java` | `-` | `-` | NOT_STARTED |
 | `net/minecraft/world/gen/feature/SwampTreeFeature.java` | `-` | `-` | NOT_STARTED |

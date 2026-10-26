@@ -10,7 +10,9 @@ namespace chunk {
 /**
  * FlatChunkGenerator generates flat superflat worlds.
  * This mirrors the Java FlatChunkGenerator class from Minecraft.
+ * DISABLED: Requires template-based ChunkGenerator, currently using simplified version
  */
+/*
 class FlatChunkGenerator : public ChunkGenerator<ChunkGeneratorConfig> {
 public:
     FlatChunkGenerator(IWorld* world, BiomeSource* biomeSource, ChunkGeneratorConfig* config);
@@ -27,6 +29,7 @@ public:
 private:
     // Biome* biome_; // Placeholder - would be set from config
 };
+*/
 
 } // namespace chunk
 } // namespace gen

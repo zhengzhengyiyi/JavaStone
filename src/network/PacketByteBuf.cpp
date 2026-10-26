@@ -33,6 +33,12 @@ void PacketByteBuf::writeShort(std::int16_t value) {
     data_[writerIndex_++] = static_cast<std::uint8_t>(value);
 }
 
+void PacketByteBuf::writeUnsignedShort(std::uint16_t value) {
+    ensureWritable(2);
+    data_[writerIndex_++] = static_cast<std::uint8_t>(value >> 8);
+    data_[writerIndex_++] = static_cast<std::uint8_t>(value);
+}
+
 void PacketByteBuf::writeInt(std::int32_t value) {
     ensureWritable(4);
     data_[writerIndex_++] = static_cast<std::uint8_t>(value >> 24);
@@ -70,7 +76,11 @@ void PacketByteBuf::writeBoolean(bool value) {
 }
 
 void PacketByteBuf::writeString(const std::string& value) {
-    if (value.size() > 32767) {
+    writeString(value, 32767);
+}
+
+void PacketByteBuf::writeString(const std::string& value, std::size_t maxLength) {
+    if (value.size() > maxLength) {
         throw std::runtime_error("String too long");
     }
     writeVarInt(static_cast<std::int32_t>(value.size()));
@@ -103,6 +113,16 @@ std::int16_t PacketByteBuf::readShort() {
     }
     std::int16_t value = (static_cast<std::int16_t>(data_[readerIndex_]) << 8) |
                         static_cast<std::int16_t>(data_[readerIndex_ + 1]);
+    readerIndex_ += 2;
+    return value;
+}
+
+std::uint16_t PacketByteBuf::readUnsignedShort() {
+    if (readerIndex_ + 2 > writerIndex_) {
+        throw std::runtime_error("Buffer underflow");
+    }
+    std::uint16_t value = (static_cast<std::uint16_t>(data_[readerIndex_]) << 8) |
+                         static_cast<std::uint16_t>(data_[readerIndex_ + 1]);
     readerIndex_ += 2;
     return value;
 }

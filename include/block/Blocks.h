@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <cstddef>
 #include <filesystem>
 #include <string>
 #include <vector>
@@ -40,8 +41,14 @@ struct BlockDefinition {
 
 class Blocks {
 public:
+    // Loads every blockstate asset as a runtime block definition. The first 19
+    // IDs stay fixed for world-generation compatibility; remaining names are
+    // assigned in sorted resource-name order.
     static void initialize(const std::filesystem::path& blockstatesDirectory);
     static const std::vector<BlockDefinition>& all();
+    static std::size_t count();
+    static bool contains(const std::string& name);
+    static BlockId getId(const std::string& name);
     static const BlockDefinition& get(BlockId id);
     static const BlockDefinition& fromRawId(std::uint16_t id);
     static const BlockDefinition& fromName(const std::string& name);

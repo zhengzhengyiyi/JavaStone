@@ -21,12 +21,14 @@ public:
     void writeByte(std::int8_t value);
     void writeUnsignedByte(std::uint8_t value);
     void writeShort(std::int16_t value);
+    void writeUnsignedShort(std::uint16_t value);
     void writeInt(std::int32_t value);
     void writeLong(std::int64_t value);
     void writeFloat(float value);
     void writeDouble(double value);
     void writeBoolean(bool value);
     void writeString(const std::string& value);
+    void writeString(const std::string& value, std::size_t maxLength);
     void writeBytes(const std::uint8_t* data, std::size_t length);
     void writeVarInt(std::int32_t value);
 
@@ -34,6 +36,7 @@ public:
     std::int8_t readByte();
     std::uint8_t readUnsignedByte();
     std::int16_t readShort();
+    std::uint16_t readUnsignedShort();
     std::int32_t readInt();
     std::int64_t readLong();
     float readFloat();

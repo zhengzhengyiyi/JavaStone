@@ -2,6 +2,7 @@
 #include <GLFW/glfw3.h>
 
 #include <vector>
+#include <string>
 
 namespace Render {
 
@@ -20,12 +21,14 @@ public:
     bool isMouseButtonDown(int button) const;
     bool isKeyDown(int key) const;
     std::vector<int> consumeKeyPresses();
+    std::string consumeCharacterInput();
     void requestClose();
     void swapBuffers();
     void pollEvents();
 
 private:
     static void onKey(GLFWwindow* window, int key, int scanCode, int action, int modifiers);
+    static void onCharacter(GLFWwindow* window, unsigned int codepoint);
 
     GLFWwindow* m_window;
     bool cursorLocked_ = false;
@@ -33,6 +36,7 @@ private:
     double previousCursorX_ = 0.0;
     double previousCursorY_ = 0.0;
     std::vector<int> keyPresses_;
+    std::string characterInput_;
 };
 
 }

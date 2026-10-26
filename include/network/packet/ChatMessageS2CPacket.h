@@ -1,0 +1,23 @@
+#pragma once
+
+#include "network/Packet.h"
+
+#include <string>
+
+namespace network::packet::s2c::play {
+
+/**
+ * Server-to-client chat message packet
+ * Mirrors net.minecraft.network.packet.s2c.play.ChatMessageS2CPacket
+ */
+class ChatMessageS2CPacket final : public Packet {
+public:
+    std::string message;
+    std::int32_t type = 0;
+
+    void read(PacketByteBuf& buf) override;
+    void write(PacketByteBuf& buf) const override;
+    int getId() const override { return 0x0F; }
+};
+
+} // namespace network::packet::s2c::play

@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <array>
+#include <stdexcept>
 #include <system_error>
 
 namespace block {
@@ -68,7 +69,9 @@ bool isNaturalDirtName(const std::string& name) {
 
 void Blocks::initialize(const std::filesystem::path& blockstatesDirectory) {
     std::error_code error;
-    if (!std::filesystem::is_directory(blockstatesDirectory, error)) return;
+    if (!std::filesystem::is_directory(blockstatesDirectory, error)) {
+        throw std::runtime_error("Blockstates directory not found: " + blockstatesDirectory.string());
+    }
 
     std::vector<std::string> names;
     for (std::filesystem::directory_iterator entry(blockstatesDirectory, error), end;
@@ -81,11 +84,15 @@ void Blocks::initialize(const std::filesystem::path& blockstatesDirectory) {
     std::sort(names.begin(), names.end());
     names.erase(std::unique(names.begin(), names.end()), names.end());
 
+    constexpr std::size_t maxRawId = 4095;
+    if (names.size() > maxRawId + 1 - definitions.size()) {
+        throw std::runtime_error("Block registry exceeds the 12-bit block ID range");
+    }
+
     for (const std::string& name : names) {
         const std::string resourceName = "minecraft:" + name;
         if (containsName(resourceName)) continue;
         const auto rawId = static_cast<std::uint16_t>(definitions.size());
-        if (rawId > 4095) break;
         const bool nonSolid = isNonSolidName(name);
         const bool fluid = name == "water" || name == "lava" || name == "bubble_column";
         definitions.push_back({static_cast<BlockId>(rawId), resourceName, !nonSolid, fluid,
@@ -95,6 +102,21 @@ void Blocks::initialize(const std::filesystem::path& blockstatesDirectory) {
 
 const std::vector<BlockDefinition>& Blocks::all() {
     return definitions;
+}
+
+std::size_t Blocks::count() {
+    return definitions.size();
+}
+
+bool Blocks::contains(const std::string& name) {
+    const std::string resourceName = name.find(':') == std::string::npos ? "minecraft:" + name : name;
+    return std::any_of(definitions.begin(), definitions.end(), [&](const BlockDefinition& definition) {
+        return definition.name == resourceName;
+    });
+}
+
+BlockId Blocks::getId(const std::string& name) {
+    return fromName(name).id;
 }
 
 const BlockDefinition& Blocks::get(BlockId id) {

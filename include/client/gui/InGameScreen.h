@@ -1,7 +1,9 @@
 #pragma once
 
 #include "client/gui/Screen.h"
+#include "client/gui/ChatScreen.h"
 #include "network/Packets.h"
+#include "network/InMemoryNetworkBridge.h"
 #include "render/GameRenderer.h"
 
 #include <atomic>
@@ -14,6 +16,9 @@
 
 namespace Render { class Window; }
 namespace world { class WorldSaveHandler; }
+
+namespace client { class IntegratedClient; }
+namespace server { class IntegratedServer; }
 
 namespace Client::Gui {
 
@@ -42,6 +47,7 @@ public:
     void tick() override;
     void render(const DrawContext& context, double mouseX, double mouseY) override;
     bool keyPressed(int key) override;
+    bool charTyped(char character) override;
     bool shouldCloseOnEscape() const override { return false; }
     void setClientViewDistance(int distance);
 
@@ -66,11 +72,17 @@ private:
     void prepareSnapshot(int centerChunkX, int centerChunkZ, int radius);
     void startChunkLoad(int centerChunkX, int centerChunkZ, int radius);
     void applyLoadedChunks();
+    void openChatScreen();
 
     Render::Window& window_;
     std::shared_ptr<Render::GameRenderer> gameRenderer_;
     std::shared_ptr<network::WorldSnapshot> snapshot_;
     std::shared_ptr<world::WorldSaveHandler> saveHandler_;
+
+    // Network components
+    std::shared_ptr<::network::InMemoryNetworkBridge> networkBridge_;
+    std::shared_ptr<client::IntegratedClient> integratedClient_;
+    std::shared_ptr<server::IntegratedServer> integratedServer_;
 
     // Player state
     double playerX_ = 0.0;
@@ -85,6 +97,7 @@ private:
     int pendingSnapshotViewDistance_ = 0;
     bool initialMeshSubmitted_ = false;
     bool expandedSnapshotPrepared_ = false;
+    std::vector<std::string> chatMessages_;
 
     ReturnToTitleCallback returnToTitle_;
     OpenScreenCallback    openScreen_;

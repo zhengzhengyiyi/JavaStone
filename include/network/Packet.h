@@ -1,5 +1,6 @@
 #pragma once
 
+#include <memory>
 #include <string>
 
 namespace network {
@@ -30,4 +31,4 @@ public:
     virtual int getId() const = 0;
 };
 
-}
+} // namespace network

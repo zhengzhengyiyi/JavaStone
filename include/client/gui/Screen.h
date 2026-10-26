@@ -152,6 +152,7 @@ public:
     virtual bool mouseMoved(double mouseX, double mouseY);
     virtual bool mouseReleased(double mouseX, double mouseY, int button);
     virtual bool keyPressed(int key);
+    virtual bool charTyped(char character);
     bool resize(int width, int height);
 
     const std::string& getTitle() const;
