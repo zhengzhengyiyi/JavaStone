@@ -46,6 +46,36 @@ void main() {
 }
 )glsl";
 
+constexpr const char* SKY_VERTEX_SHADER = R"glsl(#version 330 core
+out vec2 screenUv;
+void main() {
+    vec2 position = gl_VertexID == 0 ? vec2(-1.0, -1.0) :
+                    gl_VertexID == 1 ? vec2( 3.0, -1.0) : vec2(-1.0, 3.0);
+    screenUv = position * 0.5 + 0.5;
+    gl_Position = vec4(position, 1.0, 1.0);
+}
+)glsl";
+
+constexpr const char* SKY_FRAGMENT_SHADER = R"glsl(#version 330 core
+in vec2 screenUv;
+uniform float cameraPitch;
+out vec4 fragmentColor;
+void main() {
+    float elevation = (screenUv.y - 0.5) * 1.32 - cameraPitch;
+    float horizon = smoothstep(-0.045, 0.055, elevation);
+    vec3 zenith = vec3(0.16, 0.43, 0.72);
+    vec3 upperSky = vec3(0.31, 0.63, 0.88);
+    vec3 horizonColor = vec3(0.72, 0.84, 0.91);
+    vec3 groundHaze = vec3(0.40, 0.54, 0.62);
+    float heightBlend = smoothstep(0.0, 0.8, elevation);
+    vec3 skyColor = mix(upperSky, zenith, heightBlend);
+    skyColor = mix(groundHaze, skyColor, horizon);
+    float horizonGlow = exp(-abs(elevation) * 18.0);
+    skyColor = mix(skyColor, horizonColor, horizonGlow * 0.42);
+    fragmentColor = vec4(skyColor, 1.0);
+}
+)glsl";
+
 using Vec3 = std::array<float, 3>;
 using Matrix4 = std::array<float, 16>;
 
@@ -163,6 +193,7 @@ void BlockRenderer::initialize(const std::filesystem::path& assetRoot) {
     assetRoot_ = assetRoot;
     textures_ = std::make_unique<TextureManager>(assetRoot);
     program_ = std::make_unique<ShaderProgram>(BLOCK_VERTEX_SHADER, BLOCK_FRAGMENT_SHADER);
+    skyProgram_ = std::make_unique<ShaderProgram>(SKY_VERTEX_SHADER, SKY_FRAGMENT_SHADER);
     glGenVertexArrays(1, &vertexArray_);
     glGenBuffers(1, &vertexBuffer_);
     glBindVertexArray(vertexArray_);
@@ -306,9 +337,18 @@ void BlockRenderer::render(std::shared_ptr<const network::WorldSnapshot> worldSn
     // but its result is discarded and we start fresh with the current snapshot.
     if (changed) requestMesh(std::move(worldSnapshot));
 
+    glViewport(0, 0, width, height);
+    glDisable(GL_DEPTH_TEST);
+    skyProgram_->use();
+    constexpr float pi = 3.14159265358979323846f;
+    skyProgram_->setUniform("cameraPitch", pitch * pi / 180.0f);
+    glBindVertexArray(vertexArray_);
+    glDrawArrays(GL_TRIANGLES, 0, 3);
+    glBindVertexArray(0);
+    ShaderProgram::stopUsing();
+
     if (!hasMesh_) return;
 
-    glViewport(0, 0, width, height);
     glEnable(GL_DEPTH_TEST);
     glDepthFunc(GL_LEQUAL);
     program_->use();
@@ -355,6 +395,7 @@ void BlockRenderer::shutdown() {    if (vertexBuffer_ != 0) glDeleteBuffers(1, &
     vertexArray_ = 0;
     textures_.reset();
     program_.reset();
+    skyProgram_.reset();
     batches_.clear();
     requestedOriginX_ = 0;
     requestedOriginZ_ = 0;

@@ -315,31 +315,75 @@ void placeTrees(BlockVol& blocks,
                 const std::vector<int>& floorMap,
                 int originX, int originZ, int W, int D, int minY, int H,
                 std::int64_t seed) {
-    const gen::BiomeDefinition& cb = biomeAt(tN,rN,cN,eN, originX+W/2, originZ+D/2);
-    const TCfg cfg = treeCfg(cb.name);
-    if (cfg.min==0&&cfg.extra==0) return;
 
-    Random rng(seed
-        + static_cast<std::int64_t>(originX/W)*341873128712LL
-        + static_cast<std::int64_t>(originZ/D)*132897987541LL);
-    int count=cfg.min+(cfg.extra>0&&rng.nextInt(cfg.extra)==0?1:0);
+    // ---------------------------------------------------------------
+    // Trees must be seeded per FIXED 16×16 chunk, not per snapshot.
+    // If we seed from originX/W the seed changes every rechunk, which
+    // moves trees around.  Instead we iterate over every 16×16 chunk
+    // that overlaps this snapshot and seed each one from its immutable
+    // world chunk coordinates (matches Java ChunkRandom.setSeed).
+    // ---------------------------------------------------------------
+    constexpr int CHUNK = 16;
 
-    for (int t=0;t<count;++t) {
-        const int lx=2+rng.nextInt(W-4);
-        const int lz=2+rng.nextInt(D-4);
-        const int surf=Heightmap::getSurface(floorMap, lx, lz, W);
-        if (surf<SEA_LEVEL||surf+10>=minY+H) continue;
-        const std::size_t aIdx=(static_cast<std::size_t>(surf+1-minY)*D+lz)*W+lx;
-        if (blocks[aIdx]!=0) continue;
-        const block::BlockId g=static_cast<block::BlockId>(
-            blocks[(static_cast<std::size_t>(surf-minY)*D+lz)*W+lx]);
-        if (g!=block::BlockId::GRASS_BLOCK&&g!=block::BlockId::DIRT&&
-            g!=block::BlockId::PODZOL&&g!=block::BlockId::COARSE_DIRT&&
-            g!=block::BlockId::SNOW_BLOCK&&g!=block::BlockId::MYCELIUM) continue;
-        switch (cfg.k) {
-            case TCfg::K::OAK:    placeOak   (blocks,rng,lx,surf+1,lz,W,D,minY,H); break;
-            case TCfg::K::BIRCH:  placeBirch (blocks,rng,lx,surf+1,lz,W,D,minY,H); break;
-            case TCfg::K::SPRUCE: placeSpruce(blocks,rng,lx,surf+1,lz,W,D,minY,H); break;
+    const int chunkX0 = originX / CHUNK;
+    const int chunkZ0 = originZ / CHUNK;
+    const int chunkX1 = (originX + W - 1) / CHUNK;
+    const int chunkZ1 = (originZ + D - 1) / CHUNK;
+
+    for (int cx = chunkX0; cx <= chunkX1; ++cx) {
+        for (int cz = chunkZ0; cz <= chunkZ1; ++cz) {
+            // World block origin of this chunk
+            const int cwx = cx * CHUNK;
+            const int cwz = cz * CHUNK;
+
+            // Biome at chunk centre
+            const gen::BiomeDefinition& cb =
+                biomeAt(tN, rN, cN, eN, cwx + CHUNK/2, cwz + CHUNK/2);
+            const TCfg cfg = treeCfg(cb.name);
+            if (cfg.min == 0 && cfg.extra == 0) continue;
+
+            // Fixed per-chunk seed — matches Java ChunkRandom.setSeed(worldSeed, x<<4, z<<4)
+            // Using the same multipliers Java uses in ChunkRandom.setSeed(long, int, int):
+            //   seed = worldSeed; l = nextLong()|1; m = nextLong()|1;
+            //   n = chunkX*l + chunkZ*m ^ worldSeed; setSeed(n)
+            // We approximate with the same constants from ChunkRandom.setSeed(x,z):
+            //   l = x*341873128712 + z*132897987541
+            Random rng(seed
+                + static_cast<std::int64_t>(cx) * 341873128712LL
+                + static_cast<std::int64_t>(cz) * 132897987541LL);
+
+            int count = cfg.min + (cfg.extra > 0 && rng.nextInt(cfg.extra) == 0 ? 1 : 0);
+
+            for (int t = 0; t < count; ++t) {
+                // Random position within this chunk (2-block margin)
+                const int wx = cwx + 2 + rng.nextInt(CHUNK - 4);
+                const int wz = cwz + 2 + rng.nextInt(CHUNK - 4);
+
+                // Convert to local snapshot coordinates
+                const int lx = wx - originX;
+                const int lz = wz - originZ;
+
+                // Skip if outside snapshot bounds
+                if (lx < 0 || lx >= W || lz < 0 || lz >= D) continue;
+
+                const int surf = Heightmap::getSurface(floorMap, lx, lz, W);
+                if (surf < SEA_LEVEL || surf + 10 >= minY + H) continue;
+
+                const std::size_t aIdx = (static_cast<std::size_t>(surf+1-minY)*D+lz)*W+lx;
+                if (blocks[aIdx] != 0) continue;
+
+                const block::BlockId g = static_cast<block::BlockId>(
+                    blocks[(static_cast<std::size_t>(surf-minY)*D+lz)*W+lx]);
+                if (g != block::BlockId::GRASS_BLOCK && g != block::BlockId::DIRT &&
+                    g != block::BlockId::PODZOL     && g != block::BlockId::COARSE_DIRT &&
+                    g != block::BlockId::SNOW_BLOCK  && g != block::BlockId::MYCELIUM) continue;
+
+                switch (cfg.k) {
+                    case TCfg::K::OAK:    placeOak   (blocks,rng,lx,surf+1,lz,W,D,minY,H); break;
+                    case TCfg::K::BIRCH:  placeBirch (blocks,rng,lx,surf+1,lz,W,D,minY,H); break;
+                    case TCfg::K::SPRUCE: placeSpruce(blocks,rng,lx,surf+1,lz,W,D,minY,H); break;
+                }
+            }
         }
     }
 }

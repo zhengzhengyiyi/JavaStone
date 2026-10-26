@@ -11,6 +11,7 @@
 #include <string>
 
 namespace Render { class Window; }
+namespace world { class WorldSaveHandler; }
 
 namespace Client::Gui {
 
@@ -27,6 +28,7 @@ public:
     InGameScreen(Render::Window& window,
                  std::shared_ptr<Render::GameRenderer> gameRenderer,
                  std::shared_ptr<network::WorldSnapshot> snapshot,
+                 std::shared_ptr<world::WorldSaveHandler> saveHandler,
                  double spawnX, double spawnY, double spawnZ,
                  std::int64_t worldSeed,
                  ReturnToTitleCallback returnToTitle,
@@ -49,6 +51,7 @@ private:
     Render::Window& window_;
     std::shared_ptr<Render::GameRenderer> gameRenderer_;
     std::shared_ptr<network::WorldSnapshot> snapshot_;
+    std::shared_ptr<world::WorldSaveHandler> saveHandler_;
 
     // Player state
     double playerX_ = 0.0;

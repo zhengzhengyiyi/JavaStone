@@ -53,6 +53,7 @@ private:
     void applyCompletedMesh();
 
     std::unique_ptr<ShaderProgram> program_;
+    std::unique_ptr<ShaderProgram> skyProgram_;
     std::unique_ptr<TextureManager> textures_;
     std::filesystem::path assetRoot_;
     unsigned int vertexArray_ = 0;

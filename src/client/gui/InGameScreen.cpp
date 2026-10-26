@@ -1,7 +1,7 @@
 #include "client/gui/InGameScreen.h"
 #include "client/gui/GameMenuScreen.h"
-#include "network/IntegratedServerSession.h"
 #include "render/Window.h"
+#include "world/WorldSaveHandler.h"
 
 #include <GLFW/glfw3.h>
 #include <algorithm>
@@ -14,6 +14,7 @@ namespace Client::Gui {
 InGameScreen::InGameScreen(Render::Window& window,
                            std::shared_ptr<Render::GameRenderer> gameRenderer,
                            std::shared_ptr<network::WorldSnapshot> snapshot,
+                           std::shared_ptr<world::WorldSaveHandler> saveHandler,
                            double spawnX, double spawnY, double spawnZ,
                            std::int64_t worldSeed,
                            ReturnToTitleCallback returnToTitle,
@@ -22,6 +23,7 @@ InGameScreen::InGameScreen(Render::Window& window,
     , window_(window)
     , gameRenderer_(std::move(gameRenderer))
     , snapshot_(std::move(snapshot))
+    , saveHandler_(std::move(saveHandler))
     , playerX_(spawnX)
     , playerY_(spawnY)
     , playerZ_(spawnZ)
@@ -115,17 +117,25 @@ void InGameScreen::maybeRechunk() {
     // Capture what we need for the background thread
     const std::int64_t seed    = worldSeed_;
     const double       px      = playerX_;
-    const double       py      = playerY_;
     const double       pz      = playerZ_;
     const int          rdist   = kRenderDistance;
+    const auto saveHandler = saveHandler_;
 
     pendingSnapshot_ = std::async(std::launch::async,
-        [seed, px, py, pz, rdist, rev = nextRevision_++]() -> std::shared_ptr<network::WorldSnapshot> {
+        [seed, px, pz, rdist, saveHandler, rev = nextRevision_++]() -> std::shared_ptr<network::WorldSnapshot> {
             auto snap = std::make_shared<network::WorldSnapshot>();
-            std::string error;
-            if (!network::IntegratedServerSession::establish(
-                    "Player", 1, 0, seed, px, py, pz, rdist, *snap, error)) {
-                std::cerr << "Re-chunk failed: " << error << std::endl;
+            const int chunkX = static_cast<int>(std::floor(px / 16.0));
+            const int chunkZ = static_cast<int>(std::floor(pz / 16.0));
+            snap->originX = (chunkX - rdist) * 16;
+            snap->originZ = (chunkZ - rdist) * 16;
+            snap->minY = 0;
+            snap->width = (rdist * 2 + 1) * 16;
+            snap->depth = (rdist * 2 + 1) * 16;
+            snap->height = 256;
+            snap->blocks.resize(static_cast<std::size_t>(snap->width) * snap->depth * snap->height);
+            snap->biomes.resize(static_cast<std::size_t>(snap->width) * snap->depth);
+            if (!saveHandler || !saveHandler->loadOrGenerateChunks(*snap, seed)) {
+                std::cerr << "Re-chunk failed: could not load or save chunk data" << std::endl;
                 return nullptr;
             }
             snap->revision = rev;
@@ -187,6 +197,7 @@ void InGameScreen::openPauseMenu() {
         },
         /* options */       []() { /* TODO */ },
         /* returnToTitle */ [this]() {
+            if (saveHandler_ && snapshot_) saveHandler_->saveChunks(*snapshot_);
             if (returnToTitle_) returnToTitle_();
         }
     );

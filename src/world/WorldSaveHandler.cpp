@@ -1,9 +1,21 @@
 #include "world/WorldSaveHandler.h"
 
+#include "network/Packets.h"
+#include "world/ChunkSerializer.h"
+
+#include <algorithm>
+#include <array>
 #include <chrono>
+#include <cstdint>
 #include <fstream>
 #include <filesystem>
 #include <iostream>
+#include <iterator>
+#include <map>
+#include <utility>
+#include <vector>
+
+#include <zlib.h>
 
 // Placeholder forward declarations for missing types
 class DataFixer;
@@ -14,6 +26,151 @@ class StructureManager;
 class LevelProperties;
 
 namespace world {
+namespace {
+
+constexpr std::size_t REGION_HEADER_SIZE = 8192;
+constexpr std::size_t REGION_SECTOR_SIZE = 4096;
+constexpr std::size_t REGION_CHUNK_COUNT = 1024;
+
+std::uint32_t readBigEndian(const std::uint8_t* bytes) {
+    return (static_cast<std::uint32_t>(bytes[0]) << 24) |
+           (static_cast<std::uint32_t>(bytes[1]) << 16) |
+           (static_cast<std::uint32_t>(bytes[2]) << 8) |
+           static_cast<std::uint32_t>(bytes[3]);
+}
+
+void writeBigEndian(std::uint8_t* bytes, std::uint32_t value) {
+    bytes[0] = static_cast<std::uint8_t>(value >> 24);
+    bytes[1] = static_cast<std::uint8_t>(value >> 16);
+    bytes[2] = static_cast<std::uint8_t>(value >> 8);
+    bytes[3] = static_cast<std::uint8_t>(value);
+}
+
+int floorDiv(int value, int divisor) {
+    int quotient = value / divisor;
+    if (value % divisor < 0) --quotient;
+    return quotient;
+}
+
+bool decompressChunk(const std::uint8_t* compressed, std::size_t size,
+                     std::uint8_t compression, std::vector<std::uint8_t>& output) {
+    int windowBits = MAX_WBITS;
+    if (compression == 1) windowBits += 16;
+    else if (compression == 3) windowBits = -MAX_WBITS;
+    else if (compression != 2) return false;
+
+    z_stream stream{};
+    stream.next_in = const_cast<Bytef*>(reinterpret_cast<const Bytef*>(compressed));
+    stream.avail_in = static_cast<uInt>(size);
+    if (inflateInit2(&stream, windowBits) != Z_OK) return false;
+
+    std::array<std::uint8_t, 16384> buffer{};
+    int result = Z_OK;
+    while (result == Z_OK) {
+        stream.next_out = buffer.data();
+        stream.avail_out = static_cast<uInt>(buffer.size());
+        result = inflate(&stream, Z_NO_FLUSH);
+        const std::size_t produced = buffer.size() - stream.avail_out;
+        output.insert(output.end(), buffer.begin(), buffer.begin() + produced);
+    }
+    inflateEnd(&stream);
+    return result == Z_STREAM_END;
+}
+
+bool readChunkNbt(const std::filesystem::path& path, std::size_t index,
+                  std::vector<std::uint8_t>& nbt) {
+    std::ifstream input(path, std::ios::binary);
+    if (!input) return false;
+    std::vector<std::uint8_t> bytes((std::istreambuf_iterator<char>(input)),
+                                   std::istreambuf_iterator<char>());
+    if (bytes.size() < REGION_HEADER_SIZE || index >= REGION_CHUNK_COUNT) return false;
+    const std::size_t header = index * 4;
+    const std::uint32_t sectorOffset = (static_cast<std::uint32_t>(bytes[header]) << 16) |
+                                       (static_cast<std::uint32_t>(bytes[header + 1]) << 8) |
+                                       bytes[header + 2];
+    const std::uint32_t sectorCount = bytes[header + 3];
+    const std::size_t start = static_cast<std::size_t>(sectorOffset) * REGION_SECTOR_SIZE;
+    if (sectorOffset < 2 || sectorCount == 0 || start + 5 > bytes.size()) return false;
+    const std::uint32_t length = readBigEndian(bytes.data() + start);
+    if (length < 2 || length > static_cast<std::size_t>(sectorCount) * REGION_SECTOR_SIZE - 4 ||
+        start + 4 + length > bytes.size()) return false;
+    return decompressChunk(bytes.data() + start + 5, length - 1, bytes[start + 4], nbt);
+}
+
+struct RegionData {
+    std::array<std::vector<std::uint8_t>, REGION_CHUNK_COUNT> chunks;
+    std::array<std::uint32_t, REGION_CHUNK_COUNT> timestamps{};
+};
+
+void readRegion(const std::filesystem::path& path, RegionData& region) {
+    std::ifstream input(path, std::ios::binary);
+    if (!input) return;
+    std::vector<std::uint8_t> bytes((std::istreambuf_iterator<char>(input)),
+                                   std::istreambuf_iterator<char>());
+    if (bytes.size() < REGION_HEADER_SIZE) return;
+
+    for (std::size_t index = 0; index < REGION_CHUNK_COUNT; ++index) {
+        const std::size_t header = index * 4;
+        const std::uint32_t sectorOffset = (static_cast<std::uint32_t>(bytes[header]) << 16) |
+                                           (static_cast<std::uint32_t>(bytes[header + 1]) << 8) |
+                                           bytes[header + 2];
+        const std::uint32_t sectorCount = bytes[header + 3];
+        const std::size_t start = static_cast<std::size_t>(sectorOffset) * REGION_SECTOR_SIZE;
+        if (sectorOffset < 2 || sectorCount == 0 || start + 5 > bytes.size()) continue;
+        const std::uint32_t length = readBigEndian(bytes.data() + start);
+        if (length == 0 || length > static_cast<std::size_t>(sectorCount) * REGION_SECTOR_SIZE - 4 ||
+            start + 4 + length > bytes.size()) continue;
+        region.chunks[index].assign(bytes.begin() + start, bytes.begin() + start + 4 + length);
+        region.timestamps[index] = readBigEndian(bytes.data() + REGION_SECTOR_SIZE + header);
+    }
+}
+
+bool writeRegion(const std::filesystem::path& path, const RegionData& region,
+                 std::uint32_t currentTimestamp) {
+    std::vector<std::uint8_t> bytes(REGION_HEADER_SIZE, 0);
+    std::uint32_t nextSector = 2;
+    for (std::size_t index = 0; index < REGION_CHUNK_COUNT; ++index) {
+        const auto& record = region.chunks[index];
+        if (record.empty()) continue;
+        const std::size_t sectorCount = (record.size() + REGION_SECTOR_SIZE - 1) / REGION_SECTOR_SIZE;
+        if (sectorCount == 0 || sectorCount > 255 || nextSector > 0xFFFFFF) return false;
+
+        const std::size_t header = index * 4;
+        bytes[header] = static_cast<std::uint8_t>(nextSector >> 16);
+        bytes[header + 1] = static_cast<std::uint8_t>(nextSector >> 8);
+        bytes[header + 2] = static_cast<std::uint8_t>(nextSector);
+        bytes[header + 3] = static_cast<std::uint8_t>(sectorCount);
+        writeBigEndian(bytes.data() + REGION_SECTOR_SIZE + header,
+                       region.timestamps[index] == 0 ? currentTimestamp : region.timestamps[index]);
+
+        const std::size_t destination = static_cast<std::size_t>(nextSector) * REGION_SECTOR_SIZE;
+        bytes.resize(destination + sectorCount * REGION_SECTOR_SIZE, 0);
+        std::copy(record.begin(), record.end(), bytes.begin() + destination);
+        nextSector += static_cast<std::uint32_t>(sectorCount);
+    }
+
+    const std::filesystem::path temporary = path.string() + ".tmp";
+    {
+        std::ofstream output(temporary, std::ios::binary | std::ios::trunc);
+        if (!output) return false;
+        output.write(reinterpret_cast<const char*>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
+        if (!output) return false;
+    }
+    std::error_code error;
+    std::filesystem::rename(temporary, path, error);
+    if (error) {
+        std::filesystem::remove(path, error);
+        error.clear();
+        std::filesystem::rename(temporary, path, error);
+    }
+    if (error) {
+        std::filesystem::remove(temporary);
+        return false;
+    }
+    return true;
+}
+
+} // namespace
 
 // Constructor
 WorldSaveHandler::WorldSaveHandler(const std::string& worldName,
@@ -81,6 +238,114 @@ void WorldSaveHandler::saveWorld(LevelProperties* levelProperties, CompoundTag* 
 
 void WorldSaveHandler::saveWorld(LevelProperties* levelProperties) {
     saveWorld(levelProperties, nullptr);
+}
+
+bool WorldSaveHandler::saveChunks(const network::WorldSnapshot& snapshot, std::int64_t lastUpdate) {
+    if (!snapshot.isValid() || snapshot.minY != 0 || snapshot.height < 256) return false;
+
+    const std::filesystem::path regionDirectory = std::filesystem::path(worldName_) / "region";
+    std::error_code error;
+    std::filesystem::create_directories(regionDirectory, error);
+    if (error) return false;
+
+    std::map<std::pair<int, int>, RegionData> regions;
+    const int minChunkX = floorDiv(snapshot.originX, 16);
+    const int minChunkZ = floorDiv(snapshot.originZ, 16);
+    const int maxChunkX = floorDiv(static_cast<int>(static_cast<std::int64_t>(snapshot.originX) + snapshot.width - 1), 16);
+    const int maxChunkZ = floorDiv(static_cast<int>(static_cast<std::int64_t>(snapshot.originZ) + snapshot.depth - 1), 16);
+    for (int chunkZ = minChunkZ; chunkZ <= maxChunkZ; ++chunkZ) {
+        for (int chunkX = minChunkX; chunkX <= maxChunkX; ++chunkX) {
+            const int regionX = floorDiv(chunkX, 32);
+            const int regionZ = floorDiv(chunkZ, 32);
+            const auto key = std::make_pair(regionX, regionZ);
+            auto found = regions.find(key);
+            if (found == regions.end()) {
+                RegionData data;
+                const std::filesystem::path path = regionDirectory /
+                    ("r." + std::to_string(regionX) + "." + std::to_string(regionZ) + ".mca");
+                readRegion(path, data);
+                found = regions.emplace(key, std::move(data)).first;
+            }
+
+            const std::size_t localIndex = static_cast<std::size_t>(chunkX - regionX * 32) +
+                                           static_cast<std::size_t>(chunkZ - regionZ * 32) * 32;
+            const auto nbt = ChunkSerializer::serialize(snapshot, chunkX, chunkZ, lastUpdate);
+            std::vector<std::uint8_t>& record = found->second.chunks[localIndex];
+            uLongf compressedSize = compressBound(static_cast<uLong>(nbt.size()));
+            std::vector<std::uint8_t> compressed(compressedSize);
+            if (compress2(compressed.data(), &compressedSize, nbt.data(),
+                          static_cast<uLong>(nbt.size()), Z_DEFAULT_COMPRESSION) != Z_OK) return false;
+            compressed.resize(compressedSize);
+            record.resize(compressed.size() + 5);
+            writeBigEndian(record.data(), static_cast<std::uint32_t>(compressed.size() + 1));
+            record[4] = 2;
+            std::copy(compressed.begin(), compressed.end(), record.begin() + 5);
+            found->second.timestamps[localIndex] = 0;
+        }
+    }
+
+    const auto now = std::chrono::system_clock::now().time_since_epoch();
+    const auto timestamp = static_cast<std::uint32_t>(
+        std::chrono::duration_cast<std::chrono::seconds>(now).count());
+    for (const auto& entry : regions) {
+        const auto& [regionX, regionZ] = entry.first;
+        const std::filesystem::path path = regionDirectory /
+            ("r." + std::to_string(regionX) + "." + std::to_string(regionZ) + ".mca");
+        if (!writeRegion(path, entry.second, timestamp)) return false;
+    }
+    return true;
+}
+
+bool WorldSaveHandler::loadChunk(network::WorldSnapshot& snapshot, int chunkX, int chunkZ) const {
+    const int regionX = floorDiv(chunkX, 32);
+    const int regionZ = floorDiv(chunkZ, 32);
+    const std::size_t localIndex = static_cast<std::size_t>(chunkX - regionX * 32) +
+                                   static_cast<std::size_t>(chunkZ - regionZ * 32) * 32;
+    const std::filesystem::path path = std::filesystem::path(worldName_) / "region" /
+        ("r." + std::to_string(regionX) + "." + std::to_string(regionZ) + ".mca");
+    std::vector<std::uint8_t> nbt;
+    return readChunkNbt(path, localIndex, nbt) && ChunkSerializer::deserialize(nbt, chunkX, chunkZ, snapshot);
+}
+
+bool WorldSaveHandler::loadOrGenerateChunks(network::WorldSnapshot& snapshot, std::int64_t worldSeed) {
+    if (!snapshot.isValid() || snapshot.minY != 0 || snapshot.height < 256 ||
+        snapshot.originX % 16 != 0 || snapshot.originZ % 16 != 0 ||
+        snapshot.width % 16 != 0 || snapshot.depth % 16 != 0) return false;
+
+    for (int offsetZ = 0; offsetZ < snapshot.depth; offsetZ += 16) {
+        for (int offsetX = 0; offsetX < snapshot.width; offsetX += 16) {
+            const int chunkX = snapshot.originX / 16 + offsetX / 16;
+            const int chunkZ = snapshot.originZ / 16 + offsetZ / 16;
+            if (loadChunk(snapshot, chunkX, chunkZ)) continue;
+
+            const int chunkOriginX = chunkX * 16;
+            const int chunkOriginZ = chunkZ * 16;
+            const auto blocks = ChunkSerializer::generateBlockVolume(
+                worldSeed, chunkOriginX, chunkOriginZ, 16, 16, 0, 256);
+            const auto biomes = ChunkSerializer::generateBiomeMap(
+                worldSeed, chunkOriginX, chunkOriginZ, 16, 16);
+            for (int y = 0; y < 256; ++y) {
+                for (int z = 0; z < 16; ++z) {
+                    for (int x = 0; x < 16; ++x) {
+                        const std::size_t chunkIndex = (static_cast<std::size_t>(y) * 16 + z) * 16 + x;
+                        const std::size_t snapshotIndex =
+                            (static_cast<std::size_t>(offsetZ + z) * snapshot.width + offsetX + x) +
+                            static_cast<std::size_t>(y) * snapshot.width * snapshot.depth;
+                        snapshot.blocks[snapshotIndex] = blocks[chunkIndex];
+                    }
+                }
+            }
+            if (!snapshot.biomes.empty()) {
+                for (int z = 0; z < 16; ++z) {
+                    for (int x = 0; x < 16; ++x) {
+                        snapshot.biomes[static_cast<std::size_t>(offsetZ + z) * snapshot.width + offsetX + x] =
+                            biomes[static_cast<std::size_t>(z) * 16 + x];
+                    }
+                }
+            }
+        }
+    }
+    return saveChunks(snapshot);
 }
 
 // Session lock methods

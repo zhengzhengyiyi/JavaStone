@@ -6,7 +6,6 @@
 #include "client/gui/SingleplayerScreen.h"
 #include "client/gui/SplashScreen.h"
 #include "audio/AudioSystem.h"
-#include "network/IntegratedServerSession.h"
 #include "render/GameRenderer.h"
 #include "render/Renderer.h"
 #include "render/Window.h"
@@ -14,8 +13,8 @@
 #include "util/Random.h"
 #include "util/text/TranslationStorage.h"
 #include "world/WorldSaveHandler.h"
-#include "world/ChunkSerializer.h"
 
+#include <cmath>
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
@@ -402,34 +401,29 @@ void MinecraftClient::showInGameScreen(Render::Window& window,
         std::cout << "Using default spawn Y: " << spawnY << std::endl;
     }
 
-    // 1. Generate / load the world via the integrated server session
+	// 1. Load persisted chunks and generate only those absent from storage.
+	const std::string saveName = worldName.empty() ? "World" : worldName;
+	const std::filesystem::path worldDir = arguments_.gameDirectory / "minecraft" / "saves" / saveName;
+	auto saveHandler = std::make_shared<world::WorldSaveHandler>(worldDir.string(), nullptr, nullptr);
     network::WorldSnapshot snapshot;
-    std::string error;
-    const bool ok = network::IntegratedServerSession::establish(
-        "Player", 1, 0,
-        worldSeed,
-        spawnX, spawnY, spawnZ,
-        4,          // render distance (chunks) - reduced to fit socket buffer
-        snapshot, error
-    );
-
-    if (!ok) {
-        std::cerr << "IntegratedServerSession failed: " << error << std::endl;
+	constexpr int radius = 4;
+	const int spawnChunkX = static_cast<int>(std::floor(spawnX / 16.0));
+	const int spawnChunkZ = static_cast<int>(std::floor(spawnZ / 16.0));
+	snapshot.originX = (spawnChunkX - radius) * 16;
+	snapshot.originZ = (spawnChunkZ - radius) * 16;
+	snapshot.minY = 0;
+	snapshot.width = (radius * 2 + 1) * 16;
+	snapshot.depth = (radius * 2 + 1) * 16;
+	snapshot.height = 256;
+	snapshot.blocks.resize(static_cast<std::size_t>(snapshot.width) * snapshot.depth * snapshot.height);
+	snapshot.biomes.resize(static_cast<std::size_t>(snapshot.width) * snapshot.depth);
+	if (!saveHandler->loadOrGenerateChunks(snapshot, worldSeed)) {
+		std::cerr << "Could not load or save world chunks in " << worldDir.string() << std::endl;
         showTitleScreen(window);
         return;
     }
 
-    // 2. Save the world if it's a new world
-    if (!worldName.empty()) {
-        std::filesystem::path worldDir = arguments_.gameDirectory / "minecraft" / "saves" / worldName;
-        std::cout << "Saving world to: " << worldDir.string() << std::endl;
-
-        // Create WorldSaveHandler and save the world
-        world::WorldSaveHandler saveHandler(worldDir.string(), nullptr, nullptr);
-        saveHandler.saveWorld(nullptr);  // TODO: Pass LevelProperties when implemented
-
-        std::cout << "World saved successfully" << std::endl;
-    }
+	saveHandler->saveWorld(nullptr);
 
     // 3. Build the GameRenderer (initialised once per world entry)
     auto gameRenderer = std::make_shared<Render::GameRenderer>();
@@ -440,17 +434,10 @@ void MinecraftClient::showInGameScreen(Render::Window& window,
         window,
         std::move(gameRenderer),
         std::make_shared<network::WorldSnapshot>(std::move(snapshot)),
+		saveHandler,
         spawnX, spawnY, spawnZ,
         worldSeed,
-        /* returnToTitle */ [this, &window, worldName]() {
-            // Save world when leaving
-            if (!worldName.empty()) {
-                std::filesystem::path worldDir = arguments_.gameDirectory / "minecraft" / "saves" / worldName;
-                std::cout << "Saving world on exit to: " << worldDir.string() << std::endl;
-                world::WorldSaveHandler saveHandler(worldDir.string(), nullptr, nullptr);
-                saveHandler.saveWorld(nullptr);
-                std::cout << "World saved on exit" << std::endl;
-            }
+		/* returnToTitle */ [this, &window]() {
             activeInGameScreen_.reset();
             showTitleScreen(window);
         },
