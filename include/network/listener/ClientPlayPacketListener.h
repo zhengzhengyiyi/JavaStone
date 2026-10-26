@@ -4,6 +4,7 @@
 #include "network/packet/ChunkDataS2CPacket.h"
 #include "network/packet/ChatMessageS2CPacket.h"
 #include "network/packet/GameJoinS2CPacket.h"
+#include "network/packet/PlayerPositionLookS2CPacket.h"
 
 namespace network::listener {
 
@@ -18,6 +19,7 @@ public:
     virtual void onGameJoin(const packet::s2c::play::GameJoinS2CPacket& packet) = 0;
     virtual void onChunkData(const packet::s2c::play::ChunkDataS2CPacket& packet) = 0;
     virtual void onChatMessage(const packet::s2c::play::ChatMessageS2CPacket& packet) = 0;
+    virtual void onPlayerPositionLook(const packet::s2c::play::PlayerPositionLookS2CPacket& packet) = 0;
 };
 
 } // namespace network::listener

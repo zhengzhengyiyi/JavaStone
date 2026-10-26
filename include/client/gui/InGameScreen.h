@@ -2,8 +2,9 @@
 
 #include "client/gui/Screen.h"
 #include "client/gui/ChatScreen.h"
+#include "client/ClientPlayerEntity.h"
+#include "client/ClientWorld.h"
 #include "network/Packets.h"
-#include "network/InMemoryNetworkBridge.h"
 #include "render/GameRenderer.h"
 
 #include <atomic>
@@ -18,8 +19,6 @@ namespace Render { class Window; }
 namespace world { class WorldSaveHandler; }
 
 namespace client { class IntegratedClient; }
-namespace server { class IntegratedServer; }
-
 namespace Client::Gui {
 
 /**
@@ -34,11 +33,13 @@ public:
 
     InGameScreen(Render::Window& window,
                  std::shared_ptr<Render::GameRenderer> gameRenderer,
+                 std::shared_ptr<client::IntegratedClient> integratedClient,
                  std::shared_ptr<network::WorldSnapshot> snapshot,
                  std::shared_ptr<world::WorldSaveHandler> saveHandler,
                  int clientViewDistance,
                  double spawnX, double spawnY, double spawnZ,
                  std::int64_t worldSeed,
+                 double mouseSensitivity, bool invertYMouse,
                  ReturnToTitleCallback returnToTitle,
                  OpenScreenCallback openScreen);
 
@@ -72,24 +73,19 @@ private:
     void prepareSnapshot(int centerChunkX, int centerChunkZ, int radius);
     void startChunkLoad(int centerChunkX, int centerChunkZ, int radius);
     void applyLoadedChunks();
+    void unloadChunksOutsideViewDistance();
     void openChatScreen();
 
     Render::Window& window_;
     std::shared_ptr<Render::GameRenderer> gameRenderer_;
-    std::shared_ptr<network::WorldSnapshot> snapshot_;
-    std::shared_ptr<world::WorldSaveHandler> saveHandler_;
-
-    // Network components
-    std::shared_ptr<::network::InMemoryNetworkBridge> networkBridge_;
     std::shared_ptr<client::IntegratedClient> integratedClient_;
-    std::shared_ptr<server::IntegratedServer> integratedServer_;
-
-    // Player state
-    double playerX_ = 0.0;
-    double playerY_ = 64.0;
-    double playerZ_ = 0.0;
-    float  yaw_     = 0.0f;
-    float  pitch_   = 0.0f;
+    std::shared_ptr<network::WorldSnapshot> snapshot_;
+    std::unique_ptr<client::ClientWorld> clientWorld_;
+    client::ClientPlayerEntity player_;
+    std::shared_ptr<world::WorldSaveHandler> saveHandler_;
+    int    cameraPerspective_ = 0; // 0=first, 1=third-back, 2=third-front (following Java)
+    double mouseSensitivity_ = 0.5;
+    bool invertYMouse_ = false;
 
     std::int64_t worldSeed_ = 0;
     int clientViewDistance_ = 12;
@@ -114,10 +110,6 @@ private:
     // Monotonically increasing revision so BlockRenderer always detects a new snapshot
     std::uint64_t nextRevision_ = 1;
 
-    // Mouse sensitivity (degrees per pixel)
-    static constexpr float  kMouseSensitivity = 0.15f;
-    // Movement speed (blocks per tick)
-    static constexpr double kMoveSpeed = 0.2;
 };
 
 } // namespace Client::Gui

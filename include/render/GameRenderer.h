@@ -7,7 +7,7 @@
 
 namespace Render {
 
-class BlockRenderer;
+class WorldRenderer;
 
 class GameRenderer {
 public:
@@ -16,13 +16,15 @@ public:
 
     void initialize(const std::filesystem::path& assetRoot = "assets");
     void render(std::shared_ptr<const network::WorldSnapshot> world, int width, int height,
-                double playerX, double playerY, double playerZ, float yaw, float pitch);
+                double cameraX, double cameraY, double cameraZ, float cameraYaw, float cameraPitch,
+                double cameraEyeHeight,
+                double playerX, double playerY, double playerZ, float playerYaw, bool renderPlayer);
     void shutdown();
     // True while a background mesh build is in progress for the current snapshot
     bool isMeshPending() const;
 
 private:
-    std::unique_ptr<BlockRenderer> blockRenderer_;
+    std::unique_ptr<WorldRenderer> worldRenderer_;
 };
 
 }

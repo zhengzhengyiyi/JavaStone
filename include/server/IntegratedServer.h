@@ -40,6 +40,8 @@ private:
     std::int64_t worldSeed_ = 0;
     double playerX_ = 0.0;
     double playerZ_ = 0.0;
+    double prevPlayerX_ = 0.0;
+    double prevPlayerZ_ = 0.0;
     std::function<const ::world::gen::BiomeDefinition&(int, int)> biomeLookup_;
 };
 

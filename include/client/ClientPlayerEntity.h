@@ -1,0 +1,55 @@
+#pragma once
+
+#include "client/ClientWorld.h"
+#include "entity/PlayerEntity.h"
+#include "util/math/Box.h"
+
+namespace client {
+
+class IntegratedClient;
+
+class ClientPlayerEntity final : public ::PlayerEntity {
+public:
+    explicit ClientPlayerEntity(std::string name = "Player", std::int32_t id = 1);
+
+    void setInput(bool forward, bool backward, bool left, bool right, bool jump);
+    void tickMovement(const ClientWorld& world);
+    void sendMovementPackets(IntegratedClient& network);
+    void setPositionFromServer(double x, double y, double z, float yaw, float pitch);
+    void initializeMovementTracking();
+    void resetVelocity();
+    bool isOnGround() const;
+    Math::Box getBoundingBox() const;
+    double getStandingEyeHeight() const;
+
+private:
+    Math::Vec3d velocity_;
+    bool inputForward_ = false;
+    bool inputBackward_ = false;
+    bool inputLeft_ = false;
+    bool inputRight_ = false;
+    bool jumpDown_ = false;
+    bool jumpWasDown_ = false;
+    bool onGround_ = false;
+    double lastReportedX_ = 0.0;
+    double lastReportedY_ = 0.0;
+    double lastReportedZ_ = 0.0;
+    float lastReportedYaw_ = 0.0f;
+    float lastReportedPitch_ = 0.0f;
+    bool lastReportedOnGround_ = false;
+    int ticksSincePositionPacket_ = 0;
+
+    static constexpr double kWidth = 0.6;
+    static constexpr double kHeight = 1.8;
+    static constexpr double kStandingEyeHeight = kHeight * 0.85;
+    static constexpr double kGravity = 0.08;
+    static constexpr double kJumpVelocity = 0.42;
+    static constexpr double kAirDrag = 0.98;
+    static constexpr double kGroundFriction = 0.546;
+    static constexpr double kMoveAcceleration = 0.1;
+    static constexpr double kAirMoveAcceleration = 0.02;
+    static constexpr double kMovementPacketThresholdSquared = 9.0e-4;
+    static constexpr int kPositionPacketInterval = 20;
+};
+
+}

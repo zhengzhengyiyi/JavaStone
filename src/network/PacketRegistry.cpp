@@ -10,6 +10,7 @@
 #include "network/packet/ChatMessageS2CPacket.h"
 #include "network/packet/PlayerMoveC2SPacket.h"
 #include "network/packet/PlayerPositionLookS2CPacket.h"
+#include "network/packet/RequestChunksC2SPacket.h"
 
 namespace network {
 
@@ -78,6 +79,11 @@ void initializePacketRegistry() {
     registry.registerPacket(NetworkState::PLAY, NetworkSide::SERVERBOUND, 0x17,
         []() -> std::unique_ptr<Packet> {
             return std::make_unique<packet::c2s::play::PlayerMoveC2SPacket_Both>();
+        });
+
+    registry.registerPacket(NetworkState::PLAY, NetworkSide::SERVERBOUND, 0x18,
+        []() -> std::unique_ptr<Packet> {
+            return std::make_unique<packet::c2s::play::RequestChunksC2SPacket>();
         });
 }
 

@@ -1,6 +1,7 @@
 #include "render/BlockRenderer.h"
 
 #include "block/Blocks.h"
+#include "render/Camera.h"
 #include "render/ShaderProgram.h"
 #include "render/TextureManager.h"
 #include "world/gen/BiomeRegistry.h"
@@ -83,69 +84,7 @@ void main() {
 )glsl";
 
 using Vec3 = std::array<float, 3>;
-using Matrix4 = std::array<float, 16>;
-
-Vec3 subtract(const Vec3& first, const Vec3& second) {
-    return {first[0] - second[0], first[1] - second[1], first[2] - second[2]};
-}
-
-float dot(const Vec3& first, const Vec3& second) {
-    return first[0] * second[0] + first[1] * second[1] + first[2] * second[2];
-}
-
-Vec3 cross(const Vec3& first, const Vec3& second) {
-    return {first[1] * second[2] - first[2] * second[1],
-            first[2] * second[0] - first[0] * second[2],
-            first[0] * second[1] - first[1] * second[0]};
-}
-
-Vec3 normalize(const Vec3& value) {
-    const float magnitude = std::sqrt(dot(value, value));
-    if (magnitude == 0.0f) return {0.0f, 0.0f, 0.0f};
-    return {value[0] / magnitude, value[1] / magnitude, value[2] / magnitude};
-}
-
-Matrix4 multiply(const Matrix4& first, const Matrix4& second) {
-    Matrix4 result{};
-    for (int column = 0; column < 4; ++column) {
-        for (int row = 0; row < 4; ++row) {
-            for (int index = 0; index < 4; ++index) {
-                result[column * 4 + row] += first[index * 4 + row] * second[column * 4 + index];
-            }
-        }
-    }
-    return result;
-}
-
-Matrix4 makeViewProjection(float aspect, const Vec3& eye, float yawDegrees, float pitchDegrees) {
-    constexpr float pi = 3.14159265358979323846f;
-    const float yaw = yawDegrees * pi / 180.0f;
-    const float pitch = pitchDegrees * pi / 180.0f;
-    const float horizontalScale = std::cos(pitch);
-    const Vec3 forward = normalize({-std::sin(yaw) * horizontalScale,
-                                    -std::sin(pitch),
-                                    std::cos(yaw) * horizontalScale});
-    const Vec3 side = normalize(cross(forward, {0.0f, 1.0f, 0.0f}));
-    const Vec3 up = cross(side, forward);
-    const Matrix4 view = {
-        side[0], up[0], -forward[0], 0.0f,
-        side[1], up[1], -forward[1], 0.0f,
-        side[2], up[2], -forward[2], 0.0f,
-        -dot(side, eye), -dot(up, eye), dot(forward, eye), 1.0f
-    };
-    constexpr float nearPlane = 0.1f;
-    constexpr float farPlane = 300.0f;
-    const float focalLength = 1.0f / std::tan(70.0f * pi / 360.0f);
-    const Matrix4 projection = {
-        focalLength / aspect, 0.0f, 0.0f, 0.0f,
-        0.0f, focalLength, 0.0f, 0.0f,
-        0.0f, 0.0f, (farPlane + nearPlane) / (nearPlane - farPlane), -1.0f,
-        0.0f, 0.0f, (2.0f * farPlane * nearPlane) / (nearPlane - farPlane), 0.0f
-    };
-    return multiply(projection, view);
-}
-
-bool isChunkVisible(const Matrix4& matrix, int chunkX, int chunkZ) {
+bool isChunkVisible(const Camera::Matrix4& matrix, int chunkX, int chunkZ) {
     const float minX = static_cast<float>(chunkX * 16);
     const float maxX = minX + 16.0f;
     const float minZ = static_cast<float>(chunkZ * 16);
@@ -441,7 +380,7 @@ void BlockRenderer::requestNextChunkMesh(const network::WorldSnapshot& world) {
 }
 
 void BlockRenderer::render(std::shared_ptr<const network::WorldSnapshot> worldSnapshot, int width, int height,
-                           double playerX, double playerY, double playerZ, float yaw, float pitch) {
+                           float cameraPitch, const Camera::Matrix4& viewProjection) {
     if (!initialized_ || !worldSnapshot || !worldSnapshot->isValid() || width <= 0 || height <= 0) return;
     const network::WorldSnapshot& world = *worldSnapshot;
     uploadCompletedChunkMesh();
@@ -461,7 +400,7 @@ void BlockRenderer::render(std::shared_ptr<const network::WorldSnapshot> worldSn
     glDisable(GL_DEPTH_TEST);
     skyProgram_->use();
     constexpr float pi = 3.14159265358979323846f;
-    skyProgram_->setUniform("cameraPitch", pitch * pi / 180.0f);
+    skyProgram_->setUniform("cameraPitch", cameraPitch * pi / 180.0f);
     glBindVertexArray(vertexArray_);
     glDrawArrays(GL_TRIANGLES, 0, 3);
     glBindVertexArray(0);
@@ -471,9 +410,6 @@ void BlockRenderer::render(std::shared_ptr<const network::WorldSnapshot> worldSn
     glDepthFunc(GL_LEQUAL);
     program_->use();
     program_->setUniform("blockTexture", 0);
-    const Vec3 eye = {static_cast<float>(playerX), static_cast<float>(playerY + 1.62),
-                      static_cast<float>(playerZ)};
-    const Matrix4 viewProjection = makeViewProjection(static_cast<float>(width) / height, eye, yaw, pitch);
     program_->setUniformMatrix4("viewProjection", viewProjection.data());
     glBindVertexArray(vertexArray_);
     glActiveTexture(GL_TEXTURE0);

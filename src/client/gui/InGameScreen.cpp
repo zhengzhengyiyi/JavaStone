@@ -2,15 +2,10 @@
 #include "client/gui/GameMenuScreen.h"
 #include "client/gui/ChatScreen.h"
 #include "client/IntegratedClient.h"
-#include "server/IntegratedServer.h"
 #include "render/Window.h"
 #include "world/ChunkDistance.h"
-#include "world/ChunkSerializer.h"
 #include "world/WorldSaveHandler.h"
-#include "world/gen/BiomeRegistry.h"
 #include "world/structure/StructureManager.h"
-#include "network/PacketRegistry.h"
-#include "network/PacketByteBuf.h"
 
 #include <GLFW/glfw3.h>
 #include <algorithm>
@@ -26,45 +21,34 @@ namespace Client::Gui {
 
 InGameScreen::InGameScreen(Render::Window& window,
                            std::shared_ptr<Render::GameRenderer> gameRenderer,
+                           std::shared_ptr<client::IntegratedClient> integratedClient,
                            std::shared_ptr<network::WorldSnapshot> snapshot,
                            std::shared_ptr<world::WorldSaveHandler> saveHandler,
                            int clientViewDistance,
                            double spawnX, double spawnY, double spawnZ,
                            std::int64_t worldSeed,
+                           double mouseSensitivity, bool invertYMouse,
                            ReturnToTitleCallback returnToTitle,
                            OpenScreenCallback openScreen)
     : Screen("in_game")
     , window_(window)
     , gameRenderer_(std::move(gameRenderer))
+    , integratedClient_(std::move(integratedClient))
     , snapshot_(std::move(snapshot))
+    , clientWorld_(std::make_unique<client::ClientWorld>(snapshot_))
     , saveHandler_(std::move(saveHandler))
-    , playerX_(spawnX)
-    , playerY_(spawnY)
-    , playerZ_(spawnZ)
     , worldSeed_(worldSeed)
     , clientViewDistance_(world::ChunkDistance::clampClientViewDistance(clientViewDistance))
+    , mouseSensitivity_(mouseSensitivity)
+    , invertYMouse_(invertYMouse)
     , returnToTitle_(std::move(returnToTitle))
     , openScreen_(std::move(openScreen))
 {
-    // Initialize packet registry
-    network::initializePacketRegistry();
-
-    // Create network components
-    networkBridge_ = std::make_shared<network::InMemoryNetworkBridge>();
-    integratedClient_ = std::make_shared<client::IntegratedClient>();
-    integratedServer_ = std::make_shared<server::IntegratedServer>();
-
-    // Initialize server with world data
-    auto biomeLookup = [this](int worldX, int worldZ) -> const world::gen::BiomeDefinition& {
-        const std::vector<std::uint8_t> biome =
-            world::ChunkSerializer::generateBiomeMap(worldSeed_, worldX, worldZ, 1, 1);
-        return world::gen::BiomeRegistry::fromRawId(biome.front());
-    };
-    integratedServer_->initialize(worldSeed_, biomeLookup);
-
-    // Connect client and server via bridge
-    integratedClient_->connectToNetwork(*networkBridge_);
-    integratedServer_->connectToNetwork(*networkBridge_);
+    player_.setPosition(spawnX, std::max(spawnY, 100.0), spawnZ);
+    player_.initializeMovementTracking();
+    integratedClient_->setPlayerPositionCallback([this](double x, double y, double z, float yaw, float pitch) {
+        player_.setPositionFromServer(x, y, z, yaw, pitch);
+    });
 
     // Set up chat message callback
     integratedClient_->setChatMessageCallback([this](const std::string& message) {
@@ -94,6 +78,7 @@ InGameScreen::InGameScreen(Render::Window& window,
         snapshotCentreZ_ = snapshot_->originZ + snapshot_->depth / 2;
         viewDistanceChanged_ = true;
     }
+
 }
 
 void InGameScreen::init(int width, int height) {
@@ -114,8 +99,15 @@ void InGameScreen::setClientViewDistance(int distance) {
 }
 
 void InGameScreen::tick() {
-    // Update server with player position
-    integratedServer_->updatePlayerPosition(playerX_, playerZ_);
+    double mouseDeltaX = 0.0;
+    double mouseDeltaY = 0.0;
+    window_.getMouseDelta(mouseDeltaX, mouseDeltaY);
+    player_.look(mouseDeltaX, mouseDeltaY, mouseSensitivity_, invertYMouse_);
+    player_.setInput(window_.isKeyDown(GLFW_KEY_W), window_.isKeyDown(GLFW_KEY_S),
+                     window_.isKeyDown(GLFW_KEY_A), window_.isKeyDown(GLFW_KEY_D),
+                     window_.isKeyDown(GLFW_KEY_SPACE));
+    player_.tickMovement(*clientWorld_);
+    player_.sendMovementPackets(*integratedClient_);
 
     if (viewDistanceChanged_) {
         pendingSnapshotViewDistance_ = clientViewDistance_;
@@ -123,34 +115,6 @@ void InGameScreen::tick() {
         viewDistanceChanged_ = false;
     }
 
-    double dx = 0.0, dy = 0.0;
-    window_.getMouseDelta(dx, dy);
-    yaw_ += static_cast<float>(dx) * kMouseSensitivity;
-    pitch_ += static_cast<float>(dy) * kMouseSensitivity;
-    pitch_ = std::clamp(pitch_, -89.9f, 89.9f);
-
-    const double radYaw = yaw_ * (M_PI / 180.0);
-    const double fwdX = -std::sin(radYaw);
-    const double fwdZ = std::cos(radYaw);
-    const double rightX = -std::cos(radYaw);
-    const double rightZ = std::sin(radYaw);
-
-    double moveX = 0.0, moveZ = 0.0, moveY = 0.0;
-    if (window_.isKeyDown(GLFW_KEY_W)) { moveX += fwdX; moveZ += fwdZ; }
-    if (window_.isKeyDown(GLFW_KEY_S)) { moveX -= fwdX; moveZ -= fwdZ; }
-    if (window_.isKeyDown(GLFW_KEY_A)) { moveX -= rightX; moveZ -= rightZ; }
-    if (window_.isKeyDown(GLFW_KEY_D)) { moveX += rightX; moveZ += rightZ; }
-    if (window_.isKeyDown(GLFW_KEY_SPACE)) moveY += 1.0;
-    if (window_.isKeyDown(GLFW_KEY_LEFT_SHIFT)) moveY -= 1.0;
-
-    const double horizontalLength = std::sqrt(moveX * moveX + moveZ * moveZ);
-    if (horizontalLength > 1.0) {
-        moveX /= horizontalLength;
-        moveZ /= horizontalLength;
-    }
-    playerX_ += moveX * kMoveSpeed;
-    playerY_ += moveY * kMoveSpeed;
-    playerZ_ += moveZ * kMoveSpeed;
     maybeRechunk();
 }
 
@@ -168,8 +132,8 @@ void InGameScreen::maybeRechunk() {
     if (initialMeshSubmitted_ && !expandedSnapshotPrepared_ &&
         (!gameRenderer_ || !gameRenderer_->isMeshPending())) {
         const int radius = world::ChunkDistance::getServerWatchDistance(clientViewDistance_);
-        const int centerChunkX = static_cast<int>(std::floor(playerX_ / 16.0));
-        const int centerChunkZ = static_cast<int>(std::floor(playerZ_ / 16.0));
+        const int centerChunkX = static_cast<int>(std::floor(player_.getX() / 16.0));
+        const int centerChunkZ = static_cast<int>(std::floor(player_.getZ() / 16.0));
         prepareSnapshot(centerChunkX, centerChunkZ, radius);
         expandedSnapshotPrepared_ = true;
         viewDistanceChanged_ = true;
@@ -177,6 +141,7 @@ void InGameScreen::maybeRechunk() {
 
     if (expandedSnapshotPrepared_ && (!gameRenderer_ || !gameRenderer_->isMeshPending())) {
         applyLoadedChunks();
+        unloadChunksOutsideViewDistance();
     }
     if (pendingSnapshot_.valid() || !expandedSnapshotPrepared_) return;
 
@@ -186,8 +151,8 @@ void InGameScreen::maybeRechunk() {
     }
 
     const int watchDistance = world::ChunkDistance::getServerWatchDistance(clientViewDistance_);
-    const int centerChunkX = static_cast<int>(std::floor(playerX_ / 16.0));
-    const int centerChunkZ = static_cast<int>(std::floor(playerZ_ / 16.0));
+    const int centerChunkX = static_cast<int>(std::floor(player_.getX() / 16.0));
+    const int centerChunkZ = static_cast<int>(std::floor(player_.getZ() / 16.0));
     const int dx = centerChunkX - pendingCenterChunkX_;
     const int dz = centerChunkZ - pendingCenterChunkZ_;
     const int recenterThreshold = std::max(1, watchDistance / 2);
@@ -198,7 +163,7 @@ void InGameScreen::maybeRechunk() {
 
     prepareSnapshot(centerChunkX, centerChunkZ, watchDistance);
     // Request chunks from server instead of generating locally (async)
-    integratedServer_->requestChunksAroundPlayer(playerX_, playerZ_, watchDistance);
+    integratedClient_->requestChunksAroundPlayer(player_.getX(), player_.getZ(), watchDistance);
 }
 
 void InGameScreen::prepareSnapshot(int centerChunkX, int centerChunkZ, int radius) {
@@ -251,6 +216,7 @@ void InGameScreen::prepareSnapshot(int centerChunkX, int centerChunkZ, int radiu
     }
     expanded->revision = nextRevision_++;
     snapshot_ = std::move(expanded);
+    clientWorld_->setSnapshot(snapshot_);
     snapshotCentreX_ = centerChunkX * 16;
     snapshotCentreZ_ = centerChunkZ * 16;
     pendingCenterChunkX_ = centerChunkX;
@@ -299,11 +265,80 @@ void InGameScreen::applyLoadedChunks() {
     if (changed) snapshot_->revision = nextRevision_++;
 }
 
+void InGameScreen::unloadChunksOutsideViewDistance() {
+    if (!snapshot_ || snapshot_->loadedChunks.empty()) return;
+
+    const int centerChunkX = static_cast<int>(std::floor(player_.getX() / 16.0));
+    const int centerChunkZ = static_cast<int>(std::floor(player_.getZ() / 16.0));
+    const int watchDistance = world::ChunkDistance::getServerWatchDistance(clientViewDistance_);
+
+    bool changed = false;
+    const int columns = snapshot_->width / 16;
+    const int rows = snapshot_->depth / 16;
+
+    for (int chunkZ = 0; chunkZ < rows; ++chunkZ) {
+        for (int chunkX = 0; chunkX < columns; ++chunkX) {
+            const std::size_t chunkIndex = static_cast<std::size_t>(chunkZ) * columns + chunkX;
+            if (!snapshot_->loadedChunks[chunkIndex]) continue;
+
+            const int worldChunkX = snapshot_->originX / 16 + chunkX;
+            const int worldChunkZ = snapshot_->originZ / 16 + chunkZ;
+
+            const int dx = worldChunkX - centerChunkX;
+            const int dz = worldChunkZ - centerChunkZ;
+
+            // Unload chunk if outside circular view distance
+            if (!world::ChunkDistance::isWithinCircularViewDistance(dx, dz, watchDistance)) {
+                // Clear chunk data (set to air/blocks=0)
+                for (int y = 0; y < 256; ++y) {
+                    for (int z = 0; z < 16; ++z) {
+                        for (int x = 0; x < 16; ++x) {
+                            const std::size_t index = (static_cast<std::size_t>(y) * snapshot_->depth + chunkZ * 16 + z) *
+                                                     snapshot_->width + chunkX * 16 + x;
+                            snapshot_->blocks[index] = 0; // Air block
+                        }
+                    }
+                }
+                snapshot_->loadedChunks[chunkIndex] = 0;
+                changed = true;
+            }
+        }
+    }
+
+    if (changed) snapshot_->revision = nextRevision_++;
+}
+
 void InGameScreen::renderWorld() {
     if (gameRenderer_ && snapshot_) {
+        // Calculate camera position based on perspective
+        double camX = player_.getX();
+        double camY = player_.getY();
+        double camZ = player_.getZ();
+        float camYaw = player_.getYaw();
+        float camPitch = player_.getPitch();
+
+        if (cameraPerspective_ != 0) {
+            const double thirdPersonDistance = 4.0;
+            if (cameraPerspective_ == 2) {
+                camYaw += 180.0f;
+                camPitch = -camPitch;
+            }
+
+            const double yawRadians = camYaw * (M_PI / 180.0);
+            const double pitchRadians = camPitch * (M_PI / 180.0);
+            const double horizontalScale = std::cos(pitchRadians);
+            const double forwardX = -std::sin(yawRadians) * horizontalScale;
+            const double forwardY = -std::sin(pitchRadians);
+            const double forwardZ = std::cos(yawRadians) * horizontalScale;
+            camX -= forwardX * thirdPersonDistance;
+            camY -= forwardY * thirdPersonDistance;
+            camZ -= forwardZ * thirdPersonDistance;
+        }
+
         gameRenderer_->render(snapshot_, width_, height_,
-                              playerX_, playerY_, playerZ_,
-                              yaw_, pitch_);
+                      camX, camY, camZ, camYaw, camPitch,
+                      player_.getStandingEyeHeight(),
+                      player_.getX(), player_.getY(), player_.getZ(), player_.getYaw(), cameraPerspective_ != 0);
         initialMeshSubmitted_ = true;
     }
 }
@@ -324,9 +359,9 @@ void InGameScreen::render(const DrawContext& context, double /*mouseX*/, double 
     if (context.text) {
         const std::string pos =
             "XYZ: " +
-            std::to_string(static_cast<int>(playerX_)) + " / " +
-            std::to_string(static_cast<int>(playerY_)) + " / " +
-            std::to_string(static_cast<int>(playerZ_));
+            std::to_string(static_cast<int>(player_.getX())) + " / " +
+            std::to_string(static_cast<int>(player_.getY())) + " / " +
+            std::to_string(static_cast<int>(player_.getZ()));
         context.text(pos, 4, 4, 0xffffffff, false, 1);
         context.text("WASD: move  Space/Shift: up/down  T: chat  Esc: menu",
                      4, height_ - 12, 0xffaaaa00, false, 1);
@@ -347,6 +382,11 @@ bool InGameScreen::keyPressed(int key) {
     }
     if (key == GLFW_KEY_T || key == GLFW_KEY_SLASH) {
         openChatScreen();
+        return true;
+    }
+    if (key == GLFW_KEY_F5) {
+        // Cycle camera perspective: 0=first, 1=third-back, 2=third-front
+        cameraPerspective_ = (cameraPerspective_ + 1) % 3;
         return true;
     }
     return false;

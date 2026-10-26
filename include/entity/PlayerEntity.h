@@ -4,7 +4,7 @@
 
 #include <string>
 
-class PlayerEntity final : public LivingEntity {
+class PlayerEntity : public LivingEntity {
 public:
     explicit PlayerEntity(std::string name = "Player", std::int32_t id = 1);
 
