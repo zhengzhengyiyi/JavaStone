@@ -3,6 +3,7 @@
 #include "block/Blocks.h"
 #include "render/ShaderProgram.h"
 #include "render/TextureManager.h"
+#include "world/gen/BiomeRegistry.h"
 
 #if defined(__APPLE__)
 #define GL_SILENCE_DEPRECATION
@@ -11,6 +12,9 @@
 #include <GL/glew.h>
 #endif
 
+#include <png.h>
+
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstdint>
@@ -43,6 +47,7 @@ uniform sampler2D blockTexture;
 out vec4 fragmentColor;
 void main() {
     vec4 texel = texture(blockTexture, uv);
+    if (texel.a < 0.1) discard;
     fragmentColor = vec4(texel.rgb * tint, texel.a);
 }
 )glsl";
@@ -218,6 +223,20 @@ void appendQuad(std::vector<float>& vertices, const std::array<Vec3, 4>& corners
     appendVertex(vertices, corners[3], 0.0f, 1.0f, tint);
 }
 
+std::uint32_t colorFromImage(const png_image& image, const std::vector<png_byte>& pixels, int x, int y) {
+    const std::size_t index = (static_cast<std::size_t>(y) * image.width + x) * 4;
+    return (static_cast<std::uint32_t>(pixels[index]) << 16) |
+           (static_cast<std::uint32_t>(pixels[index + 1]) << 8) |
+           static_cast<std::uint32_t>(pixels[index + 2]);
+}
+
+std::array<float, 3> colorComponents(std::uint32_t color) {
+    constexpr float scale = 1.0f / 255.0f;
+    return {static_cast<float>((color >> 16) & 0xff) * scale,
+            static_cast<float>((color >> 8) & 0xff) * scale,
+            static_cast<float>(color & 0xff) * scale};
+}
+
 }
 
 BlockRenderer::BlockRenderer() = default;
@@ -229,6 +248,25 @@ void BlockRenderer::initialize(const std::filesystem::path& assetRoot) {
     textures_ = std::make_unique<TextureManager>(assetRoot);
     program_ = std::make_unique<ShaderProgram>(BLOCK_VERTEX_SHADER, BLOCK_FRAGMENT_SHADER);
     skyProgram_ = std::make_unique<ShaderProgram>(SKY_VERTEX_SHADER, SKY_FRAGMENT_SHADER);
+    foliageColors_.fill(4764952);
+    const std::filesystem::path foliagePath = assetRoot_ / "minecraft/textures/colormap/foliage.png";
+    png_image foliageImage{};
+    foliageImage.version = PNG_IMAGE_VERSION;
+    if (png_image_begin_read_from_file(&foliageImage, foliagePath.string().c_str())) {
+        foliageImage.format = PNG_FORMAT_RGBA;
+        std::vector<png_byte> pixels(PNG_IMAGE_SIZE(foliageImage));
+        if (foliageImage.width == 256 && foliageImage.height == 256 &&
+            png_image_finish_read(&foliageImage, nullptr, pixels.data(), 0, nullptr)) {
+            for (const world::gen::BiomeDefinition& biome : world::gen::BiomeRegistry::all()) {
+                const double temperature = std::clamp(static_cast<double>(biome.temperature), 0.0, 1.0);
+                const double downfall = std::clamp(static_cast<double>(biome.rainfall), 0.0, 1.0);
+                const int x = static_cast<int>((1.0 - temperature) * 255.0);
+                const int y = static_cast<int>((1.0 - downfall * temperature) * 255.0);
+                foliageColors_[biome.id] = colorFromImage(foliageImage, pixels, x, y);
+            }
+        }
+        png_image_free(&foliageImage);
+    }
     glGenVertexArrays(1, &vertexArray_);
     glBindVertexArray(vertexArray_);
     glBindVertexArray(0);
@@ -248,7 +286,8 @@ void BlockRenderer::initialize(const std::filesystem::path& assetRoot) {
 }
 
 BlockRenderer::ChunkMeshData BlockRenderer::buildChunkMesh(
-        int chunkX, int chunkZ, std::vector<std::uint16_t> blocks) {
+    int chunkX, int chunkZ, std::vector<std::uint16_t> blocks,
+    std::vector<std::uint8_t> biomes, std::array<std::uint32_t, 256> foliageColors) {
     ChunkMeshData mesh;
     mesh.chunkX = chunkX;
     mesh.chunkZ = chunkZ;
@@ -285,11 +324,24 @@ BlockRenderer::ChunkMeshData BlockRenderer::buildChunkMesh(
                 const std::array<Vec3, 6> shade = {{{1.0f,1.0f,1.0f}, {0.55f,0.55f,0.55f},
                                                      {0.78f,0.78f,0.78f}, {0.72f,0.72f,0.72f},
                                                      {0.86f,0.86f,0.86f}, {0.82f,0.82f,0.82f}}};
+                const auto blockName = block::Blocks::get(static_cast<block::BlockId>(block)).name;
+                const bool isSpruceLeaves = blockName == "minecraft:spruce_leaves";
+                const bool isBirchLeaves = blockName == "minecraft:birch_leaves";
+                const bool isBiomeTintedLeaves = blockName == "minecraft:oak_leaves" ||
+                    blockName == "minecraft:jungle_leaves" || blockName == "minecraft:acacia_leaves" ||
+                    blockName == "minecraft:dark_oak_leaves";
+                const std::uint8_t biomeId = biomes.size() == 18 * 18 ? biomes[z * 18 + x] : 1;
+                const Vec3 foliageTint = isSpruceLeaves ? colorComponents(0x619961) :
+                    isBirchLeaves ? colorComponents(8431445) :
+                    colorComponents(foliageColors[biomeId]);
                 for (int face = 0; face < 6; ++face) {
                     if (neighbors[face] != 0) continue;
                     Vec3 tint = shade[face];
                     if (block == 4 && face == 0) tint = {0.60f, 0.82f, 0.48f};
                     if (block == 5) tint = {0.66f, 0.82f, 1.0f};
+                    if (isSpruceLeaves || isBirchLeaves || isBiomeTintedLeaves) {
+                        tint = {tint[0] * foliageTint[0], tint[1] * foliageTint[1], tint[2] * foliageTint[2]};
+                    }
                     appendQuad(materialVertices[materialFor(block, face)], faces[face], tint);
                 }
             }
@@ -362,6 +414,7 @@ void BlockRenderer::requestNextChunkMesh(const network::WorldSnapshot& world) {
     if (selectedDistance == std::numeric_limits<std::int64_t>::max()) return;
 
     std::vector<std::uint16_t> blocks(18 * 18 * 256);
+    std::vector<std::uint8_t> biomes(18 * 18, 1);
     const int localX = selectedX * 16 - world.originX;
     const int localZ = selectedZ * 16 - world.originZ;
     for (int y = 0; y < 256; ++y) {
@@ -372,9 +425,19 @@ void BlockRenderer::requestNextChunkMesh(const network::WorldSnapshot& world) {
             }
         }
     }
+    for (int z = 0; z < 18; ++z) {
+        for (int x = 0; x < 18; ++x) {
+            const int sampleX = localX + x - 1;
+            const int sampleZ = localZ + z - 1;
+            if (sampleX >= 0 && sampleX < world.width && sampleZ >= 0 && sampleZ < world.depth &&
+                !world.biomes.empty()) {
+                biomes[z * 18 + x] = world.biomes[static_cast<std::size_t>(sampleZ) * world.width + sampleX];
+            }
+        }
+    }
     requestedChunkMeshes_.insert({selectedX, selectedZ});
     pendingChunkMesh_ = std::async(std::launch::async, &BlockRenderer::buildChunkMesh,
-                                   selectedX, selectedZ, std::move(blocks));
+                                   selectedX, selectedZ, std::move(blocks), std::move(biomes), foliageColors_);
 }
 
 void BlockRenderer::render(std::shared_ptr<const network::WorldSnapshot> worldSnapshot, int width, int height,
