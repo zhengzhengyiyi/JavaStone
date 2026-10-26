@@ -29,6 +29,7 @@ public:
                  std::shared_ptr<Render::GameRenderer> gameRenderer,
                  std::shared_ptr<network::WorldSnapshot> snapshot,
                  std::shared_ptr<world::WorldSaveHandler> saveHandler,
+                 int clientViewDistance,
                  double spawnX, double spawnY, double spawnZ,
                  std::int64_t worldSeed,
                  ReturnToTitleCallback returnToTitle,
@@ -40,6 +41,7 @@ public:
     void render(const DrawContext& context, double mouseX, double mouseY) override;
     bool keyPressed(int key) override;
     bool shouldCloseOnEscape() const override { return false; }
+    void setClientViewDistance(int distance);
 
     // Called by MinecraftClient::render() so terrain stays visible behind the pause menu.
     void renderWorld();
@@ -61,6 +63,8 @@ private:
     float  pitch_   = 0.0f;
 
     std::int64_t worldSeed_ = 0;
+    int clientViewDistance_ = 12;
+    bool viewDistanceChanged_ = false;
 
     ReturnToTitleCallback returnToTitle_;
     OpenScreenCallback    openScreen_;
@@ -73,11 +77,6 @@ private:
     int snapshotCentreZ_ = 0;
     // Monotonically increasing revision so BlockRenderer always detects a new snapshot
     std::uint64_t nextRevision_ = 1;
-
-    // How many blocks from snapshot centre before we re-request (half the
-    // render-distance radius = 4*16/2 = 32 blocks)
-    static constexpr int kRechunkThreshold = 32;
-    static constexpr int kRenderDistance   = 4;
 
     // Mouse sensitivity (degrees per pixel)
     static constexpr float  kMouseSensitivity = 0.15f;
