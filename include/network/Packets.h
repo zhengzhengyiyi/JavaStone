@@ -18,13 +18,17 @@ struct WorldSnapshot {
     std::int32_t height = 0;
     std::vector<std::uint16_t> blocks;
     std::vector<std::uint8_t> biomes;
+    std::vector<std::uint8_t> loadedChunks;
     std::uint64_t revision = 0;
 
     bool isValid() const {
         return width > 0 && depth > 0 && height > 0 &&
                blocks.size() == static_cast<std::size_t>(width) * static_cast<std::size_t>(depth) *
                                     static_cast<std::size_t>(height) &&
-               (biomes.empty() || biomes.size() == static_cast<std::size_t>(width) * static_cast<std::size_t>(depth));
+                             (biomes.empty() || biomes.size() == static_cast<std::size_t>(width) * static_cast<std::size_t>(depth)) &&
+                             (loadedChunks.empty() ||
+                                (width % 16 == 0 && depth % 16 == 0 &&
+                                 loadedChunks.size() == static_cast<std::size_t>(width / 16) * (depth / 16)));
     }
 
     std::uint16_t getBlock(int x, int y, int z) const {

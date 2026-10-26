@@ -14,6 +14,7 @@
 #include <array>
 #include <cmath>
 #include <cstdint>
+#include <limits>
 #include <map>
 #include <string>
 #include <utility>
@@ -195,18 +196,7 @@ void BlockRenderer::initialize(const std::filesystem::path& assetRoot) {
     program_ = std::make_unique<ShaderProgram>(BLOCK_VERTEX_SHADER, BLOCK_FRAGMENT_SHADER);
     skyProgram_ = std::make_unique<ShaderProgram>(SKY_VERTEX_SHADER, SKY_FRAGMENT_SHADER);
     glGenVertexArrays(1, &vertexArray_);
-    glGenBuffers(1, &vertexBuffer_);
     glBindVertexArray(vertexArray_);
-    glBindBuffer(GL_ARRAY_BUFFER, vertexBuffer_);
-    constexpr GLsizei stride = static_cast<GLsizei>(8 * sizeof(float));
-    glEnableVertexAttribArray(0);
-    glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, stride, nullptr);
-    glEnableVertexAttribArray(1);
-    glVertexAttribPointer(1, 2, GL_FLOAT, GL_FALSE, stride,
-                          reinterpret_cast<const void*>(3 * sizeof(float)));
-    glEnableVertexAttribArray(2);
-    glVertexAttribPointer(2, 3, GL_FLOAT, GL_FALSE, stride,
-                          reinterpret_cast<const void*>(5 * sizeof(float)));
     glBindVertexArray(0);
     for (const std::string& path : {
              "minecraft/textures/block/stone.png",
@@ -223,37 +213,39 @@ void BlockRenderer::initialize(const std::filesystem::path& assetRoot) {
     initialized_ = true;
 }
 
-BlockRenderer::MeshData BlockRenderer::buildMesh(std::shared_ptr<const network::WorldSnapshot> worldSnapshot) {
-    const network::WorldSnapshot& world = *worldSnapshot;
-    MeshData mesh;
+BlockRenderer::ChunkMeshData BlockRenderer::buildChunkMesh(
+        int chunkX, int chunkZ, std::vector<std::uint16_t> blocks) {
+    ChunkMeshData mesh;
+    mesh.chunkX = chunkX;
+    mesh.chunkZ = chunkZ;
     std::map<std::uint16_t, std::vector<float>> materialVertices;
-    const float centerX = static_cast<float>(world.originX) + world.width * 0.5f;
-    const float centerZ = static_cast<float>(world.originZ) + world.depth * 0.5f;
-    auto pos = [&](int x, int y, int z) -> Vec3 {
-        return {static_cast<float>(world.originX + x) - centerX,
-                static_cast<float>(world.minY + y),
-                static_cast<float>(world.originZ + z) - centerZ};
+    auto pos = [](int x, int y, int z) -> Vec3 {
+        return {static_cast<float>(x), static_cast<float>(y), static_cast<float>(z)};
     };
 
-    for (int y = 0; y < world.height; ++y) {
-        for (int z = 0; z < world.depth; ++z) {
-            for (int x = 0; x < world.width; ++x) {
-                const std::uint16_t block = world.getBlock(x, world.minY + y, z);
+    auto blockAt = [&blocks](int x, int y, int z) -> std::uint16_t {
+        if (x < 0 || x >= 18 || y < 0 || y >= 256 || z < 0 || z >= 18) return 0;
+        return blocks[(static_cast<std::size_t>(y) * 18 + z) * 18 + x];
+    };
+    for (int y = 0; y < 256; ++y) {
+        for (int z = 1; z <= 16; ++z) {
+            for (int x = 1; x <= 16; ++x) {
+                const std::uint16_t block = blockAt(x, y, z);
                 if (block == 0) continue;
                 if (block != static_cast<std::uint16_t>(block::BlockId::WATER) &&
                     !block::Blocks::get(static_cast<block::BlockId>(block)).solid) continue;
                 const std::array<std::uint16_t, 6> neighbors = {
-                    world.getBlock(x, world.minY + y + 1, z), world.getBlock(x, world.minY + y - 1, z),
-                    world.getBlock(x - 1, world.minY + y, z), world.getBlock(x + 1, world.minY + y, z),
-                    world.getBlock(x, world.minY + y, z - 1), world.getBlock(x, world.minY + y, z + 1)
+                    blockAt(x, y + 1, z), blockAt(x, y - 1, z),
+                    blockAt(x - 1, y, z), blockAt(x + 1, y, z),
+                    blockAt(x, y, z - 1), blockAt(x, y, z + 1)
                 };
                 const std::array<std::array<Vec3, 4>, 6> faces = {{
-                    {{pos(x,y+1,z), pos(x,y+1,z+1), pos(x+1,y+1,z+1), pos(x+1,y+1,z)}},
-                    {{pos(x,y,z+1), pos(x,y,z), pos(x+1,y,z), pos(x+1,y,z+1)}},
-                    {{pos(x,y,z), pos(x,y,z+1), pos(x,y+1,z+1), pos(x,y+1,z)}},
-                    {{pos(x+1,y,z+1), pos(x+1,y,z), pos(x+1,y+1,z), pos(x+1,y+1,z+1)}},
-                    {{pos(x+1,y,z), pos(x,y,z), pos(x,y+1,z), pos(x+1,y+1,z)}},
-                    {{pos(x,y,z+1), pos(x+1,y,z+1), pos(x+1,y+1,z+1), pos(x,y+1,z+1)}}
+                    {{pos(x-1,y+1,z-1), pos(x-1,y+1,z), pos(x,y+1,z), pos(x,y+1,z-1)}},
+                    {{pos(x-1,y,z), pos(x-1,y,z-1), pos(x,y,z-1), pos(x,y,z)}},
+                    {{pos(x-1,y,z-1), pos(x-1,y,z), pos(x-1,y+1,z), pos(x-1,y+1,z-1)}},
+                    {{pos(x,y,z), pos(x,y,z-1), pos(x,y+1,z-1), pos(x,y+1,z)}},
+                    {{pos(x,y,z-1), pos(x-1,y,z-1), pos(x-1,y+1,z-1), pos(x,y+1,z-1)}},
+                    {{pos(x-1,y,z), pos(x,y,z), pos(x,y+1,z), pos(x-1,y+1,z)}}
                 }};
                 const std::array<Vec3, 6> shade = {{{1.0f,1.0f,1.0f}, {0.55f,0.55f,0.55f},
                                                      {0.78f,0.78f,0.78f}, {0.72f,0.72f,0.72f},
@@ -269,7 +261,6 @@ BlockRenderer::MeshData BlockRenderer::buildMesh(std::shared_ptr<const network::
         }
     }
 
-    std::vector<float> combined;
     std::size_t totalFloats = 0;
     for (const auto& entry : materialVertices) totalFloats += entry.second.size();
     mesh.vertices.reserve(totalFloats);
@@ -279,63 +270,94 @@ BlockRenderer::MeshData BlockRenderer::buildMesh(std::shared_ptr<const network::
         firstVertex += mesh.batches.back().vertexCount;
         mesh.vertices.insert(mesh.vertices.end(), vertices.begin(), vertices.end());
     }
-
-    mesh.originX = world.originX;
-    mesh.originZ = world.originZ;
-    mesh.minY = world.minY;
-    mesh.width = world.width;
-    mesh.depth = world.depth;
-    mesh.height = world.height;
-    mesh.revision = world.revision;
     return mesh;
 }
 
-void BlockRenderer::uploadMesh(MeshData mesh) {
-    glBindBuffer(GL_ARRAY_BUFFER, vertexBuffer_);
-    glBufferData(GL_ARRAY_BUFFER, static_cast<GLsizeiptr>(mesh.vertices.size() * sizeof(float)),
-                 mesh.vertices.data(), GL_STATIC_DRAW);
-    batches_ = std::move(mesh.batches);
-    uploadedOriginX_ = mesh.originX;
-    uploadedOriginZ_ = mesh.originZ;
-    uploadedMinY_ = mesh.minY;
-    uploadedWidth_ = mesh.width;
-    uploadedDepth_ = mesh.depth;
-    uploadedHeight_ = mesh.height;
-    uploadedRevision_ = mesh.revision;
-    hasMesh_ = true;
+bool BlockRenderer::isChunkLoaded(const network::WorldSnapshot& world, int chunkX, int chunkZ) const {
+    if (world.loadedChunks.empty()) return false;
+    const int localChunkX = chunkX - world.originX / 16;
+    const int localChunkZ = chunkZ - world.originZ / 16;
+    const int columns = world.width / 16;
+    const int rows = world.depth / 16;
+    if (localChunkX < 0 || localChunkX >= columns || localChunkZ < 0 || localChunkZ >= rows) return false;
+    return world.loadedChunks[static_cast<std::size_t>(localChunkZ) * columns + localChunkX] != 0;
 }
 
-void BlockRenderer::requestMesh(std::shared_ptr<const network::WorldSnapshot> world) {
-    const network::WorldSnapshot& snapshot = *world;
-    requestedOriginX_ = snapshot.originX;
-    requestedOriginZ_ = snapshot.originZ;
-    requestedMinY_ = snapshot.minY;
-    requestedWidth_ = snapshot.width;
-    requestedDepth_ = snapshot.depth;
-    requestedHeight_ = snapshot.height;
-    requestedRevision_ = snapshot.revision;
-    pendingMesh_ = std::async(std::launch::async, &BlockRenderer::buildMesh, std::move(world));
+void BlockRenderer::uploadCompletedChunkMesh() {
+    if (!pendingChunkMesh_.valid() ||
+        pendingChunkMesh_.wait_for(std::chrono::seconds(0)) != std::future_status::ready) return;
+    ChunkMeshData mesh = pendingChunkMesh_.get();
+    ChunkGpuMesh gpuMesh;
+    if (!mesh.vertices.empty()) {
+        glGenBuffers(1, &gpuMesh.vertexBuffer);
+        glBindBuffer(GL_ARRAY_BUFFER, gpuMesh.vertexBuffer);
+        glBufferData(GL_ARRAY_BUFFER, static_cast<GLsizeiptr>(mesh.vertices.size() * sizeof(float)),
+                     mesh.vertices.data(), GL_STATIC_DRAW);
+    }
+    gpuMesh.batches = std::move(mesh.batches);
+    chunkMeshes_[{mesh.chunkX, mesh.chunkZ}] = std::move(gpuMesh);
 }
 
-void BlockRenderer::applyCompletedMesh() {
-    if (!pendingMesh_.valid() ||
-        pendingMesh_.wait_for(std::chrono::seconds(0)) != std::future_status::ready) return;
-    uploadMesh(pendingMesh_.get());
+void BlockRenderer::requestNextChunkMesh(const network::WorldSnapshot& world) {
+    if (pendingChunkMesh_.valid()) return;
+    int selectedX = 0;
+    int selectedZ = 0;
+    std::int64_t selectedDistance = std::numeric_limits<std::int64_t>::max();
+    const int columns = world.width / 16;
+    const int rows = world.depth / 16;
+    const int centerX = static_cast<int>(std::floor(world.width * 0.5 / 16.0));
+    const int centerZ = static_cast<int>(std::floor(world.depth * 0.5 / 16.0));
+    for (int localZ = 0; localZ < rows; ++localZ) {
+        for (int localX = 0; localX < columns; ++localX) {
+            const int chunkX = world.originX / 16 + localX;
+            const int chunkZ = world.originZ / 16 + localZ;
+            const std::pair<int, int> key{chunkX, chunkZ};
+            if (!isChunkLoaded(world, chunkX, chunkZ) || requestedChunkMeshes_.count(key) != 0) continue;
+            const int offsetX = localX - centerX;
+            const int offsetZ = localZ - centerZ;
+            const std::int64_t distance = static_cast<std::int64_t>(offsetX) * offsetX +
+                                          static_cast<std::int64_t>(offsetZ) * offsetZ;
+            if (distance < selectedDistance) {
+                selectedDistance = distance;
+                selectedX = chunkX;
+                selectedZ = chunkZ;
+            }
+        }
+    }
+    if (selectedDistance == std::numeric_limits<std::int64_t>::max()) return;
+
+    std::vector<std::uint16_t> blocks(18 * 18 * 256);
+    const int localX = selectedX * 16 - world.originX;
+    const int localZ = selectedZ * 16 - world.originZ;
+    for (int y = 0; y < 256; ++y) {
+        for (int z = 0; z < 18; ++z) {
+            const std::size_t destination = (static_cast<std::size_t>(y) * 18 + z) * 18;
+            for (int x = 0; x < 18; ++x) {
+                blocks[destination + x] = world.getBlock(localX + x - 1, y, localZ + z - 1);
+            }
+        }
+    }
+    requestedChunkMeshes_.insert({selectedX, selectedZ});
+    pendingChunkMesh_ = std::async(std::launch::async, &BlockRenderer::buildChunkMesh,
+                                   selectedX, selectedZ, std::move(blocks));
 }
 
 void BlockRenderer::render(std::shared_ptr<const network::WorldSnapshot> worldSnapshot, int width, int height,
                            double playerX, double playerY, double playerZ, float yaw, float pitch) {
     if (!initialized_ || !worldSnapshot || !worldSnapshot->isValid() || width <= 0 || height <= 0) return;
     const network::WorldSnapshot& world = *worldSnapshot;
-    applyCompletedMesh();
-    const bool changed = requestedOriginX_ != world.originX || requestedOriginZ_ != world.originZ ||
-                         requestedMinY_ != world.minY || requestedWidth_ != world.width ||
-                         requestedDepth_ != world.depth || requestedHeight_ != world.height ||
-                         requestedRevision_ != world.revision;
-    // Always re-request when the snapshot changes, even if a build is already
-    // in flight.  Dropping the stale future is safe — the thread keeps running
-    // but its result is discarded and we start fresh with the current snapshot.
-    if (changed) requestMesh(std::move(worldSnapshot));
+    uploadCompletedChunkMesh();
+    requestNextChunkMesh(world);
+
+    for (auto iterator = chunkMeshes_.begin(); iterator != chunkMeshes_.end();) {
+        if (!isChunkLoaded(world, iterator->first.first, iterator->first.second)) {
+            if (iterator->second.vertexBuffer != 0) glDeleteBuffers(1, &iterator->second.vertexBuffer);
+            requestedChunkMeshes_.erase(iterator->first);
+            iterator = chunkMeshes_.erase(iterator);
+        } else {
+            ++iterator;
+        }
+    }
 
     glViewport(0, 0, width, height);
     glDisable(GL_DEPTH_TEST);
@@ -347,36 +369,45 @@ void BlockRenderer::render(std::shared_ptr<const network::WorldSnapshot> worldSn
     glBindVertexArray(0);
     ShaderProgram::stopUsing();
 
-    if (!hasMesh_) return;
-
     glEnable(GL_DEPTH_TEST);
     glDepthFunc(GL_LEQUAL);
     program_->use();
-    const float cameraX = static_cast<float>(playerX - uploadedOriginX_) - uploadedWidth_ * 0.5f;
-    const float cameraZ = static_cast<float>(playerZ - uploadedOriginZ_) - uploadedDepth_ * 0.5f;
-    const Vec3 eye = {cameraX, static_cast<float>(playerY + 1.62), cameraZ};
-    const Matrix4 viewProjection = makeViewProjection(static_cast<float>(width) / height, eye, yaw, pitch);
-    program_->setUniformMatrix4("viewProjection", viewProjection.data());
     program_->setUniform("blockTexture", 0);
     glBindVertexArray(vertexArray_);
     glActiveTexture(GL_TEXTURE0);
-    for (const MeshData::Batch& batch : batches_) {
-        if (batch.vertexCount == 0) continue;
-        const bool isWater = batch.material == static_cast<std::uint16_t>(block::BlockId::WATER);
-        std::string texturePath = textureForMaterial(batch.material);
-        if (!std::filesystem::exists(assetRoot_ / texturePath)) {
-            texturePath = "minecraft/textures/block/stone.png";
-        } else if (!textures_->getTexture(texturePath)) {
-            textures_->loadTexture(texturePath);
-        }
-        if (isWater) {
-            glEnable(GL_BLEND);
-            glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
-        }
-        textures_->bindTexture(texturePath);
-        glDrawArrays(GL_TRIANGLES, batch.firstVertex, batch.vertexCount);
-        if (isWater) {
-            glDisable(GL_BLEND);
+    constexpr GLsizei stride = static_cast<GLsizei>(8 * sizeof(float));
+    for (auto& [chunkPos, gpuMesh] : chunkMeshes_) {
+        if (gpuMesh.vertexBuffer == 0) continue;
+        glBindBuffer(GL_ARRAY_BUFFER, gpuMesh.vertexBuffer);
+        glEnableVertexAttribArray(0);
+        glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, stride, nullptr);
+        glEnableVertexAttribArray(1);
+        glVertexAttribPointer(1, 2, GL_FLOAT, GL_FALSE, stride,
+                              reinterpret_cast<const void*>(3 * sizeof(float)));
+        glEnableVertexAttribArray(2);
+        glVertexAttribPointer(2, 3, GL_FLOAT, GL_FALSE, stride,
+                              reinterpret_cast<const void*>(5 * sizeof(float)));
+        const Vec3 eye = {static_cast<float>(playerX - chunkPos.first * 16),
+                          static_cast<float>(playerY + 1.62),
+                          static_cast<float>(playerZ - chunkPos.second * 16)};
+        const Matrix4 viewProjection = makeViewProjection(static_cast<float>(width) / height, eye, yaw, pitch);
+        program_->setUniformMatrix4("viewProjection", viewProjection.data());
+        for (const ChunkMeshData::Batch& batch : gpuMesh.batches) {
+            if (batch.vertexCount == 0) continue;
+            const bool isWater = batch.material == static_cast<std::uint16_t>(block::BlockId::WATER);
+            std::string texturePath = textureForMaterial(batch.material);
+            if (!std::filesystem::exists(assetRoot_ / texturePath)) {
+                texturePath = "minecraft/textures/block/stone.png";
+            } else if (!textures_->getTexture(texturePath)) {
+                textures_->loadTexture(texturePath);
+            }
+            if (isWater) {
+                glEnable(GL_BLEND);
+                glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+            }
+            textures_->bindTexture(texturePath);
+            glDrawArrays(GL_TRIANGLES, batch.firstVertex, batch.vertexCount);
+            if (isWater) glDisable(GL_BLEND);
         }
     }
     glBindVertexArray(0);
@@ -385,33 +416,22 @@ void BlockRenderer::render(std::shared_ptr<const network::WorldSnapshot> worldSn
 }
 
 bool BlockRenderer::isMeshPending() const {
-    return pendingMesh_.valid() &&
-           pendingMesh_.wait_for(std::chrono::seconds(0)) != std::future_status::ready;
+    return pendingChunkMesh_.valid() &&
+           pendingChunkMesh_.wait_for(std::chrono::seconds(0)) != std::future_status::ready;
 }
 
-void BlockRenderer::shutdown() {    if (vertexBuffer_ != 0) glDeleteBuffers(1, &vertexBuffer_);
+void BlockRenderer::shutdown() {
+    for (auto& [position, mesh] : chunkMeshes_) {
+        (void)position;
+        if (mesh.vertexBuffer != 0) glDeleteBuffers(1, &mesh.vertexBuffer);
+    }
     if (vertexArray_ != 0) glDeleteVertexArrays(1, &vertexArray_);
-    vertexBuffer_ = 0;
     vertexArray_ = 0;
     textures_.reset();
     program_.reset();
     skyProgram_.reset();
-    batches_.clear();
-    requestedOriginX_ = 0;
-    requestedOriginZ_ = 0;
-    requestedMinY_ = 0;
-    requestedWidth_ = 0;
-    requestedDepth_ = 0;
-    requestedHeight_ = 0;
-    requestedRevision_ = 0;
-    uploadedOriginX_ = 0;
-    uploadedOriginZ_ = 0;
-    uploadedMinY_ = 0;
-    uploadedWidth_ = 0;
-    uploadedDepth_ = 0;
-    uploadedHeight_ = 0;
-    uploadedRevision_ = 0;
-    hasMesh_ = false;
+    chunkMeshes_.clear();
+    requestedChunkMeshes_.clear();
     initialized_ = false;
 }
 

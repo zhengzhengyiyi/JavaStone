@@ -2,6 +2,7 @@
 
 #include "network/Packets.h"
 #include "world/ChunkSerializer.h"
+#include "world/ChunkDistance.h"
 
 #include <algorithm>
 #include <array>
@@ -12,6 +13,7 @@
 #include <iostream>
 #include <iterator>
 #include <map>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -255,6 +257,10 @@ bool WorldSaveHandler::saveChunks(const network::WorldSnapshot& snapshot, std::i
     const int maxChunkZ = floorDiv(static_cast<int>(static_cast<std::int64_t>(snapshot.originZ) + snapshot.depth - 1), 16);
     for (int chunkZ = minChunkZ; chunkZ <= maxChunkZ; ++chunkZ) {
         for (int chunkX = minChunkX; chunkX <= maxChunkX; ++chunkX) {
+            const std::size_t snapshotChunkIndex = static_cast<std::size_t>(chunkX - minChunkX) +
+                static_cast<std::size_t>(chunkZ - minChunkZ) * (snapshot.width / 16);
+            if (!snapshot.loadedChunks.empty() &&
+                (snapshotChunkIndex >= snapshot.loadedChunks.size() || !snapshot.loadedChunks[snapshotChunkIndex])) continue;
             const int regionX = floorDiv(chunkX, 32);
             const int regionZ = floorDiv(chunkZ, 32);
             const auto key = std::make_pair(regionX, regionZ);
@@ -308,42 +314,98 @@ bool WorldSaveHandler::loadChunk(network::WorldSnapshot& snapshot, int chunkX, i
 }
 
 bool WorldSaveHandler::loadOrGenerateChunks(network::WorldSnapshot& snapshot, std::int64_t worldSeed) {
+    const int centerChunkX = floorDiv(snapshot.originX + snapshot.width / 2, 16);
+    const int centerChunkZ = floorDiv(snapshot.originZ + snapshot.depth / 2, 16);
+    const int radius = std::max(snapshot.width, snapshot.depth) / 32;
+    return loadOrGenerateChunks(snapshot, worldSeed, centerChunkX, centerChunkZ, radius, false);
+}
+
+bool WorldSaveHandler::loadOrGenerateChunks(network::WorldSnapshot& snapshot, std::int64_t worldSeed,
+                                             int centerChunkX, int centerChunkZ, int radius,
+                                             bool circular,
+                                             const std::function<void(int, int, std::vector<std::uint16_t>,
+                                                                      std::vector<std::uint8_t>)>& onChunkLoaded) {
     if (!snapshot.isValid() || snapshot.minY != 0 || snapshot.height < 256 ||
         snapshot.originX % 16 != 0 || snapshot.originZ % 16 != 0 ||
-        snapshot.width % 16 != 0 || snapshot.depth % 16 != 0) return false;
+        snapshot.width % 16 != 0 || snapshot.depth % 16 != 0 || radius < 0) return false;
 
+    snapshot.loadedChunks.assign(static_cast<std::size_t>(snapshot.width / 16) * (snapshot.depth / 16), 0);
+
+    std::vector<std::pair<int, int>> chunkOffsets;
+    chunkOffsets.reserve(static_cast<std::size_t>(snapshot.width / 16) * (snapshot.depth / 16));
     for (int offsetZ = 0; offsetZ < snapshot.depth; offsetZ += 16) {
         for (int offsetX = 0; offsetX < snapshot.width; offsetX += 16) {
+            chunkOffsets.emplace_back(offsetX, offsetZ);
+        }
+    }
+    std::sort(chunkOffsets.begin(), chunkOffsets.end(), [&](const auto& first, const auto& second) {
+        const int firstX = snapshot.originX / 16 + first.first / 16 - centerChunkX;
+        const int firstZ = snapshot.originZ / 16 + first.second / 16 - centerChunkZ;
+        const int secondX = snapshot.originX / 16 + second.first / 16 - centerChunkX;
+        const int secondZ = snapshot.originZ / 16 + second.second / 16 - centerChunkZ;
+         return std::make_tuple(firstX * firstX + firstZ * firstZ, firstZ, firstX) <
+             std::make_tuple(secondX * secondX + secondZ * secondZ, secondZ, secondX);
+    });
+
+    for (const auto& [offsetX, offsetZ] : chunkOffsets) {
             const int chunkX = snapshot.originX / 16 + offsetX / 16;
             const int chunkZ = snapshot.originZ / 16 + offsetZ / 16;
-            if (loadChunk(snapshot, chunkX, chunkZ)) continue;
+            const int distanceX = chunkX - centerChunkX;
+            const int distanceZ = chunkZ - centerChunkZ;
+            if (circular && !ChunkDistance::isWithinCircularViewDistance(distanceX, distanceZ, radius)) continue;
 
-            const int chunkOriginX = chunkX * 16;
-            const int chunkOriginZ = chunkZ * 16;
-            const auto blocks = ChunkSerializer::generateBlockVolume(
-                worldSeed, chunkOriginX, chunkOriginZ, 16, 16, 0, 256);
-            const auto biomes = ChunkSerializer::generateBiomeMap(
-                worldSeed, chunkOriginX, chunkOriginZ, 16, 16);
-            for (int y = 0; y < 256; ++y) {
+            const std::size_t snapshotChunkIndex = static_cast<std::size_t>(offsetX / 16) +
+                static_cast<std::size_t>(offsetZ / 16) * (snapshot.width / 16);
+            std::vector<std::uint16_t> chunkBlocks;
+            std::vector<std::uint8_t> chunkBiomes;
+            if (loadChunk(snapshot, chunkX, chunkZ)) {
+                chunkBlocks.resize(16 * 16 * 256);
+                for (int y = 0; y < 256; ++y) {
+                    for (int z = 0; z < 16; ++z) {
+                        for (int x = 0; x < 16; ++x) {
+                            chunkBlocks[(static_cast<std::size_t>(y) * 16 + z) * 16 + x] =
+                                snapshot.getBlock(offsetX + x, y, offsetZ + z);
+                        }
+                    }
+                }
+                chunkBiomes.resize(16 * 16, 1);
+                if (!snapshot.biomes.empty()) {
+                    for (int z = 0; z < 16; ++z) {
+                        for (int x = 0; x < 16; ++x) {
+                            chunkBiomes[z * 16 + x] = snapshot.biomes[
+                                static_cast<std::size_t>(offsetZ + z) * snapshot.width + offsetX + x];
+                        }
+                    }
+                }
+            } else {
+                chunkBlocks = ChunkSerializer::generateBlockVolume(
+                    worldSeed, chunkX * 16, chunkZ * 16, 16, 16, 0, 256);
+                chunkBiomes = ChunkSerializer::generateBiomeMap(
+                    worldSeed, chunkX * 16, chunkZ * 16, 16, 16);
                 for (int z = 0; z < 16; ++z) {
                     for (int x = 0; x < 16; ++x) {
-                        const std::size_t chunkIndex = (static_cast<std::size_t>(y) * 16 + z) * 16 + x;
-                        const std::size_t snapshotIndex =
-                            (static_cast<std::size_t>(offsetZ + z) * snapshot.width + offsetX + x) +
-                            static_cast<std::size_t>(y) * snapshot.width * snapshot.depth;
-                        snapshot.blocks[snapshotIndex] = blocks[chunkIndex];
+                        if (!snapshot.biomes.empty()) {
+                            snapshot.biomes[static_cast<std::size_t>(offsetZ + z) * snapshot.width + offsetX + x] =
+                                chunkBiomes[static_cast<std::size_t>(z) * 16 + x];
+                        }
+                    }
+                }
+                for (int y = 0; y < 256; ++y) {
+                    for (int z = 0; z < 16; ++z) {
+                        for (int x = 0; x < 16; ++x) {
+                            const std::size_t snapshotIndex =
+                                (static_cast<std::size_t>(offsetZ + z) * snapshot.width + offsetX + x) +
+                                static_cast<std::size_t>(y) * snapshot.width * snapshot.depth;
+                            snapshot.blocks[snapshotIndex] = chunkBlocks[
+                                (static_cast<std::size_t>(y) * 16 + z) * 16 + x];
+                        }
                     }
                 }
             }
-            if (!snapshot.biomes.empty()) {
-                for (int z = 0; z < 16; ++z) {
-                    for (int x = 0; x < 16; ++x) {
-                        snapshot.biomes[static_cast<std::size_t>(offsetZ + z) * snapshot.width + offsetX + x] =
-                            biomes[static_cast<std::size_t>(z) * 16 + x];
-                    }
-                }
+            snapshot.loadedChunks[snapshotChunkIndex] = 1;
+            if (onChunkLoaded) {
+                onChunkLoaded(chunkX, chunkZ, std::move(chunkBlocks), std::move(chunkBiomes));
             }
-        }
     }
     return saveChunks(snapshot);
 }
