@@ -12,6 +12,7 @@
 #include "resource/ResourceReloadMonitor.h"
 #include "util/Random.h"
 #include "util/text/TranslationStorage.h"
+#include "world/ChunkDistance.h"
 #include "world/WorldSaveHandler.h"
 
 #include <cmath>
@@ -205,6 +206,9 @@ void MinecraftClient::initialize() {
 
 void MinecraftClient::tick() {
 	if (currentScreen_) currentScreen_->tick();
+	if (const auto inGame = activeInGameScreen_.lock()) {
+		inGame->setClientViewDistance(gameOptions_.viewDistance);
+	}
 	
 	// Update music tracker
 	if (musicTracker_) {
@@ -406,7 +410,8 @@ void MinecraftClient::showInGameScreen(Render::Window& window,
 	const std::filesystem::path worldDir = arguments_.gameDirectory / "minecraft" / "saves" / saveName;
 	auto saveHandler = std::make_shared<world::WorldSaveHandler>(worldDir.string(), nullptr, nullptr);
     network::WorldSnapshot snapshot;
-	constexpr int radius = 4;
+	const int clientViewDistance = world::ChunkDistance::clampClientViewDistance(gameOptions_.viewDistance);
+	const int radius = world::ChunkDistance::getServerWatchDistance(clientViewDistance);
 	const int spawnChunkX = static_cast<int>(std::floor(spawnX / 16.0));
 	const int spawnChunkZ = static_cast<int>(std::floor(spawnZ / 16.0));
 	snapshot.originX = (spawnChunkX - radius) * 16;
@@ -435,6 +440,7 @@ void MinecraftClient::showInGameScreen(Render::Window& window,
         std::move(gameRenderer),
         std::make_shared<network::WorldSnapshot>(std::move(snapshot)),
 		saveHandler,
+		clientViewDistance,
         spawnX, spawnY, spawnZ,
         worldSeed,
 		/* returnToTitle */ [this, &window]() {
