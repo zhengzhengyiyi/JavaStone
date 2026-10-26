@@ -2,6 +2,7 @@
 
 #include "network/Packets.h"
 
+#include <array>
 #include <cstdint>
 #include <filesystem>
 #include <map>
@@ -50,7 +51,10 @@ private:
         std::vector<ChunkMeshData::Batch> batches;
     };
 
-    static ChunkMeshData buildChunkMesh(int chunkX, int chunkZ, std::vector<std::uint16_t> blocks);
+    static ChunkMeshData buildChunkMesh(int chunkX, int chunkZ,
+                                        std::vector<std::uint16_t> blocks,
+                                        std::vector<std::uint8_t> biomes,
+                                        std::array<std::uint32_t, 256> foliageColors);
     void requestNextChunkMesh(const network::WorldSnapshot& world);
     void uploadCompletedChunkMesh();
     bool isChunkLoaded(const network::WorldSnapshot& world, int chunkX, int chunkZ) const;
@@ -63,6 +67,7 @@ private:
     std::map<std::pair<int, int>, ChunkGpuMesh> chunkMeshes_;
     std::set<std::pair<int, int>> requestedChunkMeshes_;
     std::unordered_map<std::uint16_t, std::string> materialTextures_;
+    std::array<std::uint32_t, 256> foliageColors_{};
     std::future<ChunkMeshData> pendingChunkMesh_;
     std::uint64_t uploadedRevision_ = 0;
     bool initialized_ = false;
