@@ -1,4 +1,5 @@
 #include "client/MinecraftClient.h"
+#include "client/IntegratedClient.h"
 #include "block/Blocks.h"
 #include "client/gui/InGameScreen.h"
 #include "client/gui/LevelLoadingScreen.h"
@@ -14,6 +15,8 @@
 #include "util/text/TranslationStorage.h"
 #include "world/ChunkDistance.h"
 #include "world/WorldSaveHandler.h"
+#include "world/gen/BiomeRegistry.h"
+#include "world/ChunkSerializer.h"
 
 #include <cmath>
 #include <cstdint>
@@ -134,6 +137,9 @@ void MinecraftClient::run() {
 
 	// Don't show title screen here - let splash screen show it when complete
 	bool wasMouseDown = false;
+	constexpr auto tickInterval = std::chrono::milliseconds(50);
+	auto previousTickTime = std::chrono::steady_clock::now();
+	auto tickAccumulator = std::chrono::steady_clock::duration::zero();
 
 	while (!window.shouldClose()) {
 		// Drain any deferred screen transition from the previous frame.
@@ -174,7 +180,15 @@ void MinecraftClient::run() {
 			for (const int key : window.consumeKeyPresses()) activeScreen->keyPressed(key);
 			for (const char character : window.consumeCharacterInput()) activeScreen->charTyped(character);
 		}
-		tick();
+		const auto currentTickTime = std::chrono::steady_clock::now();
+		auto elapsed = currentTickTime - previousTickTime;
+		previousTickTime = currentTickTime;
+		elapsed = std::min(elapsed, std::chrono::duration_cast<decltype(elapsed)>(std::chrono::milliseconds(250)));
+		tickAccumulator += elapsed;
+		while (tickAccumulator >= tickInterval) {
+			tick();
+			tickAccumulator -= tickInterval;
+		}
 		renderer.clear();
 		renderer.beginGui(screenWidth_, screenHeight_);
 		render();
@@ -435,17 +449,28 @@ void MinecraftClient::showInGameScreen(Render::Window& window,
     auto gameRenderer = std::make_shared<Render::GameRenderer>();
     gameRenderer->initialize(assetRoot_);
 
+	integratedGameSession_ = std::make_shared<client::IntegratedGameSession>();
+	auto biomeLookup = [worldSeed](int worldX, int worldZ) -> const world::gen::BiomeDefinition& {
+		const std::vector<std::uint8_t> biome =
+			world::ChunkSerializer::generateBiomeMap(worldSeed, worldX, worldZ, 1, 1);
+		return world::gen::BiomeRegistry::fromRawId(biome.front());
+	};
+	integratedGameSession_->start(worldSeed, biomeLookup);
+
     // 4. Open the in-game screen
     auto inGameScreen = std::make_shared<Gui::InGameScreen>(
         window,
         std::move(gameRenderer),
+		integratedGameSession_->getClient(),
         std::make_shared<network::WorldSnapshot>(std::move(snapshot)),
 		saveHandler,
 		clientViewDistance,
         spawnX, spawnY, spawnZ,
         worldSeed,
+		gameOptions_.mouseSensitivity, gameOptions_.invertYMouse,
 		/* returnToTitle */ [this, &window]() {
             activeInGameScreen_.reset();
+			integratedGameSession_.reset();
             showTitleScreen(window);
         },
         /* openScreen */    [this](std::shared_ptr<Gui::Screen> screen) {

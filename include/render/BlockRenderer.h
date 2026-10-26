@@ -1,5 +1,6 @@
 #pragma once
 
+#include "render/Camera.h"
 #include "network/Packets.h"
 
 #include <array>
@@ -28,7 +29,7 @@ public:
 
     void initialize(const std::filesystem::path& assetRoot);
     void render(std::shared_ptr<const network::WorldSnapshot> world, int width, int height,
-                double playerX, double playerY, double playerZ, float yaw, float pitch);
+                float cameraPitch, const Camera::Matrix4& viewProjection);
     void shutdown();
 
     // True while a background mesh build is in progress

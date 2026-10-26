@@ -1,0 +1,34 @@
+#include "client/IntegratedGameSession.h"
+
+#include "client/IntegratedClient.h"
+#include "network/InMemoryNetworkBridge.h"
+#include "network/PacketRegistry.h"
+#include "server/IntegratedServer.h"
+
+namespace client {
+
+class IntegratedGameSession::State {
+public:
+    std::shared_ptr<::network::InMemoryNetworkBridge> bridge =
+        std::make_shared<::network::InMemoryNetworkBridge>();
+    std::shared_ptr<IntegratedClient> client = std::make_shared<IntegratedClient>();
+    std::shared_ptr<::server::IntegratedServer> server = std::make_shared<::server::IntegratedServer>();
+};
+
+IntegratedGameSession::IntegratedGameSession() : state_(std::make_unique<State>()) {}
+IntegratedGameSession::~IntegratedGameSession() = default;
+
+void IntegratedGameSession::start(
+    std::int64_t worldSeed,
+    std::function<const world::gen::BiomeDefinition&(int, int)> biomeLookup) {
+    ::network::initializePacketRegistry();
+    state_->server->initialize(worldSeed, std::move(biomeLookup));
+    state_->client->connectToNetwork(*state_->bridge);
+    state_->server->connectToNetwork(*state_->bridge);
+}
+
+std::shared_ptr<IntegratedClient> IntegratedGameSession::getClient() const {
+    return state_->client;
+}
+
+}

@@ -1,7 +1,5 @@
 #include "server/world/ServerChunkManager.h"
 
-#include <algorithm>
-
 namespace server::world {
 
 ServerChunkManager::ServerChunkManager(ServerWorld* serverWorld)
@@ -13,7 +11,8 @@ ServerChunkManager::~ServerChunkManager() {
     stop();
 }
 
-void ServerChunkManager::requestChunksAroundPlayer(int playerChunkX, int playerChunkZ, int viewDistance) {
+void ServerChunkManager::requestChunksAroundPlayer(int playerChunkX, int playerChunkZ, int viewDistance,
+                                                   double moveDirX, double moveDirZ) {
     if (!serverWorld_) return;
 
     // Clear previous sent chunks when moving to new area
@@ -22,39 +21,36 @@ void ServerChunkManager::requestChunksAroundPlayer(int playerChunkX, int playerC
         sentChunks_.clear();
     }
 
-    // Add chunk requests in circular pattern (from center outward)
-    // Collect all chunks within view distance, then sort by distance
-    std::vector<ChunkRequest> requests;
+    // Add chunk requests in concentric circles (from center outward)
+    // This matches Java's circular chunk loading pattern
+    // For each orbit, load chunks whose distance is between (orbit-1) and orbit
+    for (int orbit = 0; orbit <= viewDistance; ++orbit) {
+        const int minDistSquared = (orbit > 0) ? (orbit - 1) * (orbit - 1) : 0;
+        const int maxDistSquared = orbit * orbit;
 
-    for (int dx = -viewDistance; dx <= viewDistance; ++dx) {
-        for (int dz = -viewDistance; dz <= viewDistance; ++dz) {
-            // Check if within circular view distance
-            if (!::world::ChunkDistance::isWithinCircularViewDistance(dx, dz, viewDistance)) {
-                continue;
+        // Iterate over a square area large enough to contain the circle
+        for (int dx = -orbit; dx <= orbit; ++dx) {
+            for (int dz = -orbit; dz <= orbit; ++dz) {
+                // Calculate Euclidean distance squared
+                const int distanceSquared = dx * dx + dz * dz;
+
+                // Only include chunks within this orbit's ring
+                if (distanceSquared < minDistSquared || distanceSquared > maxDistSquared) {
+                    continue;
+                }
+
+                int chunkX = playerChunkX + dx;
+                int chunkZ = playerChunkZ + dz;
+
+                ChunkRequest request;
+                request.chunkX = chunkX;
+                request.chunkZ = chunkZ;
+                request.priority = orbit; // Lower orbit = higher priority
+
+                std::lock_guard<std::mutex> lock(queueMutex_);
+                chunkQueue_.push(request);
             }
-
-            int chunkX = playerChunkX + dx;
-            int chunkZ = playerChunkZ + dz;
-
-            ChunkRequest request;
-            request.chunkX = chunkX;
-            request.chunkZ = chunkZ;
-            request.priority = dx * dx + dz * dz; // Use actual distance squared as priority
-
-            requests.push_back(request);
         }
-    }
-
-    // Sort by priority (distance from center) - chunks closer to center load first
-    std::sort(requests.begin(), requests.end(),
-        [](const ChunkRequest& a, const ChunkRequest& b) {
-            return a.priority < b.priority;
-        });
-
-    // Add sorted requests to queue
-    std::lock_guard<std::mutex> lock(queueMutex_);
-    for (const auto& request : requests) {
-        chunkQueue_.push(request);
     }
 
     // Start worker thread if not running

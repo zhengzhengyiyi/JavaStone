@@ -1,5 +1,5 @@
 #include "render/GameRenderer.h"
-#include "render/BlockRenderer.h"
+#include "render/WorldRenderer.h"
 #include <utility>
 
 namespace Render {
@@ -8,23 +8,27 @@ GameRenderer::GameRenderer() {}
 GameRenderer::~GameRenderer() {}
 
 void GameRenderer::initialize(const std::filesystem::path& assetRoot) {
-    if (!blockRenderer_) blockRenderer_ = std::make_unique<BlockRenderer>();
-    blockRenderer_->initialize(assetRoot);
+    if (!worldRenderer_) worldRenderer_ = std::make_unique<WorldRenderer>();
+    worldRenderer_->initialize(assetRoot);
 }
 
 void GameRenderer::render(std::shared_ptr<const network::WorldSnapshot> world, int width, int height,
-                          double playerX, double playerY, double playerZ, float yaw, float pitch) {
-    if (blockRenderer_)
-        blockRenderer_->render(std::move(world), width, height, playerX, playerY, playerZ, yaw, pitch);
+                          double cameraX, double cameraY, double cameraZ, float cameraYaw, float cameraPitch,
+                          double cameraEyeHeight,
+                          double playerX, double playerY, double playerZ, float playerYaw, bool renderPlayer) {
+    if (worldRenderer_)
+        worldRenderer_->render(std::move(world), width, height,
+                               cameraX, cameraY, cameraZ, cameraEyeHeight, cameraYaw, cameraPitch,
+                               playerX, playerY, playerZ, playerYaw, renderPlayer);
 }
 
 void GameRenderer::shutdown() {
-    if (blockRenderer_) blockRenderer_->shutdown();
-    blockRenderer_.reset();
+    if (worldRenderer_) worldRenderer_->shutdown();
+    worldRenderer_.reset();
 }
 
 bool GameRenderer::isMeshPending() const {
-    return blockRenderer_ && blockRenderer_->isMeshPending();
+    return worldRenderer_ && worldRenderer_->isMeshPending();
 }
 
 } // namespace Render

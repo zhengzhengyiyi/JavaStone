@@ -46,6 +46,12 @@ void IntegratedServer::connectToNetwork(::network::InMemoryNetworkBridge& bridge
             bridge.sendServerToClient(packet);
         }
     );
+    networkHandler_->setPlayerPositionCallback([this](double x, double z) {
+        updatePlayerPosition(x, z);
+    });
+    networkHandler_->setChunkRequestCallback([this](double x, double z, int viewDistance) {
+        requestChunksAroundPlayer(x, z, viewDistance);
+    });
 
     // Set up bridge to route client packets to server
     bridge.setClientToServerCallback([this](const ::network::Packet& packet) {
@@ -54,11 +60,15 @@ void IntegratedServer::connectToNetwork(::network::InMemoryNetworkBridge& bridge
             networkHandler_->onChatMessage(*chatPacket);
         } else if (auto movePacket = dynamic_cast<const ::network::packet::c2s::play::PlayerMoveC2SPacket*>(&packet)) {
             networkHandler_->onPlayerMove(*movePacket);
+        } else if (auto chunkRequest = dynamic_cast<const ::network::packet::c2s::play::RequestChunksC2SPacket*>(&packet)) {
+            networkHandler_->onRequestChunks(*chunkRequest);
         }
     });
 }
 
 void IntegratedServer::updatePlayerPosition(double x, double z) {
+    prevPlayerX_ = playerX_;
+    prevPlayerZ_ = playerZ_;
     playerX_ = x;
     playerZ_ = z;
 
@@ -78,9 +88,21 @@ void IntegratedServer::requestChunksAroundPlayer(double x, double z, int viewDis
     int playerChunkX = static_cast<int>(std::floor(x / 16.0));
     int playerChunkZ = static_cast<int>(std::floor(z / 16.0));
 
+    // Calculate movement direction for chunk prioritization
+    double moveDirX = playerX_ - prevPlayerX_;
+    double moveDirZ = playerZ_ - prevPlayerZ_;
+    const double moveLength = std::sqrt(moveDirX * moveDirX + moveDirZ * moveDirZ);
+    if (moveLength > 0.01) {
+        moveDirX /= moveLength;
+        moveDirZ /= moveLength;
+    } else {
+        moveDirX = 0.0;
+        moveDirZ = 0.0;
+    }
+
     // Request chunks asynchronously via ServerChunkManager
     // This runs in background thread, preventing client lag
-    chunkManager_->requestChunksAroundPlayer(playerChunkX, playerChunkZ, viewDistance);
+    chunkManager_->requestChunksAroundPlayer(playerChunkX, playerChunkZ, viewDistance, moveDirX, moveDirZ);
 }
 
 } // namespace server

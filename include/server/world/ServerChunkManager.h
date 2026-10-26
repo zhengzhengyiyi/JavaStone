@@ -35,7 +35,8 @@ public:
     ~ServerChunkManager();
 
     // Request chunks around player position
-    void requestChunksAroundPlayer(int playerChunkX, int playerChunkZ, int viewDistance);
+    void requestChunksAroundPlayer(int playerChunkX, int playerChunkZ, int viewDistance,
+                                   double moveDirX, double moveDirZ);
 
     // Set callback for when chunk data is ready to send
     void setChunkDataCallback(ChunkDataCallback callback);

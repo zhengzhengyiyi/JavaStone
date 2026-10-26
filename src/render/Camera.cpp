@@ -1,0 +1,70 @@
+#include "render/Camera.h"
+
+#include <cmath>
+
+namespace Render {
+namespace {
+
+using Vector3 = std::array<float, 3>;
+
+float dot(const Vector3& first, const Vector3& second) {
+    return first[0] * second[0] + first[1] * second[1] + first[2] * second[2];
+}
+
+Vector3 cross(const Vector3& first, const Vector3& second) {
+    return {first[1] * second[2] - first[2] * second[1],
+            first[2] * second[0] - first[0] * second[2],
+            first[0] * second[1] - first[1] * second[0]};
+}
+
+Vector3 normalize(const Vector3& value) {
+    const float length = std::sqrt(dot(value, value));
+    if (length == 0.0f) return {0.0f, 0.0f, 0.0f};
+    return {value[0] / length, value[1] / length, value[2] / length};
+}
+
+Camera::Matrix4 multiply(const Camera::Matrix4& first, const Camera::Matrix4& second) {
+    Camera::Matrix4 result{};
+    for (int column = 0; column < 4; ++column) {
+        for (int row = 0; row < 4; ++row) {
+            for (int index = 0; index < 4; ++index) {
+                result[column * 4 + row] += first[index * 4 + row] * second[column * 4 + index];
+            }
+        }
+    }
+    return result;
+}
+
+}
+
+Camera::Matrix4 Camera::makeViewProjection(float aspect, double eyeX, double eyeY, double eyeZ,
+                                           float yawDegrees, float pitchDegrees) {
+    constexpr float pi = 3.14159265358979323846f;
+    const float yaw = yawDegrees * pi / 180.0f;
+    const float pitch = pitchDegrees * pi / 180.0f;
+    const float horizontalScale = std::cos(pitch);
+    const Vector3 eye = {static_cast<float>(eyeX), static_cast<float>(eyeY), static_cast<float>(eyeZ)};
+    const Vector3 forward = normalize({-std::sin(yaw) * horizontalScale,
+                                       -std::sin(pitch),
+                                       std::cos(yaw) * horizontalScale});
+    const Vector3 side = normalize(cross(forward, {0.0f, 1.0f, 0.0f}));
+    const Vector3 up = cross(side, forward);
+    const Matrix4 view = {
+        side[0], up[0], -forward[0], 0.0f,
+        side[1], up[1], -forward[1], 0.0f,
+        side[2], up[2], -forward[2], 0.0f,
+        -dot(side, eye), -dot(up, eye), dot(forward, eye), 1.0f
+    };
+    constexpr float nearPlane = 0.1f;
+    constexpr float farPlane = 300.0f;
+    const float focalLength = 1.0f / std::tan(70.0f * pi / 360.0f);
+    const Matrix4 projection = {
+        focalLength / aspect, 0.0f, 0.0f, 0.0f,
+        0.0f, focalLength, 0.0f, 0.0f,
+        0.0f, 0.0f, (farPlane + nearPlane) / (nearPlane - farPlane), -1.0f,
+        0.0f, 0.0f, (2.0f * farPlane * nearPlane) / (nearPlane - farPlane), 0.0f
+    };
+    return multiply(projection, view);
+}
+
+}

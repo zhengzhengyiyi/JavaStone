@@ -27,7 +27,7 @@ public:
     double soundVolume = 1.0;
     
     // Gameplay settings
-    bool autoJump = true;
+    bool autoJump = false;
     bool invertYMouse = false;
     bool discreteMouseScroll = false;
     bool holdToAttack = true;

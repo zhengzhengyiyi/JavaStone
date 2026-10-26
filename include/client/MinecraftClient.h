@@ -1,6 +1,7 @@
 #pragma once
 
 #include "client/GameOptions.h"
+#include "client/IntegratedGameSession.h"
 #include "client/MainArguments.h"
 #include "client/MusicTracker.h"
 #include "client/gui/CreateWorldScreen.h"
@@ -71,6 +72,7 @@ private:
     std::uint64_t memoryMegabytes_ = 0;
     bool splashScreenCompleted_ = false;
     std::shared_ptr<MusicTracker> musicTracker_;
+    std::shared_ptr<client::IntegratedGameSession> integratedGameSession_;
     // Screen action deferred to the top of the next loop iteration to avoid
     // destroying the screen that owns the currently-executing callback.
     std::function<void()> pendingScreenAction_;
