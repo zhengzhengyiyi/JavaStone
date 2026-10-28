@@ -10,7 +10,13 @@
 #include "network/packet/ChatMessageS2CPacket.h"
 #include "network/packet/PlayerMoveC2SPacket.h"
 #include "network/packet/PlayerPositionLookS2CPacket.h"
-#include "network/packet/RequestChunksC2SPacket.h"
+
+// Additional packets for multiplayer (following Java structure)
+#include "network/packet/SpawnEntityS2CPacket.h"
+#include "network/packet/TeleportEntityS2CPacket.h"
+#include "network/packet/UpdateHealthS2CPacket.h"
+#include "network/packet/KeepAliveS2CPacket.h"
+#include "network/packet/KeepAliveC2SPacket.h"
 
 namespace network {
 
@@ -55,10 +61,36 @@ void initializePacketRegistry() {
             return std::make_unique<packet::s2c::play::PlayerPositionLookS2CPacket>();
         });
 
+    // Additional CLIENTBOUND packets for multiplayer
+    registry.registerPacket(NetworkState::PLAY, NetworkSide::CLIENTBOUND, 0x00,
+        []() -> std::unique_ptr<Packet> {
+            return std::make_unique<packet::s2c::play::EntitySpawnS2CPacket>();
+        });
+
+    registry.registerPacket(NetworkState::PLAY, NetworkSide::CLIENTBOUND, 0x26,
+        []() -> std::unique_ptr<Packet> {
+            return std::make_unique<packet::s2c::play::EntityPositionS2CPacket>();
+        });
+
+    registry.registerPacket(NetworkState::PLAY, NetworkSide::CLIENTBOUND, 0x41,
+        []() -> std::unique_ptr<Packet> {
+            return std::make_unique<packet::s2c::play::HealthUpdateS2CPacket>();
+        });
+
+    registry.registerPacket(NetworkState::PLAY, NetworkSide::CLIENTBOUND, 0x21,
+        []() -> std::unique_ptr<Packet> {
+            return std::make_unique<packet::s2c::play::KeepAliveS2CPacket>();
+        });
+
     // PLAY state - SERVERBOUND
     registry.registerPacket(NetworkState::PLAY, NetworkSide::SERVERBOUND, 0x03,
         []() -> std::unique_ptr<Packet> {
             return std::make_unique<packet::c2s::play::ChatMessageC2SPacket>();
+        });
+
+    registry.registerPacket(NetworkState::PLAY, NetworkSide::SERVERBOUND, 0x10,
+        []() -> std::unique_ptr<Packet> {
+            return std::make_unique<packet::c2s::play::KeepAliveC2SPacket>();
         });
 
     registry.registerPacket(NetworkState::PLAY, NetworkSide::SERVERBOUND, 0x14,
@@ -79,11 +111,6 @@ void initializePacketRegistry() {
     registry.registerPacket(NetworkState::PLAY, NetworkSide::SERVERBOUND, 0x17,
         []() -> std::unique_ptr<Packet> {
             return std::make_unique<packet::c2s::play::PlayerMoveC2SPacket_Both>();
-        });
-
-    registry.registerPacket(NetworkState::PLAY, NetworkSide::SERVERBOUND, 0x18,
-        []() -> std::unique_ptr<Packet> {
-            return std::make_unique<packet::c2s::play::RequestChunksC2SPacket>();
         });
 }
 

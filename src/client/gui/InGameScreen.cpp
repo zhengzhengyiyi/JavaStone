@@ -26,6 +26,8 @@ InGameScreen::InGameScreen(Render::Window& window,
                            std::shared_ptr<world::WorldSaveHandler> saveHandler,
                            int clientViewDistance,
                            double spawnX, double spawnY, double spawnZ,
+                           float spawnYaw, float spawnPitch, std::string playerUuid,
+                           std::string gameMode, std::string levelName,
                            std::int64_t worldSeed,
                            double mouseSensitivity, bool invertYMouse,
                            ReturnToTitleCallback returnToTitle,
@@ -37,6 +39,12 @@ InGameScreen::InGameScreen(Render::Window& window,
     , snapshot_(std::move(snapshot))
     , clientWorld_(std::make_unique<client::ClientWorld>(snapshot_))
     , saveHandler_(std::move(saveHandler))
+    , playerUuid_(std::move(playerUuid))
+    , gameMode_(std::move(gameMode))
+    , levelName_(std::move(levelName))
+    , spawnX_(static_cast<int>(std::floor(spawnX)))
+    , spawnY_(static_cast<int>(std::floor(spawnY)))
+    , spawnZ_(static_cast<int>(std::floor(spawnZ)))
     , worldSeed_(worldSeed)
     , clientViewDistance_(world::ChunkDistance::clampClientViewDistance(clientViewDistance))
     , mouseSensitivity_(mouseSensitivity)
@@ -44,7 +52,7 @@ InGameScreen::InGameScreen(Render::Window& window,
     , returnToTitle_(std::move(returnToTitle))
     , openScreen_(std::move(openScreen))
 {
-    player_.setPosition(spawnX, std::max(spawnY, 100.0), spawnZ);
+    player_.setPosition(spawnX, spawnY, spawnZ, spawnYaw, spawnPitch);
     player_.initializeMovementTracking();
     integratedClient_->setPlayerPositionCallback([this](double x, double y, double z, float yaw, float pitch) {
         player_.setPositionFromServer(x, y, z, yaw, pitch);
@@ -89,6 +97,19 @@ void InGameScreen::init(int width, int height) {
 
 void InGameScreen::removed() {
     window_.setCursorLocked(false);
+    if (saveHandler_) {
+        if (snapshot_) saveHandler_->saveChunks(*snapshot_);
+        world::SavedPlayerPosition position;
+        position.x = player_.getX();
+        position.y = player_.getY();
+        position.z = player_.getZ();
+        position.yaw = player_.getYaw();
+        position.pitch = player_.getPitch();
+        position.onGround = player_.isOnGround();
+        saveHandler_->savePlayerData(playerUuid_, position);
+        saveHandler_->saveWorld(worldSeed_, gameMode_, levelName_, spawnX_, spawnY_, spawnZ_,
+                    playerUuid_, &position);
+    }
 }
 
 void InGameScreen::setClientViewDistance(int distance) {
@@ -338,7 +359,8 @@ void InGameScreen::renderWorld() {
         gameRenderer_->render(snapshot_, width_, height_,
                       camX, camY, camZ, camYaw, camPitch,
                       player_.getStandingEyeHeight(),
-                      player_.getX(), player_.getY(), player_.getZ(), player_.getYaw(), cameraPerspective_ != 0);
+                      player_.getX(), player_.getY(), player_.getZ(), player_.getYaw(),
+                      player_.getLimbAngle(), player_.getLimbDistance(), cameraPerspective_ != 0);
         initialMeshSubmitted_ = true;
     }
 }

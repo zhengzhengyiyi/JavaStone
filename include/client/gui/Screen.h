@@ -25,6 +25,7 @@ public:
     virtual bool mouseMoved(double mouseX, double mouseY);
     virtual bool mouseReleased(double mouseX, double mouseY, int button);
     virtual bool keyPressed(int key) = 0;
+    virtual bool charTyped(char character) { return false; }
     virtual bool changeFocus(bool focused) = 0;
 
     bool isMouseOver(double mouseX, double mouseY) const;
@@ -123,6 +124,7 @@ public:
     void render(const DrawContext& context, double mouseX, double mouseY) override;
     bool mouseClicked(double mouseX, double mouseY, int button) override;
     bool keyPressed(int key) override;
+    bool charTyped(char character) override;
     bool changeFocus(bool focused) override;
 
     const std::string& getText() const;

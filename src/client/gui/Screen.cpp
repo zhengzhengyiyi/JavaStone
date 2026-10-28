@@ -284,6 +284,7 @@ void TextFieldWidget::render(const DrawContext& context, double mouseX, double m
 
 bool TextFieldWidget::mouseClicked(double mouseX, double mouseY, int button) {
     if (button != 0 || !isMouseOver(mouseX, mouseY)) return false;
+    changeFocus(true);
     return true;
 }
 
@@ -327,14 +328,6 @@ bool TextFieldWidget::keyPressed(int key) {
         return true;
     }
     
-    // Handle printable characters
-    if (key >= 32 && key <= 126) {
-        text_.insert(cursorPosition_, 1, static_cast<char>(key));
-        cursorPosition_++;
-        if (onChange_) onChange_(text_);
-        return true;
-    }
-    
     return false;
 }
 
@@ -342,6 +335,23 @@ bool TextFieldWidget::changeFocus(bool focused) {
     if (!active_ || !visible_) return false;
     focused_ = focused;
     return focused_;
+}
+
+bool TextFieldWidget::charTyped(char character) {
+    if (!active_ || !visible_ || !focused_) return false;
+    
+    // Don't handle backspace or other control characters here
+    if (character < 32) return false;
+    
+    // Handle printable characters
+    if (character <= 126) {
+        text_.insert(cursorPosition_, 1, character);
+        cursorPosition_++;
+        if (onChange_) onChange_(text_);
+        return true;
+    }
+    
+    return false;
 }
 
 const std::string& TextFieldWidget::getText() const { return text_; }
@@ -415,7 +425,11 @@ bool Screen::keyPressed(int key) {
     return false;
 }
 
-bool Screen::charTyped(char) {
+bool Screen::charTyped(char character) {
+    if (focusedIndex_ < focusableWidgets_.size() && focusableWidgets_[focusedIndex_]->charTyped(character)) return true;
+    for (const auto& child : children_) {
+        if (child->charTyped(character)) return true;
+    }
     return false;
 }
 

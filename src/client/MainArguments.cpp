@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <random>
 #include <stdexcept>
 #include <string_view>
 #include <vector>
@@ -20,6 +21,15 @@ int parseInteger(const std::string& value, const std::string& option) {
     }
 }
 
+std::string generateRandomUsername() {
+    // Generate random 3-digit number
+    std::random_device rd;
+    std::mt19937 gen(rd());
+    std::uniform_int_distribution<> dis(100, 999);
+    int randomNum = dis(gen);
+    return "Player" + std::to_string(randomNum);
+}
+
 }
 
 MainArguments MainArguments::parse(int argc, char* argv[]) {
@@ -30,9 +40,7 @@ MainArguments MainArguments::parse(int argc, char* argv[]) {
         "fullscreenWidth", "fullscreenHeight", "userProperties", "profileProperties",
         "assetIndex", "userType", "versionType"
     };
-    const auto now = std::chrono::steady_clock::now().time_since_epoch();
-    const auto milliseconds = std::chrono::duration_cast<std::chrono::milliseconds>(now).count();
-    result.username = "Player" + std::to_string(milliseconds % 1000);
+    result.username = generateRandomUsername();
 
     bool hasAccessToken = false;
     bool hasVersion = false;

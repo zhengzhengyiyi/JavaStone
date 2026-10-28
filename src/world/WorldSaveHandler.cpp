@@ -7,7 +7,10 @@
 #include <algorithm>
 #include <array>
 #include <chrono>
+#include <cctype>
 #include <cstdint>
+#include <cstring>
+#include <cmath>
 #include <fstream>
 #include <filesystem>
 #include <iostream>
@@ -33,6 +36,286 @@ namespace {
 constexpr std::size_t REGION_HEADER_SIZE = 8192;
 constexpr std::size_t REGION_SECTOR_SIZE = 4096;
 constexpr std::size_t REGION_CHUNK_COUNT = 1024;
+constexpr std::int32_t JAVA_1_14_4_DATA_VERSION = 1976;
+
+class NbtWriter {
+public:
+    void tag(std::uint8_t type, const std::string& name) {
+        bytes_.push_back(type);
+        string(name);
+    }
+    void string(const std::string& value) {
+        putU16(static_cast<std::uint16_t>(value.size()));
+        bytes_.insert(bytes_.end(), value.begin(), value.end());
+    }
+    void byte(std::uint8_t value) { bytes_.push_back(value); }
+    void shortValue(std::int16_t value) { putU16(static_cast<std::uint16_t>(value)); }
+    void intValue(std::int32_t value) { putU32(static_cast<std::uint32_t>(value)); }
+    void longValue(std::int64_t value) { putU64(static_cast<std::uint64_t>(value)); }
+    void floatValue(float value) {
+        std::uint32_t bits = 0;
+        std::memcpy(&bits, &value, sizeof(bits));
+        putU32(bits);
+    }
+    void doubleValue(double value) {
+        std::uint64_t bits = 0;
+        std::memcpy(&bits, &value, sizeof(bits));
+        putU64(bits);
+    }
+    void endCompound() { bytes_.push_back(0); }
+    void list(std::uint8_t elementType, const std::vector<double>& values) {
+        byte(elementType);
+        intValue(static_cast<std::int32_t>(values.size()));
+        for (double value : values) doubleValue(value);
+    }
+    void floatList(const std::vector<float>& values) {
+        byte(5);
+        intValue(static_cast<std::int32_t>(values.size()));
+        for (float value : values) floatValue(value);
+    }
+    void stringList(const std::vector<std::string>& values) {
+        byte(8);
+        intValue(static_cast<std::int32_t>(values.size()));
+        for (const std::string& value : values) string(value);
+    }
+    void emptyCompound(const std::string& name) {
+        tag(10, name);
+        endCompound();
+    }
+    const std::vector<std::uint8_t>& data() const { return bytes_; }
+
+private:
+    void putU16(std::uint16_t value) {
+        bytes_.push_back(static_cast<std::uint8_t>(value >> 8));
+        bytes_.push_back(static_cast<std::uint8_t>(value));
+    }
+    void putU32(std::uint32_t value) {
+        bytes_.push_back(static_cast<std::uint8_t>(value >> 24));
+        bytes_.push_back(static_cast<std::uint8_t>(value >> 16));
+        bytes_.push_back(static_cast<std::uint8_t>(value >> 8));
+        bytes_.push_back(static_cast<std::uint8_t>(value));
+    }
+    void putU64(std::uint64_t value) {
+        putU32(static_cast<std::uint32_t>(value >> 32));
+        putU32(static_cast<std::uint32_t>(value));
+    }
+    std::vector<std::uint8_t> bytes_;
+};
+
+std::vector<std::uint8_t> gzipCompress(const std::vector<std::uint8_t>& input) {
+    z_stream stream{};
+    if (deflateInit2(&stream, Z_DEFAULT_COMPRESSION, Z_DEFLATED, MAX_WBITS + 16,
+                     8, Z_DEFAULT_STRATEGY) != Z_OK) return {};
+    std::vector<std::uint8_t> output(compressBound(static_cast<uLong>(input.size())) + 32);
+    stream.next_in = const_cast<Bytef*>(reinterpret_cast<const Bytef*>(input.data()));
+    stream.avail_in = static_cast<uInt>(input.size());
+    stream.next_out = output.data();
+    stream.avail_out = static_cast<uInt>(output.size());
+    const int result = deflate(&stream, Z_FINISH);
+    if (result != Z_STREAM_END) {
+        deflateEnd(&stream);
+        return {};
+    }
+    output.resize(stream.total_out);
+    deflateEnd(&stream);
+    return output;
+}
+
+bool gzipDecompress(const std::vector<std::uint8_t>& input, std::vector<std::uint8_t>& output) {
+    z_stream stream{};
+    if (inflateInit2(&stream, MAX_WBITS + 16) != Z_OK) return false;
+    stream.next_in = const_cast<Bytef*>(reinterpret_cast<const Bytef*>(input.data()));
+    stream.avail_in = static_cast<uInt>(input.size());
+    std::array<std::uint8_t, 4096> buffer{};
+    int result = Z_OK;
+    while (result == Z_OK) {
+        stream.next_out = buffer.data();
+        stream.avail_out = static_cast<uInt>(buffer.size());
+        result = inflate(&stream, Z_NO_FLUSH);
+        output.insert(output.end(), buffer.begin(), buffer.begin() + (buffer.size() - stream.avail_out));
+    }
+    inflateEnd(&stream);
+    return result == Z_STREAM_END;
+}
+
+class NbtReader {
+public:
+    explicit NbtReader(const std::vector<std::uint8_t>& bytes) : bytes_(bytes) {}
+    bool readWorldMetadata(SavedWorldMetadata& metadata) {
+        std::uint8_t type = 0;
+        std::string rootName;
+        if (!readByte(type) || type != 10 || !readString(rootName)) return false;
+        while (readByte(type) && type != 0) {
+            std::string name;
+            if (!readString(name)) return false;
+            if (type == 10 && name == "Data") return readLevelData(metadata);
+            if (!skipPayload(type)) return false;
+        }
+        return false;
+    }
+
+    bool readRootCompound(SavedPlayerPosition& position) {
+        std::uint8_t type = 0;
+        std::string rootName;
+        if (!readByte(type) || type != 10 || !readString(rootName)) return false;
+        bool hasPosition = false;
+        while (readByte(type) && type != 0) {
+            std::string name;
+            if (!readString(name)) return false;
+            if (type == 9 && (name == "Pos" || name == "Rotation")) {
+                std::uint8_t elementType = 0;
+                std::int32_t count = 0;
+                if (!readByte(elementType) || !readInt(count) || count < 0 || count > 16) return false;
+                if (name == "Pos" && elementType == 6 && count >= 3) {
+                    if (!readDouble(position.x) || !readDouble(position.y) || !readDouble(position.z)) return false;
+                    for (int i = 3; i < count; ++i) if (!skipPayload(elementType)) return false;
+                    hasPosition = true;
+                } else if (name == "Rotation" && elementType == 5 && count >= 2) {
+                    if (!readFloat(position.yaw) || !readFloat(position.pitch)) return false;
+                    for (int i = 2; i < count; ++i) if (!skipPayload(elementType)) return false;
+                } else {
+                    for (int i = 0; i < count; ++i) if (!skipPayload(elementType)) return false;
+                }
+            } else if (type == 1 && name == "OnGround") {
+                std::uint8_t value = 0;
+                if (!readByte(value)) return false;
+                position.onGround = value != 0;
+            } else if (!skipPayload(type)) {
+                return false;
+            }
+        }
+        return hasPosition;
+    }
+
+private:
+    bool readLevelData(SavedWorldMetadata& metadata) {
+        bool hasSeed = false;
+        std::uint8_t type = 0;
+        while (readByte(type) && type != 0) {
+            std::string name;
+            if (!readString(name)) return false;
+            if (type == 4 && name == "RandomSeed") {
+                std::uint64_t value = 0;
+                if (!readLong(value)) return false;
+                metadata.seed = static_cast<std::int64_t>(value);
+                hasSeed = true;
+            } else if (type == 3 && name == "GameType") {
+                std::int32_t gameType = 0;
+                if (!readInt(gameType)) return false;
+                metadata.gameMode = gameType == 1 ? "creative" : gameType == 2 ? "adventure" :
+                                    gameType == 3 ? "spectator" : "survival";
+            } else if (type == 3 && (name == "SpawnX" || name == "SpawnY" || name == "SpawnZ" || name == "DataVersion")) {
+                std::int32_t value = 0;
+                if (!readInt(value)) return false;
+                if (name == "SpawnX") metadata.spawnX = value;
+                else if (name == "SpawnY") metadata.spawnY = value;
+                else if (name == "SpawnZ") metadata.spawnZ = value;
+                else metadata.dataVersion = value;
+            } else if (type == 4 && name == "LastPlayed") {
+                std::uint64_t value = 0;
+                if (!readLong(value)) return false;
+                metadata.lastPlayed = static_cast<long long>(value);
+            } else if (type == 8 && name == "LevelName") {
+                if (!readString(metadata.levelName)) return false;
+            } else if (!skipPayload(type)) {
+                return false;
+            }
+        }
+        return hasSeed;
+    }
+
+    bool readByte(std::uint8_t& value) {
+        if (offset_ >= bytes_.size()) return false;
+        value = bytes_[offset_++];
+        return true;
+    }
+    bool readU16(std::uint16_t& value) {
+        if (offset_ + 2 > bytes_.size()) return false;
+        value = (static_cast<std::uint16_t>(bytes_[offset_]) << 8) | bytes_[offset_ + 1];
+        offset_ += 2;
+        return true;
+    }
+    bool readInt(std::int32_t& value) {
+        if (offset_ + 4 > bytes_.size()) return false;
+        value = static_cast<std::int32_t>((static_cast<std::uint32_t>(bytes_[offset_]) << 24) |
+                (static_cast<std::uint32_t>(bytes_[offset_ + 1]) << 16) |
+                (static_cast<std::uint32_t>(bytes_[offset_ + 2]) << 8) | bytes_[offset_ + 3]);
+        offset_ += 4;
+        return true;
+    }
+    bool readLong(std::uint64_t& value) {
+        std::int32_t high = 0;
+        std::int32_t low = 0;
+        if (!readInt(high) || !readInt(low)) return false;
+        value = (static_cast<std::uint64_t>(static_cast<std::uint32_t>(high)) << 32) |
+                static_cast<std::uint32_t>(low);
+        return true;
+    }
+    bool readFloat(float& value) {
+        std::int32_t bits = 0;
+        if (!readInt(bits)) return false;
+        const std::uint32_t raw = static_cast<std::uint32_t>(bits);
+        std::memcpy(&value, &raw, sizeof(value));
+        return true;
+    }
+    bool readDouble(double& value) {
+        std::uint64_t bits = 0;
+        if (!readLong(bits)) return false;
+        std::memcpy(&value, &bits, sizeof(value));
+        return true;
+    }
+    bool readString(std::string& value) {
+        std::uint16_t length = 0;
+        if (!readU16(length) || offset_ + length > bytes_.size()) return false;
+        value.assign(reinterpret_cast<const char*>(bytes_.data() + offset_), length);
+        offset_ += length;
+        return true;
+    }
+    bool skipPayload(std::uint8_t type) {
+        std::uint16_t shortValue = 0;
+        std::string ignored;
+        switch (type) {
+        case 1: return offset_ < bytes_.size() ? (++offset_, true) : false;
+        case 2: return readU16(shortValue);
+        case 3: case 5: return skipBytes(4);
+        case 4: case 6: return skipBytes(8);
+        case 7: {
+            std::int32_t length = 0;
+            if (!readInt(length) || length < 0) return false;
+            return skipBytes(static_cast<std::size_t>(length));
+        }
+        case 8: return readString(ignored);
+        case 9: {
+            std::uint8_t elementType = 0;
+            std::int32_t length = 0;
+            if (!readByte(elementType) || !readInt(length) || length < 0 || length > 1000000) return false;
+            for (int i = 0; i < length; ++i) if (!skipPayload(elementType)) return false;
+            return true;
+        }
+        case 10: {
+            std::uint8_t childType = 0;
+            while (readByte(childType) && childType != 0) {
+                if (!readString(ignored) || !skipPayload(childType)) return false;
+            }
+            return childType == 0;
+        }
+        case 11: case 12: {
+            std::int32_t length = 0;
+            if (!readInt(length) || length < 0 || length > 1000000) return false;
+            return skipBytes(static_cast<std::size_t>(length) * (type == 11 ? 4 : 8));
+        }
+        default: return false;
+        }
+    }
+    bool skipBytes(std::size_t count) {
+        if (offset_ + count > bytes_.size()) return false;
+        offset_ += count;
+        return true;
+    }
+
+    const std::vector<std::uint8_t>& bytes_;
+    std::size_t offset_ = 0;
+};
 
 std::uint32_t readBigEndian(const std::uint8_t* bytes) {
     return (static_cast<std::uint32_t>(bytes[0]) << 24) |
@@ -172,7 +455,199 @@ bool writeRegion(const std::filesystem::path& path, const RegionData& region,
     return true;
 }
 
+bool parseUuidBytes(const std::string& uuid, std::array<std::uint8_t, 16>& bytes) {
+    std::string compact;
+    for (char value : uuid) {
+        if (value == '-') continue;
+        if (!std::isxdigit(static_cast<unsigned char>(value))) return false;
+        compact.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(value))));
+    }
+    if (compact.size() != 32) return false;
+    for (std::size_t i = 0; i < bytes.size(); ++i) {
+        bytes[i] = static_cast<std::uint8_t>(std::stoul(compact.substr(i * 2, 2), nullptr, 16));
+    }
+    return true;
+}
+
+std::string formatUuid(const std::array<std::uint8_t, 16>& bytes) {
+    constexpr char digits[] = "0123456789abcdef";
+    std::string value;
+    value.reserve(36);
+    for (std::size_t i = 0; i < bytes.size(); ++i) {
+        if (i == 4 || i == 6 || i == 8 || i == 10) value.push_back('-');
+        value.push_back(digits[bytes[i] >> 4]);
+        value.push_back(digits[bytes[i] & 0x0f]);
+    }
+    return value;
+}
+
+std::array<std::uint8_t, 16> md5(const std::string& input) {
+    constexpr std::array<std::uint32_t, 64> shifts = {
+        7,12,17,22,7,12,17,22,7,12,17,22,7,12,17,22,
+        5,9,14,20,5,9,14,20,5,9,14,20,5,9,14,20,
+        4,11,16,23,4,11,16,23,4,11,16,23,4,11,16,23,
+        6,10,15,21,6,10,15,21,6,10,15,21,6,10,15,21
+    };
+    static const std::array<std::uint32_t, 64> constants = [] {
+        std::array<std::uint32_t, 64> values{};
+        for (std::size_t i = 0; i < values.size(); ++i) {
+            values[i] = static_cast<std::uint32_t>(std::floor(std::abs(std::sin(static_cast<double>(i + 1))) * 4294967296.0));
+        }
+        return values;
+    }();
+
+    std::vector<std::uint8_t> message(input.begin(), input.end());
+    const std::uint64_t bitLength = static_cast<std::uint64_t>(message.size()) * 8;
+    message.push_back(0x80);
+    while (message.size() % 64 != 56) message.push_back(0);
+    for (int i = 0; i < 8; ++i) message.push_back(static_cast<std::uint8_t>(bitLength >> (i * 8)));
+
+    std::uint32_t a0 = 0x67452301;
+    std::uint32_t b0 = 0xefcdab89;
+    std::uint32_t c0 = 0x98badcfe;
+    std::uint32_t d0 = 0x10325476;
+    for (std::size_t offset = 0; offset < message.size(); offset += 64) {
+        std::array<std::uint32_t, 16> words{};
+        for (std::size_t i = 0; i < words.size(); ++i) {
+            const std::size_t index = offset + i * 4;
+            words[i] = static_cast<std::uint32_t>(message[index]) |
+                       (static_cast<std::uint32_t>(message[index + 1]) << 8) |
+                       (static_cast<std::uint32_t>(message[index + 2]) << 16) |
+                       (static_cast<std::uint32_t>(message[index + 3]) << 24);
+        }
+        std::uint32_t a = a0;
+        std::uint32_t b = b0;
+        std::uint32_t c = c0;
+        std::uint32_t d = d0;
+        for (std::uint32_t i = 0; i < 64; ++i) {
+            std::uint32_t function = 0;
+            std::uint32_t wordIndex = 0;
+            if (i < 16) {
+                function = (b & c) | (~b & d);
+                wordIndex = i;
+            } else if (i < 32) {
+                function = (d & b) | (~d & c);
+                wordIndex = (5 * i + 1) % 16;
+            } else if (i < 48) {
+                function = b ^ c ^ d;
+                wordIndex = (3 * i + 5) % 16;
+            } else {
+                function = c ^ (b | ~d);
+                wordIndex = (7 * i) % 16;
+            }
+            const std::uint32_t sum = a + function + constants[i] + words[wordIndex];
+            const std::uint32_t rotated = (sum << shifts[i]) | (sum >> (32 - shifts[i]));
+            a = d;
+            d = c;
+            c = b;
+            b += rotated;
+        }
+        a0 += a;
+        b0 += b;
+        c0 += c;
+        d0 += d;
+    }
+
+    const std::array<std::uint32_t, 4> digestWords = {a0, b0, c0, d0};
+    std::array<std::uint8_t, 16> digest{};
+    for (std::size_t i = 0; i < digestWords.size(); ++i) {
+        for (int byte = 0; byte < 4; ++byte) {
+            digest[i * 4 + byte] = static_cast<std::uint8_t>(digestWords[i] >> (byte * 8));
+        }
+    }
+    return digest;
+}
+
+std::array<std::int64_t, 2> uuidLongs(const std::string& uuid) {
+    std::array<std::uint8_t, 16> bytes{};
+    parseUuidBytes(uuid, bytes);
+    std::array<std::int64_t, 2> values{};
+    for (std::size_t i = 0; i < values.size(); ++i) {
+        std::uint64_t value = 0;
+        for (int byte = 0; byte < 8; ++byte) value = (value << 8) | bytes[i * 8 + byte];
+        values[i] = static_cast<std::int64_t>(value);
+    }
+    return values;
+}
+
+bool writeCompressedNbt(const std::filesystem::path& destination,
+                        const std::vector<std::uint8_t>& uncompressed) {
+    const std::vector<std::uint8_t> compressed = gzipCompress(uncompressed);
+    if (compressed.empty()) return false;
+    const std::filesystem::path temporary = destination.string() + ".tmp";
+    {
+        std::ofstream output(temporary, std::ios::binary | std::ios::trunc);
+        if (!output) return false;
+        output.write(reinterpret_cast<const char*>(compressed.data()),
+                     static_cast<std::streamsize>(compressed.size()));
+        if (!output) return false;
+    }
+    std::error_code error;
+    std::filesystem::rename(temporary, destination, error);
+    if (error) {
+        std::filesystem::remove(destination, error);
+        error.clear();
+        std::filesystem::rename(temporary, destination, error);
+    }
+    if (error) std::filesystem::remove(temporary);
+    return !error;
+}
+
+void writePlayerNbt(NbtWriter& writer, const std::string& playerUuid,
+                    const SavedPlayerPosition& position, bool includeDataVersion) {
+    if (includeDataVersion) {
+        writer.tag(3, "DataVersion");
+        writer.intValue(JAVA_1_14_4_DATA_VERSION);
+    }
+    const auto uuidParts = uuidLongs(playerUuid);
+    writer.tag(4, "UUIDMost");
+    writer.longValue(uuidParts[0]);
+    writer.tag(4, "UUIDLeast");
+    writer.longValue(uuidParts[1]);
+    writer.tag(9, "Pos");
+    writer.list(6, {position.x, position.y, position.z});
+    writer.tag(9, "Motion");
+    writer.list(6, {0.0, 0.0, 0.0});
+    writer.tag(9, "Rotation");
+    writer.floatList({position.yaw, position.pitch});
+    writer.tag(5, "FallDistance");
+    writer.floatValue(0.0f);
+    writer.tag(2, "Fire");
+    writer.shortValue(-1);
+    writer.tag(2, "Air");
+    writer.shortValue(300);
+    writer.tag(1, "OnGround");
+    writer.byte(position.onGround ? 1 : 0);
+    writer.tag(3, "Dimension");
+    writer.intValue(0);
+    writer.tag(1, "Invulnerable");
+    writer.byte(0);
+    writer.tag(3, "PortalCooldown");
+    writer.intValue(0);
+    writer.tag(5, "AbsorptionAmount");
+    writer.floatValue(0.0f);
+    writer.tag(5, "Health");
+    writer.floatValue(20.0f);
+    writer.tag(2, "HurtTime");
+    writer.shortValue(0);
+    writer.tag(2, "DeathTime");
+    writer.shortValue(0);
+}
+
 } // namespace
+
+std::string resolvePlayerUuid(const std::string& username, const std::string& suppliedUuid) {
+    if (!suppliedUuid.empty()) {
+        std::array<std::uint8_t, 16> suppliedBytes{};
+        if (parseUuidBytes(suppliedUuid, suppliedBytes)) return formatUuid(suppliedBytes);
+    }
+
+    const std::string offlineName = "OfflinePlayer:" + username;
+    std::array<std::uint8_t, 16> bytes = md5(offlineName);
+    bytes[6] = static_cast<std::uint8_t>((bytes[6] & 0x0f) | 0x30);
+    bytes[8] = static_cast<std::uint8_t>((bytes[8] & 0x3f) | 0x80);
+    return formatUuid(bytes);
+}
 
 // Constructor
 WorldSaveHandler::WorldSaveHandler(const std::string& worldName,
@@ -184,9 +659,15 @@ WorldSaveHandler::WorldSaveHandler(const std::string& worldName,
     , dataFixer_(dataFixer) {
     // Create world directory (worldName_ is the full path)
     std::filesystem::path worldDir(worldName_);
-    std::filesystem::create_directories(worldDir);
-
-    std::cout << "WorldSaveHandler: Created directory: " << worldDir.string() << std::endl;
+    std::error_code directoryError;
+    const bool directoryExisted = std::filesystem::exists(worldDir, directoryError);
+    std::filesystem::create_directories(worldDir, directoryError);
+    if (directoryError) {
+        throw std::filesystem::filesystem_error("Could not create world directory", worldDir, directoryError);
+    }
+    if (!directoryExisted) {
+        std::cout << "WorldSaveHandler: Created directory: " << worldDir.string() << std::endl;
+    }
 
     // Create playerdata directory if server is provided
     if (server != nullptr) {
@@ -202,44 +683,141 @@ WorldSaveHandler::WorldSaveHandler(const std::string& worldName,
 
 // World save/load methods
 void WorldSaveHandler::saveWorld(LevelProperties* levelProperties, CompoundTag* compoundTag) {
-    // TODO: Requires NBT (Named Binary Tag) implementation
-    // Java reference:
-    // levelProperties.setVersion(19133);
-    // CompoundTag compoundTag2 = levelProperties.cloneWorldTag(compoundTag);
-    // CompoundTag compoundTag3 = new CompoundTag();
-    // compoundTag3.put("Data", compoundTag2);
-    // Write to level.dat_new, rename to level.dat, etc.
-
-    std::filesystem::path worldDir(worldName_);
-    std::filesystem::path levelDatNew = worldDir / "level.dat_new";
-    std::filesystem::path levelDatOld = worldDir / "level.dat_old";
-    std::filesystem::path levelDat = worldDir / "level.dat";
-
-    // For now, just create empty level.dat to indicate world exists
-    // Once NBT is implemented, this should write actual level data
-    std::ofstream file(levelDatNew, std::ios::binary);
-    if (file.is_open()) {
-        // Placeholder: write minimal marker
-        const char marker[] = "JAVASTONE_LEVEL";
-        file.write(marker, sizeof(marker));
-        file.close();
-
-        // Atomic rename pattern from Java
-        if (std::filesystem::exists(levelDatOld)) {
-            std::filesystem::remove(levelDatOld);
-        }
-        if (std::filesystem::exists(levelDat)) {
-            std::filesystem::rename(levelDat, levelDatOld);
-        }
-        std::filesystem::rename(levelDatNew, levelDat);
-        if (std::filesystem::exists(levelDatNew)) {
-            std::filesystem::remove(levelDatNew);
-        }
-    }
+    (void)levelProperties;
+    (void)compoundTag;
 }
 
 void WorldSaveHandler::saveWorld(LevelProperties* levelProperties) {
     saveWorld(levelProperties, nullptr);
+}
+
+bool WorldSaveHandler::saveWorld(std::int64_t worldSeed, const std::string& gameMode,
+                                 const std::string& levelName, int spawnX, int spawnY, int spawnZ,
+                                 const std::string& playerUuid, const SavedPlayerPosition* player) {
+    NbtWriter writer;
+    writer.tag(10, "");
+    writer.tag(10, "Data");
+    writer.tag(3, "DataVersion");
+    writer.intValue(JAVA_1_14_4_DATA_VERSION);
+    writer.tag(10, "Version");
+    writer.tag(8, "Name");
+    writer.string("1.14.4");
+    writer.tag(3, "Id");
+    writer.intValue(JAVA_1_14_4_DATA_VERSION);
+    writer.tag(1, "Snapshot");
+    writer.byte(0);
+    writer.endCompound();
+    writer.tag(4, "RandomSeed");
+    writer.longValue(worldSeed);
+    writer.tag(8, "generatorName");
+    writer.string("default");
+    writer.tag(3, "generatorVersion");
+    writer.intValue(1);
+    writer.tag(3, "GameType");
+    writer.intValue(gameMode == "creative" ? 1 : gameMode == "adventure" ? 2 : gameMode == "spectator" ? 3 : 0);
+    writer.tag(1, "MapFeatures");
+    writer.byte(1);
+    writer.tag(3, "SpawnX");
+    writer.intValue(spawnX);
+    writer.tag(3, "SpawnY");
+    writer.intValue(spawnY);
+    writer.tag(3, "SpawnZ");
+    writer.intValue(spawnZ);
+    writer.tag(4, "Time");
+    writer.longValue(0);
+    writer.tag(4, "DayTime");
+    writer.longValue(0);
+    writer.tag(4, "SizeOnDisk");
+    writer.longValue(0);
+    writer.tag(4, "LastPlayed");
+    writer.longValue(std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::system_clock::now().time_since_epoch()).count());
+    writer.tag(8, "LevelName");
+    writer.string(levelName);
+    writer.tag(3, "version");
+    writer.intValue(19133);
+    writer.tag(3, "clearWeatherTime");
+    writer.intValue(0);
+    writer.tag(3, "rainTime");
+    writer.intValue(0);
+    writer.tag(1, "raining");
+    writer.byte(0);
+    writer.tag(3, "thunderTime");
+    writer.intValue(0);
+    writer.tag(1, "thundering");
+    writer.byte(0);
+    writer.tag(1, "hardcore");
+    writer.byte(0);
+    writer.tag(1, "allowCommands");
+    writer.byte(gameMode == "creative" ? 1 : 0);
+    writer.tag(1, "initialized");
+    writer.byte(1);
+    writer.tag(6, "BorderCenterX");
+    writer.doubleValue(0.0);
+    writer.tag(6, "BorderCenterZ");
+    writer.doubleValue(0.0);
+    writer.tag(6, "BorderSize");
+    writer.doubleValue(5.9999968e7);
+    writer.tag(4, "BorderSizeLerpTime");
+    writer.longValue(0);
+    writer.tag(6, "BorderSafeZone");
+    writer.doubleValue(5.0);
+    writer.tag(6, "BorderDamagePerBlock");
+    writer.doubleValue(0.2);
+    writer.tag(6, "BorderSizeLerpTarget");
+    writer.doubleValue(5.9999968e7);
+    writer.tag(6, "BorderWarningBlocks");
+    writer.doubleValue(5.0);
+    writer.tag(6, "BorderWarningTime");
+    writer.doubleValue(15.0);
+    writer.tag(1, "Difficulty");
+    writer.byte(2);
+    writer.tag(1, "DifficultyLocked");
+    writer.byte(0);
+    writer.emptyCompound("GameRules");
+    writer.emptyCompound("DimensionData");
+    writer.tag(10, "DataPacks");
+    writer.tag(9, "Enabled");
+    writer.stringList({"vanilla"});
+    writer.tag(9, "Disabled");
+    writer.stringList({});
+    writer.endCompound();
+    writer.tag(9, "ScheduledEvents");
+    writer.byte(10);
+    writer.intValue(0);
+    writer.tag(3, "WanderingTraderSpawnDelay");
+    writer.intValue(0);
+    writer.tag(3, "WanderingTraderSpawnChance");
+    writer.intValue(0);
+    if (player && !playerUuid.empty()) {
+        writer.tag(10, "Player");
+        writePlayerNbt(writer, playerUuid, *player, false);
+        writer.endCompound();
+    }
+    writer.endCompound();
+    writer.endCompound();
+
+    const std::filesystem::path worldDir(worldName_);
+    const std::filesystem::path levelDat = worldDir / "level.dat";
+    const std::filesystem::path levelDatNew = worldDir / "level.dat_new";
+    const std::filesystem::path levelDatOld = worldDir / "level.dat_old";
+    if (!writeCompressedNbt(levelDatNew, writer.data())) return false;
+    std::error_code error;
+    if (std::filesystem::exists(levelDat)) {
+        std::filesystem::remove(levelDatOld, error);
+        error.clear();
+        std::filesystem::rename(levelDat, levelDatOld, error);
+        if (error) {
+            std::filesystem::remove(levelDatNew);
+            return false;
+        }
+    }
+    std::filesystem::rename(levelDatNew, levelDat, error);
+    if (error) {
+        std::filesystem::remove(levelDatNew);
+        return false;
+    }
+    return true;
 }
 
 bool WorldSaveHandler::saveChunks(const network::WorldSnapshot& snapshot, std::int64_t lastUpdate) {
@@ -417,7 +995,10 @@ void WorldSaveHandler::writeSessionLock() {
 
     std::ofstream file(sessionLock, std::ios::binary);
     if (file.is_open()) {
-        file.write(reinterpret_cast<const char*>(&saveStartTime_), sizeof(saveStartTime_));
+        std::array<std::uint8_t, 8> bytes{};
+        const std::uint64_t value = static_cast<std::uint64_t>(saveStartTime_);
+        for (int i = 0; i < 8; ++i) bytes[i] = static_cast<std::uint8_t>(value >> (56 - i * 8));
+        file.write(reinterpret_cast<const char*>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
         file.close();
     } else {
         std::cerr << "Failed to write session lock for world: " << worldName_ << std::endl;
@@ -435,8 +1016,11 @@ void WorldSaveHandler::checkSessionLock() {
 
     std::ifstream file(sessionLock, std::ios::binary);
     if (file.is_open()) {
-        std::int64_t savedTime;
-        file.read(reinterpret_cast<char*>(&savedTime), sizeof(savedTime));
+        std::array<std::uint8_t, 8> bytes{};
+        file.read(reinterpret_cast<char*>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
+        std::uint64_t raw = 0;
+        for (std::uint8_t byte : bytes) raw = (raw << 8) | byte;
+        const std::int64_t savedTime = static_cast<std::int64_t>(raw);
         file.close();
 
         if (savedTime != saveStartTime_) {
@@ -474,35 +1058,60 @@ LevelProperties* WorldSaveHandler::readProperties() {
 }
 
 // Player data methods
-void WorldSaveHandler::savePlayerData(PlayerEntity* playerEntity) {
-    // TODO: Requires NBT implementation and PlayerEntity::toTag()
-    // Java reference:
-    // CompoundTag compoundTag = playerEntity.toTag(new CompoundTag());
-    // File file = new File(this.playerDataDir, playerEntity.getUuidAsString() + ".dat.tmp");
-    // File file2 = new File(this.playerDataDir, playerEntity.getUuidAsString() + ".dat");
-    // NbtIo.writeCompressed(compoundTag, new FileOutputStream(file));
-    // Atomic rename pattern
+bool WorldSaveHandler::savePlayerData(const std::string& playerUuid,
+                                      const SavedPlayerPosition& position) {
+    std::array<std::uint8_t, 16> uuidBytes{};
+    if (!parseUuidBytes(playerUuid, uuidBytes)) return false;
 
-    std::filesystem::path worldDir(worldName_);
-    std::filesystem::path playerDataDir = worldDir / "playerdata";
-    std::filesystem::create_directories(playerDataDir);
+    NbtWriter writer;
+    writer.tag(10, "");
+    writePlayerNbt(writer, playerUuid, position, true);
+    writer.endCompound();
 
-    // Placeholder: create empty player data file
-    std::ofstream file(playerDataDir / "player.dat.tmp");
-    if (file.is_open()) {
-        file.close();
-        std::filesystem::rename(playerDataDir / "player.dat.tmp",
-                                playerDataDir / "player.dat");
-    }
+    const std::filesystem::path playerDataDir = std::filesystem::path(worldName_) / "playerdata";
+    std::error_code error;
+    std::filesystem::create_directories(playerDataDir, error);
+    if (error) return false;
+    return writeCompressedNbt(playerDataDir / (formatUuid(uuidBytes) + ".dat"), writer.data());
 }
 
-CompoundTag* WorldSaveHandler::loadPlayerData(PlayerEntity* playerEntity) {
-    // TODO: Requires NBT implementation and PlayerEntity::fromTag()
-    // Java reference:
-    // Read from playerdata/uuid.dat
-    // Apply data fixer if needed
+bool WorldSaveHandler::loadPlayerData(const std::string& playerUuid,
+                                     SavedPlayerPosition& position) const {
+    std::array<std::uint8_t, 16> uuidBytes{};
+    if (!parseUuidBytes(playerUuid, uuidBytes)) return false;
+    const std::filesystem::path path = std::filesystem::path(worldName_) / "playerdata" /
+                                       (formatUuid(uuidBytes) + ".dat");
+    std::ifstream input(path, std::ios::binary);
+    if (!input) return false;
+    const std::vector<std::uint8_t> compressed((std::istreambuf_iterator<char>(input)),
+                                               std::istreambuf_iterator<char>());
+    std::vector<std::uint8_t> uncompressed;
+    if (!gzipDecompress(compressed, uncompressed)) return false;
+    NbtReader reader(uncompressed);
+    return reader.readRootCompound(position);
+}
 
-    return nullptr;
+bool WorldSaveHandler::loadWorldMetadata(SavedWorldMetadata& metadata) const {
+    const std::filesystem::path worldDir(worldName_);
+    const std::array<std::filesystem::path, 2> paths = {
+        worldDir / "level.dat", worldDir / "level.dat_old"
+    };
+    for (const auto& path : paths) {
+        if (readWorldMetadataFile(path, metadata)) return true;
+    }
+    return false;
+}
+
+bool WorldSaveHandler::readWorldMetadataFile(const std::filesystem::path& levelDatPath,
+                                             SavedWorldMetadata& metadata) {
+    std::ifstream input(levelDatPath, std::ios::binary);
+    if (!input) return false;
+    const std::vector<std::uint8_t> compressed((std::istreambuf_iterator<char>(input)),
+                                              std::istreambuf_iterator<char>());
+    std::vector<std::uint8_t> uncompressed;
+    if (!gzipDecompress(compressed, uncompressed)) return false;
+    NbtReader reader(uncompressed);
+    return reader.readWorldMetadata(metadata);
 }
 
 std::vector<std::string> WorldSaveHandler::getSavedPlayerIds() {

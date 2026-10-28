@@ -70,25 +70,63 @@ void appendBox(std::vector<float>& vertices, float minX, float minY, float minZ,
                u + depth + width, v, u + depth + width + width, v + depth);
 }
 
-std::vector<float> buildPlayerModel() {
-    std::vector<float> vertices;
+void rotatePart(std::vector<float>& vertices, std::size_t firstVertex, float pivotX, float pivotY,
+                float pitch) {
+    const float cosine = std::cos(pitch);
+    const float sine = std::sin(pitch);
+    for (std::size_t index = firstVertex; index < vertices.size(); index += 8) {
+        const float localY = vertices[index + 1] - pivotY;
+        const float localZ = vertices[index + 2];
+        vertices[index + 1] = pivotY + localY * cosine - localZ * sine;
+        vertices[index + 2] = localY * sine + localZ * cosine;
+    }
+}
 
-    // Vanilla PlayerEntityModel uses 8x8x8 head, 8x12x4 torso, and 4x12x4 limbs.
+void appendSwingingBox(std::vector<float>& vertices,
+                       float minX, float minY, float minZ, float maxX, float maxY, float maxZ,
+                       int u, int v, int width, int height, int depth,
+                       float pivotX, float pivotY, float pitch) {
+    const std::size_t firstVertex = vertices.size();
+    appendBox(vertices, minX, minY, minZ, maxX, maxY, maxZ, u, v, width, height, depth);
+    rotatePart(vertices, firstVertex, pivotX, pivotY, -pitch);
+}
+
+std::vector<float> buildAnimatedPlayerModel(float limbAngle, float limbDistance) {
+    std::vector<float> vertices;
+    const float phase = limbAngle * 0.6662f;
+    const float rightLegPitch = std::cos(phase + 3.14159265358979323846f) * 1.4f * limbDistance;
+    const float leftLegPitch = std::cos(phase) * 1.4f * limbDistance;
+    const float rightArmPitch = std::cos(phase + 3.14159265358979323846f) * limbDistance;
+    const float leftArmPitch = std::cos(phase) * limbDistance;
+
     appendBox(vertices, -4, 24, -4, 4, 32, 4, 0, 0, 8, 8, 8);
     appendBox(vertices, -4.5f, 23.5f, -4.5f, 4.5f, 32.5f, 4.5f, 32, 0, 8, 8, 8);
     appendBox(vertices, -4, 12, -2, 4, 24, 2, 16, 16, 8, 12, 4);
     appendBox(vertices, -4.25f, 11.75f, -2.25f, 4.25f, 24.25f, 2.25f, 16, 32, 8, 12, 4);
 
-    appendBox(vertices, -4, 0, -2, 0, 12, 2, 0, 16, 4, 12, 4);
-    appendBox(vertices, 0, 0, -2, 4, 12, 2, 0, 16, 4, 12, 4);
-    appendBox(vertices, -4.25f, 0, -2.25f, 0, 12.25f, 2.25f, 0, 32, 4, 12, 4);
-    appendBox(vertices, 0, 0, -2.25f, 4.25f, 12.25f, 2.25f, 0, 48, 4, 12, 4);
+    constexpr float rightHipX = -1.9f / 16.0f;
+    constexpr float leftHipX = 1.9f / 16.0f;
+    constexpr float hipY = 20.0f / 16.0f;
+    appendSwingingBox(vertices, -4, 0, -2, 0, 12, 2, 0, 16, 4, 12, 4,
+                      rightHipX, hipY, rightLegPitch);
+    appendSwingingBox(vertices, -4.25f, 0, -2.25f, 0, 12.25f, 2.25f, 0, 32, 4, 12, 4,
+                      rightHipX, hipY, rightLegPitch);
+    appendSwingingBox(vertices, 0, 0, -2, 4, 12, 2, 0, 16, 4, 12, 4,
+                      leftHipX, hipY, leftLegPitch);
+    appendSwingingBox(vertices, 0, 0, -2.25f, 4.25f, 12.25f, 2.25f, 0, 48, 4, 12, 4,
+                      leftHipX, hipY, leftLegPitch);
 
-    appendBox(vertices, -8, 12, -2, -4, 24, 2, 40, 16, 4, 12, 4);
-    appendBox(vertices, 4, 12, -2, 8, 24, 2, 32, 48, 4, 12, 4);
-    appendBox(vertices, -8.25f, 11.75f, -2.25f, -3.75f, 24.25f, 2.25f, 40, 32, 4, 12, 4);
-    appendBox(vertices, 3.75f, 11.75f, -2.25f, 8.25f, 24.25f, 2.25f, 48, 48, 4, 12, 4);
-
+    constexpr float rightShoulderX = -5.0f / 16.0f;
+    constexpr float leftShoulderX = 5.0f / 16.0f;
+    constexpr float shoulderY = 30.0f / 16.0f;
+    appendSwingingBox(vertices, -8, 12, -2, -4, 24, 2, 40, 16, 4, 12, 4,
+                      rightShoulderX, shoulderY, rightArmPitch);
+    appendSwingingBox(vertices, -8.25f, 11.75f, -2.25f, -3.75f, 24.25f, 2.25f, 40, 32, 4, 12, 4,
+                      rightShoulderX, shoulderY, rightArmPitch);
+    appendSwingingBox(vertices, 4, 12, -2, 8, 24, 2, 32, 48, 4, 12, 4,
+                      leftShoulderX, shoulderY, leftArmPitch);
+    appendSwingingBox(vertices, 3.75f, 11.75f, -2.25f, 8.25f, 24.25f, 2.25f, 48, 48, 4, 12, 4,
+                      leftShoulderX, shoulderY, leftArmPitch);
     return vertices;
 }
 
@@ -128,7 +166,8 @@ void main() {
 }
 
 void PlayerEntityRenderer::render(const Camera::Matrix4& viewProjection,
-                                  double x, double y, double z, float yaw) {
+                                  double x, double y, double z, float yaw,
+                                  float limbAngle, float limbDistance) {
     if (!program_ || !textures_) return;
     if (vertexArray_ == 0) {
         GLuint vertexArray = 0;
@@ -141,7 +180,7 @@ void PlayerEntityRenderer::render(const Camera::Matrix4& viewProjection,
         vertexBuffer_ = vertexBuffer;
     }
 
-    std::vector<float> vertices = buildPlayerModel();
+    std::vector<float> vertices = buildAnimatedPlayerModel(limbAngle, limbDistance);
     constexpr float pi = 3.14159265358979323846f;
     const float radians = yaw * pi / 180.0f;
     const float cosine = std::cos(radians);

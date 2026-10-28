@@ -15,11 +15,13 @@ void GameRenderer::initialize(const std::filesystem::path& assetRoot) {
 void GameRenderer::render(std::shared_ptr<const network::WorldSnapshot> world, int width, int height,
                           double cameraX, double cameraY, double cameraZ, float cameraYaw, float cameraPitch,
                           double cameraEyeHeight,
-                          double playerX, double playerY, double playerZ, float playerYaw, bool renderPlayer) {
+                          double playerX, double playerY, double playerZ, float playerYaw,
+                          float limbAngle, float limbDistance, bool renderPlayer) {
     if (worldRenderer_)
         worldRenderer_->render(std::move(world), width, height,
                                cameraX, cameraY, cameraZ, cameraEyeHeight, cameraYaw, cameraPitch,
-                               playerX, playerY, playerZ, playerYaw, renderPlayer);
+                               playerX, playerY, playerZ, playerYaw,
+                               limbAngle, limbDistance, renderPlayer);
 }
 
 void GameRenderer::shutdown() {

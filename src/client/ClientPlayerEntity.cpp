@@ -24,6 +24,8 @@ Math::Box ClientPlayerEntity::getBoundingBox() const {
 
 double ClientPlayerEntity::getStandingEyeHeight() const { return kStandingEyeHeight; }
 bool ClientPlayerEntity::isOnGround() const { return onGround_; }
+float ClientPlayerEntity::getLimbAngle() const { return limbAngle_; }
+float ClientPlayerEntity::getLimbDistance() const { return limbDistance_; }
 
 void ClientPlayerEntity::tickMovement(const ClientWorld& world) {
     if (jumpDown_ && !jumpWasDown_ && onGround_) velocity_.y = kJumpVelocity;
@@ -47,6 +49,8 @@ void ClientPlayerEntity::tickMovement(const ClientWorld& world) {
     const double acceleration = onGround_ ? kMoveAcceleration : kAirMoveAcceleration;
     velocity_.x += inputX * acceleration;
     velocity_.z += inputZ * acceleration;
+    const double previousX = x_;
+    const double previousZ = z_;
     const ClientWorld::MoveResult movement = world.move(getBoundingBox(), velocity_);
     setPosition(x_ + movement.movement.x, y_ + movement.movement.y, z_ + movement.movement.z);
     onGround_ = movement.onGround;
@@ -58,6 +62,11 @@ void ClientPlayerEntity::tickMovement(const ClientWorld& world) {
     velocity_.x *= friction;
     velocity_.z *= friction;
     velocity_.y = (velocity_.y - kGravity) * kAirDrag;
+
+    const double deltaX = x_ - previousX;
+    const double deltaZ = z_ - previousZ;
+    limbDistance_ += (static_cast<float>(std::min(1.0, std::sqrt(deltaX * deltaX + deltaZ * deltaZ) * 4.0)) - limbDistance_) * 0.4f;
+    limbAngle_ += limbDistance_;
 }
 
 void ClientPlayerEntity::sendMovementPackets(IntegratedClient& network) {
@@ -80,6 +89,7 @@ void ClientPlayerEntity::setPositionFromServer(double x, double y, double z, flo
     setPosition(x, y, z, yaw, pitch);
     resetVelocity();
     onGround_ = false;
+    limbDistance_ = 0.0f;
     initializeMovementTracking();
 }
 

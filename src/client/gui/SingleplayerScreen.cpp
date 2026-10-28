@@ -1,6 +1,7 @@
 #include "client/gui/SingleplayerScreen.h"
 #include "client/gui/CreateWorldScreen.h"
 #include "util/text/TextPackage.h"
+#include "world/WorldSaveHandler.h"
 
 #include <algorithm>
 #include <chrono>
@@ -244,38 +245,22 @@ LevelSummary SingleplayerScreen::parseLevelDat(const std::filesystem::path& leve
         return summary;
     }
 
-    std::string content((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
-
-    // Check if it's our custom format (starts with "JAVASTONE_LEVEL")
-    if (content.find("JAVASTONE_LEVEL") == 0) {
-        // For now, use the directory name as the world name
-        // TODO: Store actual world name in level.dat when NBT is implemented
-        summary.name = levelDatPath.parent_path().filename().string();
+    world::SavedWorldMetadata metadata;
+    if (world::WorldSaveHandler::readWorldMetadataFile(levelDatPath, metadata)) {
+        summary.name = metadata.levelName;
+        summary.gameMode = metadata.gameMode;
+        summary.lastPlayed = metadata.lastPlayed;
+        summary.version = metadata.dataVersion;
     } else {
-        // Try to parse as NBT (simplified - in real implementation would use proper NBT parser)
-        size_t namePos = content.find("LevelName");
-        if (namePos != std::string::npos) {
-            size_t nameStart = content.find('\0', namePos);
-            if (nameStart != std::string::npos) {
-                nameStart++;
-                size_t nameEnd = content.find('\0', nameStart);
-                if (nameEnd != std::string::npos) {
-                    summary.name = content.substr(nameStart, nameEnd - nameStart);
-                }
-            }
-        }
+        summary.name = levelDatPath.parent_path().filename().string();
+        summary.gameMode = "survival";
+        summary.lastPlayed = 0;
+        summary.version = 0;
     }
 
-    if (summary.name.empty()) {
-        summary.name = "New World";
-    }
-
-    summary.gameMode = "survival";
+    if (summary.name.empty()) summary.name = levelDatPath.parent_path().filename().string();
     summary.hardcore = false;
     summary.cheatsEnabled = false;
-    summary.lastPlayed = std::chrono::duration_cast<std::chrono::milliseconds>(
-        std::chrono::system_clock::now().time_since_epoch()).count();
-    summary.version = 19133;
 
     return summary;
 }
