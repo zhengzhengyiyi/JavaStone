@@ -6,6 +6,7 @@
 #include "client/gui/MultiplayerScreen.h"
 #include "client/gui/SingleplayerScreen.h"
 #include "client/gui/SplashScreen.h"
+#include "client/gui/screen/ConnectScreen.h"
 #include "audio/AudioSystem.h"
 #include "render/GameRenderer.h"
 #include "render/Renderer.h"
@@ -329,14 +330,13 @@ void MinecraftClient::showTitleScreen(Render::Window& window) {
 					scheduleScreen([this, &window, level]() {
 						auto loadingScreen = std::make_shared<Gui::LevelLoadingScreen>(
 							[this, &window, level]() {
-								// TODO: Load actual seed from level.dat when NBT is implemented
-								// For now, use 0 which will generate a random seed
-								showInGameScreen(window, 0, 0.0, 80.0, 0.0, level.name, level.gameMode);
+								showInGameScreen(window, 0, 0.0, 80.0, 0.0,
+                                                     level.name, level.gameMode, level.levelId);
 							},
 							Gui::LevelLoadingScreen::Reason::LOAD_WORLD,
 							level.name,
 							level.gameMode,
-							0  // TODO: Load from level.dat
+							0
 						);
 						openScreen(loadingScreen);
 					});
@@ -354,12 +354,13 @@ void MinecraftClient::showTitleScreen(Render::Window& window) {
 					//   other text → string.hashCode() equivalent (djb2-style Java hash)
 					std::int64_t seedVal;
 					if (seed.empty()) {
-						// Java: new Random().nextLong() — use a time-seeded random
-						Random rng;  // default constructor uses std::time(nullptr) as seed
+						Random rng;
 						seedVal = rng.nextLong();
 					} else {
 						try {
-							seedVal = std::stoll(seed);
+							std::size_t parsedLength = 0;
+							seedVal = std::stoll(seed, &parsedLength);
+							if (parsedLength != seed.size()) throw std::invalid_argument("trailing seed characters");
 							if (seedVal == 0) {
 								Random rng;
 								seedVal = rng.nextLong();
@@ -391,14 +392,55 @@ void MinecraftClient::showTitleScreen(Render::Window& window) {
 			singleplayerScreen->setSelf(singleplayerScreen);
 			openScreen(singleplayerScreen);
 		} else if (action == Gui::TitleScreen::Action::Multiplayer) {
+			// Capture the window reference for back handler
+			Render::Window* windowPtr = &window;
 			auto multiplayerScreen = std::make_shared<Gui::MultiplayerScreen>(
-				[this, &window] {
+				[this, windowPtr] {
 					// Back handler - return to title screen
-					showTitleScreen(window);
+					scheduleScreen([this, windowPtr] {
+						showTitleScreen(*windowPtr);
+					});
 				},
-				[this](const Gui::ServerInfo& server) {
-					// TODO: Connect to the selected server
+				[this, &window](const Gui::ServerInfo& server) {
+					// Select handler - connect to the selected server
 					std::cout << "Connecting to server: " << server.name << " at " << server.ip << ":" << server.port << std::endl;
+					// Open ConnectScreen for actual connection
+					scheduleScreen([this, server, &window] {
+						auto current = getCurrentScreen();
+						if (!current) {
+							std::cout << "Cannot open ConnectScreen: no current screen" << std::endl;
+							return;
+						}
+						
+						auto connectScreen = std::make_shared<Gui::ConnectScreen>(
+							current, // parent screen
+							server,
+							arguments_.username, // Pass username
+							[this, &window](bool success, const std::string& error) {
+								if (success) {
+									std::cout << "Connected successfully! Entering world..." << std::endl;
+									// For now, just log - TODO: Create proper multiplayer InGameScreen
+									// This requires a server that sends chunks
+									scheduleScreen([this, &window] {
+										std::cout << "In multiplayer mode (placeholder - no chunks from server yet)" << std::endl;
+										// Return to title for now since we don't have server chunk system
+										showTitleScreen(window);
+									});
+								} else {
+									std::cout << "Connection failed: " << error << std::endl;
+									// Return to title screen on failure
+									scheduleScreen([this, &window] {
+										showTitleScreen(window);
+									});
+								}
+							}
+						);
+						openScreen(connectScreen);
+					});
+				},
+				[this](std::shared_ptr<Gui::Screen> screen) {
+					// Screen open handler - allow MultiplayerScreen to open new screens
+					openScreen(screen);
 				}
 			);
 			multiplayerScreen->setSelf(multiplayerScreen);
@@ -412,18 +454,35 @@ void MinecraftClient::showInGameScreen(Render::Window& window,
                                        std::int64_t worldSeed,
                                        double spawnX, double spawnY, double spawnZ,
                                        const std::string& worldName,
-                                       const std::string& gameMode) {
-    // Use a safe spawn height for now (above sea level)
-    // TODO: Implement proper spawn height calculation on server side
-    if (spawnY <= 64.0) {
-        spawnY = 80.0;
-        std::cout << "Using default spawn Y: " << spawnY << std::endl;
-    }
-
+									   const std::string& gameMode,
+									   const std::string& saveId) {
 	// 1. Load persisted chunks and generate only those absent from storage.
-	const std::string saveName = worldName.empty() ? "World" : worldName;
+	const std::string saveName = !saveId.empty() ? saveId : worldName.empty() ? "World" : worldName;
+	std::string levelName = worldName.empty() ? saveName : worldName;
+	std::string selectedGameMode = gameMode;
 	const std::filesystem::path worldDir = arguments_.gameDirectory / "minecraft" / "saves" / saveName;
 	auto saveHandler = std::make_shared<world::WorldSaveHandler>(worldDir.string(), nullptr, nullptr);
+	world::SavedWorldMetadata savedWorld;
+	const bool hasWorldMetadata = saveHandler->loadWorldMetadata(savedWorld);
+	if (hasWorldMetadata) {
+		worldSeed = savedWorld.seed;
+		if (!savedWorld.levelName.empty()) levelName = savedWorld.levelName;
+		if (!savedWorld.gameMode.empty()) selectedGameMode = savedWorld.gameMode;
+		spawnX = savedWorld.spawnX;
+		spawnY = savedWorld.spawnY;
+		spawnZ = savedWorld.spawnZ;
+	}
+	const std::string playerUuid = world::resolvePlayerUuid(arguments_.username, arguments_.uuid.value_or(""));
+	world::SavedPlayerPosition savedPosition;
+	const bool hasSavedPosition = saveHandler->loadPlayerData(playerUuid, savedPosition);
+	if (hasSavedPosition) {
+		spawnX = savedPosition.x;
+		spawnY = savedPosition.y;
+		spawnZ = savedPosition.z;
+	} else if (spawnY <= 64.0) {
+		spawnY = 80.0;
+		std::cout << "Using default spawn Y: " << spawnY << std::endl;
+	}
     network::WorldSnapshot snapshot;
 	const int clientViewDistance = world::ChunkDistance::clampClientViewDistance(gameOptions_.viewDistance);
 	constexpr int initialChunkCount = 2;
@@ -443,7 +502,14 @@ void MinecraftClient::showInGameScreen(Render::Window& window,
         return;
     }
 
-	saveHandler->saveWorld(nullptr);
+	if (hasWorldMetadata || !std::filesystem::exists(worldDir / "level.dat")) {
+		saveHandler->saveWorld(worldSeed, selectedGameMode, levelName,
+						   static_cast<int>(std::floor(spawnX)),
+						   static_cast<int>(std::floor(spawnY)),
+						   static_cast<int>(std::floor(spawnZ)));
+	} else {
+		std::cerr << "World seed unavailable in legacy save metadata; preserving existing level.dat" << std::endl;
+	}
 
     // 3. Build the GameRenderer (initialised once per world entry)
     auto gameRenderer = std::make_shared<Render::GameRenderer>();
@@ -466,6 +532,10 @@ void MinecraftClient::showInGameScreen(Render::Window& window,
 		saveHandler,
 		clientViewDistance,
         spawnX, spawnY, spawnZ,
+		hasSavedPosition ? savedPosition.yaw : 0.0f,
+		hasSavedPosition ? savedPosition.pitch : 0.0f,
+		playerUuid,
+		selectedGameMode, levelName,
         worldSeed,
 		gameOptions_.mouseSensitivity, gameOptions_.invertYMouse,
 		/* returnToTitle */ [this, &window]() {

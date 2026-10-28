@@ -17,13 +17,33 @@ namespace network { struct WorldSnapshot; }
 
 namespace world {
 
+struct SavedPlayerPosition {
+    double x = 0.0;
+    double y = 0.0;
+    double z = 0.0;
+    float yaw = 0.0f;
+    float pitch = 0.0f;
+    bool onGround = false;
+};
+
+struct SavedWorldMetadata {
+    std::int64_t seed = 0;
+    std::string gameMode = "survival";
+    std::string levelName;
+    int spawnX = 0;
+    int spawnY = 64;
+    int spawnZ = 0;
+    std::int32_t dataVersion = -1;
+    long long lastPlayed = 0;
+};
+
+std::string resolvePlayerUuid(const std::string& username, const std::string& suppliedUuid = {});
+
 /**
  * WorldSaveHandler handles saving and loading world data.
  * This mirrors the Java WorldSaveHandler class from Minecraft.
  *
- * NOTE: Full implementation requires NBT (Named Binary Tag) system.
- * Current implementation handles directory structure and session locking,
- * but actual data serialization will be added once NBT is implemented.
+ * Stores Anvil chunks and Java-compatible gzip-compressed NBT world/player tags.
  */
 class WorldSaveHandler {
 public:
@@ -33,6 +53,9 @@ public:
     // World save/load methods
     void saveWorld(LevelProperties* levelProperties, CompoundTag* compoundTag);
     void saveWorld(LevelProperties* levelProperties);
+    bool saveWorld(std::int64_t worldSeed, const std::string& gameMode,
+                   const std::string& levelName, int spawnX, int spawnY, int spawnZ,
+                   const std::string& playerUuid = {}, const SavedPlayerPosition* player = nullptr);
     bool saveChunks(const network::WorldSnapshot& snapshot, std::int64_t lastUpdate = 0);
     bool loadChunk(network::WorldSnapshot& snapshot, int chunkX, int chunkZ) const;
     bool loadOrGenerateChunks(network::WorldSnapshot& snapshot, std::int64_t worldSeed);
@@ -49,8 +72,11 @@ public:
     LevelProperties* readProperties();
 
     // Player data methods
-    void savePlayerData(PlayerEntity* playerEntity);
-    CompoundTag* loadPlayerData(PlayerEntity* playerEntity);
+    bool savePlayerData(const std::string& playerUuid, const SavedPlayerPosition& position);
+    bool loadPlayerData(const std::string& playerUuid, SavedPlayerPosition& position) const;
+    bool loadWorldMetadata(SavedWorldMetadata& metadata) const;
+    static bool readWorldMetadataFile(const std::filesystem::path& levelDatPath,
+                                     SavedWorldMetadata& metadata);
     std::vector<std::string> getSavedPlayerIds();
 
     // Accessors

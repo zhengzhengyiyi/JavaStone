@@ -51,7 +51,8 @@ private:
                           std::int64_t worldSeed,
                           double spawnX, double spawnY, double spawnZ,
                           const std::string& worldName = "",
-                          const std::string& gameMode = "survival");
+                          const std::string& gameMode = "survival",
+                          const std::string& saveId = "");
 
     MainArguments arguments_;
     GameOptions gameOptions_;

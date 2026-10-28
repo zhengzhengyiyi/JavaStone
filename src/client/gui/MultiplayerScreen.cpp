@@ -1,9 +1,13 @@
 #include "client/gui/MultiplayerScreen.h"
+#include "client/gui/screen/DirectConnectScreen.h"
+#include "client/gui/screen/ConnectScreen.h"
+#include "client/gui/screen/DisconnectedScreen.h"
 #include "util/text/TextPackage.h"
 
 #include <algorithm>
 #include <cstdlib>
 #include <fstream>
+#include <iostream>
 #include <sstream>
 #include <system_error>
 
@@ -36,9 +40,10 @@ std::string formatPing(long long ping) {
 
 }
 
-MultiplayerScreen::MultiplayerScreen(BackHandler backHandler, SelectHandler selectHandler)
-    : Screen("menu.multiplayer"), backHandler_(std::move(backHandler)), selectHandler_(std::move(selectHandler)) {
+MultiplayerScreen::MultiplayerScreen(BackHandler backHandler, SelectHandler selectHandler, ScreenOpenHandler screenOpenHandler)
+    : Screen("menu.multiplayer"), backHandler_(backHandler), selectHandler_(std::move(selectHandler)), screenOpenHandler_(std::move(screenOpenHandler)) {
     serversFile_ = "minecraft/servers.dat";
+    std::cout << "MultiplayerScreen constructed, backHandler_: " << (backHandler_ != nullptr) << ", screenOpenHandler_: " << (screenOpenHandler_ != nullptr) << std::endl;
 }
 
 void MultiplayerScreen::setSelf(std::shared_ptr<Screen> self) {
@@ -177,6 +182,14 @@ void MultiplayerScreen::initWidgets() {
     addServerButton->setTextScale(2);
     addButton(addServerButton);
 
+    auto directConnectButton = std::make_shared<ButtonWidget>(
+        scaleForegroundPosition(center - 200, center),
+        buttonY - buttonSpacing * 3, buttonWidth, buttonHeight,
+        translated("selectServer.direct"),
+        [this] { directConnect(); });
+    directConnectButton->setTextScale(2);
+    addButton(directConnectButton);
+
     auto cancelButton = std::make_shared<ButtonWidget>(
         scaleForegroundPosition(center - 200, center),
         buttonY + buttonSpacing, buttonWidth, buttonHeight,
@@ -312,7 +325,53 @@ void MultiplayerScreen::joinSelectedServer() {
 }
 
 void MultiplayerScreen::directConnect() {
-    // TODO: Implement direct connect dialog
+    std::cout << "directConnect() called, backHandler_: " << (backHandler_ != nullptr) << ", screenOpenHandler_: " << (screenOpenHandler_ != nullptr) << std::endl;
+    // In Java: minecraft.setScreen(new DirectConnectScreen(this::connectToServer, serverEntry))
+    // Create ServerInfo for direct connect
+    ServerInfo serverInfo;
+    serverInfo.ip = "localhost";
+    serverInfo.port = 25565;
+    serverInfo.name = "Direct Connect";
+    serverInfo.motd = "";
+    serverInfo.playerCount = 0;
+    serverInfo.maxPlayers = 0;
+    serverInfo.version = 0;
+    serverInfo.versionString = "";
+    serverInfo.ping = 0;
+    serverInfo.online = false;
+
+    // Capture handlers directly to avoid member variable issues
+    auto backHandlerCopy = backHandler_;
+    auto screenOpenHandlerCopy = screenOpenHandler_;
+    auto selectHandlerCopy = selectHandler_;
+    auto selfCopy = self_;
+
+    // Create DirectConnectScreen with callback
+    std::shared_ptr<DirectConnectScreen> directScreen;
+    directScreen = std::make_shared<DirectConnectScreen>(
+        [backHandlerCopy, screenOpenHandlerCopy, selectHandlerCopy, selfCopy, directScreen](bool success, const ServerInfo& info) {
+            std::cout << "DirectConnectScreen callback: success=" << success << std::endl;
+            if (success && selectHandlerCopy) {
+                std::cout << "Opening ConnectScreen to " << info.ip << ":" << info.port << std::endl;
+                // For now, just call the select handler which will open ConnectScreen
+                selectHandlerCopy(info);
+            } else {
+                // Cancel was pressed - use backHandler to return to title screen
+                if (backHandlerCopy) {
+                    backHandlerCopy();
+                }
+            }
+        },
+        serverInfo
+    );
+
+    // Open the DirectConnectScreen using the screen open handler
+    if (screenOpenHandler_) {
+        // std::cout << "Opening DirectConnectScreen" << std::endl;
+        screenOpenHandler_(directScreen);
+    } else {
+        // std::cout << "ERROR: screenOpenHandler is null" << std::endl;
+    }
 }
 
 const std::vector<ServerInfo>& MultiplayerScreen::getServers() const {

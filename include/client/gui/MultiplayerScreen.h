@@ -27,8 +27,9 @@ class MultiplayerScreen final : public Screen {
 public:
     using BackHandler = std::function<void()>;
     using SelectHandler = std::function<void(const ServerInfo&)>;
+    using ScreenOpenHandler = std::function<void(std::shared_ptr<Screen>)>;
 
-    explicit MultiplayerScreen(BackHandler backHandler = {}, SelectHandler selectHandler = {});
+    explicit MultiplayerScreen(BackHandler backHandler = {}, SelectHandler selectHandler = {}, ScreenOpenHandler screenOpenHandler = {});
 
     void setSelf(std::shared_ptr<Screen> self);
     void init(int width, int height) override;
@@ -56,6 +57,7 @@ private:
 
     BackHandler backHandler_;
     SelectHandler selectHandler_;
+    ScreenOpenHandler screenOpenHandler_;
     std::weak_ptr<Screen> self_;
     std::vector<ServerInfo> servers_;
     int selectedIndex_ = -1;

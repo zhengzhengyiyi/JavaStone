@@ -15,33 +15,28 @@ MusicTracker::MusicTracker(std::shared_ptr<Audio::AudioSystem> audioSystem)
 void MusicTracker::tick() {
     static int tickCount = 0;
     tickCount++;
-    
+
     // Update audio system to check if music finished
     audioSystem_->update();
-    
+
     if (audioSystem_->isPlaying()) {
         // Check if we need to change music type
         if (playingType_ != currentType_) {
-            std::cout << "[MusicTracker] Music type changed from " << static_cast<int>(playingType_) 
-                      << " to " << static_cast<int>(currentType_) << ", stopping current music" << std::endl;
             audioSystem_->stopMusic();
             timeUntilNextSong_ = randomInt(0, getMinDelay(currentType_) / 2);
         }
     }
-    
+
     timeUntilNextSong_ = std::min(timeUntilNextSong_, getMaxDelay(currentType_));
-    
+
     if (!audioSystem_->isPlaying() && timeUntilNextSong_-- <= 0) {
-        std::cout << "[MusicTracker] Tick " << tickCount << ": Playing music (delay: " << timeUntilNextSong_ << ")" << std::endl;
         play(currentType_);
     }
 }
 
 void MusicTracker::play(MusicType type) {
     const auto musicFile = getMusicFile(type);
-    std::cout << "[MusicTracker] Attempting to play music type " << static_cast<int>(type) 
-              << " from file: " << musicFile << std::endl;
-    
+
     // For now, play music even if file doesn't exist (placeholder behavior)
     // In a real implementation, this would only play if the file exists
     audioSystem_->playMusic(musicFile);

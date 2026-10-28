@@ -38,6 +38,8 @@ public:
                  std::shared_ptr<world::WorldSaveHandler> saveHandler,
                  int clientViewDistance,
                  double spawnX, double spawnY, double spawnZ,
+                 float spawnYaw, float spawnPitch, std::string playerUuid,
+                 std::string gameMode, std::string levelName,
                  std::int64_t worldSeed,
                  double mouseSensitivity, bool invertYMouse,
                  ReturnToTitleCallback returnToTitle,
@@ -82,6 +84,12 @@ private:
     std::shared_ptr<network::WorldSnapshot> snapshot_;
     std::unique_ptr<client::ClientWorld> clientWorld_;
     client::ClientPlayerEntity player_;
+    std::string playerUuid_;
+    std::string gameMode_;
+    std::string levelName_;
+    int spawnX_ = 0;
+    int spawnY_ = 64;
+    int spawnZ_ = 0;
     std::shared_ptr<world::WorldSaveHandler> saveHandler_;
     int    cameraPerspective_ = 0; // 0=first, 1=third-back, 2=third-front (following Java)
     double mouseSensitivity_ = 0.5;

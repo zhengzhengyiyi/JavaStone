@@ -21,6 +21,8 @@ public:
     bool isOnGround() const;
     Math::Box getBoundingBox() const;
     double getStandingEyeHeight() const;
+    float getLimbAngle() const;
+    float getLimbDistance() const;
 
 private:
     Math::Vec3d velocity_;
@@ -31,6 +33,8 @@ private:
     bool jumpDown_ = false;
     bool jumpWasDown_ = false;
     bool onGround_ = false;
+    float limbAngle_ = 0.0f;
+    float limbDistance_ = 0.0f;
     double lastReportedX_ = 0.0;
     double lastReportedY_ = 0.0;
     double lastReportedZ_ = 0.0;
