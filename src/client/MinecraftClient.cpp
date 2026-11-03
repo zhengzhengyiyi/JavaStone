@@ -8,6 +8,7 @@
 #include "client/gui/SplashScreen.h"
 #include "client/gui/screen/ConnectScreen.h"
 #include "audio/AudioSystem.h"
+#include "network/PacketRegistry.h"
 #include "render/GameRenderer.h"
 #include "render/Renderer.h"
 #include "render/Window.h"
@@ -109,6 +110,10 @@ void MinecraftClient::run() {
 	drawContext_ = renderer.createDrawContext();
 	performanceSampleTime_ = std::chrono::steady_clock::now();
 	memoryMegabytes_ = residentMemoryBytes() / (1024 * 1024);
+
+	// Packet registry must be ready before any network traffic (including
+	// multiplayer Direct Connect, which can start from the title screen).
+	network::initializePacketRegistry();
 
 	// Initialize splash screen overlay
 	auto reloadMonitor = std::make_shared<Resource::SimpleResourceReloadMonitor>();
@@ -416,19 +421,16 @@ void MinecraftClient::showTitleScreen(Render::Window& window) {
 							current, // parent screen
 							server,
 							arguments_.username, // Pass username
-							[this, &window](bool success, const std::string& error) {
-								if (success) {
+							[this, &window](bool success, const std::string& error,
+								std::shared_ptr<network::ClientConnection> connection,
+								const Gui::MultiplayerJoinData& join) {
+								if (success && connection) {
 									std::cout << "Connected successfully! Entering world..." << std::endl;
-									// For now, just log - TODO: Create proper multiplayer InGameScreen
-									// This requires a server that sends chunks
-									scheduleScreen([this, &window] {
-										std::cout << "In multiplayer mode (placeholder - no chunks from server yet)" << std::endl;
-										// Return to title for now since we don't have server chunk system
-										showTitleScreen(window);
+									scheduleScreen([this, &window, connection, join] {
+										showMultiplayerInGameScreen(window, connection, join);
 									});
 								} else {
 									std::cout << "Connection failed: " << error << std::endl;
-									// Return to title screen on failure
 									scheduleScreen([this, &window] {
 										showTitleScreen(window);
 									});
@@ -544,6 +546,76 @@ void MinecraftClient::showInGameScreen(Render::Window& window,
             showTitleScreen(window);
         },
         /* openScreen */    [this](std::shared_ptr<Gui::Screen> screen) {
+            openScreen(screen);
+        }
+    );
+    activeInGameScreen_ = inGameScreen;
+    openScreen(inGameScreen);
+}
+
+void MinecraftClient::showMultiplayerInGameScreen(Render::Window& window,
+    std::shared_ptr<network::ClientConnection> connection,
+    const Gui::MultiplayerJoinData& join) {
+    // Multiplayer: the world is streamed from the server over the TCP socket,
+    // not generated/loaded locally. Build an empty snapshot sized to the view
+    // distance; chunk packets fill it in as the server sends them.
+    const int clientViewDistance = world::ChunkDistance::clampClientViewDistance(join.viewDistance);
+    const std::string levelName = join.levelName.empty() ? "Multiplayer" : join.levelName;
+
+    auto gameModeString = [](int mode) -> std::string {
+        switch (mode) {
+            case 1: return "creative";
+            case 2: return "adventure";
+            case 3: return "spectator";
+            default: return "survival";
+        }
+    };
+    const std::string gameMode = gameModeString(join.gameMode);
+    const std::string playerUuid = world::resolvePlayerUuid(arguments_.username, arguments_.uuid.value_or(""));
+
+    network::WorldSnapshot snapshot;
+    const int radius = world::ChunkDistance::getServerWatchDistance(clientViewDistance);
+    const int spawnChunkX = static_cast<int>(std::floor(join.spawnX / 16.0));
+    const int spawnChunkZ = static_cast<int>(std::floor(join.spawnZ / 16.0));
+    snapshot.originX = (spawnChunkX - radius) * 16;
+    snapshot.originZ = (spawnChunkZ - radius) * 16;
+    snapshot.minY = 0;
+    snapshot.width = (radius * 2 + 1) * 16;
+    snapshot.depth = (radius * 2 + 1) * 16;
+    snapshot.height = 256;
+    snapshot.blocks.assign(static_cast<std::size_t>(snapshot.width) * snapshot.depth * snapshot.height, 0);
+    snapshot.biomes.assign(static_cast<std::size_t>(snapshot.width) * snapshot.depth, 0);
+    snapshot.loadedChunks.assign(static_cast<std::size_t>(snapshot.width / 16) * (snapshot.depth / 16), 0);
+
+    auto gameRenderer = std::make_shared<Render::GameRenderer>();
+    gameRenderer->initialize(assetRoot_);
+
+    // Wire the socket connection into the same client network handler used by
+    // singleplayer, but routed over the real transport.
+    auto remoteClient = std::make_shared<client::IntegratedClient>();
+    remoteClient->connectToRemote(*connection);
+    multiplayerConnection_ = connection;
+
+    auto inGameScreen = std::make_shared<Gui::InGameScreen>(
+        window,
+        std::move(gameRenderer),
+        remoteClient,
+        std::make_shared<network::WorldSnapshot>(std::move(snapshot)),
+        nullptr, // no local world saving in multiplayer
+        clientViewDistance,
+        join.spawnX, join.spawnY, join.spawnZ,
+        0.0f, 0.0f, // spawn yaw/pitch
+        playerUuid,
+        gameMode, levelName,
+        join.worldSeed,
+        gameOptions_.mouseSensitivity, gameOptions_.invertYMouse,
+        /* returnToTitle */ [this, &window]() {
+            activeInGameScreen_.reset();
+            if (multiplayerConnection_) multiplayerConnection_->disconnect("Leaving world");
+            multiplayerConnection_.reset();
+            showTitleScreen(window);
+        },
+        /* openScreen */ [this](std::shared_ptr<Gui::Screen> screen) {
             openScreen(screen);
         }
     );

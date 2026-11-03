@@ -3,6 +3,7 @@
 #include "network/NetworkState.h"
 #include "network/PacketByteBuf.h"
 
+#include <cstdint>
 #include <functional>
 #include <memory>
 #include <vector>
@@ -13,7 +14,13 @@ class Packet;
 
 /**
  * Network connection handler
- * Handles packet encoding/decoding and state management
+ * Handles packet encoding/decoding and state management.
+ *
+ * This is the codec used by the real socket transport (ClientConnection /
+ * ServerConnection). It frames packets with a VarInt length prefix and a
+ * VarInt packet id, exactly like Minecraft's wire format. Incoming bytes are
+ * accumulated in a receive buffer so partial TCP reads and packets split
+ * across multiple recv() calls are handled correctly.
  */
 class NetworkConnection {
 public:
@@ -23,7 +30,7 @@ public:
     ~NetworkConnection() = default;
 
     /**
-     * Set the current network state
+     * Set the current network state. Decoding looks up packet ids by state.
      */
     void setState(NetworkState state);
 
@@ -33,24 +40,40 @@ public:
     NetworkState getState() const { return state_; }
 
     /**
+     * Set which side this connection decodes. CLIENTBOUND = packets the
+     * client receives (server -> client); SERVERBOUND = packets the server
+     * receives (client -> server).
+     */
+    void setSide(NetworkSide side);
+
+    /**
      * Set packet handler for received packets
      */
     void setPacketHandler(PacketHandler handler);
 
     /**
-     * Send a packet through the connection
+     * Encode a packet into a length-prefixed frame ready to send over a
+     * socket. Returns [length varint][packet id varint][payload bytes].
      */
-    void sendPacket(const Packet& packet);
+    std::vector<std::uint8_t> encodePacket(const Packet& packet);
 
     /**
-     * Process received raw data
+     * Feed received raw bytes into the receive buffer and extract as many
+     * complete framed packets as are available, dispatching each to the
+     * packet handler. Safe to call with arbitrary-sized chunks from recv().
+     */
+    void feed(const std::uint8_t* data, std::size_t length);
+
+    /**
+     * Convenience overload kept for compatibility with existing callers.
      */
     void processData(const std::vector<std::uint8_t>& data);
 
 private:
     NetworkState state_ = NetworkState::HANDSHAKING;
-    NetworkSide side_;
+    NetworkSide side_ = NetworkSide::CLIENTBOUND;
     PacketHandler packetHandler_;
+    std::vector<std::uint8_t> receiveBuffer_;
 };
 
 } // namespace network

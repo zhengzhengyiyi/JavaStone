@@ -2,10 +2,18 @@
 
 #include "network/listener/ServerPlayPacketListener.h"
 #include "network/packet/ChatMessageC2SPacket.h"
+#include "network/packet/KeepAliveC2SPacket.h"
+#include "network/packet/PlayerMoveC2SPacket.h"
+#include "network/packet/RequestChunksC2SPacket.h"
+#include "network/packet/PlayerActionC2SPacket.h"
+#include "network/packet/PlayerInteractBlockC2CPacket.h"
+#include "network/packet/UpdateSelectedSlotC2SPacket.h"
 #include "network/Packet.h"
 #include "server/command/CommandManager.h"
 
 #include <functional>
+#include <array>
+#include <optional>
 
 namespace server::network {
 
@@ -20,13 +28,24 @@ public:
     using SendPacketCallback = std::function<void(const ::network::Packet&)>;
     using PlayerPositionCallback = std::function<void(double, double)>;
     using ChunkRequestCallback = std::function<void(double, double, int)>;
+    using PlayerActionCallback = std::function<void(const ::network::packet::c2s::play::PlayerActionC2SPacket&)>;
+    using BlockInteractCallback = std::function<void(const ::network::packet::c2s::play::PlayerInteractBlockC2CPacket&, int)>;
+    using SelectedSlotCallback = std::function<void(int)>;
 
-    ServerPlayNetworkHandler(SendPacketCallback sendPacket);
+    explicit ServerPlayNetworkHandler(SendPacketCallback sendPacket);
 
-    // Incoming: receive packets from client
+    // Incoming: dispatch a decoded client->server packet to the right
+    // listener method. Used by both the in-memory bridge and the real socket
+    // transport.
+    void handlePacket(const ::network::Packet& packet);
+    void handlePacket(std::unique_ptr<::network::Packet> packet);
+
     void onChatMessage(const ::network::packet::c2s::play::ChatMessageC2SPacket& packet) override;
     void onPlayerMove(const ::network::packet::c2s::play::PlayerMoveC2SPacket& packet) override;
     void onRequestChunks(const ::network::packet::c2s::play::RequestChunksC2SPacket& packet) override;
+    void onPlayerAction(const ::network::packet::c2s::play::PlayerActionC2SPacket& packet) override;
+    void onPlayerInteractBlock(const ::network::packet::c2s::play::PlayerInteractBlockC2CPacket& packet) override;
+    void onUpdateSelectedSlot(const ::network::packet::c2s::play::UpdateSelectedSlotC2SPacket& packet) override;
 
     // Outgoing: send messages to client
     void sendChatMessage(const std::string& message);
@@ -38,6 +57,9 @@ public:
     void setCommandSource(const server::command::CommandSource& source);
     void setPlayerPositionCallback(PlayerPositionCallback callback);
     void setChunkRequestCallback(ChunkRequestCallback callback);
+    void setPlayerActionCallback(PlayerActionCallback callback);
+    void setBlockInteractCallback(BlockInteractCallback callback);
+    void setSelectedSlotCallback(SelectedSlotCallback callback);
 
 private:
     SendPacketCallback sendPacket_;
@@ -45,12 +67,17 @@ private:
     server::command::CommandSource commandSource_;
     PlayerPositionCallback playerPositionCallback_;
     ChunkRequestCallback chunkRequestCallback_;
+    PlayerActionCallback playerActionCallback_;
+    BlockInteractCallback blockInteractCallback_;
+    SelectedSlotCallback selectedSlotCallback_;
     double playerX_ = 0.0;
     double playerY_ = 0.0;
     double playerZ_ = 0.0;
     float playerYaw_ = 0.0f;
     float playerPitch_ = 0.0f;
     bool hasPlayerPosition_ = false;
+    int selectedSlot_ = 0;
+    std::optional<std::array<int, 3>> breakingPos_;
 };
 
 } // namespace server::network

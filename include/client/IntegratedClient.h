@@ -7,6 +7,8 @@
 #include <memory>
 #include <string>
 
+namespace network { class ClientConnection; }
+
 namespace client {
 
 /**
@@ -17,8 +19,13 @@ class IntegratedClient {
 public:
     IntegratedClient();
 
-    // Connect to network bridge
+    // Connect to an in-memory bridge (singleplayer: client + server in one
+    // process). Packets are passed as objects, no serialization.
     void connectToNetwork(::network::InMemoryNetworkBridge& bridge);
+
+    // Connect to a real remote server over a TCP socket (multiplayer /
+    // direct connect). Packets are serialized over the wire.
+    void connectToRemote(::network::ClientConnection& connection);
 
     // Get the network handler for UI integration
     std::shared_ptr<network::ClientPlayNetworkHandler> getNetworkHandler() { return networkHandler_; }
@@ -34,6 +41,7 @@ public:
                             bool changePosition, bool changeLook);
     void requestChunksAroundPlayer(double x, double z, int viewDistance);
     void setPlayerPositionCallback(std::function<void(double, double, double, float, float)> callback);
+    void setGameJoinCallback(std::function<void(const ::network::packet::s2c::play::GameJoinS2CPacket&)> callback);
 
 private:
     std::shared_ptr<network::ClientPlayNetworkHandler> networkHandler_;

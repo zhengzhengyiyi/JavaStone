@@ -3,6 +3,7 @@
 
 #include <sys/socket.h>
 #include <netinet/in.h>
+#include <netinet/tcp.h>
 #include <arpa/inet.h>
 #include <netdb.h>
 #include <unistd.h>
@@ -23,6 +24,9 @@ void ClientConnection::connect(const std::string& address, int port, ConnectCall
         if (callback) callback(false, "Already connected");
         return;
     }
+
+    networkConnection_.setSide(NetworkSide::CLIENTBOUND);
+    networkConnection_.setState(NetworkState::HANDSHAKING);
 
     // Start connection in background thread
     connectionThread_ = std::thread(&ClientConnection::connectionThread, this, address, port, callback);
@@ -49,6 +53,10 @@ void ClientConnection::connectionThread(const std::string& address, int port, Co
         return;
     }
 
+    // Disable Nagle's algorithm so movement packets aren't delayed.
+    int noDelay = 1;
+    setsockopt(socket_, IPPROTO_TCP, TCP_NODELAY, &noDelay, sizeof(noDelay));
+
     // Connect to server
     if (::connect(socket_, result->ai_addr, result->ai_addrlen) < 0) {
         close(socket_);
@@ -69,7 +77,7 @@ void ClientConnection::connectionThread(const std::string& address, int port, Co
 }
 
 void ClientConnection::receiveThread() {
-    std::vector<std::uint8_t> buffer(4096);
+    std::vector<std::uint8_t> buffer(8192);
 
     while (connected_ && !shouldDisconnect_) {
         ssize_t bytesRead = recv(socket_, buffer.data(), buffer.size(), 0);
@@ -79,45 +87,60 @@ void ClientConnection::receiveThread() {
             break;
         }
 
-        // Pass data to network connection for processing
-        std::vector<std::uint8_t> data(buffer.begin(), buffer.begin() + bytesRead);
-        networkConnection_.processData(data);
+        try {
+            // Pass data to network connection for framing/decoding
+            networkConnection_.feed(buffer.data(), static_cast<std::size_t>(bytesRead));
+        } catch (...) {
+            // A malformed packet must not terminate the client.
+        }
     }
 
+    connected_ = false;
     if (disconnectCallback_) {
         disconnectCallback_("Connection closed");
     }
 }
 
-void ClientConnection::disconnect(const std::string& reason) {
-    if (!connected_) return;
-
+void ClientConnection::disconnect(const std::string& /*reason*/) {
+    const bool wasConnected = connected_.exchange(false);
     shouldDisconnect_ = true;
-    connected_ = false;
 
     if (socket_ >= 0) {
+        // Shut down the socket to unblock a blocking recv() in the receive
+        // thread, then close the descriptor.
+        shutdown(socket_, SHUT_RDWR);
         close(socket_);
         socket_ = -1;
     }
 
+    if (receiveThread_.joinable()) {
+        receiveThread_.join();
+    }
     if (connectionThread_.joinable()) {
         connectionThread_.join();
     }
 
-    if (receiveThread_.joinable()) {
-        receiveThread_.join();
+    if (wasConnected && disconnectCallback_) {
+        disconnectCallback_("Disconnected");
     }
 }
 
 void ClientConnection::send(const Packet& packet) {
     if (!connected_ || socket_ < 0) return;
 
-    // Encode packet using network connection
-    std::vector<std::uint8_t> data;
-    networkConnection_.sendPacket(packet);
+    const std::vector<std::uint8_t> data = networkConnection_.encodePacket(packet);
+    if (data.empty()) return;
 
-    // TODO: Actually send the encoded data over the socket
-    // This requires NetworkConnection to expose the encoded bytes
+    std::lock_guard<std::mutex> lock(sendMutex_);
+    std::size_t sent = 0;
+    while (sent < data.size()) {
+        ssize_t result = ::send(socket_, data.data() + sent, data.size() - sent, 0);
+        if (result <= 0) {
+            connected_ = false;
+            break;
+        }
+        sent += static_cast<std::size_t>(result);
+    }
 }
 
 void ClientConnection::setDisconnectCallback(DisconnectCallback callback) {

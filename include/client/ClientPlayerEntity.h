@@ -12,13 +12,14 @@ class ClientPlayerEntity final : public ::PlayerEntity {
 public:
     explicit ClientPlayerEntity(std::string name = "Player", std::int32_t id = 1);
 
-    void setInput(bool forward, bool backward, bool left, bool right, bool jump);
+    void setInput(bool forward, bool backward, bool left, bool right, bool jump, bool sprint);
     void tickMovement(const ClientWorld& world);
     void sendMovementPackets(IntegratedClient& network);
     void setPositionFromServer(double x, double y, double z, float yaw, float pitch);
     void initializeMovementTracking();
     void resetVelocity();
     bool isOnGround() const;
+    bool isSprinting() const;
     Math::Box getBoundingBox() const;
     double getStandingEyeHeight() const;
     float getLimbAngle() const;
@@ -31,8 +32,11 @@ private:
     bool inputLeft_ = false;
     bool inputRight_ = false;
     bool jumpDown_ = false;
-    bool jumpWasDown_ = false;
+    bool sprintDown_ = false;
+    bool sprintToggled_ = false;
+    bool sprintWasDown_ = false;
     bool onGround_ = false;
+    bool wasOnGround_ = false;
     float limbAngle_ = 0.0f;
     float limbDistance_ = 0.0f;
     double lastReportedX_ = 0.0;
@@ -46,7 +50,7 @@ private:
     static constexpr double kWidth = 0.6;
     static constexpr double kHeight = 1.8;
     static constexpr double kStandingEyeHeight = kHeight * 0.85;
-    static constexpr double kGravity = 0.08;
+    static constexpr double kGravity = 0.08;  // Java uses 0.08
     static constexpr double kJumpVelocity = 0.42;
     static constexpr double kAirDrag = 0.98;
     static constexpr double kGroundFriction = 0.546;

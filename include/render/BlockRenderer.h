@@ -28,6 +28,7 @@ public:
     BlockRenderer& operator=(const BlockRenderer&) = delete;
 
     void initialize(const std::filesystem::path& assetRoot);
+    void markChunkDirty(int chunkX, int chunkZ);
     void render(std::shared_ptr<const network::WorldSnapshot> world, int width, int height,
                 float cameraPitch, const Camera::Matrix4& viewProjection);
     void shutdown();
@@ -67,10 +68,10 @@ private:
     unsigned int vertexArray_ = 0;
     std::map<std::pair<int, int>, ChunkGpuMesh> chunkMeshes_;
     std::set<std::pair<int, int>> requestedChunkMeshes_;
+    std::set<std::pair<int, int>> dirtyChunks_;
     std::unordered_map<std::uint16_t, std::string> materialTextures_;
     std::array<std::uint32_t, 256> foliageColors_{};
     std::future<ChunkMeshData> pendingChunkMesh_;
-    std::uint64_t uploadedRevision_ = 0;
     bool initialized_ = false;
 };
 

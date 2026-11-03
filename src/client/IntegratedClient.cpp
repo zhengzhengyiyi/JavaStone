@@ -1,4 +1,5 @@
 #include "client/IntegratedClient.h"
+#include "network/ClientConnection.h"
 #include "network/packet/PlayerMoveC2SPacket.h"
 #include "network/packet/RequestChunksC2SPacket.h"
 
@@ -6,9 +7,8 @@ namespace client {
 
 IntegratedClient::IntegratedClient() {
     networkHandler_ = std::make_shared<network::ClientPlayNetworkHandler>(
-        [this](const ::network::Packet& packet) {
-            // Send packet to server via bridge
-            // This will be set in connectToNetwork
+        [](const ::network::Packet&) {
+            // No-op until connectToNetwork/connectToRemote wires a transport.
         }
     );
 }
@@ -21,19 +21,27 @@ void IntegratedClient::connectToNetwork(::network::InMemoryNetworkBridge& bridge
         }
     );
 
-    // Set up bridge to route server packets to client
+    // Set up bridge to route server packets to client (single shared dispatch).
     bridge.setServerToClientCallback([this](const ::network::Packet& packet) {
-        // Process packet based on type
-        if (auto chatPacket = dynamic_cast<const ::network::packet::s2c::play::ChatMessageS2CPacket*>(&packet)) {
-            networkHandler_->onChatMessage(*chatPacket);
-        } else if (auto gameJoinPacket = dynamic_cast<const ::network::packet::s2c::play::GameJoinS2CPacket*>(&packet)) {
-            networkHandler_->onGameJoin(*gameJoinPacket);
-        } else if (auto chunkPacket = dynamic_cast<const ::network::packet::s2c::play::ChunkDataS2CPacket*>(&packet)) {
-            networkHandler_->onChunkData(*chunkPacket);
-        } else if (auto positionPacket = dynamic_cast<const ::network::packet::s2c::play::PlayerPositionLookS2CPacket*>(&packet)) {
-            networkHandler_->onPlayerPositionLook(*positionPacket);
-        }
+        networkHandler_->handlePacket(packet);
     });
+}
+
+void IntegratedClient::connectToRemote(::network::ClientConnection& connection) {
+    // Outgoing: serialize every packet over the TCP socket.
+    networkHandler_ = std::make_shared<network::ClientPlayNetworkHandler>(
+        [&connection](const ::network::Packet& packet) {
+            connection.send(packet);
+        }
+    );
+
+    // Incoming: the socket codec decodes server->client packets and hands them
+    // to the same dispatch used by the in-memory path.
+    connection.getNetworkConnection().setPacketHandler(
+        [this](std::unique_ptr<::network::Packet> packet) {
+            networkHandler_->handlePacket(std::move(packet));
+        }
+    );
 }
 
 void IntegratedClient::setChatMessageCallback(std::function<void(const std::string&)> callback) {
@@ -72,6 +80,11 @@ void IntegratedClient::requestChunksAroundPlayer(double x, double z, int viewDis
 void IntegratedClient::setPlayerPositionCallback(
     std::function<void(double, double, double, float, float)> callback) {
     networkHandler_->setPlayerPositionCallback(std::move(callback));
+}
+
+void IntegratedClient::setGameJoinCallback(
+    std::function<void(const ::network::packet::s2c::play::GameJoinS2CPacket&)> callback) {
+    networkHandler_->setGameJoinCallback(std::move(callback));
 }
 
 } // namespace client

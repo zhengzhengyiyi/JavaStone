@@ -3,6 +3,7 @@
 #include "network/NetworkConnection.h"
 
 #include <memory>
+#include <mutex>
 #include <string>
 #include <thread>
 #include <atomic>
@@ -35,7 +36,8 @@ public:
     void disconnect(const std::string& reason = "");
 
     /**
-     * Send a packet to the server
+     * Send a packet to the server. Serializes the packet into a length-prefixed
+     * frame and writes it over the TCP socket.
      * In Java: send(Packet<?> packet)
      */
     void send(const Packet& packet);
@@ -52,7 +54,7 @@ public:
     void setDisconnectCallback(DisconnectCallback callback);
 
     /**
-     * Get the underlying network connection
+     * Get the underlying network connection (codec/state)
      */
     NetworkConnection& getNetworkConnection() { return networkConnection_; }
 
@@ -66,6 +68,7 @@ private:
     std::atomic<bool> connected_{false};
     std::atomic<bool> shouldDisconnect_{false};
     int socket_ = -1;
+    std::mutex sendMutex_;
     DisconnectCallback disconnectCallback_;
 };
 

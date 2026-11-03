@@ -17,8 +17,29 @@ void ClientPlayNetworkHandler::sendPacket(std::shared_ptr<::network::Packet> pac
     sendPacket_(*packet);
 }
 
+void ClientPlayNetworkHandler::handlePacket(const ::network::Packet& packet) {
+    if (auto chatPacket = dynamic_cast<const ::network::packet::s2c::play::ChatMessageS2CPacket*>(&packet)) {
+        onChatMessage(*chatPacket);
+    } else if (auto gameJoinPacket = dynamic_cast<const ::network::packet::s2c::play::GameJoinS2CPacket*>(&packet)) {
+        onGameJoin(*gameJoinPacket);
+    } else if (auto chunkPacket = dynamic_cast<const ::network::packet::s2c::play::ChunkDataS2CPacket*>(&packet)) {
+        onChunkData(*chunkPacket);
+    } else if (auto positionPacket = dynamic_cast<const ::network::packet::s2c::play::PlayerPositionLookS2CPacket*>(&packet)) {
+        onPlayerPositionLook(*positionPacket);
+    } else if (auto blockUpdate = dynamic_cast<const ::network::packet::s2c::play::BlockUpdateS2CPacket*>(&packet)) {
+        onBlockUpdate(*blockUpdate);
+    } else if (auto keepAlive = dynamic_cast<const ::network::packet::s2c::play::KeepAliveS2CPacket*>(&packet)) {
+        // Keep-alives are handled at the connection level; ignore here.
+        (void)keepAlive;
+    }
+}
+
+void ClientPlayNetworkHandler::handlePacket(std::unique_ptr<::network::Packet> packet) {
+    if (packet) handlePacket(*packet);
+}
+
 void ClientPlayNetworkHandler::onGameJoin(const ::network::packet::s2c::play::GameJoinS2CPacket& packet) {
-    // TODO: Handle game join - initialize world, spawn player, etc.
+    if (gameJoinCallback_) gameJoinCallback_(packet);
 }
 
 void ClientPlayNetworkHandler::onChunkData(const ::network::packet::s2c::play::ChunkDataS2CPacket& packet) {
@@ -41,6 +62,11 @@ void ClientPlayNetworkHandler::onPlayerPositionLook(
     }
 }
 
+void ClientPlayNetworkHandler::onBlockUpdate(
+    const ::network::packet::s2c::play::BlockUpdateS2CPacket& packet) {
+    if (blockUpdateCallback_) blockUpdateCallback_(packet);
+}
+
 void ClientPlayNetworkHandler::setChatMessageCallback(std::function<void(const std::string&)> callback) {
     chatMessageCallback_ = std::move(callback);
 }
@@ -52,6 +78,16 @@ void ClientPlayNetworkHandler::setChunkDataCallback(std::function<void(int, int,
 void ClientPlayNetworkHandler::setPlayerPositionCallback(
     std::function<void(double, double, double, float, float)> callback) {
     playerPositionCallback_ = std::move(callback);
+}
+
+void ClientPlayNetworkHandler::setGameJoinCallback(
+    std::function<void(const ::network::packet::s2c::play::GameJoinS2CPacket&)> callback) {
+    gameJoinCallback_ = std::move(callback);
+}
+
+void ClientPlayNetworkHandler::setBlockUpdateCallback(
+    std::function<void(const ::network::packet::s2c::play::BlockUpdateS2CPacket&)> callback) {
+    blockUpdateCallback_ = std::move(callback);
 }
 
 } // namespace client::network

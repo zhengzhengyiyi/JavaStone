@@ -15,11 +15,13 @@ public:
     ~GameRenderer();
 
     void initialize(const std::filesystem::path& assetRoot = "assets");
+    void markChunkDirty(int chunkX, int chunkZ);
     void render(std::shared_ptr<const network::WorldSnapshot> world, int width, int height,
                 double cameraX, double cameraY, double cameraZ, float cameraYaw, float cameraPitch,
                 double cameraEyeHeight,
                 double playerX, double playerY, double playerZ, float playerYaw,
-                float limbAngle, float limbDistance, bool renderPlayer);
+                float limbAngle, float limbDistance, bool renderPlayer,
+                bool hasBlockTarget, int targetX, int targetY, int targetZ);
     void shutdown();
     // True while a background mesh build is in progress for the current snapshot
     bool isMeshPending() const;

@@ -22,6 +22,8 @@
 
 namespace Render { class Window; }
 namespace Client::Gui { class InGameScreen; }
+namespace Client::Gui { struct MultiplayerJoinData; }
+namespace network { class ClientConnection; }
 
 namespace Client {
 
@@ -53,6 +55,12 @@ private:
                           const std::string& worldName = "",
                           const std::string& gameMode = "survival",
                           const std::string& saveId = "");
+    // Build the in-game screen for a multiplayer session driven by a real TCP
+    // socket connection (Direct Connect). The world is fetched from the server
+    // over the socket instead of the in-memory bridge used by singleplayer.
+    void showMultiplayerInGameScreen(Render::Window& window,
+                                     std::shared_ptr<network::ClientConnection> connection,
+                                     const Gui::MultiplayerJoinData& join);
 
     MainArguments arguments_;
     GameOptions gameOptions_;
@@ -74,6 +82,10 @@ private:
     bool splashScreenCompleted_ = false;
     std::shared_ptr<MusicTracker> musicTracker_;
     std::shared_ptr<client::IntegratedGameSession> integratedGameSession_;
+    // Holds the TCP connection for the active multiplayer game so it outlives
+    // the ConnectScreen that established it. Singleplayer uses the in-memory
+    // session above instead.
+    std::shared_ptr<network::ClientConnection> multiplayerConnection_;
     // Screen action deferred to the top of the next loop iteration to avoid
     // destroying the screen that owns the currently-executing callback.
     std::function<void()> pendingScreenAction_;

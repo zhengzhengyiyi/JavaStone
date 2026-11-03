@@ -7,25 +7,35 @@ void ChunkDataS2CPacket::read(PacketByteBuf& buf) {
     chunkX = buf.readInt();
     chunkZ = buf.readInt();
     isFullChunk = buf.readBoolean();
-    verticalStripBitmask = buf.readVarInt();
 
-    // Skip heightmaps (NBT) for now
-    std::int32_t heightmapSize = buf.readVarInt();
-    buf.readerIndex(buf.readerIndex() + heightmapSize);
-
-    // Read chunk data
-    std::int32_t dataSize = buf.readVarInt();
-    if (dataSize > 0x200000) {
-        throw std::runtime_error("Chunk Packet trying to allocate too much memory on read.");
+    // Block palette (simplified C++<->C++ wire format): count + uint16 array.
+    const std::int32_t blockCount = buf.readVarInt();
+    if (blockCount < 0 || blockCount > 16 * 16 * 256) {
+        throw std::runtime_error("ChunkDataS2CPacket: invalid block count");
     }
-    data.resize(dataSize);
-    buf.readBytes(data.data(), dataSize);
+    blocks.resize(static_cast<std::size_t>(blockCount));
+    for (std::size_t i = 0; i < blocks.size(); ++i) {
+        blocks[i] = buf.readUnsignedShort();
+    }
 
-    // Skip block entities (NBT) for now
-    std::int32_t blockEntityCount = buf.readVarInt();
-    for (int i = 0; i < blockEntityCount; ++i) {
-        std::int32_t tagSize = buf.readVarInt();
-        buf.readerIndex(buf.readerIndex() + tagSize);
+    // Biomes: count + uint8 array.
+    const std::int32_t biomeCount = buf.readVarInt();
+    if (biomeCount < 0 || biomeCount > 16 * 16) {
+        throw std::runtime_error("ChunkDataS2CPacket: invalid biome count");
+    }
+    biomes.resize(static_cast<std::size_t>(biomeCount));
+    if (biomeCount > 0) {
+        buf.readBytes(biomes.data(), static_cast<std::size_t>(biomeCount));
+    }
+
+    // Optional opaque payload (kept for compatibility, usually empty).
+    const std::int32_t dataSize = buf.readVarInt();
+    if (dataSize < 0 || dataSize > 0x200000) {
+        throw std::runtime_error("ChunkDataS2CPacket: invalid data size");
+    }
+    data.resize(static_cast<std::size_t>(dataSize));
+    if (dataSize > 0) {
+        buf.readBytes(data.data(), static_cast<std::size_t>(dataSize));
     }
 }
 
@@ -33,17 +43,21 @@ void ChunkDataS2CPacket::write(PacketByteBuf& buf) const {
     buf.writeInt(chunkX);
     buf.writeInt(chunkZ);
     buf.writeBoolean(isFullChunk);
-    buf.writeVarInt(verticalStripBitmask);
 
-    // Write empty heightmaps (NBT placeholder)
-    buf.writeVarInt(0);
+    buf.writeVarInt(static_cast<std::int32_t>(blocks.size()));
+    for (std::uint16_t block : blocks) {
+        buf.writeUnsignedShort(block);
+    }
 
-    // Write chunk data
+    buf.writeVarInt(static_cast<std::int32_t>(biomes.size()));
+    if (!biomes.empty()) {
+        buf.writeBytes(biomes.data(), biomes.size());
+    }
+
     buf.writeVarInt(static_cast<std::int32_t>(data.size()));
-    buf.writeBytes(data.data(), data.size());
-
-    // No block entities
-    buf.writeVarInt(0);
+    if (!data.empty()) {
+        buf.writeBytes(data.data(), data.size());
+    }
 }
 
 } // namespace network::packet::s2c::play
