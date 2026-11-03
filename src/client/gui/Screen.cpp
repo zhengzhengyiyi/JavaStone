@@ -6,6 +6,8 @@
 #include <cmath>
 #include <utility>
 
+#include <GLFW/glfw3.h>
+
 namespace Client::Gui {
 namespace {
 
@@ -361,6 +363,110 @@ void TextFieldWidget::setText(std::string text) {
     if (onChange_) onChange_(text_);
 }
 const std::string& TextFieldWidget::getLabel() const { return label_; }
+
+// KeyBindWidget implementation
+KeyBindWidget::KeyBindWidget(int x, int y, int width, int height, std::string label, int key, BindAction onBind)
+    : label_(std::move(label)), key_(key), onBind_(std::move(onBind)) {
+    setBounds(x, y, width, height);
+}
+
+void KeyBindWidget::render(const DrawContext& context, double mouseX, double mouseY) {
+    if (!visible_ || !active_) return;
+    
+    const bool hovered = isMouseOver(mouseX, mouseY);
+    const unsigned int color = focused_ ? 0xffffffffu : (hovered ? 0xffe0e0e0u : 0xffa0a0a0u);
+    
+    if (context.fill) {
+        context.fill(x_, y_, width_, height_, focused_ ? 0xff800080u : (hovered ? 0xff606060u : 0xff505050u));
+    }
+    
+    if (context.text) {
+        std::string keyName;
+        if (capturing_) {
+            keyName = "> " + label_ + " <";
+        } else {
+            // Convert key code to name
+            switch (key_) {
+                case GLFW_KEY_LEFT_CONTROL: keyName = "L. CONTROL"; break;
+                case GLFW_KEY_RIGHT_CONTROL: keyName = "R. CONTROL"; break;
+                case GLFW_KEY_LEFT_SHIFT: keyName = "L. SHIFT"; break;
+                case GLFW_KEY_RIGHT_SHIFT: keyName = "R. SHIFT"; break;
+                case GLFW_KEY_LEFT_ALT: keyName = "L. ALT"; break;
+                case GLFW_KEY_RIGHT_ALT: keyName = "R. ALT"; break;
+                case GLFW_KEY_SPACE: keyName = "SPACE"; break;
+                case GLFW_KEY_ESCAPE: keyName = "ESC"; break;
+                case GLFW_KEY_ENTER: keyName = "ENTER"; break;
+                case GLFW_KEY_TAB: keyName = "TAB"; break;
+                case GLFW_KEY_BACKSPACE: keyName = "BACKSPACE"; break;
+                case GLFW_KEY_DELETE: keyName = "DELETE"; break;
+                case GLFW_KEY_INSERT: keyName = "INSERT"; break;
+                case GLFW_KEY_HOME: keyName = "HOME"; break;
+                case GLFW_KEY_END: keyName = "END"; break;
+                case GLFW_KEY_PAGE_UP: keyName = "PG UP"; break;
+                case GLFW_KEY_PAGE_DOWN: keyName = "PG DN"; break;
+                default:
+                    if (key_ >= GLFW_KEY_F1 && key_ <= GLFW_KEY_F25) {
+                        keyName = "F" + std::to_string(key_ - GLFW_KEY_F1 + 1);
+                    } else if (key_ >= GLFW_KEY_A && key_ <= GLFW_KEY_Z) {
+                        keyName = std::string(1, 'A' + (key_ - GLFW_KEY_A));
+                    } else if (key_ >= GLFW_KEY_0 && key_ <= GLFW_KEY_9) {
+                        keyName = std::to_string(key_ - GLFW_KEY_0);
+                    } else {
+                        keyName = "KEY " + std::to_string(key_);
+                    }
+                    break;
+            }
+        }
+        
+        context.text(label_ + ": " + keyName, x_ + width_ / 2, y_ + height_ / 2, color, true, textScale_);
+    }
+}
+
+bool KeyBindWidget::mouseClicked(double mouseX, double mouseY, int button) {
+    if (!visible_ || !active_ || button != 0) return false;
+    if (!isMouseOver(mouseX, mouseY)) return false;
+    
+    capturing_ = !capturing_;
+    if (!capturing_) {
+        // Cancel capture if clicked again
+        return true;
+    }
+    
+    focused_ = true;
+    return true;
+}
+
+bool KeyBindWidget::keyPressed(int key) {
+    if (!visible_ || !active_ || !focused_) return false;
+    
+    if (capturing_) {
+        // Don't allow ESC to bind
+        if (key == 256) { // ESC
+            capturing_ = false;
+            return true;
+        }
+        
+        // Bind the key
+        key_ = key;
+        capturing_ = false;
+        if (onBind_) onBind_(key_);
+        return true;
+    }
+    
+    // If not capturing, let parent handle
+    return false;
+}
+
+bool KeyBindWidget::changeFocus(bool focused) {
+    if (!active_ || !visible_) return false;
+    if (!focused) capturing_ = false;
+    focused_ = focused;
+    return focused_;
+}
+
+int KeyBindWidget::getKey() const { return key_; }
+void KeyBindWidget::setKey(int key) { key_ = key; }
+const std::string& KeyBindWidget::getLabel() const { return label_; }
 
 Screen::Screen(std::string title) : title_(std::move(title)) {}
 

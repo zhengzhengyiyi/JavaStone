@@ -4,19 +4,37 @@
 #include "client/gui/MultiplayerScreen.h"
 #include "network/ClientConnection.h"
 
+#include <atomic>
 #include <memory>
 #include <string>
 
 namespace Client::Gui {
 
 /**
+ * Data received from the server in the GameJoin packet, handed to the client
+ * when the login completes so it can build the in-game screen.
+ */
+struct MultiplayerJoinData {
+    std::int64_t worldSeed = 0;
+    double spawnX = 0.0;
+    double spawnY = 80.0;
+    double spawnZ = 0.0;
+    int viewDistance = 8;
+    int gameMode = 0;
+    std::string levelName;
+    std::string playerName;
+};
+
+/**
  * Connect screen for multiplayer
  * Mirrors net.minecraft.client.gui.screen.ConnectScreen
- * Shows connection status while connecting to a server
+ * Shows connection status while connecting to a server and drives the real
+ * handshake -> login -> play flow over a TCP socket.
  */
 class ConnectScreen final : public Screen {
 public:
-    using ConnectResultCallback = std::function<void(bool success, const std::string& error)>;
+    using ConnectResultCallback = std::function<void(bool success, const std::string& error,
+        std::shared_ptr<network::ClientConnection> connection, const MultiplayerJoinData& join)>;
 
     ConnectScreen(std::shared_ptr<Screen> parent, const ServerInfo& serverInfo, const std::string& username, ConnectResultCallback callback);
 
@@ -37,6 +55,14 @@ private:
     std::shared_ptr<network::ClientConnection> connection_;
     bool connectingCancelled_ = false;
     std::string status_ = "Connecting...";
+
+    // Login state, updated from the socket receive thread and read from tick().
+    std::atomic<bool> connected_{false};
+    std::atomic<bool> loginComplete_{false};
+    std::atomic<bool> gameJoined_{false};
+    std::atomic<bool> transitioned_{false};
+    MultiplayerJoinData join_;
+    std::string connectError_;
 };
 
 } // namespace Client::Gui

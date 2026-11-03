@@ -224,6 +224,10 @@ void BlockRenderer::initialize(const std::filesystem::path& assetRoot) {
     initialized_ = true;
 }
 
+void BlockRenderer::markChunkDirty(int chunkX, int chunkZ) {
+    dirtyChunks_.insert({chunkX, chunkZ});
+}
+
 BlockRenderer::ChunkMeshData BlockRenderer::buildChunkMesh(
     int chunkX, int chunkZ, std::vector<std::uint16_t> blocks,
     std::vector<std::uint8_t> biomes, std::array<std::uint32_t, 256> foliageColors) {
@@ -232,8 +236,8 @@ BlockRenderer::ChunkMeshData BlockRenderer::buildChunkMesh(
     mesh.chunkZ = chunkZ;
     std::map<std::uint16_t, std::vector<float>> materialVertices;
     auto pos = [chunkX, chunkZ](int x, int y, int z) -> Vec3 {
-        return {static_cast<float>(chunkX * 16 + x - 1), static_cast<float>(y),
-                static_cast<float>(chunkZ * 16 + z - 1)};
+        return {static_cast<float>(chunkX * 16 + x), static_cast<float>(y),
+            static_cast<float>(chunkZ * 16 + z)};
     };
 
     auto blockAt = [&blocks](int x, int y, int z) -> std::uint16_t {
@@ -313,6 +317,8 @@ void BlockRenderer::uploadCompletedChunkMesh() {
     if (!pendingChunkMesh_.valid() ||
         pendingChunkMesh_.wait_for(std::chrono::seconds(0)) != std::future_status::ready) return;
     ChunkMeshData mesh = pendingChunkMesh_.get();
+    const std::pair<int, int> key{mesh.chunkX, mesh.chunkZ};
+    if (requestedChunkMeshes_.count(key) == 0) return;
     ChunkGpuMesh gpuMesh;
     if (!mesh.vertices.empty()) {
         glGenBuffers(1, &gpuMesh.vertexBuffer);
@@ -321,7 +327,7 @@ void BlockRenderer::uploadCompletedChunkMesh() {
                      mesh.vertices.data(), GL_STATIC_DRAW);
     }
     gpuMesh.batches = std::move(mesh.batches);
-    chunkMeshes_[{mesh.chunkX, mesh.chunkZ}] = std::move(gpuMesh);
+    chunkMeshes_[key] = std::move(gpuMesh);
 }
 
 void BlockRenderer::requestNextChunkMesh(const network::WorldSnapshot& world) {
@@ -383,6 +389,15 @@ void BlockRenderer::render(std::shared_ptr<const network::WorldSnapshot> worldSn
                            float cameraPitch, const Camera::Matrix4& viewProjection) {
     if (!initialized_ || !worldSnapshot || !worldSnapshot->isValid() || width <= 0 || height <= 0) return;
     const network::WorldSnapshot& world = *worldSnapshot;
+    for (const auto& key : dirtyChunks_) {
+        const auto mesh = chunkMeshes_.find(key);
+        if (mesh != chunkMeshes_.end()) {
+            if (mesh->second.vertexBuffer != 0) glDeleteBuffers(1, &mesh->second.vertexBuffer);
+            chunkMeshes_.erase(mesh);
+        }
+        requestedChunkMeshes_.erase(key);
+    }
+    dirtyChunks_.clear();
     uploadCompletedChunkMesh();
     requestNextChunkMesh(world);
 
@@ -472,6 +487,7 @@ void BlockRenderer::shutdown() {
     skyProgram_.reset();
     chunkMeshes_.clear();
     requestedChunkMeshes_.clear();
+    dirtyChunks_.clear();
     materialTextures_.clear();
     initialized_ = false;
 }

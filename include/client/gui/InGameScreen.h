@@ -4,8 +4,12 @@
 #include "client/gui/ChatScreen.h"
 #include "client/ClientPlayerEntity.h"
 #include "client/ClientWorld.h"
+#include "client/GameOptions.h"
 #include "network/Packets.h"
 #include "render/GameRenderer.h"
+#include "inventory/PlayerInventory.h"
+#include "client/gui/hud/InGameHud.h"
+#include "util/math/BlockPos.h"
 
 #include <atomic>
 #include <deque>
@@ -13,10 +17,12 @@
 #include <future>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <string>
 
 namespace Render { class Window; }
 namespace world { class WorldSaveHandler; }
+namespace util { namespace math { class BlockPos; } }
 
 namespace client { class IntegratedClient; }
 namespace Client::Gui {
@@ -51,6 +57,7 @@ public:
     void render(const DrawContext& context, double mouseX, double mouseY) override;
     bool keyPressed(int key) override;
     bool charTyped(char character) override;
+    bool mouseClicked(double mouseX, double mouseY, int button) override;
     bool shouldCloseOnEscape() const override { return false; }
     void setClientViewDistance(int distance);
 
@@ -68,6 +75,13 @@ private:
     struct ChunkLoadQueue {
         std::mutex mutex;
         std::deque<LoadedChunk> chunks;
+        struct BlockUpdate {
+            int x = 0;
+            int y = 0;
+            int z = 0;
+            std::uint16_t state = 0;
+        };
+        std::deque<BlockUpdate> blockUpdates;
     };
 
     void openPauseMenu();
@@ -75,8 +89,19 @@ private:
     void prepareSnapshot(int centerChunkX, int centerChunkZ, int radius);
     void startChunkLoad(int centerChunkX, int centerChunkZ, int radius);
     void applyLoadedChunks();
+    void applyBlockUpdates();
     void unloadChunksOutsideViewDistance();
     void openChatScreen();
+    void markBlockAndAdjacentChunksDirty(int worldX, int worldZ);
+    void markChunkAndAdjacentChunksDirty(int chunkX, int chunkZ);
+    struct BlockRaycastHit {
+        Math::BlockPos pos;
+        Math::Direction side;
+        float hitX = 0.5f;
+        float hitY = 0.5f;
+        float hitZ = 0.5f;
+    };
+    std::optional<BlockRaycastHit> raycastBlock(double maxDistance) const;
 
     Render::Window& window_;
     std::shared_ptr<Render::GameRenderer> gameRenderer_;
@@ -87,6 +112,7 @@ private:
     std::string playerUuid_;
     std::string gameMode_;
     std::string levelName_;
+    Math::Vec3d blockRayOffset_{0.0, 0.0, 0.0};
     int spawnX_ = 0;
     int spawnY_ = 64;
     int spawnZ_ = 0;
@@ -103,6 +129,8 @@ private:
     bool expandedSnapshotPrepared_ = false;
     std::vector<std::string> chatMessages_;
 
+    std::unique_ptr<GameOptions> gameOptions_;
+
     ReturnToTitleCallback returnToTitle_;
     OpenScreenCallback    openScreen_;
 
@@ -117,6 +145,10 @@ private:
     int snapshotCentreZ_ = 0;
     // Monotonically increasing revision so BlockRenderer always detects a new snapshot
     std::uint64_t nextRevision_ = 1;
+
+    // Inventory and HUD
+    std::shared_ptr<inventory::PlayerInventory> playerInventory_;
+    std::unique_ptr<Client::Gui::Hud::InGameHud> inGameHud_;
 
 };
 

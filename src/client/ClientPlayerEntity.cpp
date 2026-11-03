@@ -9,12 +9,13 @@ namespace client {
 ClientPlayerEntity::ClientPlayerEntity(std::string name, std::int32_t id)
     : ::PlayerEntity(std::move(name), id) {}
 
-void ClientPlayerEntity::setInput(bool forward, bool backward, bool left, bool right, bool jump) {
+void ClientPlayerEntity::setInput(bool forward, bool backward, bool left, bool right, bool jump, bool sprint) {
     inputForward_ = forward;
     inputBackward_ = backward;
     inputLeft_ = left;
     inputRight_ = right;
     jumpDown_ = jump;
+    sprintDown_ = sprint;
 }
 
 Math::Box ClientPlayerEntity::getBoundingBox() const {
@@ -28,8 +29,24 @@ float ClientPlayerEntity::getLimbAngle() const { return limbAngle_; }
 float ClientPlayerEntity::getLimbDistance() const { return limbDistance_; }
 
 void ClientPlayerEntity::tickMovement(const ClientWorld& world) {
-    if (jumpDown_ && !jumpWasDown_ && onGround_) velocity_.y = kJumpVelocity;
-    jumpWasDown_ = jumpDown_;
+    // Toggle sprint on Control press (edge detection)
+    if (sprintDown_ && !sprintWasDown_) {
+        sprintToggled_ = !sprintToggled_;
+    }
+    sprintWasDown_ = sprintDown_;
+
+    // Jump if key is held and we just touched the ground (matching Java's behavior)
+    // We track when we became on ground to prevent continuous velocity reset
+    if (jumpDown_ && onGround_ && !wasOnGround_) {
+        velocity_.y = kJumpVelocity;
+        // Add sprint momentum when jumping (matching Java lines 1544-1547)
+        if (sprintToggled_) {
+            const double yawRadians = yaw_ * (M_PI / 180.0);
+            velocity_.x += -std::sin(yawRadians) * 0.2;
+            velocity_.z += std::cos(yawRadians) * 0.2;
+        }
+    }
+    wasOnGround_ = onGround_;
 
     const double yawRadians = yaw_ * (M_PI / 180.0);
     const double forwardX = -std::sin(yawRadians);
@@ -46,9 +63,20 @@ void ClientPlayerEntity::tickMovement(const ClientWorld& world) {
         inputZ /= inputLength;
     }
 
+    // Clear sprint toggle when no movement
+    const bool hasMovement = inputForward_ || inputBackward_ || inputLeft_ || inputRight_;
+    if (!hasMovement) {
+        sprintToggled_ = false;
+    }
+
+    // Sprint when toggled AND there's movement
+    const bool isSprinting = sprintToggled_ && hasMovement;
+
+    // Sprint increases movement speed by 30% (matching Java line 133)
     const double acceleration = onGround_ ? kMoveAcceleration : kAirMoveAcceleration;
-    velocity_.x += inputX * acceleration;
-    velocity_.z += inputZ * acceleration;
+    const double sprintMultiplier = isSprinting ? 1.3 : 1.0;
+    velocity_.x += inputX * acceleration * sprintMultiplier;
+    velocity_.z += inputZ * acceleration * sprintMultiplier;
     const double previousX = x_;
     const double previousZ = z_;
     const ClientWorld::MoveResult movement = world.move(getBoundingBox(), velocity_);
@@ -61,7 +89,16 @@ void ClientPlayerEntity::tickMovement(const ClientWorld& world) {
     const double friction = onGround_ ? kGroundFriction : 0.91;
     velocity_.x *= friction;
     velocity_.z *= friction;
-    velocity_.y = (velocity_.y - kGravity) * kAirDrag;
+    // Only apply gravity if not on ground (matching Java's logic at line 1674-1676)
+    if (!onGround_) {
+        velocity_.y = (velocity_.y - kGravity) * kAirDrag;
+        // Clamp velocity to prevent instant falling (terminal velocity)
+        if (velocity_.y < -3.0) {
+            velocity_.y = -3.0;
+        }
+    } else {
+        velocity_.y = 0.0;
+    }
 
     const double deltaX = x_ - previousX;
     const double deltaZ = z_ - previousZ;
@@ -89,11 +126,14 @@ void ClientPlayerEntity::setPositionFromServer(double x, double y, double z, flo
     setPosition(x, y, z, yaw, pitch);
     resetVelocity();
     onGround_ = false;
+    wasOnGround_ = false;
     limbDistance_ = 0.0f;
     initializeMovementTracking();
 }
 
 void ClientPlayerEntity::resetVelocity() { velocity_ = Math::Vec3d(); }
+
+bool ClientPlayerEntity::isSprinting() const { return sprintDown_; }
 
 void ClientPlayerEntity::initializeMovementTracking() {
     lastReportedX_ = x_;

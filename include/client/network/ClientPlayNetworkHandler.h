@@ -2,10 +2,17 @@
 
 #include "network/listener/ClientPlayPacketListener.h"
 #include "network/packet/ChatMessageC2SPacket.h"
+#include "network/packet/ChatMessageS2CPacket.h"
+#include "network/packet/ChunkDataS2CPacket.h"
+#include "network/packet/GameJoinS2CPacket.h"
+#include "network/packet/KeepAliveS2CPacket.h"
+#include "network/packet/PlayerPositionLookS2CPacket.h"
+#include "network/packet/BlockUpdateS2CPacket.h"
 #include "network/NetworkConnection.h"
 #include "network/Packet.h"
 
 #include <functional>
+#include <memory>
 
 namespace client::network {
 
@@ -19,7 +26,7 @@ class ClientPlayNetworkHandler : public ::network::listener::ClientPlayPacketLis
 public:
     using SendPacketCallback = std::function<void(const ::network::Packet&)>;
 
-    ClientPlayNetworkHandler(SendPacketCallback sendPacket);
+    explicit ClientPlayNetworkHandler(SendPacketCallback sendPacket);
 
     // Outgoing: send chat/command to server
     void sendChatMessage(const std::string& message);
@@ -27,11 +34,17 @@ public:
     // Outgoing: send any packet to server
     void sendPacket(std::shared_ptr<::network::Packet> packet);
 
-    // Incoming: receive packets from server
+    // Incoming: dispatch a decoded server->client packet to the right
+    // listener method. Used by both the in-memory bridge and the real socket
+    // transport so there is a single receive path.
+    void handlePacket(const ::network::Packet& packet);
+    void handlePacket(std::unique_ptr<::network::Packet> packet);
+
     void onGameJoin(const ::network::packet::s2c::play::GameJoinS2CPacket& packet) override;
     void onChunkData(const ::network::packet::s2c::play::ChunkDataS2CPacket& packet) override;
     void onChatMessage(const ::network::packet::s2c::play::ChatMessageS2CPacket& packet) override;
     void onPlayerPositionLook(const ::network::packet::s2c::play::PlayerPositionLookS2CPacket& packet) override;
+    void onBlockUpdate(const ::network::packet::s2c::play::BlockUpdateS2CPacket& packet) override;
 
     // Callback for UI to receive chat messages
     void setChatMessageCallback(std::function<void(const std::string&)> callback);
@@ -40,11 +53,18 @@ public:
     void setChunkDataCallback(std::function<void(int, int, const std::vector<std::uint16_t>&, const std::vector<std::uint8_t>&)> callback);
     void setPlayerPositionCallback(std::function<void(double, double, double, float, float)> callback);
 
+    // Last known game-join state (seed, spawn, view distance) received from
+    // the server. The multiplayer client reads this when entering the world.
+    void setGameJoinCallback(std::function<void(const ::network::packet::s2c::play::GameJoinS2CPacket&)> callback);
+    void setBlockUpdateCallback(std::function<void(const ::network::packet::s2c::play::BlockUpdateS2CPacket&)> callback);
+
 private:
     SendPacketCallback sendPacket_;
     std::function<void(const std::string&)> chatMessageCallback_;
     std::function<void(int, int, const std::vector<std::uint16_t>&, const std::vector<std::uint8_t>&)> chunkDataCallback_;
     std::function<void(double, double, double, float, float)> playerPositionCallback_;
+    std::function<void(const ::network::packet::s2c::play::GameJoinS2CPacket&)> gameJoinCallback_;
+    std::function<void(const ::network::packet::s2c::play::BlockUpdateS2CPacket&)> blockUpdateCallback_;
 };
 
 } // namespace client::network

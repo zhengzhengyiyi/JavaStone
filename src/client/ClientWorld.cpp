@@ -68,9 +68,9 @@ bool ClientWorld::doesNotCollide(const Math::Box& box) const {
 
 ClientWorld::MoveResult ClientWorld::move(const Math::Box& box, const Math::Vec3d& movement) const {
     MoveResult result;
-    double offsetX = 1.0;
+    double offsetX = 0.0;
     double offsetY = 0.0;
-    double offsetZ = 1.0;
+    double offsetZ = 0.0;
     const auto boxAtOffset = [&]() {
         return box.offset(offsetX, offsetY, offsetZ);
     };

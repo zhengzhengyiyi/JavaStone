@@ -139,6 +139,28 @@ private:
     int scrollOffset_ = 0;
 };
 
+class KeyBindWidget final : public Widget {
+public:
+    using BindAction = std::function<void(int)>;
+
+    KeyBindWidget(int x, int y, int width, int height, std::string label, int key, BindAction onBind);
+    void render(const DrawContext& context, double mouseX, double mouseY) override;
+    bool mouseClicked(double mouseX, double mouseY, int button) override;
+    bool keyPressed(int key) override;
+    bool changeFocus(bool focused) override;
+
+    int getKey() const;
+    void setKey(int key);
+    const std::string& getLabel() const;
+
+private:
+    std::string label_;
+    int key_;
+    BindAction onBind_;
+    bool capturing_ = false;
+    int textScale_ = 2;
+};
+
 class Screen : public std::enable_shared_from_this<Screen> {
 public:
     explicit Screen(std::string title);

@@ -1,0 +1,190 @@
+#include "network/ServerConnection.h"
+
+#include <sys/socket.h>
+#include <netinet/in.h>
+#include <netinet/tcp.h>
+#include <arpa/inet.h>
+#include <unistd.h>
+#include <cstring>
+#include <iostream>
+
+namespace network {
+
+RemoteClientConnection::RemoteClientConnection(int socket)
+    : socket_(socket) {
+    networkConnection_.setSide(NetworkSide::SERVERBOUND);
+    networkConnection_.setState(NetworkState::HANDSHAKING);
+}
+
+RemoteClientConnection::~RemoteClientConnection() {
+    close();
+}
+
+void RemoteClientConnection::start() {
+    open_ = true;
+    receiveThread_ = std::thread(&RemoteClientConnection::receiveThread, this);
+}
+
+void RemoteClientConnection::close() {
+    open_ = false;
+    if (socket_ >= 0) {
+        shutdown(socket_, SHUT_RDWR);
+        ::close(socket_);
+        socket_ = -1;
+    }
+    if (receiveThread_.joinable()) {
+        receiveThread_.join();
+    }
+    if (disconnectCallback_) {
+        auto cb = std::move(disconnectCallback_);
+        disconnectCallback_ = nullptr;
+        cb();
+    }
+}
+
+void RemoteClientConnection::send(const Packet& packet) {
+    if (!open_ || socket_ < 0) return;
+
+    const std::vector<std::uint8_t> data = networkConnection_.encodePacket(packet);
+    if (data.empty()) return;
+
+    std::lock_guard<std::mutex> lock(sendMutex_);
+    std::size_t sent = 0;
+    while (sent < data.size()) {
+        ssize_t result = ::send(socket_, data.data() + sent, data.size() - sent, 0);
+        if (result <= 0) {
+            open_ = false;
+            break;
+        }
+        sent += static_cast<std::size_t>(result);
+    }
+}
+
+void RemoteClientConnection::setPacketHandler(PacketHandler handler) {
+    packetHandler_ = std::move(handler);
+    networkConnection_.setPacketHandler([this](std::unique_ptr<Packet> packet) {
+        if (packetHandler_) packetHandler_(std::move(packet));
+    });
+}
+
+void RemoteClientConnection::setDisconnectCallback(DisconnectCallback callback) {
+    disconnectCallback_ = std::move(callback);
+}
+
+void RemoteClientConnection::receiveThread() {
+    std::vector<std::uint8_t> buffer(8192);
+    while (open_) {
+        ssize_t bytesRead = recv(socket_, buffer.data(), buffer.size(), 0);
+        if (bytesRead <= 0) {
+            break;
+        }
+        try {
+            networkConnection_.feed(buffer.data(), static_cast<std::size_t>(bytesRead));
+        } catch (...) {
+            // A malformed or unexpected packet must not take down the server.
+        }
+    }
+    open_ = false;
+}
+
+ServerConnection::ServerConnection() = default;
+
+ServerConnection::~ServerConnection() {
+    stop();
+}
+
+int ServerConnection::start(int port, ClientConnectedCallback callback) {
+    callback_ = std::move(callback);
+
+    listenSocket_ = ::socket(AF_INET, SOCK_STREAM, 0);
+    if (listenSocket_ < 0) {
+        std::cerr << "ServerConnection: failed to create listen socket" << std::endl;
+        return -1;
+    }
+
+    int reuseAddress = 1;
+    setsockopt(listenSocket_, SOL_SOCKET, SO_REUSEADDR, &reuseAddress, sizeof(reuseAddress));
+
+    sockaddr_in address{};
+    address.sin_family = AF_INET;
+    address.sin_addr.s_addr = htonl(INADDR_ANY);
+    address.sin_port = htons(static_cast<std::uint16_t>(port));
+
+    if (bind(listenSocket_, reinterpret_cast<sockaddr*>(&address), sizeof(address)) < 0) {
+        std::cerr << "ServerConnection: failed to bind port " << port << std::endl;
+        ::close(listenSocket_);
+        listenSocket_ = -1;
+        return -1;
+    }
+
+    if (listen(listenSocket_, 8) < 0) {
+        std::cerr << "ServerConnection: listen failed" << std::endl;
+        ::close(listenSocket_);
+        listenSocket_ = -1;
+        return -1;
+    }
+
+    // Report the actual bound port (useful when port == 0 was requested).
+    socklen_t len = sizeof(address);
+    int boundPort = port;
+    if (getsockname(listenSocket_, reinterpret_cast<sockaddr*>(&address), &len) == 0) {
+        boundPort = ntohs(address.sin_port);
+    }
+
+    listening_ = true;
+    acceptThread_ = std::thread(&ServerConnection::acceptThread, this);
+
+    std::cout << "ServerConnection: listening on port " << boundPort << std::endl;
+    return boundPort;
+}
+
+void ServerConnection::stop() {
+    stopping_ = true;
+    listening_ = false;
+
+    if (listenSocket_ >= 0) {
+        shutdown(listenSocket_, SHUT_RDWR);
+        ::close(listenSocket_);
+        listenSocket_ = -1;
+    }
+    if (acceptThread_.joinable()) {
+        acceptThread_.join();
+    }
+
+    std::vector<std::shared_ptr<RemoteClientConnection>> clientsCopy;
+    {
+        std::lock_guard<std::mutex> lock(clientsMutex_);
+        clientsCopy = std::move(clients_);
+    }
+    for (auto& client : clientsCopy) {
+        client->close();
+    }
+}
+
+void ServerConnection::acceptThread() {
+    while (!stopping_) {
+        sockaddr_in clientAddress{};
+        socklen_t clientLen = sizeof(clientAddress);
+        int clientSocket = accept(listenSocket_, reinterpret_cast<sockaddr*>(&clientAddress), &clientLen);
+        if (clientSocket < 0) {
+            if (!stopping_) {
+                std::cerr << "ServerConnection: accept failed" << std::endl;
+            }
+            break;
+        }
+
+        int noDelay = 1;
+        setsockopt(clientSocket, IPPROTO_TCP, TCP_NODELAY, &noDelay, sizeof(noDelay));
+
+        auto remote = std::make_shared<RemoteClientConnection>(clientSocket);
+        {
+            std::lock_guard<std::mutex> lock(clientsMutex_);
+            clients_.push_back(remote);
+        }
+        remote->start();
+
+        if (callback_) callback_(remote);
+    }
+}
+
+} // namespace network

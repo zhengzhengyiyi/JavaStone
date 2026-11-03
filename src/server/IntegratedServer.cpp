@@ -2,6 +2,9 @@
 #include "server/command/LocateCommand.h"
 #include "network/PacketByteBuf.h"
 #include "network/packet/ChunkDataS2CPacket.h"
+#include "network/packet/BlockUpdateS2CPacket.h"
+#include "block/Blocks.h"
+#include "util/math/BlockPos.h"
 
 #include <algorithm>
 
@@ -46,24 +49,80 @@ void IntegratedServer::connectToNetwork(::network::InMemoryNetworkBridge& bridge
             bridge.sendServerToClient(packet);
         }
     );
+    configureHandlerCallbacks();
+
+    // Set up bridge to route client packets to server (single shared dispatch)
+    bridge.setClientToServerCallback([this](const ::network::Packet& packet) {
+        networkHandler_->handlePacket(packet);
+    });
+}
+
+void IntegratedServer::attachHandler(std::shared_ptr<::server::network::ServerPlayNetworkHandler> handler) {
+    networkHandler_ = std::move(handler);
+    configureHandlerCallbacks();
+}
+
+void IntegratedServer::configureHandlerCallbacks() {
     networkHandler_->setPlayerPositionCallback([this](double x, double z) {
         updatePlayerPosition(x, z);
     });
     networkHandler_->setChunkRequestCallback([this](double x, double z, int viewDistance) {
         requestChunksAroundPlayer(x, z, viewDistance);
     });
-
-    // Set up bridge to route client packets to server
-    bridge.setClientToServerCallback([this](const ::network::Packet& packet) {
-        // Process packet based on type
-        if (auto chatPacket = dynamic_cast<const ::network::packet::c2s::play::ChatMessageC2SPacket*>(&packet)) {
-            networkHandler_->onChatMessage(*chatPacket);
-        } else if (auto movePacket = dynamic_cast<const ::network::packet::c2s::play::PlayerMoveC2SPacket*>(&packet)) {
-            networkHandler_->onPlayerMove(*movePacket);
-        } else if (auto chunkRequest = dynamic_cast<const ::network::packet::c2s::play::RequestChunksC2SPacket*>(&packet)) {
-            networkHandler_->onRequestChunks(*chunkRequest);
-        }
+    networkHandler_->setPlayerActionCallback([this](const auto& packet) {
+        handlePlayerAction(packet);
     });
+    networkHandler_->setBlockInteractCallback([this](const auto& packet, int selectedSlot) {
+        handleBlockInteract(packet, selectedSlot);
+    });
+    networkHandler_->setSelectedSlotCallback([this](int selectedSlot) {
+        playerInventory_.setSelectedSlot(selectedSlot);
+    });
+}
+
+void IntegratedServer::handlePlayerAction(
+    const ::network::packet::c2s::play::PlayerActionC2SPacket& packet) {
+    using Action = ::network::packet::c2s::play::PlayerActionC2SPacket::Action;
+    if (!serverWorld_ || packet.action != Action::STOP_DESTROY_BLOCK ||
+        serverWorld_->getBlock(packet.blockX, packet.blockY, packet.blockZ) == 0) return;
+    if (serverWorld_->setBlock(packet.blockX, packet.blockY, packet.blockZ, 0)) {
+        sendBlockUpdate(packet.blockX, packet.blockY, packet.blockZ, 0);
+    }
+}
+
+void IntegratedServer::handleBlockInteract(
+    const ::network::packet::c2s::play::PlayerInteractBlockC2CPacket& packet,
+    int selectedSlot) {
+    if (!serverWorld_ || selectedSlot < 0 || selectedSlot >= inventory::PlayerInventory::HOTBAR_SIZE) return;
+    playerInventory_.setSelectedSlot(selectedSlot);
+    const inventory::ItemStack stack = playerInventory_.getMainHandStack();
+    if (stack.isEmpty()) return;
+
+    const Math::BlockPos target(packet.blockX, packet.blockY, packet.blockZ);
+    const Math::BlockPos placePos = target.offset(static_cast<Math::Direction>(packet.face));
+    if (serverWorld_->getBlock(placePos.getX(), placePos.getY(), placePos.getZ()) != 0) return;
+    if (stack.item < 0 || stack.item >= static_cast<int>(block::Blocks::count())) return;
+    if (!serverWorld_->setBlock(placePos.getX(), placePos.getY(), placePos.getZ(),
+                                static_cast<std::uint16_t>(stack.item))) return;
+
+    sendBlockUpdate(placePos.getX(), placePos.getY(), placePos.getZ(), stack.item);
+    inventory::ItemStack remaining = stack;
+    if (remaining.count > 1) {
+        --remaining.count;
+    } else {
+        remaining = inventory::ItemStack();
+    }
+    playerInventory_.setStack(selectedSlot, remaining);
+}
+
+void IntegratedServer::sendBlockUpdate(int x, int y, int z, std::uint16_t blockState) {
+    if (!networkHandler_) return;
+    auto packet = std::make_shared<::network::packet::s2c::play::BlockUpdateS2CPacket>();
+    packet->blockX = x;
+    packet->blockY = y;
+    packet->blockZ = z;
+    packet->blockState = blockState;
+    networkHandler_->sendPacket(packet);
 }
 
 void IntegratedServer::updatePlayerPosition(double x, double z) {

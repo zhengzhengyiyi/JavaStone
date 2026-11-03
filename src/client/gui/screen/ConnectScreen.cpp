@@ -2,6 +2,8 @@
 #include "client/gui/screen/DisconnectedScreen.h"
 #include "network/packet/HandshakeC2SPacket.h"
 #include "network/packet/LoginHelloC2SPacket.h"
+#include "network/packet/LoginSuccessS2CPacket.h"
+#include "network/packet/GameJoinS2CPacket.h"
 #include "network/packet/KeepAliveS2CPacket.h"
 #include "network/packet/KeepAliveC2SPacket.h"
 
@@ -18,8 +20,8 @@ ConnectScreen::ConnectScreen(std::shared_ptr<Screen> parent, const ServerInfo& s
     , callback_(std::move(callback)) {
 
     // Parse address to get host and port
-    std::string address = serverInfo_.ip;
-    int port = serverInfo_.port;
+    const std::string address = serverInfo_.ip;
+    const int port = serverInfo_.port;
 
     connect(address, port);
 }
@@ -27,40 +29,43 @@ ConnectScreen::ConnectScreen(std::shared_ptr<Screen> parent, const ServerInfo& s
 void ConnectScreen::init(int width, int height) {
     Screen::init(width, height);
 
-    // In Java: addButton(cancelButton)
-    // Cancel button to abort connection
+    // Cancel button to abort the connection.
     auto cancelButton = std::make_shared<ButtonWidget>(
         width_ / 2 - 100, height_ / 4 + 120 + 12, 200, 40,
         "Cancel",
         [this] {
             connectingCancelled_ = true;
-            if (connection_) {
-                connection_->disconnect("Connection aborted");
-            }
-            if (callback_) {
-                callback_(false, "Connection aborted");
-            }
+            transitioned_ = true; // prevent removed() from double-reporting
+            if (connection_) connection_->disconnect("Connection aborted");
+            if (callback_) callback_(false, "Connection aborted", nullptr, MultiplayerJoinData{});
         });
     addButton(cancelButton);
 }
 
 void ConnectScreen::tick() {
-    // In Java: if (connection != null && connection.isOpen()) connection.tick()
     if (connection_ && connection_->isOpen()) {
-        // Connection is active, tick it
-    } else if (connection_) {
-        // Connection closed
-        setStatus("Connection closed");
+        // Connection is active.
+    } else if (connection_ && connected_ && !transitioned_ && !connectingCancelled_) {
+        // The socket closed before we finished logging in.
+        setStatus("Connection closed" + (connectError_.empty() ? "" : ": " + connectError_));
+        transitioned_ = true;
+        if (callback_) callback_(false, "Connection closed", nullptr, MultiplayerJoinData{});
+    }
+
+    // Transition into the world once the server has sent GameJoin. This runs
+    // on the main thread (tick) so screen creation is safe; the join data was
+    // written on the receive thread before gameJoined_ was set.
+    if (gameJoined_ && !transitioned_) {
+        transitioned_ = true;
+        if (callback_) callback_(true, "", connection_, join_);
     }
 }
 
 void ConnectScreen::render(const DrawContext& context, double mouseX, double mouseY) {
-    // Draw background
     if (context.fill) {
         context.fill(0, 0, width_, height_, 0xff18202au);
     }
 
-    // Draw status text centered
     if (context.text) {
         context.text(status_, width_ / 2 - 100, height_ / 2 - 50, 0xFFFFFF, true, 200);
     }
@@ -69,8 +74,9 @@ void ConnectScreen::render(const DrawContext& context, double mouseX, double mou
 }
 
 void ConnectScreen::removed() {
-    // Cleanup when screen is removed
-    if (connection_) {
+    // If we successfully handed the connection off to the in-game screen, keep
+    // it alive. Otherwise clean up.
+    if (!transitioned_ && connection_) {
         connection_->disconnect();
     }
 }
@@ -80,57 +86,86 @@ void ConnectScreen::connect(const std::string& address, int port) {
 
     connection_ = std::make_shared<network::ClientConnection>();
 
-    // Set up packet handler to receive packets from server
-    connection_->getNetworkConnection().setPacketHandler([this](std::unique_ptr<network::Packet> packet) {
-        // Handle KeepAliveS2CPacket
-        if (auto keepAlive = dynamic_cast<network::packet::s2c::play::KeepAliveS2CPacket*>(packet.get())) {
-            // Respond with KeepAliveC2SPacket
-            network::packet::c2s::play::KeepAliveC2SPacket response;
-            response.id = keepAlive->id;
-            connection_->send(response);
-            setStatus("Keep-alive response sent");
+    // Drive the handshake -> login -> play state machine on the client side.
+    // The handler runs on the socket receive thread.
+    std::weak_ptr<network::ClientConnection> weakConn = connection_;
+    connection_->getNetworkConnection().setPacketHandler(
+        [this, weakConn](std::unique_ptr<network::Packet> packet) {
+            if (!packet) return;
+            auto conn = weakConn.lock();
+            if (!conn) return;
+            auto& nc = conn->getNetworkConnection();
+
+            if (auto login = dynamic_cast<network::packet::s2c::login::LoginSuccessS2CPacket*>(packet.get())) {
+                nc.setState(network::NetworkState::PLAY);
+                loginComplete_ = true;
+                (void)login;
+                return;
+            }
+
+            if (auto join = dynamic_cast<network::packet::s2c::play::GameJoinS2CPacket*>(packet.get())) {
+                // Write all join data before publishing the flag.
+                MultiplayerJoinData data;
+                data.worldSeed = join->worldSeed;
+                data.spawnX = join->spawnX;
+                data.spawnY = join->spawnY;
+                data.spawnZ = join->spawnZ;
+                data.viewDistance = std::max(2, std::min(join->viewDistance, 32));
+                data.gameMode = join->gameMode;
+                data.levelName = join->levelName.empty() ? serverInfo_.name : join->levelName;
+                data.playerName = username_;
+                join_ = data;
+                gameJoined_ = true;
+                return;
+            }
+
+            if (auto keepAlive = dynamic_cast<network::packet::s2c::play::KeepAliveS2CPacket*>(packet.get())) {
+                network::packet::c2s::play::KeepAliveC2SPacket response;
+                response.id = keepAlive->id;
+                conn->send(response);
+                return;
+            }
+
+            // Any other packet arriving during login is ignored; once the
+            // in-game screen takes over it re-installs the play handler.
+        });
+
+    connection_->setDisconnectCallback([this](const std::string& /*reason*/) {
+        if (!connectingCancelled_ && !transitioned_) {
+            connectError_ = "Connection lost";
         }
     });
 
-    // In Java: ClientConnection.connect(address, port, minecraft.options.shouldUseNativeTransport())
-    // Copy callback to ensure it's valid
-    auto callbackCopy = callback_;
-    connection_->connect(address, port, [this, callbackCopy, address, port](bool success, const std::string& error) {
-        if (connectingCancelled_) {
-            return;
-        }
+    connection_->connect(address, port, [this, address, port](bool success, const std::string& error) {
+        if (connectingCancelled_) return;
 
         if (!success) {
             setStatus("Connection failed: " + error);
-            if (callbackCopy) {
-                callbackCopy(false, error);
-            }
+            transitioned_ = true;
+            if (callback_) callback_(false, error, nullptr, MultiplayerJoinData{});
             return;
         }
 
         setStatus("Connected! Sending handshake...");
+        connected_ = true;
 
-        // In Java: connection.setPacketListener(new ClientLoginNetworkHandler(...))
-        // TODO: Set up packet listener for login phase
-
-        // In Java: connection.send(new HandshakeC2SPacket(address, port, NetworkState.LOGIN))
+        // In Java: connection.send(new HandshakeC2SPacket(address, port, LOGIN))
         network::packet::c2s::handshake::HandshakeC2SPacket handshake;
+        handshake.protocolVersion = 1;
         handshake.address = address;
-        handshake.port = port;
+        handshake.port = static_cast<std::uint16_t>(port);
         handshake.nextState = network::NetworkState::LOGIN;
         connection_->send(handshake);
+
+        // Move to LOGIN so we decode the LoginSuccess response.
+        connection_->getNetworkConnection().setState(network::NetworkState::LOGIN);
 
         // In Java: connection.send(new LoginHelloC2SPacket(profile))
         network::packet::c2s::login::LoginHelloC2SPacket loginHello;
         loginHello.playerName = username_;
         connection_->send(loginHello);
 
-        setStatus("Waiting for server response...");
-
-        // For now, consider connection successful after sending packets
-        if (callbackCopy) {
-            callbackCopy(true, "");
-        }
+        setStatus("Logging in...");
     });
 }
 

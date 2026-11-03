@@ -1,11 +1,95 @@
 #include "client/MainArguments.h"
 #include "client/MinecraftClient.h"
+#include "server/DedicatedServer.h"
 
+#include <csignal>
+#include <cstdlib>
 #include <exception>
+#include <filesystem>
 #include <iostream>
+#include <optional>
+#include <string>
+
+namespace {
+// Lets Ctrl+C shut the dedicated server down cleanly.
+server::DedicatedServer* g_dedicatedServer = nullptr;
+
+void handleInterrupt(int) {
+    if (g_dedicatedServer) g_dedicatedServer->stop();
+}
+
+std::optional<std::string> argValue(int argc, char* argv[], const std::string& flag) {
+    for (int i = 1; i < argc; ++i) {
+        std::string a = argv[i];
+        const std::string prefix = "--" + flag + "=";
+        if (a.rfind(prefix, 0) == 0) return a.substr(prefix.size());
+        if (a == "--" + flag) {
+            if (i + 1 < argc) return std::string(argv[++i]);
+            return std::string{};
+        }
+    }
+    return std::nullopt;
+}
+
+bool hasFlag(int argc, char* argv[], const std::string& flag) {
+    for (int i = 1; i < argc; ++i) {
+        if (std::string(argv[i]) == "--" + flag) return true;
+    }
+    return false;
+}
+
+// Parses a seed argument: numeric if it parses, otherwise hashed from the
+// string (matches how the client derives seeds from world names).
+std::int64_t parseSeed(const std::string& text) {
+    try {
+        std::size_t parsed = 0;
+        const long long value = std::stoll(text, &parsed);
+        if (parsed == text.size()) return static_cast<std::int64_t>(value);
+    } catch (...) {}
+    std::int32_t hash = 0;
+    for (unsigned char c : text) hash = hash * 31 + static_cast<std::int32_t>(c);
+    return static_cast<std::int64_t>(hash);
+}
+
+int runDedicatedServer(int argc, char* argv[]) {
+    server::DedicatedServer::Options options;
+    if (auto v = argValue(argc, argv, "port")) options.port = std::atoi(v->c_str());
+    if (options.port <= 0) options.port = 25565;
+    if (auto v = argValue(argc, argv, "seed")) options.seed = parseSeed(*v);
+    if (auto v = argValue(argc, argv, "worldName")) options.worldName = *v;
+    if (auto v = argValue(argc, argv, "gameMode")) options.gameMode = *v;
+    if (auto v = argValue(argc, argv, "viewDistance")) options.viewDistance = std::atoi(v->c_str());
+    if (options.viewDistance <= 0) options.viewDistance = 8;
+
+    std::filesystem::path gameDir = ".";
+    if (auto v = argValue(argc, argv, "gameDir")) gameDir = *v;
+    std::filesystem::path assetRoot = gameDir / "assets";
+    if (auto v = argValue(argc, argv, "assetsDir")) assetRoot = *v;
+
+    server::DedicatedServer server;
+    g_dedicatedServer = &server;
+    std::signal(SIGINT, handleInterrupt);
+    std::signal(SIGTERM, handleInterrupt);
+
+    if (!server.start(options, assetRoot.string())) {
+        std::cerr << "JavaStone server: failed to start on port " << options.port << '\n';
+        g_dedicatedServer = nullptr;
+        return 2;
+    }
+
+    server.run();
+    g_dedicatedServer = nullptr;
+    return 0;
+}
+
+} // namespace
 
 int main(int argc, char* argv[]) {
     try {
+        if (hasFlag(argc, argv, "server")) {
+            return runDedicatedServer(argc, argv);
+        }
+
         const Client::MainArguments arguments = Client::MainArguments::parse(argc, argv);
         for (const auto& ignored : arguments.ignoredArguments) {
             std::cerr << "Ignoring unrecognized argument: " << ignored << '\n';
@@ -14,7 +98,8 @@ int main(int argc, char* argv[]) {
         client.run();
     } catch (const std::exception& error) {
         std::cerr << "JavaStone: " << error.what() << '\n'
-                  << "Usage: JavaStone [client options]\n";
+                  << "Usage: JavaStone [client options]\n"
+                  << "       JavaStone --server [--port N] [--seed S] [--worldName NAME]\n";
         return 2;
     }
 
