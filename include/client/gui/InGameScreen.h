@@ -42,6 +42,7 @@ public:
                  std::shared_ptr<client::IntegratedClient> integratedClient,
                  std::shared_ptr<network::WorldSnapshot> snapshot,
                  std::shared_ptr<world::WorldSaveHandler> saveHandler,
+                 GameOptions& gameOptions,
                  int clientViewDistance,
                  double spawnX, double spawnY, double spawnZ,
                  float spawnYaw, float spawnPitch, std::string playerUuid,
@@ -129,7 +130,7 @@ private:
     bool expandedSnapshotPrepared_ = false;
     std::vector<std::string> chatMessages_;
 
-    std::unique_ptr<GameOptions> gameOptions_;
+    GameOptions& gameOptions_;
 
     ReturnToTitleCallback returnToTitle_;
     OpenScreenCallback    openScreen_;

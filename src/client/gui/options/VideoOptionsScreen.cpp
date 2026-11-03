@@ -16,8 +16,10 @@ std::string translated(const std::string& key) {
 
 }
 
-VideoOptionsScreen::VideoOptionsScreen(GameOptions& options, DoneAction onDone, OpenScreenAction openScreen)
-    : Screen("options.video.title"), options_(options), onDone_(std::move(onDone)), openScreen_(std::move(openScreen)) {}
+VideoOptionsScreen::VideoOptionsScreen(GameOptions& options, DoneAction onDone, OpenScreenAction openScreen,
+                                                                             VSyncAction onVSyncChanged)
+        : Screen("options.video.title"), options_(options), onDone_(std::move(onDone)),
+            openScreen_(std::move(openScreen)), onVSyncChanged_(std::move(onVSyncChanged)) {}
 
 void VideoOptionsScreen::initWidgets() {
     const int center = width_ / 2;
@@ -32,7 +34,10 @@ void VideoOptionsScreen::initWidgets() {
         [this](float value) { options_.fov = value; }));
     addWidget(std::make_shared<ToggleWidget>(right, top, OPTION_WIDTH, OPTION_HEIGHT,
         translated("options.vsync"), options_.vsync,
-        [this](bool enabled) { options_.vsync = enabled; }));
+        [this](bool enabled) {
+            options_.vsync = enabled;
+            if (onVSyncChanged_) onVSyncChanged_(enabled);
+        }));
     addWidget(std::make_shared<ToggleWidget>(left, top + rowStep, OPTION_WIDTH, OPTION_HEIGHT,
         translated("options.fancyGraphics"), options_.fancyGraphics,
         [this](bool enabled) { options_.fancyGraphics = enabled; }));

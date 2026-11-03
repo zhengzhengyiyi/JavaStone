@@ -111,6 +111,10 @@ void Window::requestClose() {
     glfwSetWindowShouldClose(m_window, GLFW_TRUE);
 }
 
+void Window::setVSync(bool enabled) {
+    glfwSwapInterval(enabled ? 1 : 0);
+}
+
 void Window::swapBuffers() {
     glfwSwapBuffers(m_window);
 }

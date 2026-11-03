@@ -1,5 +1,6 @@
 #include "render/Camera.h"
 
+#include <algorithm>
 #include <cmath>
 
 namespace Render {
@@ -38,7 +39,7 @@ Camera::Matrix4 multiply(const Camera::Matrix4& first, const Camera::Matrix4& se
 }
 
 Camera::Matrix4 Camera::makeViewProjection(float aspect, double eyeX, double eyeY, double eyeZ,
-                                           float yawDegrees, float pitchDegrees) {
+                                           float yawDegrees, float pitchDegrees, float fovDegrees) {
     constexpr float pi = 3.14159265358979323846f;
     const float yaw = yawDegrees * pi / 180.0f;
     const float pitch = pitchDegrees * pi / 180.0f;
@@ -57,7 +58,8 @@ Camera::Matrix4 Camera::makeViewProjection(float aspect, double eyeX, double eye
     };
     constexpr float nearPlane = 0.1f;
     constexpr float farPlane = 300.0f;
-    const float focalLength = 1.0f / std::tan(70.0f * pi / 360.0f);
+    const float clampedFov = std::clamp(fovDegrees, 1.0f, 179.0f);
+    const float focalLength = 1.0f / std::tan(clampedFov * pi / 360.0f);
     const Matrix4 projection = {
         focalLength / aspect, 0.0f, 0.0f, 0.0f,
         0.0f, focalLength, 0.0f, 0.0f,

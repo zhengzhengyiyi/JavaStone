@@ -23,6 +23,7 @@ public:
     std::vector<int> consumeKeyPresses();
     std::string consumeCharacterInput();
     void requestClose();
+    void setVSync(bool enabled);
     void swapBuffers();
     void pollEvents();
 

@@ -94,6 +94,7 @@ void MinecraftClient::run() {
 		? arguments_.fullscreenHeight.value_or(0)
 		: arguments_.height;
 	Render::Window window(width, height, "JavaStone", arguments_.fullscreen);
+	window.setVSync(gameOptions_.vsync);
 	Render::Renderer renderer;
 
 	initialize();
@@ -320,7 +321,9 @@ void MinecraftClient::showTitleScreen(Render::Window& window) {
 				showTitleScreen(window);
 			}, [this](std::shared_ptr<Gui::Screen> screen) {
 				openScreen(screen);
-			}, musicTracker_.get());
+			}, musicTracker_.get(), [&window](bool enabled) {
+				window.setVSync(enabled);
+			});
 			openScreen(settingsScreen);
 		} else if (action == Gui::TitleScreen::Action::Singleplayer) {
 			auto singleplayerScreen = std::make_shared<Gui::SingleplayerScreen>(
@@ -532,6 +535,7 @@ void MinecraftClient::showInGameScreen(Render::Window& window,
 		integratedGameSession_->getClient(),
         std::make_shared<network::WorldSnapshot>(std::move(snapshot)),
 		saveHandler,
+		gameOptions_,
 		clientViewDistance,
         spawnX, spawnY, spawnZ,
 		hasSavedPosition ? savedPosition.yaw : 0.0f,
@@ -602,6 +606,7 @@ void MinecraftClient::showMultiplayerInGameScreen(Render::Window& window,
         remoteClient,
         std::make_shared<network::WorldSnapshot>(std::move(snapshot)),
         nullptr, // no local world saving in multiplayer
+		gameOptions_,
         clientViewDistance,
         join.spawnX, join.spawnY, join.spawnZ,
         0.0f, 0.0f, // spawn yaw/pitch
