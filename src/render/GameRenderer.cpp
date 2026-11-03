@@ -18,13 +18,14 @@ void GameRenderer::markChunkDirty(int chunkX, int chunkZ) {
 
 void GameRenderer::render(std::shared_ptr<const network::WorldSnapshot> world, int width, int height,
                           double cameraX, double cameraY, double cameraZ, float cameraYaw, float cameraPitch,
+                          float fieldOfView,
                           double cameraEyeHeight,
                           double playerX, double playerY, double playerZ, float playerYaw,
                           float limbAngle, float limbDistance, bool renderPlayer,
                           bool hasBlockTarget, int targetX, int targetY, int targetZ) {
     if (worldRenderer_)
         worldRenderer_->render(std::move(world), width, height,
-                               cameraX, cameraY, cameraZ, cameraEyeHeight, cameraYaw, cameraPitch,
+                               cameraX, cameraY, cameraZ, cameraEyeHeight, cameraYaw, cameraPitch, fieldOfView,
                                playerX, playerY, playerZ, playerYaw,
                                limbAngle, limbDistance, renderPlayer,
                                hasBlockTarget, targetX, targetY, targetZ);

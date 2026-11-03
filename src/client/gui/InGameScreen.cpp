@@ -29,6 +29,7 @@ InGameScreen::InGameScreen(Render::Window& window,
                            std::shared_ptr<client::IntegratedClient> integratedClient,
                            std::shared_ptr<network::WorldSnapshot> snapshot,
                            std::shared_ptr<world::WorldSaveHandler> saveHandler,
+                           GameOptions& gameOptions,
                            int clientViewDistance,
                            double spawnX, double spawnY, double spawnZ,
                            float spawnYaw, float spawnPitch, std::string playerUuid,
@@ -44,6 +45,7 @@ InGameScreen::InGameScreen(Render::Window& window,
     , snapshot_(std::move(snapshot))
     , clientWorld_(std::make_unique<client::ClientWorld>(snapshot_))
     , saveHandler_(std::move(saveHandler))
+    , gameOptions_(gameOptions)
     , playerUuid_(std::move(playerUuid))
     , gameMode_(std::move(gameMode))
     , levelName_(std::move(levelName))
@@ -57,8 +59,6 @@ InGameScreen::InGameScreen(Render::Window& window,
     , returnToTitle_(std::move(returnToTitle))
     , openScreen_(std::move(openScreen))
 {
-    // Initialize GameOptions with a default game directory
-    gameOptions_ = std::make_unique<GameOptions>(".");
     // Initialize player inventory
     playerInventory_ = std::make_shared<inventory::PlayerInventory>();
     
@@ -408,6 +408,7 @@ void InGameScreen::renderWorld() {
 
         gameRenderer_->render(snapshot_, width_, height_,
                       camX, camY, camZ, camYaw, camPitch,
+                      static_cast<float>(gameOptions_.fov),
                       player_.getStandingEyeHeight(),
                       player_.getX(), player_.getY(), player_.getZ(), player_.getYaw(),
                       player_.getLimbAngle(), player_.getLimbDistance(), cameraPerspective_ != 0,
@@ -660,9 +661,11 @@ void InGameScreen::openPauseMenu() {
         },
         /* options */       [this, self]() {
             auto settings = std::make_shared<SettingsScreen>(
-                *gameOptions_,
+                gameOptions_,
                 [this, self]() { openPauseMenu(); },  // Return to pause menu
-                [this](std::shared_ptr<Screen> s) { openScreen_(s); });
+                [this](std::shared_ptr<Screen> s) { openScreen_(s); },
+                nullptr,
+                [this](bool enabled) { window_.setVSync(enabled); });
             openScreen_(settings);
         },
         /* returnToTitle */ [this]() {

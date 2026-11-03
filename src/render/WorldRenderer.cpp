@@ -61,14 +61,14 @@ void WorldRenderer::markChunkDirty(int chunkX, int chunkZ) {
 void WorldRenderer::render(std::shared_ptr<const network::WorldSnapshot> world,
                            int width, int height,
                            double cameraX, double cameraY, double cameraZ, double cameraEyeHeight,
-                           float cameraYaw, float cameraPitch,
+                           float cameraYaw, float cameraPitch, float fieldOfView,
                            double playerX, double playerY, double playerZ, float playerYaw,
                            float limbAngle, float limbDistance, bool renderPlayer,
                            bool hasBlockTarget, int targetX, int targetY, int targetZ) {
     if (!initialized_ || width <= 0 || height <= 0) return;
     const Camera::Matrix4 viewProjection = Camera::makeViewProjection(
         static_cast<float>(width) / height,
-        cameraX, cameraY + cameraEyeHeight, cameraZ, cameraYaw, cameraPitch);
+        cameraX, cameraY + cameraEyeHeight, cameraZ, cameraYaw, cameraPitch, fieldOfView);
     blockRenderer_->render(world, width, height, cameraPitch, viewProjection);
     if (renderPlayer) {
         glEnable(GL_DEPTH_TEST);

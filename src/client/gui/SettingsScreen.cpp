@@ -27,8 +27,10 @@ std::string translated(const std::string& key) {
 
 }
 
-SettingsScreen::SettingsScreen(GameOptions& options, DoneAction onDone, OpenScreenAction openScreen, MusicTracker* musicTracker)
-    : Screen("Options"), options_(options), onDone_(std::move(onDone)), openScreen_(std::move(openScreen)), musicTracker_(musicTracker) {}
+SettingsScreen::SettingsScreen(GameOptions& options, DoneAction onDone, OpenScreenAction openScreen,
+                                                             MusicTracker* musicTracker, VSyncAction onVSyncChanged)
+        : Screen("Options"), options_(options), onDone_(std::move(onDone)), openScreen_(std::move(openScreen)),
+            musicTracker_(musicTracker), onVSyncChanged_(std::move(onVSyncChanged)) {}
 
 void SettingsScreen::initWidgets() {
     const int center = width_ / 2;
@@ -86,7 +88,7 @@ void SettingsScreen::initWidgets() {
                 if (openScreen_) openScreen_(self);
             }, [this](std::shared_ptr<Screen> s) {
                 if (openScreen_) openScreen_(s);
-            });
+            }, onVSyncChanged_);
             return screen;
         });
     addCategory(right, top + rowStep * 2, translated("options.controls"),

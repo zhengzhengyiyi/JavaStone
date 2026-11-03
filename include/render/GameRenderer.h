@@ -18,6 +18,7 @@ public:
     void markChunkDirty(int chunkX, int chunkZ);
     void render(std::shared_ptr<const network::WorldSnapshot> world, int width, int height,
                 double cameraX, double cameraY, double cameraZ, float cameraYaw, float cameraPitch,
+                float fieldOfView,
                 double cameraEyeHeight,
                 double playerX, double playerY, double playerZ, float playerYaw,
                 float limbAngle, float limbDistance, bool renderPlayer,
