@@ -694,6 +694,7 @@ void WorldSaveHandler::saveWorld(LevelProperties* levelProperties) {
 bool WorldSaveHandler::saveWorld(std::int64_t worldSeed, const std::string& gameMode,
                                  const std::string& levelName, int spawnX, int spawnY, int spawnZ,
                                  const std::string& playerUuid, const SavedPlayerPosition* player) {
+    std::lock_guard<std::mutex> lock(ioMutex_);
     NbtWriter writer;
     writer.tag(10, "");
     writer.tag(10, "Data");
@@ -821,6 +822,7 @@ bool WorldSaveHandler::saveWorld(std::int64_t worldSeed, const std::string& game
 }
 
 bool WorldSaveHandler::saveChunks(const network::WorldSnapshot& snapshot, std::int64_t lastUpdate) {
+    std::lock_guard<std::mutex> lock(ioMutex_);
     if (!snapshot.isValid() || snapshot.minY != 0 || snapshot.height < 256) return false;
 
     const std::filesystem::path regionDirectory = std::filesystem::path(worldName_) / "region";
@@ -881,6 +883,7 @@ bool WorldSaveHandler::saveChunks(const network::WorldSnapshot& snapshot, std::i
 }
 
 bool WorldSaveHandler::loadChunk(network::WorldSnapshot& snapshot, int chunkX, int chunkZ) const {
+    std::lock_guard<std::mutex> lock(ioMutex_);
     const int regionX = floorDiv(chunkX, 32);
     const int regionZ = floorDiv(chunkZ, 32);
     const std::size_t localIndex = static_cast<std::size_t>(chunkX - regionX * 32) +
@@ -1060,6 +1063,7 @@ LevelProperties* WorldSaveHandler::readProperties() {
 // Player data methods
 bool WorldSaveHandler::savePlayerData(const std::string& playerUuid,
                                       const SavedPlayerPosition& position) {
+    std::lock_guard<std::mutex> lock(ioMutex_);
     std::array<std::uint8_t, 16> uuidBytes{};
     if (!parseUuidBytes(playerUuid, uuidBytes)) return false;
 

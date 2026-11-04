@@ -68,6 +68,53 @@ bool ClientWorld::doesNotCollide(const Math::Box& box) const {
     return !collides(box);
 }
 
+bool ClientWorld::hasSupport(const Math::Box& box, double probeDistance) const {
+    return collides(box.offset(0.0, -std::max(probeDistance, COLLISION_SEPARATION), 0.0));
+}
+
+double ClientWorld::getGroundSlipperiness(const Math::Box& box) const {
+    const int blockX = static_cast<int>(std::floor((box.x1 + box.x2) * 0.5));
+    const int blockY = static_cast<int>(std::floor(box.y1 - 1.0));
+    const int blockZ = static_cast<int>(std::floor((box.z1 + box.z2) * 0.5));
+    if (!snapshot_ || !snapshot_->isValid()) return 0.6;
+    const int localX = blockX - snapshot_->originX;
+    const int localZ = blockZ - snapshot_->originZ;
+    if (localX < 0 || localX >= snapshot_->width || localZ < 0 || localZ >= snapshot_->depth ||
+        blockY < snapshot_->minY || blockY >= snapshot_->minY + snapshot_->height) return 0.6;
+    if (!snapshot_->loadedChunks.empty()) {
+        const std::size_t columns = static_cast<std::size_t>(snapshot_->width / 16);
+        const std::size_t chunkIndex = static_cast<std::size_t>(localZ / 16) * columns + localX / 16;
+        if (chunkIndex >= snapshot_->loadedChunks.size() || !snapshot_->loadedChunks[chunkIndex]) return 0.6;
+    }
+    return block::Blocks::fromRawId(snapshot_->getBlock(localX, blockY, localZ)).slipperiness;
+}
+
+Math::Vec3d ClientWorld::adjustMovementForSneaking(const Math::Box& box,
+                                                    const Math::Vec3d& movement,
+                                                    double stepHeight) const {
+    double x = movement.x;
+    double z = movement.z;
+    constexpr double reduction = 0.05;
+    const auto unsupported = [&](double offsetX, double offsetZ) {
+        return doesNotCollide(box.offset(offsetX, -stepHeight, offsetZ));
+    };
+    while (x != 0.0 && unsupported(x, 0.0)) {
+        if (std::abs(x) <= reduction) x = 0.0;
+        else x += x > 0.0 ? -reduction : reduction;
+    }
+    while (z != 0.0 && unsupported(0.0, z)) {
+        if (std::abs(z) <= reduction) z = 0.0;
+        else z += z > 0.0 ? -reduction : reduction;
+    }
+    while (x != 0.0 && z != 0.0 && unsupported(x, z)) {
+        if (std::abs(x) <= reduction) x = 0.0;
+        else x += x > 0.0 ? -reduction : reduction;
+        if (std::abs(z) <= reduction) z = 0.0;
+        else z += z > 0.0 ? -reduction : reduction;
+    }
+    return {x, movement.y, z};
+}
+
 ClientWorld::MoveResult ClientWorld::move(const Math::Box& box, const Math::Vec3d& movement) const {
     MoveResult result;
     double offsetX = 0.0;
@@ -166,7 +213,8 @@ ClientWorld::MoveResult ClientWorld::move(const Math::Box& box, const Math::Vec3
     }
 
     result.movement = Math::Vec3d(pushOutX + applied[0], pushOutY + applied[1], pushOutZ + applied[2]);
-    result.onGround = result.verticalCollision && movement.y < 0.0;
+    result.onGround = (result.verticalCollision && movement.y < 0.0) ||
+                      collides(boxAtOffset().offset(0.0, -COLLISION_SEPARATION, 0.0));
     return result;
 }
 

@@ -123,7 +123,7 @@ std::vector<BlockDefinition> definitions = {
     {BlockId::SANDSTONE, "minecraft:sandstone", true, false, true, false},
     {BlockId::SNOW_BLOCK, "minecraft:snow_block", true, false, false, false},
     {BlockId::MYCELIUM, "minecraft:mycelium", true, false, false, true},
-    {BlockId::ICE, "minecraft:ice", true, false, false, false},
+    {BlockId::ICE, "minecraft:ice", true, false, false, false, 0.98f},
     {BlockId::CLAY, "minecraft:clay", true, false, false, false},
     {BlockId::COBBLESTONE, "minecraft:cobblestone", true, false, true, false},
     {BlockId::MOSSY_COBBLESTONE, "minecraft:mossy_cobblestone", true, false, true, false},
@@ -234,6 +234,14 @@ bool isNaturalStoneName(const std::string& name) {
 bool isNaturalDirtName(const std::string& name) {
     return name == "dirt" || name == "coarse_dirt" || name == "podzol" || name == "grass_block" ||
            name == "mycelium";
+}
+
+float slipperinessForName(const std::string& name) {
+    if (name == "ice" || name == "packed_ice" || name == "frosted_ice") return 0.98f;
+    if (name == "blue_ice") return 0.989f;
+    if (name == "slime_block") return 0.8f;
+    if (name == "honey_block") return 0.4f;
+    return 0.6f;
 }
 
 }
@@ -365,7 +373,8 @@ void Blocks::initialize(const std::filesystem::path& blockstatesDirectory) {
         const bool nonSolid = isNonSolidName(name);
         const bool fluid = name == "water" || name == "lava" || name == "bubble_column";
         definitions.push_back({static_cast<BlockId>(rawId), resourceName, !nonSolid, fluid,
-                               isNaturalStoneName(name), isNaturalDirtName(name)});
+                               isNaturalStoneName(name), isNaturalDirtName(name),
+                               slipperinessForName(name)});
     }
 }
 

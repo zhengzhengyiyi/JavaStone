@@ -39,6 +39,18 @@ void ClientPlayerEntity::tickMovement(const ClientWorld& world) {
         sprintToggled_ = !sprintToggled_;
     }
     sprintWasDown_ = sprintDown_;
+    if (creative_) {
+        if (jumpDown_ && !jumpWasDown_) {
+            if (ticksSinceJumpPress_ <= 7) {
+                creativeFlying_ = !creativeFlying_;
+                velocity_ = Math::Vec3d();
+            }
+            ticksSinceJumpPress_ = 0;
+        } else if (ticksSinceJumpPress_ < 100) {
+            ++ticksSinceJumpPress_;
+        }
+    }
+    jumpWasDown_ = jumpDown_;
 
     // Jump if key is held and we just touched the ground (matching Java's behavior)
     // We track when we became on ground to prevent continuous velocity reset
@@ -117,25 +129,40 @@ void ClientPlayerEntity::tickMovement(const ClientWorld& world) {
     // Sprint increases movement speed by 30% (matching Java line 133)
     const double acceleration = onGround_ ? kMoveAcceleration : kAirMoveAcceleration;
     const double sprintMultiplier = isSprinting ? 1.3 : 1.0;
+    const bool wasOnGround = onGround_;
+    const double surfaceSlipperiness = world.getGroundSlipperiness(getBoundingBox());
     velocity_.x += inputX * acceleration * sprintMultiplier;
     velocity_.z += inputZ * acceleration * sprintMultiplier;
+    if (creative_ && creativeFlying_) {
+        velocity_.y = ((jumpDown_ ? 1.0 : 0.0) - (sneakDown_ ? 1.0 : 0.0)) * 0.25;
+    }
+    Math::Vec3d movementVelocity = velocity_;
+    if (sneakDown_ && (onGround_ || world.hasSupport(getBoundingBox()))) {
+        movementVelocity = world.adjustMovementForSneaking(getBoundingBox(), movementVelocity);
+        velocity_.x = movementVelocity.x;
+        velocity_.z = movementVelocity.z;
+    }
     const double previousX = x_;
     const double previousZ = z_;
-    const ClientWorld::MoveResult movement = world.move(getBoundingBox(), velocity_);
+    const ClientWorld::MoveResult movement = world.move(getBoundingBox(), movementVelocity);
     setPosition(x_ + movement.movement.x, y_ + movement.movement.y, z_ + movement.movement.z);
     onGround_ = movement.onGround;
     if (movement.horizontalCollision) {
-        if (movement.movement.x != velocity_.x) velocity_.x = 0.0;
-        if (movement.movement.z != velocity_.z) velocity_.z = 0.0;
+        if (movement.movement.x != movementVelocity.x) velocity_.x = 0.0;
+        if (movement.movement.z != movementVelocity.z) velocity_.z = 0.0;
     }
     if (movement.verticalCollision) {
         velocity_.y = 0.0;
     }
-    const double friction = onGround_ ? kGroundFriction : 0.91;
+    const double friction = wasOnGround
+        ? surfaceSlipperiness * kHorizontalAirDrag
+        : kHorizontalAirDrag;
     velocity_.x *= friction;
     velocity_.z *= friction;
     // Only apply gravity if not on ground (matching Java's logic at line 1674-1676)
-    if (!onGround_) {
+    if (creative_ && creativeFlying_) {
+        if (movement.verticalCollision) velocity_.y = 0.0;
+    } else if (!onGround_) {
         velocity_.y = (velocity_.y - kGravity) * kAirDrag;
         // Clamp velocity to prevent instant falling (terminal velocity)
         if (velocity_.y < -3.0) {
@@ -184,6 +211,15 @@ void ClientPlayerEntity::setSpectator(bool spectator) {
     wasOnGround_ = false;
 }
 
+void ClientPlayerEntity::setGameMode(int gameMode) {
+    creative_ = gameMode == 1;
+    setSpectator(gameMode == 3);
+    if (!creative_) {
+        creativeFlying_ = false;
+        velocity_.y = 0.0;
+    }
+}
+
 void ClientPlayerEntity::adjustSpectatorSpeed(double scrollAmount) {
     if (scrollAmount == 0.0) return;
     const double steps = std::clamp(scrollAmount, -8.0, 8.0);
@@ -194,9 +230,18 @@ double ClientPlayerEntity::getSpectatorSpeedMultiplier() const {
     return spectatorSpeedMultiplier_;
 }
 
+void ClientPlayerEntity::applySuccessfulSprintAttack() {
+    velocity_.x *= 0.6;
+    velocity_.z *= 0.6;
+    sprintToggled_ = false;
+}
+
 void ClientPlayerEntity::resetVelocity() { velocity_ = Math::Vec3d(); }
 
-bool ClientPlayerEntity::isSprinting() const { return sprintDown_; }
+bool ClientPlayerEntity::isSprinting() const {
+    const bool hasMovement = inputForward_ || inputBackward_ || inputLeft_ || inputRight_;
+    return sprintToggled_ && hasMovement && !sneakDown_;
+}
 bool ClientPlayerEntity::isSneaking() const { return sneakDown_; }
 
 void ClientPlayerEntity::initializeMovementTracking() {

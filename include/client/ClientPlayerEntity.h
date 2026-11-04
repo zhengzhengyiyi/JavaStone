@@ -17,8 +17,10 @@ public:
     void tickMovement(const ClientWorld& world);
     void sendMovementPackets(IntegratedClient& network);
     void setPositionFromServer(double x, double y, double z, float yaw, float pitch);
+    void setGameMode(int gameMode);
     void setSpectator(bool spectator);
     void adjustSpectatorSpeed(double scrollAmount);
+    void applySuccessfulSprintAttack();
     double getSpectatorSpeedMultiplier() const;
     void initializeMovementTracking();
     void resetVelocity();
@@ -42,6 +44,10 @@ private:
     bool sprintToggled_ = false;
     bool sprintWasDown_ = false;
     bool spectator_ = false;
+    bool creative_ = false;
+    bool creativeFlying_ = false;
+    bool jumpWasDown_ = false;
+    int ticksSinceJumpPress_ = 100;
     double spectatorSpeedMultiplier_ = 1.0;
     bool onGround_ = false;
     bool wasOnGround_ = false;
@@ -63,7 +69,7 @@ private:
     static constexpr double kGravity = 0.08;  // Java uses 0.08
     static constexpr double kJumpVelocity = 0.42;
     static constexpr double kAirDrag = 0.98;
-    static constexpr double kGroundFriction = 0.546;
+    static constexpr double kHorizontalAirDrag = 0.91;
     static constexpr double kMoveAcceleration = 0.1;
     static constexpr double kAirMoveAcceleration = 0.02;
     static constexpr double kMovementPacketThresholdSquared = 9.0e-4;

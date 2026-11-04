@@ -242,11 +242,23 @@ void BlockRenderer::initialize(const std::filesystem::path& assetRoot) {
              "minecraft/textures/block/clay.png"}) {
         textures_->loadTexture(path);
     }
+    for (int stage = 0; stage < 10; ++stage) {
+        textures_->loadTexture("minecraft/textures/block/destroy_stage_" + std::to_string(stage) + ".png");
+    }
+    glGenVertexArrays(1, &breakingVertexArray_);
+    glGenBuffers(1, &breakingVertexBuffer_);
     initialized_ = true;
 }
 
 void BlockRenderer::markChunkDirty(int chunkX, int chunkZ) {
     dirtyChunks_.insert({chunkX, chunkZ});
+}
+
+void BlockRenderer::setBreakingOverlay(int x, int y, int z, int stage) {
+    breakingX_ = x;
+    breakingY_ = y;
+    breakingZ_ = z;
+    breakingStage_ = std::clamp(stage, -1, 9);
 }
 
 BlockRenderer::ChunkMeshData BlockRenderer::buildChunkMesh(
@@ -548,6 +560,59 @@ void BlockRenderer::render(std::shared_ptr<const network::WorldSnapshot> worldSn
     glBindVertexArray(0);
     ShaderProgram::stopUsing();
     glDisable(GL_DEPTH_TEST);
+    renderBreakingOverlay(viewProjection);
+}
+
+void BlockRenderer::renderBreakingOverlay(const Camera::Matrix4& viewProjection) {
+    if (breakingStage_ < 0 || !textures_ || !program_) return;
+    constexpr float expansion = 0.0025f;
+    const float x0 = static_cast<float>(breakingX_) - expansion;
+    const float y0 = static_cast<float>(breakingY_) - expansion;
+    const float z0 = static_cast<float>(breakingZ_) - expansion;
+    const float x1 = static_cast<float>(breakingX_ + 1) + expansion;
+    const float y1 = static_cast<float>(breakingY_ + 1) + expansion;
+    const float z1 = static_cast<float>(breakingZ_ + 1) + expansion;
+    const Vec3 tint{1.0f, 1.0f, 1.0f};
+    std::vector<float> vertices;
+    vertices.reserve(36 * 8);
+    appendQuad(vertices, {{{x0,y0,z1},{x1,y0,z1},{x1,y1,z1},{x0,y1,z1}}}, tint);
+    appendQuad(vertices, {{{x1,y0,z0},{x0,y0,z0},{x0,y1,z0},{x1,y1,z0}}}, tint);
+    appendQuad(vertices, {{{x1,y0,z1},{x1,y0,z0},{x1,y1,z0},{x1,y1,z1}}}, tint);
+    appendQuad(vertices, {{{x0,y0,z0},{x0,y0,z1},{x0,y1,z1},{x0,y1,z0}}}, tint);
+    appendQuad(vertices, {{{x0,y1,z1},{x1,y1,z1},{x1,y1,z0},{x0,y1,z0}}}, tint);
+    appendQuad(vertices, {{{x0,y0,z0},{x1,y0,z0},{x1,y0,z1},{x0,y0,z1}}}, tint);
+
+    const std::string texture = "minecraft/textures/block/destroy_stage_" +
+                                std::to_string(breakingStage_) + ".png";
+    textures_->bindTexture(texture);
+    program_->use();
+    program_->setUniform("blockTexture", 0);
+    program_->setUniform("materialOpacity", 1.0f);
+    program_->setUniformMatrix4("viewProjection", viewProjection.data());
+    glBindVertexArray(breakingVertexArray_);
+    glBindBuffer(GL_ARRAY_BUFFER, breakingVertexBuffer_);
+    glBufferData(GL_ARRAY_BUFFER, static_cast<GLsizeiptr>(vertices.size() * sizeof(float)),
+                 vertices.data(), GL_STREAM_DRAW);
+    constexpr GLsizei stride = 8 * sizeof(float);
+    glEnableVertexAttribArray(0);
+    glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, stride, nullptr);
+    glEnableVertexAttribArray(1);
+    glVertexAttribPointer(1, 2, GL_FLOAT, GL_FALSE, stride,
+                          reinterpret_cast<const void*>(3 * sizeof(float)));
+    glEnableVertexAttribArray(2);
+    glVertexAttribPointer(2, 3, GL_FLOAT, GL_FALSE, stride,
+                          reinterpret_cast<const void*>(5 * sizeof(float)));
+    glEnable(GL_DEPTH_TEST);
+    glDepthFunc(GL_LEQUAL);
+    glDepthMask(GL_FALSE);
+    glEnable(GL_BLEND);
+    glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+    glDrawArrays(GL_TRIANGLES, 0, static_cast<GLsizei>(vertices.size() / 8));
+    glDepthMask(GL_TRUE);
+    glDisable(GL_BLEND);
+    glBindVertexArray(0);
+    ShaderProgram::stopUsing();
+    glDisable(GL_DEPTH_TEST);
 }
 
 bool BlockRenderer::isMeshPending() const {
@@ -561,7 +626,11 @@ void BlockRenderer::shutdown() {
         if (mesh.vertexBuffer != 0) glDeleteBuffers(1, &mesh.vertexBuffer);
     }
     if (vertexArray_ != 0) glDeleteVertexArrays(1, &vertexArray_);
+    if (breakingVertexBuffer_ != 0) glDeleteBuffers(1, &breakingVertexBuffer_);
+    if (breakingVertexArray_ != 0) glDeleteVertexArrays(1, &breakingVertexArray_);
     vertexArray_ = 0;
+    breakingVertexBuffer_ = 0;
+    breakingVertexArray_ = 0;
     textures_.reset();
     program_.reset();
     skyProgram_.reset();

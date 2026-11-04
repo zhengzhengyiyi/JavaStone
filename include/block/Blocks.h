@@ -111,6 +111,7 @@ struct BlockDefinition {
     bool fluid;
     bool naturalStone;
     bool naturalDirt;
+    float slipperiness = 0.6f;
 };
 
 class Blocks {

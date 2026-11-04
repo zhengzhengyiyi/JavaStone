@@ -8,9 +8,11 @@
 #include "network/packet/GameJoinS2CPacket.h"
 #include "block/Blocks.h"
 #include "world/ChunkSerializer.h"
+#include "world/WorldSaveHandler.h"
 
 #include <chrono>
 #include <condition_variable>
+#include <filesystem>
 #include <iostream>
 
 namespace server {
@@ -40,6 +42,16 @@ DedicatedServer::~DedicatedServer() {
 
 bool DedicatedServer::start(const Options& options, const std::string& assetRoot) {
     options_ = options;
+    auto saveHandler = std::make_shared<::world::WorldSaveHandler>(
+        (std::filesystem::path("minecraft/saves") / options_.worldName).string(), nullptr, nullptr);
+    ::world::SavedWorldMetadata savedMetadata;
+    if (saveHandler->loadWorldMetadata(savedMetadata)) {
+        options_.seed = savedMetadata.seed;
+        options_.gameMode = savedMetadata.gameMode;
+        options_.spawnX = savedMetadata.spawnX;
+        options_.spawnY = savedMetadata.spawnY;
+        options_.spawnZ = savedMetadata.spawnZ;
+    }
 
     // Block names must be registered before any chunk generation, exactly as
     // the client does, so ChunkSerializer can look blocks up by name.
@@ -54,6 +66,9 @@ bool DedicatedServer::start(const Options& options, const std::string& assetRoot
         return ::world::gen::BiomeRegistry::fromRawId(biome.front());
     };
     world_->initialize(options_.seed, biomeLookup_);
+    world_->configureAutosave(std::move(saveHandler), {}, options_.gameMode, options_.worldName,
+        static_cast<int>(std::floor(options_.spawnX)), static_cast<int>(std::floor(options_.spawnY)),
+        static_cast<int>(std::floor(options_.spawnZ)));
 
     serverConnection_ = std::make_unique<::network::ServerConnection>();
     const int boundPort = serverConnection_->start(

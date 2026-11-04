@@ -31,6 +31,8 @@ void ClientPlayNetworkHandler::handlePacket(const ::network::Packet& packet) {
         onBlockUpdate(*blockUpdate);
     } else if (auto gameState = dynamic_cast<const ::network::packet::s2c::play::GameStateChangeS2CPacket*>(&packet)) {
         onGameStateChange(*gameState);
+    } else if (auto entityDamage = dynamic_cast<const ::network::packet::s2c::play::EntityDamageS2CPacket*>(&packet)) {
+        onEntityDamage(*entityDamage);
     } else if (auto keepAlive = dynamic_cast<const ::network::packet::s2c::play::KeepAliveS2CPacket*>(&packet)) {
         // Keep-alives are handled at the connection level; ignore here.
         (void)keepAlive;
@@ -82,6 +84,11 @@ void ClientPlayNetworkHandler::onGameStateChange(
     }
 }
 
+void ClientPlayNetworkHandler::onEntityDamage(
+    const ::network::packet::s2c::play::EntityDamageS2CPacket& packet) {
+    if (entityDamageCallback_) entityDamageCallback_(packet);
+}
+
 void ClientPlayNetworkHandler::setChatMessageCallback(std::function<void(const std::string&)> callback) {
     chatMessageCallback_ = std::move(callback);
 }
@@ -107,6 +114,11 @@ void ClientPlayNetworkHandler::setBlockUpdateCallback(
 
 void ClientPlayNetworkHandler::setGameModeCallback(std::function<void(int)> callback) {
     gameModeCallback_ = std::move(callback);
+}
+
+void ClientPlayNetworkHandler::setEntityDamageCallback(
+    std::function<void(const ::network::packet::s2c::play::EntityDamageS2CPacket&)> callback) {
+    entityDamageCallback_ = std::move(callback);
 }
 
 } // namespace client::network

@@ -51,6 +51,7 @@ void WorldRenderer::initialize(const std::filesystem::path& assetRoot) {
     glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 3 * sizeof(float), nullptr);
     glBindVertexArray(0);
     playerRenderer_.initialize(assetRoot);
+    passiveAnimalRenderer_.initialize(assetRoot);
     initialized_ = true;
 }
 
@@ -64,12 +65,20 @@ void WorldRenderer::render(std::shared_ptr<const network::WorldSnapshot> world,
                            float cameraYaw, float cameraPitch, float fieldOfView,
                            double playerX, double playerY, double playerZ, float playerYaw,
                            float limbAngle, float limbDistance, bool renderPlayer, bool playerSneaking,
-                           bool hasBlockTarget, int targetX, int targetY, int targetZ) {
+                           const std::vector<std::shared_ptr<entity::PassiveAnimalEntity>>& animals,
+                           bool hasBlockTarget, int targetX, int targetY, int targetZ,
+                           bool hasBreakingTarget, int breakingX, int breakingY, int breakingZ,
+                           int breakingStage) {
     if (!initialized_ || width <= 0 || height <= 0) return;
     const Camera::Matrix4 viewProjection = Camera::makeViewProjection(
         static_cast<float>(width) / height,
         cameraX, cameraY + cameraEyeHeight, cameraZ, cameraYaw, cameraPitch, fieldOfView);
+    blockRenderer_->setBreakingOverlay(hasBreakingTarget ? breakingX : 0,
+        hasBreakingTarget ? breakingY : 0, hasBreakingTarget ? breakingZ : 0,
+        hasBreakingTarget ? breakingStage : -1);
     blockRenderer_->render(world, width, height, cameraPitch, viewProjection);
+    passiveAnimalRenderer_.render(viewProjection, cameraX, cameraY + cameraEyeHeight,
+                                  cameraZ, animals);
     if (renderPlayer) {
         glEnable(GL_DEPTH_TEST);
         glDepthFunc(GL_LEQUAL);
@@ -126,6 +135,7 @@ void WorldRenderer::render(std::shared_ptr<const network::WorldSnapshot> world,
 }
 
 void WorldRenderer::shutdown() {
+    passiveAnimalRenderer_.shutdown();
     playerRenderer_.shutdown();
     if (blockRenderer_) blockRenderer_->shutdown();
     blockRenderer_.reset();

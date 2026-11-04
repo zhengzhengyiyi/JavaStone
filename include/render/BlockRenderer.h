@@ -29,6 +29,7 @@ public:
 
     void initialize(const std::filesystem::path& assetRoot);
     void markChunkDirty(int chunkX, int chunkZ);
+    void setBreakingOverlay(int x, int y, int z, int stage);
     void render(std::shared_ptr<const network::WorldSnapshot> world, int width, int height,
                 float cameraPitch, const Camera::Matrix4& viewProjection);
     void shutdown();
@@ -59,6 +60,7 @@ private:
                                         std::array<std::uint32_t, 256> foliageColors);
     void requestNextChunkMesh(const network::WorldSnapshot& world);
     void uploadCompletedChunkMesh();
+    void renderBreakingOverlay(const Camera::Matrix4& viewProjection);
     bool isChunkLoaded(const network::WorldSnapshot& world, int chunkX, int chunkZ) const;
 
     std::unique_ptr<ShaderProgram> program_;
@@ -66,6 +68,12 @@ private:
     std::unique_ptr<TextureManager> textures_;
     std::filesystem::path assetRoot_;
     unsigned int vertexArray_ = 0;
+    unsigned int breakingVertexArray_ = 0;
+    unsigned int breakingVertexBuffer_ = 0;
+    int breakingX_ = 0;
+    int breakingY_ = 0;
+    int breakingZ_ = 0;
+    int breakingStage_ = -1;
     std::map<std::pair<int, int>, ChunkGpuMesh> chunkMeshes_;
     std::set<std::pair<int, int>> requestedChunkMeshes_;
     std::set<std::pair<int, int>> dirtyChunks_;

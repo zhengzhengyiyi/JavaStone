@@ -2,6 +2,8 @@
 
 #include "network/Packets.h"
 #include "render/PlayerEntityRenderer.h"
+#include "render/PassiveAnimalRenderer.h"
+#include "entity/PassiveAnimalEntity.h"
 
 #include <array>
 #include <filesystem>
@@ -23,7 +25,10 @@ public:
                 float cameraYaw, float cameraPitch, float fieldOfView,
                 double playerX, double playerY, double playerZ, float playerYaw,
                 float limbAngle, float limbDistance, bool renderPlayer, bool playerSneaking,
-                bool hasBlockTarget, int targetX, int targetY, int targetZ);
+                const std::vector<std::shared_ptr<entity::PassiveAnimalEntity>>& animals,
+                bool hasBlockTarget, int targetX, int targetY, int targetZ,
+                bool hasBreakingTarget, int breakingX, int breakingY, int breakingZ,
+                int breakingStage);
     void shutdown();
     bool isMeshPending() const;
 
@@ -31,6 +36,7 @@ private:
     std::unique_ptr<BlockRenderer> blockRenderer_;
     std::unique_ptr<class ShaderProgram> selectionProgram_;
     PlayerEntityRenderer playerRenderer_;
+    PassiveAnimalRenderer passiveAnimalRenderer_;
     unsigned int selectionVertexArray_ = 0;
     unsigned int selectionVertexBuffer_ = 0;
     bool initialized_ = false;
