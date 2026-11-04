@@ -14,7 +14,9 @@
 #include "world/structure/VillageGenerator.h"
 #include "world/gen/BiomeRegistry.h"
 #include "network/packet/PlayerActionC2SPacket.h"
+#include "network/packet/PlayerInteractEntityC2SPacket.h"
 #include "network/packet/PlayerInteractBlockC2CPacket.h"
+#include "network/packet/PlayerInteractEntityC2SPacket.h"
 #include "network/packet/UpdateSelectedSlotC2SPacket.h"
 #include "network/packet/ClientCommandC2SPacket.h"
 
@@ -23,12 +25,26 @@
 #include <cmath>
 #include <cctype>
 #include <iostream>
+#include <limits>
+#include <random>
 #include <sstream>
 #include <set>
 #include <sstream>
 #include <string>
 
 namespace Client::Gui {
+namespace {
+
+const char* animalName(entity::PassiveAnimalKind kind) {
+    switch (kind) {
+    case entity::PassiveAnimalKind::COW: return "cow";
+    case entity::PassiveAnimalKind::SHEEP: return "sheep";
+    case entity::PassiveAnimalKind::PIG: return "pig";
+    }
+    return "animal";
+}
+
+} // namespace
 
 InGameScreen::InGameScreen(Render::Window& window,
                            std::shared_ptr<Render::GameRenderer> gameRenderer,
@@ -72,7 +88,8 @@ InGameScreen::InGameScreen(Render::Window& window,
     inGameHud_ = std::make_unique<Client::Gui::Hud::InGameHud>(playerInventory_);
 
     player_.setPosition(spawnX, spawnY, spawnZ, spawnYaw, spawnPitch);
-    player_.setSpectator(gameMode_ == "spectator");
+    player_.setGameMode(gameMode_ == "creative" ? 1 : gameMode_ == "adventure" ? 2 :
+                        gameMode_ == "spectator" ? 3 : 0);
     player_.initializeMovementTracking();
     const auto chunkLoadQueue = chunkLoadQueue_;
     const auto chatMessageQueue = chatMessageQueue_;
@@ -112,6 +129,12 @@ InGameScreen::InGameScreen(Render::Window& window,
         std::lock_guard<std::mutex> lock(chunkLoadQueue->mutex);
         chunkLoadQueue->gameModeId = gameModeId;
     });
+    integratedClient_->getNetworkHandler()->setEntityDamageCallback([chunkLoadQueue](const auto& packet) {
+        std::lock_guard<std::mutex> lock(chunkLoadQueue->mutex);
+        chunkLoadQueue->entityDamageUpdates.push_back({packet.entityId, packet.health, packet.dead,
+            packet.x, packet.y, packet.z, packet.velocityX, packet.velocityY, packet.velocityZ,
+            packet.critical, packet.strong, packet.sprintKnockback});
+    });
 
     if (snapshot_) {
         snapshot_->revision = nextRevision_++;
@@ -119,6 +142,7 @@ InGameScreen::InGameScreen(Render::Window& window,
         snapshotCentreZ_ = snapshot_->originZ + snapshot_->depth / 2;
         viewDistanceChanged_ = true;
     }
+    spawnPassiveAnimals();
 
 }
 
@@ -155,17 +179,6 @@ void InGameScreen::setClientViewDistance(int distance) {
 void InGameScreen::tick() {
     applyPlayerPositionUpdate();
     applyGameModeUpdate();
-    if (saveHandler_ && std::chrono::steady_clock::now() - lastPlayerSaveTime_ >= std::chrono::seconds(5)) {
-        world::SavedPlayerPosition position;
-        position.x = player_.getX();
-        position.y = player_.getY();
-        position.z = player_.getZ();
-        position.yaw = player_.getYaw();
-        position.pitch = player_.getPitch();
-        position.onGround = player_.isOnGround();
-        saveHandler_->savePlayerData(playerUuid_, position);
-        lastPlayerSaveTime_ = std::chrono::steady_clock::now();
-    }
     double mouseDeltaX = 0.0;
     double mouseDeltaY = 0.0;
     window_.getMouseDelta(mouseDeltaX, mouseDeltaY);
@@ -174,6 +187,14 @@ void InGameScreen::tick() {
                      window_.isKeyDown(GLFW_KEY_A), window_.isKeyDown(GLFW_KEY_D),
                      window_.isKeyDown(GLFW_KEY_SPACE), window_.isKeyDown(GLFW_KEY_LEFT_SHIFT),
                      window_.isKeyDown(GLFW_KEY_LEFT_CONTROL));
+    if (player_.isSprinting() != lastSprintCommand_) {
+        auto packet = std::make_shared<network::packet::c2s::play::ClientCommandC2SPacket>();
+        packet->mode = player_.isSprinting()
+            ? network::packet::c2s::play::ClientCommandC2SPacket::Mode::START_SPRINTING
+            : network::packet::c2s::play::ClientCommandC2SPacket::Mode::STOP_SPRINTING;
+        integratedClient_->getNetworkHandler()->sendPacket(packet);
+        lastSprintCommand_ = player_.isSprinting();
+    }
     if (player_.isSneaking() != lastSneakCommand_) {
         auto packet = std::make_shared<network::packet::c2s::play::ClientCommandC2SPacket>();
         packet->mode = player_.isSneaking()
@@ -183,8 +204,18 @@ void InGameScreen::tick() {
         lastSneakCommand_ = player_.isSneaking();
     }
     player_.tickMovement(*clientWorld_);
+    for (const auto& animal : passiveAnimals_) {
+        if (animal && !animal->isDead()) {
+            animal->tickWithCollision([this](const Math::Box& box) {
+                return !clientWorld_->doesNotCollide(box);
+            });
+        }
+    }
+    passiveAnimals_.erase(std::remove_if(passiveAnimals_.begin(), passiveAnimals_.end(),
+        [](const auto& animal) { return !animal || animal->isDead(); }), passiveAnimals_.end());
     player_.sendMovementPackets(*integratedClient_);
     applyBlockUpdates();
+    applyEntityDamageUpdates();
     applyChatMessages();
 
     if (miningHeld_ && miningPosition_) {
@@ -397,12 +428,14 @@ void InGameScreen::applyLoadedChunks() {
                             snapshot_->biomes.begin() + static_cast<std::size_t>(localZ + z) * snapshot_->width + localX);
             }
         }
+        spawnPassiveAnimalsForChunk(chunk.chunkX, chunk.chunkZ, chunk.blocks);
         const std::size_t chunkIndex = static_cast<std::size_t>(localZ / 16) * (snapshot_->width / 16) + localX / 16;
         snapshot_->loadedChunks[chunkIndex] = 1;
         markChunkAndAdjacentChunksDirty(chunk.chunkX, chunk.chunkZ);
         changed = true;
     }
     if (changed) {
+        spawnPassiveAnimals();
         const std::vector<int> noHeightmap;
         world::structure::StructureContext context{
             snapshot_->blocks, noHeightmap, noHeightmap,
@@ -481,7 +514,32 @@ void InGameScreen::applyGameModeUpdate() {
     if (!gameModeId || *gameModeId < 0 || *gameModeId > 3) return;
     static const char* const gameModes[] = {"survival", "creative", "adventure", "spectator"};
     gameMode_ = gameModes[*gameModeId];
-    player_.setSpectator(gameMode_ == "spectator");
+    player_.setGameMode(*gameModeId);
+}
+
+void InGameScreen::applyEntityDamageUpdates() {
+    std::deque<ChunkLoadQueue::EntityDamageUpdate> updates;
+    {
+        std::lock_guard<std::mutex> lock(chunkLoadQueue_->mutex);
+        updates.swap(chunkLoadQueue_->entityDamageUpdates);
+    }
+    for (const auto& update : updates) {
+        const auto animal = std::find_if(passiveAnimals_.begin(), passiveAnimals_.end(), [&](const auto& candidate) {
+            return candidate && candidate->getId() == update.entityId;
+        });
+        if (animal == passiveAnimals_.end()) continue;
+        (*animal)->applyServerHit(update.health, update.dead, update.x, update.y, update.z,
+                      update.velocityX, update.velocityY, update.velocityZ);
+        if (update.sprintKnockback) player_.applySuccessfulSprintAttack();
+        const std::string feedback = update.dead
+            ? std::string("The ") + animalName((*animal)->getKind()) + " died."
+            : std::string(update.critical ? "Critical hit: " : update.strong ? "Strong hit: " : "Hit ") +
+                animalName((*animal)->getKind()) + " (" +
+                std::to_string(static_cast<int>(update.health)) + "/" +
+                std::to_string(static_cast<int>((*animal)->getMaxHealth())) + ")";
+        chatMessages_.push_back(feedback);
+        if (chatMessages_.size() > 10) chatMessages_.erase(chatMessages_.begin());
+    }
 }
 
 void InGameScreen::unloadChunksOutsideViewDistance() {
@@ -525,6 +583,23 @@ void InGameScreen::unloadChunksOutsideViewDistance() {
         }
     }
 
+    passiveAnimals_.erase(std::remove_if(passiveAnimals_.begin(), passiveAnimals_.end(),
+        [&](const auto& animal) {
+            if (!animal) return true;
+            const int animalChunkX = static_cast<int>(std::floor(animal->getX() / 16.0));
+            const int animalChunkZ = static_cast<int>(std::floor(animal->getZ() / 16.0));
+            return !world::ChunkDistance::isWithinCircularViewDistance(
+                animalChunkX - centerChunkX, animalChunkZ - centerChunkZ, watchDistance);
+        }), passiveAnimals_.end());
+    for (auto chunk = spawnedAnimalChunks_.begin(); chunk != spawnedAnimalChunks_.end();) {
+        if (!world::ChunkDistance::isWithinCircularViewDistance(
+                chunk->first - centerChunkX, chunk->second - centerChunkZ, watchDistance)) {
+            chunk = spawnedAnimalChunks_.erase(chunk);
+        } else {
+            ++chunk;
+        }
+    }
+
     if (changed) snapshot_->revision = nextRevision_++;
 }
 
@@ -564,8 +639,14 @@ void InGameScreen::renderWorld() {
                       player_.getLimbAngle(), player_.getLimbDistance(),
                       cameraPerspective_ != 0 && gameMode_ != "spectator",
                       player_.isSneaking(),
+                      passiveAnimals_,
                       target.has_value(), target ? target->pos.getX() : 0,
-                      target ? target->pos.getY() : 0, target ? target->pos.getZ() : 0);
+                      target ? target->pos.getY() : 0, target ? target->pos.getZ() : 0,
+                      miningHeld_ && miningPosition_.has_value() && miningProgress_ > 0.0,
+                      miningPosition_ ? miningPosition_->getX() : 0,
+                      miningPosition_ ? miningPosition_->getY() : 0,
+                      miningPosition_ ? miningPosition_->getZ() : 0,
+                      std::clamp(static_cast<int>(miningProgress_ * 10.0), 0, 9));
         initialMeshSubmitted_ = true;
     }
 }
@@ -655,7 +736,31 @@ bool InGameScreen::mouseClicked(double mouseX, double mouseY, int button) {
     // Button 0 = left click (break block)
     // Button 1 = right click (place block)
     if (button == 0) {
-        const auto hit = raycastBlock(3.0);
+        constexpr double attackReach = 3.0;
+        const auto animalHit = raycastAnimal(attackReach);
+        const auto hit = raycastBlock(attackReach);
+        double blockDistance = std::numeric_limits<double>::infinity();
+        if (hit) {
+            const Math::Box playerBounds = player_.getBoundingBox();
+            const double eyeX = (playerBounds.x1 + playerBounds.x2) * 0.5;
+            const double eyeY = playerBounds.y1 + player_.getStandingEyeHeight();
+            const double eyeZ = (playerBounds.z1 + playerBounds.z2) * 0.5;
+            const double blockHitX = hit->pos.getX() + hit->hitX;
+            const double blockHitY = hit->pos.getY() + hit->hitY;
+            const double blockHitZ = hit->pos.getZ() + hit->hitZ;
+            const double dx = blockHitX - eyeX;
+            const double dy = blockHitY - eyeY;
+            const double dz = blockHitZ - eyeZ;
+            blockDistance = std::sqrt(dx * dx + dy * dy + dz * dz);
+        }
+        if (animalHit && animalHit->distance <= blockDistance) {
+            auto attack = std::make_shared<network::packet::c2s::play::PlayerInteractEntityC2SPacket>();
+            attack->entityId = animalHit->animal->getId();
+            attack->type = network::packet::c2s::play::PlayerInteractEntityC2SPacket::InteractionType::ATTACK;
+            integratedClient_->getNetworkHandler()->sendPacket(attack);
+            return true;
+        }
+        if (gameMode_ == "adventure") return true;
         if (hit) {
             miningHeld_ = true;
             miningPosition_ = hit->pos;
@@ -663,9 +768,17 @@ bool InGameScreen::mouseClicked(double mouseX, double mouseY, int button) {
             miningProgress_ = 0.0;
             sendBlockAction(network::packet::c2s::play::PlayerActionC2SPacket::Action::START_DESTROY_BLOCK,
                             hit->pos, hit->side);
+            if (gameMode_ == "creative") {
+                sendBlockAction(network::packet::c2s::play::PlayerActionC2SPacket::Action::STOP_DESTROY_BLOCK,
+                                hit->pos, hit->side);
+                miningHeld_ = false;
+                miningPosition_.reset();
+                miningProgress_ = 0.0;
+            }
         }
         return true;
     } else if (button == 1) {
+        if (gameMode_ == "adventure") return true;
         const auto hit = raycastBlock(3.0);
         if (snapshot_ && hit && playerInventory_) {
             const Math::BlockPos target = hit->pos.offset(hit->side);
@@ -805,6 +918,77 @@ std::optional<InGameScreen::BlockRaycastHit> InGameScreen::raycastBlock(double m
         }
     }
     return std::nullopt;
+}
+
+std::optional<InGameScreen::AnimalRaycastHit> InGameScreen::raycastAnimal(double maxDistance) const {
+    const Math::Box playerBounds = player_.getBoundingBox();
+    const double startX = (playerBounds.x1 + playerBounds.x2) * 0.5;
+    const double startY = playerBounds.y1 + player_.getStandingEyeHeight();
+    const double startZ = (playerBounds.z1 + playerBounds.z2) * 0.5;
+    const double yaw = player_.getYaw() * (M_PI / 180.0);
+    const double pitch = player_.getPitch() * (M_PI / 180.0);
+    const double directionX = -std::sin(yaw) * std::cos(pitch);
+    const double directionY = -std::sin(pitch);
+    const double directionZ = std::cos(yaw) * std::cos(pitch);
+    const Math::Vec3d start(startX, startY, startZ);
+    const Math::Vec3d end(startX + directionX * maxDistance,
+                          startY + directionY * maxDistance,
+                          startZ + directionZ * maxDistance);
+
+    std::optional<AnimalRaycastHit> nearest;
+    for (const auto& animal : passiveAnimals_) {
+        if (!animal || animal->isDead()) continue;
+        const auto point = animal->getBoundingBox().rayTrace(start, end);
+        if (!point) continue;
+        const double dx = point->x - startX;
+        const double dy = point->y - startY;
+        const double dz = point->z - startZ;
+        const double distance = std::sqrt(dx * dx + dy * dy + dz * dz);
+        if (distance <= maxDistance && (!nearest || distance < nearest->distance)) {
+            nearest = AnimalRaycastHit{animal, distance};
+        }
+    }
+    return nearest;
+}
+
+void InGameScreen::spawnPassiveAnimals() {
+    if (!snapshot_ || !snapshot_->isValid() || snapshot_->loadedChunks.empty()) return;
+    const int columns = snapshot_->width / 16;
+    const int rows = snapshot_->depth / 16;
+    for (int chunkZ = 0; chunkZ < rows; ++chunkZ) {
+        for (int chunkX = 0; chunkX < columns; ++chunkX) {
+            const std::size_t index = static_cast<std::size_t>(chunkZ) * columns + chunkX;
+            if (!snapshot_->loadedChunks[index]) continue;
+            const int worldChunkX = snapshot_->originX / 16 + chunkX;
+            const int worldChunkZ = snapshot_->originZ / 16 + chunkZ;
+            if (spawnedAnimalChunks_.count({worldChunkX, worldChunkZ}) != 0) continue;
+            std::vector<std::uint16_t> blocks(16 * 16 * 256);
+            for (int y = 0; y < 256; ++y) {
+                for (int z = 0; z < 16; ++z) {
+                    for (int x = 0; x < 16; ++x) {
+                        blocks[(static_cast<std::size_t>(y) * 16 + z) * 16 + x] =
+                            snapshot_->getBlock(chunkX * 16 + x, y, chunkZ * 16 + z);
+                    }
+                }
+            }
+            spawnPassiveAnimalsForChunk(worldChunkX, worldChunkZ, blocks);
+        }
+    }
+}
+
+void InGameScreen::spawnPassiveAnimalsForChunk(
+    int chunkX, int chunkZ, const std::vector<std::uint16_t>& blocks) {
+    const auto spawns = entity::generatePassiveAnimalSpawns(worldSeed_, chunkX, chunkZ, blocks);
+    for (const auto& spawn : spawns) {
+        const bool exists = std::any_of(passiveAnimals_.begin(), passiveAnimals_.end(), [&](const auto& animal) {
+            return animal && animal->getId() == spawn.entityId;
+        });
+        if (exists) continue;
+        auto animal = std::make_shared<entity::PassiveAnimalEntity>(
+            spawn.kind, spawn.entityId, spawn.x, spawn.y, spawn.z);
+        if (clientWorld_->doesNotCollide(animal->getBoundingBox())) passiveAnimals_.push_back(std::move(animal));
+    }
+    spawnedAnimalChunks_.insert({chunkX, chunkZ});
 }
 
 bool InGameScreen::charTyped(char character) {

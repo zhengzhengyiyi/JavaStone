@@ -539,7 +539,9 @@ void MinecraftClient::showInGameScreen(Render::Window& window,
 			world::ChunkSerializer::generateBiomeMap(worldSeed, worldX, worldZ, 1, 1);
 		return world::gen::BiomeRegistry::fromRawId(biome.front());
 	};
-	integratedGameSession_->start(worldSeed, biomeLookup);
+	integratedGameSession_->start(worldSeed, biomeLookup, saveHandler, playerUuid,
+		selectedGameMode, levelName, static_cast<int>(std::floor(spawnX)),
+		static_cast<int>(std::floor(spawnY)), static_cast<int>(std::floor(spawnZ)));
 
     // 4. Open the in-game screen
     auto inGameScreen = std::make_shared<Gui::InGameScreen>(

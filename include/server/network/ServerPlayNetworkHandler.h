@@ -9,11 +9,13 @@
 #include "network/packet/PlayerInteractBlockC2CPacket.h"
 #include "network/packet/UpdateSelectedSlotC2SPacket.h"
 #include "network/packet/ClientCommandC2SPacket.h"
+#include "network/packet/PlayerInteractEntityC2SPacket.h"
 #include "network/Packet.h"
 #include "server/command/CommandManager.h"
 
 #include <functional>
 #include <array>
+#include <chrono>
 #include <optional>
 #include <string>
 
@@ -28,11 +30,12 @@ namespace server::network {
 class ServerPlayNetworkHandler : public ::network::listener::ServerPlayPacketListener {
 public:
     using SendPacketCallback = std::function<void(const ::network::Packet&)>;
-    using PlayerPositionCallback = std::function<void(double, double)>;
+    using PlayerPositionCallback = std::function<void(double, double, double)>;
     using ChunkRequestCallback = std::function<void(double, double, int)>;
     using PlayerActionCallback = std::function<void(const ::network::packet::c2s::play::PlayerActionC2SPacket&)>;
     using BlockInteractCallback = std::function<void(const ::network::packet::c2s::play::PlayerInteractBlockC2CPacket&, int)>;
     using SelectedSlotCallback = std::function<void(int)>;
+    using EntityAttackCallback = std::function<bool(int, float, float, float, bool, bool, bool)>;
 
     explicit ServerPlayNetworkHandler(SendPacketCallback sendPacket);
 
@@ -49,10 +52,12 @@ public:
     void onPlayerInteractBlock(const ::network::packet::c2s::play::PlayerInteractBlockC2CPacket& packet) override;
     void onUpdateSelectedSlot(const ::network::packet::c2s::play::UpdateSelectedSlotC2SPacket& packet) override;
     void onClientCommand(const ::network::packet::c2s::play::ClientCommandC2SPacket& packet) override;
+    void onPlayerInteractEntity(const ::network::packet::c2s::play::PlayerInteractEntityC2SPacket& packet) override;
 
     // Outgoing: send messages to client
     void sendChatMessage(const std::string& message);
     void setPlayerName(std::string playerName);
+    void setGameModeId(int gameModeId);
 
     // Send any packet to client
     void sendPacket(std::shared_ptr<::network::Packet> packet);
@@ -64,6 +69,7 @@ public:
     void setPlayerActionCallback(PlayerActionCallback callback);
     void setBlockInteractCallback(BlockInteractCallback callback);
     void setSelectedSlotCallback(SelectedSlotCallback callback);
+    void setEntityAttackCallback(EntityAttackCallback callback);
 
 private:
     SendPacketCallback sendPacket_;
@@ -75,6 +81,7 @@ private:
     PlayerActionCallback playerActionCallback_;
     BlockInteractCallback blockInteractCallback_;
     SelectedSlotCallback selectedSlotCallback_;
+    EntityAttackCallback entityAttackCallback_;
     double playerX_ = 0.0;
     double playerY_ = 0.0;
     double playerZ_ = 0.0;
@@ -83,6 +90,11 @@ private:
     bool hasPlayerPosition_ = false;
     int gameModeId_ = 0;
     bool sneaking_ = false;
+    bool sprinting_ = false;
+    bool onGround_ = false;
+    double fallDistance_ = 0.0;
+    std::chrono::steady_clock::time_point lastAttackTime_{};
+    bool hasAttacked_ = false;
     int selectedSlot_ = 0;
     std::optional<std::array<int, 3>> breakingPos_;
 };

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "network/Packets.h"
+#include "entity/PassiveAnimalEntity.h"
 
 #include <filesystem>
 #include <memory>
@@ -22,7 +23,10 @@ public:
                 double cameraEyeHeight,
                 double playerX, double playerY, double playerZ, float playerYaw,
                 float limbAngle, float limbDistance, bool renderPlayer, bool playerSneaking,
-                bool hasBlockTarget, int targetX, int targetY, int targetZ);
+                const std::vector<std::shared_ptr<entity::PassiveAnimalEntity>>& animals,
+                bool hasBlockTarget, int targetX, int targetY, int targetZ,
+                bool hasBreakingTarget, int breakingX, int breakingY, int breakingZ,
+                int breakingStage);
     void shutdown();
     // True while a background mesh build is in progress for the current snapshot
     bool isMeshPending() const;

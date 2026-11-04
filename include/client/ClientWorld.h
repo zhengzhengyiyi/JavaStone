@@ -13,6 +13,11 @@ public:
     void setSnapshot(std::shared_ptr<const ::network::WorldSnapshot> snapshot);
 
     bool doesNotCollide(const Math::Box& box) const;
+    bool hasSupport(const Math::Box& box, double probeDistance = 0.05) const;
+    double getGroundSlipperiness(const Math::Box& box) const;
+    Math::Vec3d adjustMovementForSneaking(const Math::Box& box,
+                                         const Math::Vec3d& movement,
+                                         double stepHeight = 0.6) const;
     struct MoveResult {
         Math::Vec3d movement;
         bool horizontalCollision = false;

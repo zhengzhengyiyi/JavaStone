@@ -26,6 +26,8 @@
 #include "network/packet/ClientCommandC2SPacket.h"
 #include "network/packet/ContainerSlotUpdateS2CPacket.h"
 #include "network/packet/GameStateChangeS2CPacket.h"
+#include "network/packet/PlayerInteractEntityC2SPacket.h"
+#include "network/packet/EntityDamageS2CPacket.h"
 
 namespace network {
 
@@ -106,10 +108,21 @@ void initializePacketRegistry() {
             return std::make_unique<packet::s2c::play::ContainerSlotUpdateS2CPacket>();
         });
 
+    // Internal entity state response used by the local/dedicated animal combat implementation.
+    registry.registerPacket(NetworkState::PLAY, NetworkSide::CLIENTBOUND, 0x7D,
+        []() -> std::unique_ptr<Packet> {
+            return std::make_unique<packet::s2c::play::EntityDamageS2CPacket>();
+        });
+
     // PLAY state - SERVERBOUND
     registry.registerPacket(NetworkState::PLAY, NetworkSide::SERVERBOUND, 0x03,
         []() -> std::unique_ptr<Packet> {
             return std::make_unique<packet::c2s::play::ChatMessageC2SPacket>();
+        });
+
+    registry.registerPacket(NetworkState::PLAY, NetworkSide::SERVERBOUND, 0x0E,
+        []() -> std::unique_ptr<Packet> {
+            return std::make_unique<packet::c2s::play::PlayerInteractEntityC2SPacket>();
         });
 
     registry.registerPacket(NetworkState::PLAY, NetworkSide::SERVERBOUND, 0x05,

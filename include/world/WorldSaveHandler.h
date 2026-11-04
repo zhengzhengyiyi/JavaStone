@@ -5,6 +5,7 @@
 #include <string>
 #include <vector>
 #include <filesystem>
+#include <mutex>
 
 // Forward declarations (placeholder types)
 class DataFixer;
@@ -88,6 +89,7 @@ private:
     std::int64_t saveStartTime_;
     StructureManager* structureManager_;
     DataFixer* dataFixer_;
+    mutable std::mutex ioMutex_;
 };
 
 } // namespace world

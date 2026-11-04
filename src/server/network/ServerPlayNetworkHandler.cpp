@@ -28,6 +28,8 @@ void ServerPlayNetworkHandler::handlePacket(const ::network::Packet& packet) {
         onUpdateSelectedSlot(*selectedSlot);
     } else if (auto command = dynamic_cast<const ::network::packet::c2s::play::ClientCommandC2SPacket*>(&packet)) {
         onClientCommand(*command);
+    } else if (auto interactEntity = dynamic_cast<const ::network::packet::c2s::play::PlayerInteractEntityC2SPacket*>(&packet)) {
+        onPlayerInteractEntity(*interactEntity);
     } else if (auto keepAlive = dynamic_cast<const ::network::packet::c2s::play::KeepAliveC2SPacket*>(&packet)) {
         // Client responded to a keep-alive; nothing to do for now.
         (void)keepAlive;
@@ -60,6 +62,7 @@ void ServerPlayNetworkHandler::onChatMessage(const ::network::packet::c2s::play:
 }
 
 void ServerPlayNetworkHandler::onPlayerMove(const ::network::packet::c2s::play::PlayerMoveC2SPacket& packet) {
+    const double previousY = playerY_;
     const double x = packet.getX(playerX_);
     const double y = packet.getY(playerY_);
     const double z = packet.getZ(playerZ_);
@@ -87,8 +90,11 @@ void ServerPlayNetworkHandler::onPlayerMove(const ::network::packet::c2s::play::
     playerZ_ = z;
     playerYaw_ = yaw;
     playerPitch_ = pitch;
+    onGround_ = packet.isOnGround();
+    if (onGround_) fallDistance_ = 0.0;
+    else if (y < previousY) fallDistance_ += previousY - y;
     hasPlayerPosition_ = true;
-    if (playerPositionCallback_) playerPositionCallback_(playerX_, playerZ_);
+    if (playerPositionCallback_) playerPositionCallback_(playerX_, playerY_, playerZ_);
 }
 
 void ServerPlayNetworkHandler::onRequestChunks(
@@ -104,7 +110,7 @@ void ServerPlayNetworkHandler::onRequestChunks(
 void ServerPlayNetworkHandler::onPlayerAction(
     const ::network::packet::c2s::play::PlayerActionC2SPacket& packet) {
     using Action = ::network::packet::c2s::play::PlayerActionC2SPacket::Action;
-    if (!hasPlayerPosition_ || gameModeId_ == 3) return;
+    if (!hasPlayerPosition_ || gameModeId_ == 2 || gameModeId_ == 3) return;
     const double dx = playerX_ - (packet.blockX + 0.5);
     const double dy = playerY_ - (packet.blockY + 0.5) + 1.5;
     const double dz = playerZ_ - (packet.blockZ + 0.5);
@@ -123,7 +129,8 @@ void ServerPlayNetworkHandler::onPlayerAction(
 
 void ServerPlayNetworkHandler::onPlayerInteractBlock(
     const ::network::packet::c2s::play::PlayerInteractBlockC2CPacket& packet) {
-    if (!hasPlayerPosition_ || gameModeId_ == 3 || packet.hand < 0 || packet.hand > 1 || packet.face < 0 || packet.face > 5) return;
+    if (!hasPlayerPosition_ || gameModeId_ == 2 || gameModeId_ == 3 ||
+        packet.hand < 0 || packet.hand > 1 || packet.face < 0 || packet.face > 5) return;
     const double dx = playerX_ - (packet.blockX + 0.5);
     const double dy = playerY_ - (packet.blockY + 0.5) + 1.5;
     const double dz = playerZ_ - (packet.blockZ + 0.5);
@@ -162,6 +169,37 @@ void ServerPlayNetworkHandler::onClientCommand(
     using Mode = ::network::packet::c2s::play::ClientCommandC2SPacket::Mode;
     if (packet.mode == Mode::START_SNEAKING) sneaking_ = true;
     else if (packet.mode == Mode::STOP_SNEAKING) sneaking_ = false;
+    else if (packet.mode == Mode::START_SPRINTING) sprinting_ = true;
+    else if (packet.mode == Mode::STOP_SPRINTING) sprinting_ = false;
+}
+
+void ServerPlayNetworkHandler::onPlayerInteractEntity(
+    const ::network::packet::c2s::play::PlayerInteractEntityC2SPacket& packet) {
+    using InteractionType = ::network::packet::c2s::play::PlayerInteractEntityC2SPacket::InteractionType;
+    if (!hasPlayerPosition_ || gameModeId_ == 3 || packet.type != InteractionType::ATTACK ||
+        !entityAttackCallback_) return;
+
+    constexpr auto cooldownPeriod = std::chrono::milliseconds(250);
+    const auto now = std::chrono::steady_clock::now();
+    const double elapsed = hasAttacked_
+        ? std::chrono::duration<double>(now - lastAttackTime_).count()
+        : std::chrono::duration<double>(cooldownPeriod).count();
+    const double cooldown = std::clamp(elapsed / std::chrono::duration<double>(cooldownPeriod).count(), 0.0, 1.0);
+    const bool strong = cooldown > 0.9;
+    float damage = static_cast<float>(0.2 + cooldown * cooldown * 0.8);
+    const bool sprintKnockback = sprinting_ && strong;
+    const bool critical = strong && fallDistance_ > 0.0 && !onGround_ && !sprinting_;
+    if (critical) damage *= 1.5f;
+    const float knockback = sprintKnockback ? 0.5f : 0.25f;
+    const float yawRadians = playerYaw_ * (3.14159265358979323846f / 180.0f);
+    const float knockbackX = -std::sin(yawRadians) * knockback;
+    const float knockbackZ = std::cos(yawRadians) * knockback;
+    if (!entityAttackCallback_(packet.entityId, damage, knockbackX, knockbackZ,
+                               critical, strong, sprintKnockback)) return;
+    lastAttackTime_ = now;
+    hasAttacked_ = true;
+    fallDistance_ = 0.0;
+    if (sprintKnockback) sprinting_ = false;
 }
 
 void ServerPlayNetworkHandler::sendChatMessage(const std::string& message) {
@@ -173,6 +211,10 @@ void ServerPlayNetworkHandler::sendChatMessage(const std::string& message) {
 
 void ServerPlayNetworkHandler::setPlayerName(std::string playerName) {
     playerName_ = std::move(playerName);
+}
+
+void ServerPlayNetworkHandler::setGameModeId(int gameModeId) {
+    if (gameModeId >= 0 && gameModeId <= 3) gameModeId_ = gameModeId;
 }
 
 void ServerPlayNetworkHandler::sendPacket(std::shared_ptr<::network::Packet> packet) {
@@ -201,6 +243,10 @@ void ServerPlayNetworkHandler::setBlockInteractCallback(BlockInteractCallback ca
 
 void ServerPlayNetworkHandler::setSelectedSlotCallback(SelectedSlotCallback callback) {
     selectedSlotCallback_ = std::move(callback);
+}
+
+void ServerPlayNetworkHandler::setEntityAttackCallback(EntityAttackCallback callback) {
+    entityAttackCallback_ = std::move(callback);
 }
 
 } // namespace server::network

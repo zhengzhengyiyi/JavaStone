@@ -4,6 +4,7 @@
 #include "client/gui/ChatScreen.h"
 #include "client/ClientPlayerEntity.h"
 #include "client/ClientWorld.h"
+#include "entity/PassiveAnimalEntity.h"
 #include "client/GameOptions.h"
 #include "network/Packets.h"
 #include "network/packet/PlayerActionC2SPacket.h"
@@ -20,6 +21,7 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <set>
 #include <string>
 
 namespace Render { class Window; }
@@ -93,7 +95,22 @@ private:
             float yaw = 0.0f;
             float pitch = 0.0f;
         };
+        struct EntityDamageUpdate {
+            int entityId = 0;
+            float health = 0.0f;
+            bool dead = false;
+            double x = 0.0;
+            double y = 0.0;
+            double z = 0.0;
+            double velocityX = 0.0;
+            double velocityY = 0.0;
+            double velocityZ = 0.0;
+            bool critical = false;
+            bool strong = false;
+            bool sprintKnockback = false;
+        };
         std::deque<BlockUpdate> blockUpdates;
+        std::deque<EntityDamageUpdate> entityDamageUpdates;
         std::optional<PlayerPositionUpdate> playerPosition;
         std::optional<int> gameModeId;
     };
@@ -112,6 +129,9 @@ private:
     void applyChatMessages();
     void applyPlayerPositionUpdate();
     void applyGameModeUpdate();
+    void spawnPassiveAnimals();
+    void spawnPassiveAnimalsForChunk(int chunkX, int chunkZ, const std::vector<std::uint16_t>& blocks);
+    void applyEntityDamageUpdates();
     void unloadChunksOutsideViewDistance();
     void openChatScreen(bool commandMode);
     void markBlockAndAdjacentChunksDirty(int worldX, int worldZ);
@@ -126,6 +146,11 @@ private:
         float hitZ = 0.5f;
     };
     std::optional<BlockRaycastHit> raycastBlock(double maxDistance) const;
+    struct AnimalRaycastHit {
+        std::shared_ptr<entity::PassiveAnimalEntity> animal;
+        double distance = 0.0;
+    };
+    std::optional<AnimalRaycastHit> raycastAnimal(double maxDistance) const;
 
     Render::Window& window_;
     std::shared_ptr<Render::GameRenderer> gameRenderer_;
@@ -152,8 +177,11 @@ private:
     bool initialMeshSubmitted_ = false;
     bool expandedSnapshotPrepared_ = false;
     std::vector<std::string> chatMessages_;
+    std::vector<std::shared_ptr<entity::PassiveAnimalEntity>> passiveAnimals_;
+    std::set<std::pair<int, int>> spawnedAnimalChunks_;
     bool miningHeld_ = false;
     bool lastSneakCommand_ = false;
+    bool lastSprintCommand_ = false;
     std::optional<Math::BlockPos> miningPosition_;
     Math::Direction miningSide_ = Math::Direction::DOWN;
     double miningProgress_ = 0.0;
@@ -175,7 +203,6 @@ private:
     int snapshotCentreZ_ = 0;
     // Monotonically increasing revision so BlockRenderer always detects a new snapshot
     std::uint64_t nextRevision_ = 1;
-    std::chrono::steady_clock::time_point lastPlayerSaveTime_ = std::chrono::steady_clock::now();
 
     // Inventory and HUD
     std::shared_ptr<inventory::PlayerInventory> playerInventory_;

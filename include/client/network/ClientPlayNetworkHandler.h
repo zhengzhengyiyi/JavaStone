@@ -9,6 +9,7 @@
 #include "network/packet/PlayerPositionLookS2CPacket.h"
 #include "network/packet/BlockUpdateS2CPacket.h"
 #include "network/packet/GameStateChangeS2CPacket.h"
+#include "network/packet/EntityDamageS2CPacket.h"
 #include "network/NetworkConnection.h"
 #include "network/Packet.h"
 
@@ -48,6 +49,7 @@ public:
     void onPlayerPositionLook(const ::network::packet::s2c::play::PlayerPositionLookS2CPacket& packet) override;
     void onBlockUpdate(const ::network::packet::s2c::play::BlockUpdateS2CPacket& packet) override;
     void onGameStateChange(const ::network::packet::s2c::play::GameStateChangeS2CPacket& packet);
+    void onEntityDamage(const ::network::packet::s2c::play::EntityDamageS2CPacket& packet);
 
     // Callback for UI to receive chat messages
     void setChatMessageCallback(std::function<void(const std::string&)> callback);
@@ -61,6 +63,7 @@ public:
     void setGameJoinCallback(std::function<void(const ::network::packet::s2c::play::GameJoinS2CPacket&)> callback);
     void setBlockUpdateCallback(std::function<void(const ::network::packet::s2c::play::BlockUpdateS2CPacket&)> callback);
     void setGameModeCallback(std::function<void(int)> callback);
+    void setEntityDamageCallback(std::function<void(const ::network::packet::s2c::play::EntityDamageS2CPacket&)> callback);
 
 private:
     SendPacketCallback sendPacket_;
@@ -70,6 +73,7 @@ private:
     std::function<void(const ::network::packet::s2c::play::GameJoinS2CPacket&)> gameJoinCallback_;
     std::function<void(const ::network::packet::s2c::play::BlockUpdateS2CPacket&)> blockUpdateCallback_;
     std::function<void(int)> gameModeCallback_;
+    std::function<void(const ::network::packet::s2c::play::EntityDamageS2CPacket&)> entityDamageCallback_;
     bool vanillaJavaProtocol_ = false;
 };
 
