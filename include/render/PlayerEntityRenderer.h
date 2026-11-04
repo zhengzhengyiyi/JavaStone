@@ -21,7 +21,7 @@ public:
 
     void initialize(const std::filesystem::path& assetRoot);
     void render(const Camera::Matrix4& viewProjection, double x, double y, double z, float yaw,
-                float limbAngle, float limbDistance);
+                float limbAngle, float limbDistance, bool sneaking);
     void shutdown();
 
 private:

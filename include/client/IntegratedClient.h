@@ -45,6 +45,7 @@ public:
 
 private:
     std::shared_ptr<network::ClientPlayNetworkHandler> networkHandler_;
+    bool usesVanillaJavaProtocol_ = false;
 };
 
 } // namespace client

@@ -21,13 +21,13 @@ void GameRenderer::render(std::shared_ptr<const network::WorldSnapshot> world, i
                           float fieldOfView,
                           double cameraEyeHeight,
                           double playerX, double playerY, double playerZ, float playerYaw,
-                          float limbAngle, float limbDistance, bool renderPlayer,
+                          float limbAngle, float limbDistance, bool renderPlayer, bool playerSneaking,
                           bool hasBlockTarget, int targetX, int targetY, int targetZ) {
     if (worldRenderer_)
         worldRenderer_->render(std::move(world), width, height,
                                cameraX, cameraY, cameraZ, cameraEyeHeight, cameraYaw, cameraPitch, fieldOfView,
                                playerX, playerY, playerZ, playerYaw,
-                               limbAngle, limbDistance, renderPlayer,
+                               limbAngle, limbDistance, renderPlayer, playerSneaking,
                                hasBlockTarget, targetX, targetY, targetZ);
 }
 

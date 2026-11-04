@@ -13,6 +13,7 @@ struct DrawContext {
     std::function<void(const std::string&, int, int, unsigned int, int, int, int, int, int)> clippedText;
     std::function<int(const std::string&, int)> textWidth;
     std::function<void(const std::string&, int, int, int, int, int, int, int, int, int, int, unsigned int)> image;
+    std::function<void(const std::string&, const std::string&, const std::string&, int, int, int)> blockItem;
     std::function<void()> panorama;
 };
 
@@ -175,6 +176,7 @@ public:
     virtual bool mouseClicked(double mouseX, double mouseY, int button);
     virtual bool mouseMoved(double mouseX, double mouseY);
     virtual bool mouseReleased(double mouseX, double mouseY, int button);
+    virtual bool mouseScrolled(double amount);
     virtual bool keyPressed(int key);
     virtual bool charTyped(char character);
     bool resize(int width, int height);

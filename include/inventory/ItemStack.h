@@ -1,6 +1,9 @@
 #pragma once
 
+#include "block/Blocks.h"
+
 #include <cstdint>
+#include <optional>
 #include <string>
 
 namespace inventory {
@@ -22,5 +25,14 @@ public:
     bool isEmpty() const { return count <= 0; }
     int getMaxCount() const { return 64; } // Default max stack size
 };
+
+inline std::optional<std::uint16_t> blockIdForItem(int itemId) {
+    switch (itemId) {
+    case 1: return static_cast<std::uint16_t>(block::BlockId::DIRT);
+    case 2: return static_cast<std::uint16_t>(block::BlockId::STONE);
+    case 3: return static_cast<std::uint16_t>(block::Blocks::getId("minecraft:oak_log"));
+    default: return std::nullopt;
+    }
+}
 
 } // namespace inventory

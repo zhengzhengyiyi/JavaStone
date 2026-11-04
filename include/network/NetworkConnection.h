@@ -45,6 +45,8 @@ public:
      * receives (client -> server).
      */
     void setSide(NetworkSide side);
+    void setVanillaJavaProtocol(bool enabled) { vanillaJavaProtocol_ = enabled; }
+    bool usesVanillaJavaProtocol() const { return vanillaJavaProtocol_; }
 
     /**
      * Set packet handler for received packets
@@ -72,6 +74,7 @@ public:
 private:
     NetworkState state_ = NetworkState::HANDSHAKING;
     NetworkSide side_ = NetworkSide::CLIENTBOUND;
+    bool vanillaJavaProtocol_ = false;
     PacketHandler packetHandler_;
     std::vector<std::uint8_t> receiveBuffer_;
 };

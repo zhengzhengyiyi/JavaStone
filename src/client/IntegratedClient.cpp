@@ -14,6 +14,7 @@ IntegratedClient::IntegratedClient() {
 }
 
 void IntegratedClient::connectToNetwork(::network::InMemoryNetworkBridge& bridge) {
+    usesVanillaJavaProtocol_ = false;
     // Set up client's send callback to send to server
     networkHandler_ = std::make_shared<network::ClientPlayNetworkHandler>(
         [&bridge](const ::network::Packet& packet) {
@@ -28,12 +29,14 @@ void IntegratedClient::connectToNetwork(::network::InMemoryNetworkBridge& bridge
 }
 
 void IntegratedClient::connectToRemote(::network::ClientConnection& connection) {
+    usesVanillaJavaProtocol_ = true;
     // Outgoing: serialize every packet over the TCP socket.
     networkHandler_ = std::make_shared<network::ClientPlayNetworkHandler>(
         [&connection](const ::network::Packet& packet) {
             connection.send(packet);
         }
     );
+    networkHandler_->setVanillaJavaProtocol(true);
 
     // Incoming: the socket codec decodes server->client packets and hands them
     // to the same dispatch used by the in-memory path.
@@ -70,6 +73,7 @@ void IntegratedClient::sendPlayerMovement(double x, double y, double z, float ya
 }
 
 void IntegratedClient::requestChunksAroundPlayer(double x, double z, int viewDistance) {
+    if (usesVanillaJavaProtocol_) return;
     auto packet = std::make_shared<::network::packet::c2s::play::RequestChunksC2SPacket>();
     packet->x = x;
     packet->z = z;

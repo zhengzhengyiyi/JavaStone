@@ -1,15 +1,29 @@
 #include "client/gui/ChatScreen.h"
+#include "server/command/CommandSuggestion.h"
+#include "server/command/LocateCommand.h"
 #include "render/Window.h"
 
 #include <GLFW/glfw3.h>
+#include <algorithm>
+#include <array>
 
 namespace Client::Gui {
 
 ChatScreen::ChatScreen(std::shared_ptr<client::network::ClientPlayNetworkHandler> networkHandler,
-                       CloseCallback onClose)
+                       CloseCallback onClose,
+                       std::string initialText,
+                       bool autoSuggestions,
+                       ChatHistoryProvider chatHistoryProvider,
+                       CommandSourceProvider commandSourceProvider)
     : Screen("chat")
     , networkHandler_(std::move(networkHandler))
-    , onClose_(std::move(onClose)) {
+    , onClose_(std::move(onClose))
+    , chatHistoryProvider_(std::move(chatHistoryProvider))
+    , commandSourceProvider_(std::move(commandSourceProvider))
+    , inputText_(std::move(initialText))
+    , cursorPosition_(static_cast<int>(inputText_.size()))
+    , autoSuggestions_(autoSuggestions) {
+    updateSuggestions();
 }
 
 void ChatScreen::init(int width, int height) {
@@ -17,34 +31,195 @@ void ChatScreen::init(int width, int height) {
 }
 
 void ChatScreen::render(const DrawContext& context, double mouseX, double mouseY) {
-    // Draw chat background
-    context.fill(2, height_ - 14, width_ - 4, 12, 0x80000000);
+    constexpr int inputFontScale = 2;
+    constexpr int inputHeight = 28 * inputFontScale;
+    constexpr int suggestionFontScale = 2;
+    constexpr int rowHeight = 16 * suggestionFontScale;
+    constexpr int maxVisibleSuggestions = 5;
+    const int inputY = height_ - inputHeight - 4;
 
-    // Draw input text
-    context.text("> " + inputText_, 4, height_ - 12, 0xFFFFFFFF, false, 0);
+    if (context.fill && context.text && chatHistoryProvider_) {
+        const auto messages = chatHistoryProvider_();
+        constexpr int historyFontScale = 2;
+        constexpr int historyRowHeight = 20;
+        const int maxHistoryMessages = std::min(10, std::max(0, (inputY - 8) / historyRowHeight));
+        int chatY = inputY - historyRowHeight - 4;
+        int displayed = 0;
+        for (auto message = messages.rbegin(); message != messages.rend() && displayed < maxHistoryMessages;
+             ++message, ++displayed, chatY -= historyRowHeight) {
+            context.fill(2, chatY - 2, width_ - 4, historyRowHeight, 0x80000000u);
+            context.text(*message, 4, chatY, 0xffffffffu, false, historyFontScale);
+        }
+    }
+
+    if (context.fill) {
+        context.fill(4, inputY, width_ - 8, inputHeight, 0xd0101010u);
+    }
+    if (context.text) {
+        const std::string beforeCursor = "> " + inputText_.substr(0, static_cast<std::size_t>(cursorPosition_));
+        const int textY = inputY + (inputHeight - 8 * inputFontScale) / 2;
+        context.text("> " + inputText_, 10, textY, 0xffffffffu, false, inputFontScale);
+        const int cursorOffset = context.textWidth
+            ? context.textWidth(beforeCursor, inputFontScale)
+            : static_cast<int>(beforeCursor.size()) * 6 * inputFontScale;
+        if (context.fill) {
+            context.fill(10 + cursorOffset, inputY + (inputHeight - 14 * inputFontScale) / 2,
+                         inputFontScale, 14 * inputFontScale, 0xffffffffu);
+        }
+    }
+
+    const std::size_t remainingSuggestions = suggestionWindowStart_ < suggestions_.size()
+        ? suggestions_.size() - suggestionWindowStart_
+        : 0;
+    const int visibleCount = std::min(static_cast<int>(remainingSuggestions), maxVisibleSuggestions);
+    suggestionPanelHeight_ = visibleCount * rowHeight;
+    suggestionPanelY_ = inputY - suggestionPanelHeight_ - 4;
+    suggestionPanelWidth_ = 0;
+    if (visibleCount == 0) return;
+
+    for (int index = 0; index < visibleCount; ++index) {
+        const auto suggestionIndex = suggestionWindowStart_ + static_cast<std::size_t>(index);
+        const int measuredWidth = context.textWidth
+            ? context.textWidth(suggestions_[suggestionIndex], suggestionFontScale)
+            : static_cast<int>(suggestions_[suggestionIndex].size()) * 6 * suggestionFontScale;
+        suggestionPanelWidth_ = std::max(suggestionPanelWidth_, measuredWidth + 12 * suggestionFontScale);
+    }
+    suggestionPanelWidth_ = std::min(suggestionPanelWidth_, std::max(width_ - 8, 0));
+    if (context.fill) {
+        context.fill(4, suggestionPanelY_, suggestionPanelWidth_, suggestionPanelHeight_, 0xe0101010u);
+    }
+    if (!context.text) return;
+    for (int index = 0; index < visibleCount; ++index) {
+        const auto suggestionIndex = suggestionWindowStart_ + static_cast<std::size_t>(index);
+        const unsigned int color = suggestionIndex == selectedSuggestion_ ? 0xffffff55u : 0xffccccccu;
+        if (context.fill && suggestionIndex == selectedSuggestion_) {
+            context.fill(4, suggestionPanelY_ + index * rowHeight, suggestionPanelWidth_, rowHeight,
+                         0x70505050u);
+        }
+        const int textY = suggestionPanelY_ + index * rowHeight + (rowHeight - 8 * suggestionFontScale) / 2;
+        context.text(suggestions_[suggestionIndex], 9, textY, color, false, suggestionFontScale);
+    }
 }
 
 bool ChatScreen::keyPressed(int key) {
-    if (key == GLFW_KEY_ENTER) {
+    if (key == GLFW_KEY_ENTER || key == GLFW_KEY_KP_ENTER) {
         sendMessage();
         return true;
-    } else if (key == GLFW_KEY_BACKSPACE) {
-        if (!inputText_.empty() && cursorPosition_ > 0) {
-            inputText_.erase(cursorPosition_ - 1, 1);
+    }
+    if (key == GLFW_KEY_ESCAPE) {
+        if (!suggestions_.empty()) {
+            suggestions_.clear();
+            suggestionWindowStart_ = 0;
+            return true;
+        }
+        if (onClose_) onClose_();
+        return true;
+    }
+    if (key == GLFW_KEY_BACKSPACE) {
+        if (cursorPosition_ > 0) {
+            inputText_.erase(static_cast<std::size_t>(cursorPosition_ - 1), 1);
             cursorPosition_--;
+            updateSuggestions();
         }
         return true;
-    } else if (key == GLFW_KEY_ESCAPE) {
-        if (onClose_) onClose_();
+    }
+    if (key == GLFW_KEY_DELETE) {
+        if (cursorPosition_ < static_cast<int>(inputText_.size())) {
+            inputText_.erase(static_cast<std::size_t>(cursorPosition_), 1);
+            updateSuggestions();
+        }
+        return true;
+    }
+    if (key == GLFW_KEY_LEFT) {
+        cursorPosition_ = std::max(0, cursorPosition_ - 1);
+        updateSuggestions();
+        return true;
+    }
+    if (key == GLFW_KEY_RIGHT) {
+        cursorPosition_ = std::min(static_cast<int>(inputText_.size()), cursorPosition_ + 1);
+        updateSuggestions();
+        return true;
+    }
+    if (key == GLFW_KEY_HOME) {
+        cursorPosition_ = 0;
+        updateSuggestions();
+        return true;
+    }
+    if (key == GLFW_KEY_END) {
+        cursorPosition_ = static_cast<int>(inputText_.size());
+        updateSuggestions();
+        return true;
+    }
+    if (key == GLFW_KEY_TAB && !suggestions_.empty()) {
+        applySelectedSuggestion();
+        return true;
+    }
+    if ((key == GLFW_KEY_UP || key == GLFW_KEY_DOWN) && !suggestions_.empty()) {
+        const auto count = suggestions_.size();
+        selectedSuggestion_ = key == GLFW_KEY_UP
+            ? (selectedSuggestion_ + count - 1) % count
+            : (selectedSuggestion_ + 1) % count;
+        if (selectedSuggestion_ < suggestionWindowStart_) {
+            suggestionWindowStart_ = selectedSuggestion_;
+        } else if (selectedSuggestion_ >= suggestionWindowStart_ + 5) {
+            suggestionWindowStart_ = selectedSuggestion_ - 4;
+        }
         return true;
     }
     return false;
 }
 
 bool ChatScreen::charTyped(char character) {
-    inputText_.insert(cursorPosition_, 1, character);
+    if (static_cast<unsigned char>(character) < 32 || character == 127) return false;
+    inputText_.insert(static_cast<std::size_t>(cursorPosition_), 1, character);
     cursorPosition_++;
+    updateSuggestions();
     return true;
+}
+
+bool ChatScreen::mouseClicked(double mouseX, double mouseY, int button) {
+    if (button != 0 || suggestions_.empty() || mouseX < 4 || mouseX >= 4 + suggestionPanelWidth_ ||
+        mouseY < suggestionPanelY_ || mouseY >= suggestionPanelY_ + suggestionPanelHeight_) {
+        return false;
+    }
+    const int row = static_cast<int>(mouseY - suggestionPanelY_) / 32;
+    const std::size_t remainingSuggestions = suggestionWindowStart_ < suggestions_.size()
+        ? suggestions_.size() - suggestionWindowStart_
+        : 0;
+    const int visibleCount = std::min(static_cast<int>(remainingSuggestions), 5);
+    if (row >= 0 && row < visibleCount) {
+        selectedSuggestion_ = suggestionWindowStart_ + static_cast<std::size_t>(row);
+        applySelectedSuggestion();
+    }
+    return true;
+}
+
+void ChatScreen::updateSuggestions() {
+    suggestions_.clear();
+    selectedSuggestion_ = 0;
+    suggestionWindowStart_ = 0;
+    if (!autoSuggestions_ || cursorPosition_ != static_cast<int>(inputText_.size()) || inputText_.empty() ||
+        inputText_.front() != '/') {
+        return;
+    }
+
+    // Use the dynamic suggestion registry
+    server::command::CommandSource source;
+    if (commandSourceProvider_) {
+        source = commandSourceProvider_();
+    }
+
+    suggestions_ = server::command::CommandSuggestionRegistry::getInstance()
+        .getSuggestions(inputText_, cursorPosition_, source);
+}
+
+void ChatScreen::applySelectedSuggestion() {
+    if (suggestions_.empty()) return;
+    inputText_ = suggestions_[selectedSuggestion_];
+    if (inputText_ == "/locate") inputText_ += ' ';
+    if (inputText_ == "/gamemode") inputText_ += ' ';
+    cursorPosition_ = static_cast<int>(inputText_.size());
+    updateSuggestions();
 }
 
 void ChatScreen::sendMessage() {

@@ -9,21 +9,26 @@ namespace client {
 ClientPlayerEntity::ClientPlayerEntity(std::string name, std::int32_t id)
     : ::PlayerEntity(std::move(name), id) {}
 
-void ClientPlayerEntity::setInput(bool forward, bool backward, bool left, bool right, bool jump, bool sprint) {
+void ClientPlayerEntity::setInput(bool forward, bool backward, bool left, bool right, bool jump,
+                                  bool sneaking, bool sprint) {
     inputForward_ = forward;
     inputBackward_ = backward;
     inputLeft_ = left;
     inputRight_ = right;
     jumpDown_ = jump;
+    sneakDown_ = sneaking;
     sprintDown_ = sprint;
 }
 
 Math::Box ClientPlayerEntity::getBoundingBox() const {
+    const double height = sneakDown_ ? kSneakingHeight : kHeight;
     return Math::Box(x_ - kWidth * 0.5, y_, z_ - kWidth * 0.5,
-                     x_ + kWidth * 0.5, y_ + kHeight, z_ + kWidth * 0.5);
+                     x_ + kWidth * 0.5, y_ + height, z_ + kWidth * 0.5);
 }
 
-double ClientPlayerEntity::getStandingEyeHeight() const { return kStandingEyeHeight; }
+double ClientPlayerEntity::getStandingEyeHeight() const {
+    return sneakDown_ ? kSneakingEyeHeight : kStandingEyeHeight;
+}
 bool ClientPlayerEntity::isOnGround() const { return onGround_; }
 float ClientPlayerEntity::getLimbAngle() const { return limbAngle_; }
 float ClientPlayerEntity::getLimbDistance() const { return limbDistance_; }
@@ -63,6 +68,43 @@ void ClientPlayerEntity::tickMovement(const ClientWorld& world) {
         inputZ /= inputLength;
     }
 
+    if (spectator_) {
+        const double forwardInput = (inputForward_ ? 1.0 : 0.0) - (inputBackward_ ? 1.0 : 0.0);
+        const double strafeInput = (inputRight_ ? 1.0 : 0.0) - (inputLeft_ ? 1.0 : 0.0);
+        const double pitchRadians = pitch_ * (M_PI / 180.0);
+        const double forwardPitchScale = std::cos(pitchRadians);
+        double spectatorX = forwardInput * forwardX * forwardPitchScale + strafeInput * rightX;
+        double spectatorY = -forwardInput * std::sin(pitchRadians) +
+                            (jumpDown_ ? 1.0 : 0.0) - (sneakDown_ ? 1.0 : 0.0);
+        double spectatorZ = forwardInput * forwardZ * forwardPitchScale + strafeInput * rightZ;
+        const double input3DLength = std::sqrt(spectatorX * spectatorX + spectatorY * spectatorY +
+                                               spectatorZ * spectatorZ);
+        if (input3DLength > 1.0) {
+            spectatorX /= input3DLength;
+            spectatorY /= input3DLength;
+            spectatorZ /= input3DLength;
+        }
+        constexpr double baseSpectatorSpeed = 0.15;
+        const double spectatorSpeed = baseSpectatorSpeed * spectatorSpeedMultiplier_;
+        const double previousX = x_;
+        const double previousZ = z_;
+        setPosition(x_ + spectatorX * spectatorSpeed, y_ + spectatorY * spectatorSpeed,
+                    z_ + spectatorZ * spectatorSpeed);
+        velocity_ = Math::Vec3d();
+        onGround_ = false;
+        wasOnGround_ = false;
+        limbDistance_ += (static_cast<float>(std::min(1.0,
+            std::sqrt((x_ - previousX) * (x_ - previousX) + (z_ - previousZ) * (z_ - previousZ)) * 4.0)) -
+            limbDistance_) * 0.4f;
+        limbAngle_ += limbDistance_;
+        return;
+    }
+
+    if (sneakDown_) {
+        inputX *= 0.3;
+        inputZ *= 0.3;
+    }
+
     // Clear sprint toggle when no movement
     const bool hasMovement = inputForward_ || inputBackward_ || inputLeft_ || inputRight_;
     if (!hasMovement) {
@@ -70,7 +112,7 @@ void ClientPlayerEntity::tickMovement(const ClientWorld& world) {
     }
 
     // Sprint when toggled AND there's movement
-    const bool isSprinting = sprintToggled_ && hasMovement;
+    const bool isSprinting = sprintToggled_ && hasMovement && !sneakDown_;
 
     // Sprint increases movement speed by 30% (matching Java line 133)
     const double acceleration = onGround_ ? kMoveAcceleration : kAirMoveAcceleration;
@@ -85,6 +127,9 @@ void ClientPlayerEntity::tickMovement(const ClientWorld& world) {
     if (movement.horizontalCollision) {
         if (movement.movement.x != velocity_.x) velocity_.x = 0.0;
         if (movement.movement.z != velocity_.z) velocity_.z = 0.0;
+    }
+    if (movement.verticalCollision) {
+        velocity_.y = 0.0;
     }
     const double friction = onGround_ ? kGroundFriction : 0.91;
     velocity_.x *= friction;
@@ -131,9 +176,28 @@ void ClientPlayerEntity::setPositionFromServer(double x, double y, double z, flo
     initializeMovementTracking();
 }
 
+void ClientPlayerEntity::setSpectator(bool spectator) {
+    if (spectator_ == spectator) return;
+    spectator_ = spectator;
+    resetVelocity();
+    onGround_ = false;
+    wasOnGround_ = false;
+}
+
+void ClientPlayerEntity::adjustSpectatorSpeed(double scrollAmount) {
+    if (scrollAmount == 0.0) return;
+    const double steps = std::clamp(scrollAmount, -8.0, 8.0);
+    spectatorSpeedMultiplier_ = std::clamp(spectatorSpeedMultiplier_ * std::pow(1.25, steps), 0.2, 20.0);
+}
+
+double ClientPlayerEntity::getSpectatorSpeedMultiplier() const {
+    return spectatorSpeedMultiplier_;
+}
+
 void ClientPlayerEntity::resetVelocity() { velocity_ = Math::Vec3d(); }
 
 bool ClientPlayerEntity::isSprinting() const { return sprintDown_; }
+bool ClientPlayerEntity::isSneaking() const { return sneakDown_; }
 
 void ClientPlayerEntity::initializeMovementTracking() {
     lastReportedX_ = x_;

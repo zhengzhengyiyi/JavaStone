@@ -9,7 +9,8 @@ lib/
 .vscode/
 .idea/
 .DS_Store
-minecraftsource/
+# minecraftsource/
 assets/
-# minecraft/
+minecraft/
 /data/
+/assets/

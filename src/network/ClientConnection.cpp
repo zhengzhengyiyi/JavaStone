@@ -27,6 +27,7 @@ void ClientConnection::connect(const std::string& address, int port, ConnectCall
 
     networkConnection_.setSide(NetworkSide::CLIENTBOUND);
     networkConnection_.setState(NetworkState::HANDSHAKING);
+    networkConnection_.setVanillaJavaProtocol(true);
 
     // Start connection in background thread
     connectionThread_ = std::thread(&ClientConnection::connectionThread, this, address, port, callback);

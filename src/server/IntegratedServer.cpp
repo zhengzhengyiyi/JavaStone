@@ -97,15 +97,16 @@ void IntegratedServer::handleBlockInteract(
     playerInventory_.setSelectedSlot(selectedSlot);
     const inventory::ItemStack stack = playerInventory_.getMainHandStack();
     if (stack.isEmpty()) return;
+    const auto placeBlockId = inventory::blockIdForItem(stack.item);
+    if (!placeBlockId) return;
 
     const Math::BlockPos target(packet.blockX, packet.blockY, packet.blockZ);
     const Math::BlockPos placePos = target.offset(static_cast<Math::Direction>(packet.face));
     if (serverWorld_->getBlock(placePos.getX(), placePos.getY(), placePos.getZ()) != 0) return;
-    if (stack.item < 0 || stack.item >= static_cast<int>(block::Blocks::count())) return;
     if (!serverWorld_->setBlock(placePos.getX(), placePos.getY(), placePos.getZ(),
-                                static_cast<std::uint16_t>(stack.item))) return;
+                                *placeBlockId)) return;
 
-    sendBlockUpdate(placePos.getX(), placePos.getY(), placePos.getZ(), stack.item);
+    sendBlockUpdate(placePos.getX(), placePos.getY(), placePos.getZ(), *placeBlockId);
     inventory::ItemStack remaining = stack;
     if (remaining.count > 1) {
         --remaining.count;

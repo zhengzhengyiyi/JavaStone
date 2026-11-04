@@ -16,7 +16,7 @@ public:
     int food = 20;
     float saturation = 5.0f;
 
-    int getId() const override { return 0x41; }
+    int getId() const override { return 0x48; }
     void read(PacketByteBuf& buf) override;
     void write(PacketByteBuf& buf) const override;
 };

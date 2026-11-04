@@ -45,11 +45,12 @@ constexpr const char* BLOCK_FRAGMENT_SHADER = R"glsl(#version 330 core
 in vec2 uv;
 in vec3 tint;
 uniform sampler2D blockTexture;
+uniform float materialOpacity;
 out vec4 fragmentColor;
 void main() {
     vec4 texel = texture(blockTexture, uv);
     if (texel.a < 0.1) discard;
-    fragmentColor = vec4(texel.rgb * tint, texel.a);
+    fragmentColor = vec4(texel.rgb * tint, texel.a * materialOpacity);
 }
 )glsl";
 
@@ -143,10 +144,30 @@ std::string textureForMaterial(std::uint16_t material) {
     if (material == static_cast<std::uint16_t>(block::BlockId::MYCELIUM)) {
         return "minecraft/textures/block/mycelium_top.png";
     }
+    if (material == static_cast<std::uint16_t>(block::BlockId::GLASS_PANE)) {
+        return "minecraft/textures/block/glass_pane_top.png";
+    }
+    if (material == static_cast<std::uint16_t>(block::BlockId::DOOR)) {
+        return "minecraft/textures/block/oak_door_bottom.png";
+    }
     const std::string resourceName = block::Blocks::get(static_cast<block::BlockId>(material)).name;
     const std::size_t separator = resourceName.find(':');
     const std::string name = separator == std::string::npos ? resourceName : resourceName.substr(separator + 1);
     return "minecraft/textures/block/" + name + ".png";
+}
+
+bool isTranslucentMaterial(std::uint16_t material) {
+    if (material == static_cast<std::uint16_t>(block::BlockId::WATER) ||
+        material == static_cast<std::uint16_t>(block::BlockId::GLASS_PANE)) return true;
+    const std::string& name = block::Blocks::get(static_cast<block::BlockId>(material)).name;
+    return name.find("glass") != std::string::npos || name == "minecraft:ice";
+}
+
+float opacityForMaterial(std::uint16_t material) {
+    const std::string& name = block::Blocks::get(static_cast<block::BlockId>(material)).name;
+    if (name == "minecraft:water") return 0.42f;
+    if (name == "minecraft:ice") return 0.62f;
+    return 0.48f;
 }
 
 void appendVertex(std::vector<float>& vertices, const Vec3& position, float u, float v, const Vec3& tint) {
@@ -249,8 +270,57 @@ BlockRenderer::ChunkMeshData BlockRenderer::buildChunkMesh(
             for (int x = 1; x <= 16; ++x) {
                 const std::uint16_t block = blockAt(x, y, z);
                 if (block == 0) continue;
-                if (block != static_cast<std::uint16_t>(block::BlockId::WATER) &&
+                const bool isGlassPane = block == static_cast<std::uint16_t>(block::BlockId::GLASS_PANE);
+                const bool isDoor = block == static_cast<std::uint16_t>(block::BlockId::DOOR);
+                if (block != static_cast<std::uint16_t>(block::BlockId::WATER) && !isGlassPane && !isDoor &&
                     !block::Blocks::get(static_cast<block::BlockId>(block)).solid) continue;
+
+                if (isGlassPane || isDoor) {
+                    const float minX = static_cast<float>(chunkX * 16 + x - 1);
+                    const float minY = static_cast<float>(y);
+                    const float minZ = static_cast<float>(chunkZ * 16 + z - 1);
+                    const float maxX = minX + 1.0f;
+                    float maxY = minY + 1.0f;
+                    const float maxZ = minZ + 1.0f;
+                    const float halfThickness = isGlassPane ? 0.0625f : 0.03125f;
+                    const std::uint16_t material = block;
+                    auto& vertices = materialVertices[material];
+                    const Vec3 tint{0.9f, 0.95f, 1.0f};
+                    if (isGlassPane) {
+                        const float centerX = (minX + maxX) * 0.5f;
+                        const float centerZ = (minZ + maxZ) * 0.5f;
+                        appendQuad(vertices, {{{minX, minY, centerZ - halfThickness},
+                                               {maxX, minY, centerZ - halfThickness},
+                                               {maxX, maxY, centerZ - halfThickness},
+                                               {minX, maxY, centerZ - halfThickness}}}, tint);
+                        appendQuad(vertices, {{{maxX, minY, centerZ + halfThickness},
+                                               {minX, minY, centerZ + halfThickness},
+                                               {minX, maxY, centerZ + halfThickness},
+                                               {maxX, maxY, centerZ + halfThickness}}}, tint);
+                        appendQuad(vertices, {{{centerX - halfThickness, minY, maxZ},
+                                               {centerX - halfThickness, minY, minZ},
+                                               {centerX - halfThickness, maxY, minZ},
+                                               {centerX - halfThickness, maxY, maxZ}}}, tint);
+                        appendQuad(vertices, {{{centerX + halfThickness, minY, minZ},
+                                               {centerX + halfThickness, minY, maxZ},
+                                               {centerX + halfThickness, maxY, maxZ},
+                                               {centerX + halfThickness, maxY, minZ}}}, tint);
+                    } else {
+                        if (blockAt(x, y - 1, z) == block) continue;
+                        if (blockAt(x, y + 1, z) == block) maxY += 1.0f;
+                        const float centerZ = (minZ + maxZ) * 0.5f;
+                        appendQuad(vertices, {{{minX, minY, centerZ - halfThickness},
+                                               {maxX, minY, centerZ - halfThickness},
+                                               {maxX, maxY, centerZ - halfThickness},
+                                               {minX, maxY, centerZ - halfThickness}}}, {1.0f, 1.0f, 1.0f});
+                        appendQuad(vertices, {{{maxX, minY, centerZ + halfThickness},
+                                               {minX, minY, centerZ + halfThickness},
+                                               {minX, maxY, centerZ + halfThickness},
+                                               {maxX, maxY, centerZ + halfThickness}}}, {1.0f, 1.0f, 1.0f});
+                    }
+                    continue;
+                }
+                const bool currentIsTranslucent = isTranslucentMaterial(block);
                 const std::array<std::uint16_t, 6> neighbors = {
                     blockAt(x, y + 1, z), blockAt(x, y - 1, z),
                     blockAt(x - 1, y, z), blockAt(x + 1, y, z),
@@ -278,7 +348,8 @@ BlockRenderer::ChunkMeshData BlockRenderer::buildChunkMesh(
                     isBirchLeaves ? colorComponents(8431445) :
                     colorComponents(foliageColors[biomeId]);
                 for (int face = 0; face < 6; ++face) {
-                    if (neighbors[face] != 0) continue;
+                    if (neighbors[face] != 0 &&
+                        (currentIsTranslucent || !isTranslucentMaterial(neighbors[face]))) continue;
                     Vec3 tint = shade[face];
                     if (block == 4 && face == 0) tint = {0.60f, 0.82f, 0.48f};
                     if (block == 5) tint = {0.66f, 0.82f, 1.0f};
@@ -327,6 +398,10 @@ void BlockRenderer::uploadCompletedChunkMesh() {
                      mesh.vertices.data(), GL_STATIC_DRAW);
     }
     gpuMesh.batches = std::move(mesh.batches);
+    auto existing = chunkMeshes_.find(key);
+    if (existing != chunkMeshes_.end() && existing->second.vertexBuffer != 0) {
+        glDeleteBuffers(1, &existing->second.vertexBuffer);
+    }
     chunkMeshes_[key] = std::move(gpuMesh);
 }
 
@@ -390,11 +465,6 @@ void BlockRenderer::render(std::shared_ptr<const network::WorldSnapshot> worldSn
     if (!initialized_ || !worldSnapshot || !worldSnapshot->isValid() || width <= 0 || height <= 0) return;
     const network::WorldSnapshot& world = *worldSnapshot;
     for (const auto& key : dirtyChunks_) {
-        const auto mesh = chunkMeshes_.find(key);
-        if (mesh != chunkMeshes_.end()) {
-            if (mesh->second.vertexBuffer != 0) glDeleteBuffers(1, &mesh->second.vertexBuffer);
-            chunkMeshes_.erase(mesh);
-        }
         requestedChunkMeshes_.erase(key);
     }
     dirtyChunks_.clear();
@@ -430,41 +500,51 @@ void BlockRenderer::render(std::shared_ptr<const network::WorldSnapshot> worldSn
     glActiveTexture(GL_TEXTURE0);
     constexpr GLsizei stride = static_cast<GLsizei>(8 * sizeof(float));
     std::string boundTexture;
-    for (auto& [chunkPos, gpuMesh] : chunkMeshes_) {
-        if (gpuMesh.vertexBuffer == 0 || !isChunkVisible(viewProjection, chunkPos.first, chunkPos.second)) continue;
-        glBindBuffer(GL_ARRAY_BUFFER, gpuMesh.vertexBuffer);
-        glEnableVertexAttribArray(0);
-        glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, stride, nullptr);
-        glEnableVertexAttribArray(1);
-        glVertexAttribPointer(1, 2, GL_FLOAT, GL_FALSE, stride,
-                              reinterpret_cast<const void*>(3 * sizeof(float)));
-        glEnableVertexAttribArray(2);
-        glVertexAttribPointer(2, 3, GL_FLOAT, GL_FALSE, stride,
-                              reinterpret_cast<const void*>(5 * sizeof(float)));
-        for (const ChunkMeshData::Batch& batch : gpuMesh.batches) {
-            if (batch.vertexCount == 0) continue;
-            const bool isWater = batch.material == static_cast<std::uint16_t>(block::BlockId::WATER);
-            auto texture = materialTextures_.find(batch.material);
-            if (texture == materialTextures_.end()) {
-                std::string path = textureForMaterial(batch.material);
-                if (!std::filesystem::exists(assetRoot_ / path)) {
-                    path = "minecraft/textures/block/stone.png";
+    for (int transparentPass = 0; transparentPass < 2; ++transparentPass) {
+        const bool drawTransparent = transparentPass != 0;
+        if (drawTransparent) {
+            glEnable(GL_BLEND);
+            glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+            glDepthMask(GL_FALSE);
+        } else {
+            glDisable(GL_BLEND);
+            glDepthMask(GL_TRUE);
+        }
+
+        for (auto& [chunkPos, gpuMesh] : chunkMeshes_) {
+            if (gpuMesh.vertexBuffer == 0 || !isChunkVisible(viewProjection, chunkPos.first, chunkPos.second)) continue;
+            glBindBuffer(GL_ARRAY_BUFFER, gpuMesh.vertexBuffer);
+            glEnableVertexAttribArray(0);
+            glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, stride, nullptr);
+            glEnableVertexAttribArray(1);
+            glVertexAttribPointer(1, 2, GL_FLOAT, GL_FALSE, stride,
+                                  reinterpret_cast<const void*>(3 * sizeof(float)));
+            glEnableVertexAttribArray(2);
+            glVertexAttribPointer(2, 3, GL_FLOAT, GL_FALSE, stride,
+                                  reinterpret_cast<const void*>(5 * sizeof(float)));
+            for (const ChunkMeshData::Batch& batch : gpuMesh.batches) {
+                if (batch.vertexCount == 0 || isTranslucentMaterial(batch.material) != drawTransparent) continue;
+                auto texture = materialTextures_.find(batch.material);
+                if (texture == materialTextures_.end()) {
+                    std::string path = textureForMaterial(batch.material);
+                    if (!std::filesystem::exists(assetRoot_ / path)) {
+                        path = "minecraft/textures/block/stone.png";
+                    }
+                    if (!textures_->getTexture(path)) textures_->loadTexture(path);
+                    texture = materialTextures_.emplace(batch.material, std::move(path)).first;
                 }
-                if (!textures_->getTexture(path)) textures_->loadTexture(path);
-                texture = materialTextures_.emplace(batch.material, std::move(path)).first;
+                if (boundTexture != texture->second) {
+                    textures_->bindTexture(texture->second);
+                    boundTexture = texture->second;
+                }
+                program_->setUniform("materialOpacity",
+                                     drawTransparent ? opacityForMaterial(batch.material) : 1.0f);
+                glDrawArrays(GL_TRIANGLES, batch.firstVertex, batch.vertexCount);
             }
-            if (boundTexture != texture->second) {
-                textures_->bindTexture(texture->second);
-                boundTexture = texture->second;
-            }
-            if (isWater) {
-                glEnable(GL_BLEND);
-                glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
-            }
-            glDrawArrays(GL_TRIANGLES, batch.firstVertex, batch.vertexCount);
-            if (isWater) glDisable(GL_BLEND);
         }
     }
+    glDepthMask(GL_TRUE);
+    glDisable(GL_BLEND);
     glBindVertexArray(0);
     ShaderProgram::stopUsing();
     glDisable(GL_DEPTH_TEST);

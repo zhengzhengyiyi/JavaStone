@@ -4,11 +4,11 @@
 namespace network::packet::c2s::login {
 
 void LoginHelloC2SPacket::read(PacketByteBuf& buf) {
-    playerName = buf.readString(256);
+    playerName = buf.readString(16);
 }
 
 void LoginHelloC2SPacket::write(PacketByteBuf& buf) const {
-    buf.writeString(playerName, 256);
+    buf.writeString(playerName, 16);
 }
 
 } // namespace network::packet::c2s::login

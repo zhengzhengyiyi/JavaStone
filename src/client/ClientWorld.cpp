@@ -4,12 +4,14 @@
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
 #include <utility>
 
 namespace client {
 namespace {
 
 constexpr double COLLISION_EPSILON = 1.0e-7;
+constexpr double COLLISION_SEPARATION = 1.0e-4;
 constexpr double MAX_COLLISION_STEP = 0.2;
 
 }
@@ -71,6 +73,54 @@ ClientWorld::MoveResult ClientWorld::move(const Math::Box& box, const Math::Vec3
     double offsetX = 0.0;
     double offsetY = 0.0;
     double offsetZ = 0.0;
+    if (collides(box)) {
+        const int minX = static_cast<int>(std::floor(box.x1 + COLLISION_EPSILON));
+        const int minY = static_cast<int>(std::floor(box.y1 + COLLISION_EPSILON));
+        const int minZ = static_cast<int>(std::floor(box.z1 + COLLISION_EPSILON));
+        const int maxX = static_cast<int>(std::floor(box.x2 - COLLISION_EPSILON));
+        const int maxY = static_cast<int>(std::floor(box.y2 - COLLISION_EPSILON));
+        const int maxZ = static_cast<int>(std::floor(box.z2 - COLLISION_EPSILON));
+        int firstSolidX = maxX;
+        int firstSolidZ = maxZ;
+        int lastSolidX = minX;
+        int lastSolidZ = minZ;
+        int highestSolidY = minY;
+
+        for (int y = minY; y <= maxY; ++y) {
+            for (int z = minZ; z <= maxZ; ++z) {
+                for (int x = minX; x <= maxX; ++x) {
+                    if (!isSolidBlock(x, y, z) || !box.intersects(x, y, z, x + 1.0, y + 1.0, z + 1.0)) {
+                        continue;
+                    }
+                    firstSolidX = std::min(firstSolidX, x);
+                    lastSolidX = std::max(lastSolidX, x);
+                    firstSolidZ = std::min(firstSolidZ, z);
+                    lastSolidZ = std::max(lastSolidZ, z);
+                    highestSolidY = std::max(highestSolidY, y);
+                }
+            }
+        }
+
+        const Math::Vec3d escapes[] = {
+            {firstSolidX - box.x2 - COLLISION_EPSILON, 0.0, 0.0},
+            {lastSolidX + 1.0 - box.x1 + COLLISION_EPSILON, 0.0, 0.0},
+            {0.0, 0.0, firstSolidZ - box.z2 - COLLISION_EPSILON},
+            {0.0, 0.0, lastSolidZ + 1.0 - box.z1 + COLLISION_EPSILON},
+            {0.0, highestSolidY + 1.0 - box.y1 + COLLISION_EPSILON, 0.0}
+        };
+        double shortestEscape = std::numeric_limits<double>::infinity();
+        for (const auto& escape : escapes) {
+            const double distance = std::abs(escape.x) + std::abs(escape.y) + std::abs(escape.z);
+            if (distance >= shortestEscape || collides(box.offset(escape.x, escape.y, escape.z))) continue;
+            shortestEscape = distance;
+            offsetX = escape.x;
+            offsetY = escape.y;
+            offsetZ = escape.z;
+        }
+    }
+    const double pushOutX = offsetX;
+    const double pushOutY = offsetY;
+    const double pushOutZ = offsetZ;
     const auto boxAtOffset = [&]() {
         return box.offset(offsetX, offsetY, offsetZ);
     };
@@ -99,13 +149,14 @@ ClientWorld::MoveResult ClientWorld::move(const Math::Box& box, const Math::Vec3
 
             double allowed = 0.0;
             double blocked = 1.0;
-            for (int iteration = 0; iteration < 16; ++iteration) {
+            for (int iteration = 0; iteration < 24; ++iteration) {
                 const double fraction = (allowed + blocked) * 0.5;
                 *axisOffset = previousOffset + step * fraction;
                 if (collides(boxAtOffset())) blocked = fraction;
                 else allowed = fraction;
             }
-            const double clipped = step * allowed;
+            const double clippedDistance = std::max(0.0, std::abs(step * allowed) - COLLISION_SEPARATION);
+            const double clipped = direction * clippedDistance;
             *axisOffset = previousOffset + clipped;
             applied[axis] += clipped;
             if (axis == 1) result.verticalCollision = true;
@@ -114,7 +165,7 @@ ClientWorld::MoveResult ClientWorld::move(const Math::Box& box, const Math::Vec3
         }
     }
 
-    result.movement = Math::Vec3d(applied[0], applied[1], applied[2]);
+    result.movement = Math::Vec3d(pushOutX + applied[0], pushOutY + applied[1], pushOutZ + applied[2]);
     result.onGround = result.verticalCollision && movement.y < 0.0;
     return result;
 }

@@ -48,7 +48,7 @@ Camera::Matrix4 Camera::makeViewProjection(float aspect, double eyeX, double eye
     const Vector3 forward = normalize({-std::sin(yaw) * horizontalScale,
                                        -std::sin(pitch),
                                        std::cos(yaw) * horizontalScale});
-    const Vector3 side = normalize(cross(forward, {0.0f, 1.0f, 0.0f}));
+    const Vector3 side = normalize({-std::cos(yaw), 0.0f, -std::sin(yaw)});
     const Vector3 up = cross(side, forward);
     const Matrix4 view = {
         side[0], up[0], -forward[0], 0.0f,

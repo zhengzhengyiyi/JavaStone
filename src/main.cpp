@@ -1,6 +1,7 @@
 #include "client/MainArguments.h"
 #include "client/MinecraftClient.h"
 #include "server/DedicatedServer.h"
+#include "server/command/CommandSuggestion.h"
 
 #include <csignal>
 #include <cstdlib>
@@ -86,6 +87,10 @@ int runDedicatedServer(int argc, char* argv[]) {
 
 int main(int argc, char* argv[]) {
     try {
+        // Initialize command suggestion system
+        server::command::CommandSuggestionRegistry::getInstance().initializeDefaults();
+        server::command::CommandManager::init();
+
         if (hasFlag(argc, argv, "server")) {
             return runDedicatedServer(argc, argv);
         }

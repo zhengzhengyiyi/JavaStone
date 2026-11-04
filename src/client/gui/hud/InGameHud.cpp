@@ -1,4 +1,32 @@
 #include "client/gui/hud/InGameHud.h"
+#include "block/Blocks.h"
+
+namespace {
+
+struct BlockIconTextures {
+    std::string top;
+    std::string xSide;
+    std::string zSide;
+};
+
+BlockIconTextures iconTextures(std::uint16_t blockId) {
+    const std::string name = block::Blocks::getName(static_cast<block::BlockId>(blockId));
+    const std::string shortName = name.substr(name.find(':') + 1);
+    if (shortName == "grass_block") {
+        return {"minecraft/textures/block/grass_block_top.png",
+                "minecraft/textures/block/grass_block_side.png",
+                "minecraft/textures/block/grass_block_side.png"};
+    }
+    if (shortName == "oak_log") {
+        return {"minecraft/textures/block/oak_log_top.png",
+                "minecraft/textures/block/oak_log.png",
+                "minecraft/textures/block/oak_log.png"};
+    }
+    const std::string texture = "minecraft/textures/block/" + shortName + ".png";
+    return {texture, texture, texture};
+}
+
+}
 
 namespace Client::Gui::Hud {
 
@@ -47,43 +75,22 @@ void InGameHud::renderHotbar(const DrawContext& context, int screenWidth, int sc
                       0xffffffffu);
     }
 
-    // Render hotbar items with 3D cubes using actual block textures
+    // Render placeable blocks as perspective-projected textured cubes.
     for (int i = 0; i < 9; ++i) {
         int slotX = hotbarX + 6 + i * 60; // 3x spacing
         int slotY = screenHeight - 48 - 9; // 3x offset
 
         inventory::ItemStack stack = playerInventory_->getStack(i);
         if (!stack.isEmpty()) {
-            // Map item ID to block texture path
-            std::string texturePath = "minecraft/textures/block/stone.png";
-            switch (stack.item) {
-                case 1: texturePath = "minecraft/textures/block/dirt.png"; break;
-                case 2: texturePath = "minecraft/textures/block/stone.png"; break;
-                case 3: texturePath = "minecraft/textures/block/oak_log.png"; break;
-                case 4: texturePath = "minecraft/textures/item/diamond_pickaxe.png"; break;
-                default: texturePath = "minecraft/textures/block/stone.png"; break;
-            }
-            
-            // Render 3D isometric cube with better perspective
-            if (context.image) {
-                // Top face (diamond shape)
-                context.image(texturePath,
-                              slotX + 15, slotY, 30, 15,   // Destination
-                              0, 0, 16, 16,                // Source
-                              16, 16,                      // Texture size
-                              0xffffffffu);
-                // Front face (rectangle, offset down)
-                context.image(texturePath,
-                              slotX, slotY + 15, 48, 24,    // Destination
-                              0, 0, 16, 16,                // Source
-                              16, 16,                      // Texture size
-                              0xffffffffu);
-                // Side face (parallelogram, offset right)
-                context.image(texturePath,
-                              slotX + 30, slotY + 15, 24, 12, // Destination
-                              0, 0, 16, 16,                   // Source
-                              16, 16,                         // Texture size
-                              0xffffffffu);
+            const auto blockId = inventory::blockIdForItem(stack.item);
+            if (blockId && context.blockItem) {
+                const BlockIconTextures textures = iconTextures(*blockId);
+                context.blockItem(textures.top, textures.xSide, textures.zSide,
+                                  slotX + 5, slotY - 5, 44);
+            } else if (stack.item == 4 && context.image) {
+                context.image("minecraft/textures/item/diamond_pickaxe.png",
+                              slotX, slotY - 8, 48, 48,
+                              0, 0, 16, 16, 16, 16, 0xffffffffu);
             }
             
             // Render item count if > 1

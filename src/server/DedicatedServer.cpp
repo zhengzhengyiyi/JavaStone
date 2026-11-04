@@ -121,6 +121,7 @@ void DedicatedServer::onClientConnected(std::shared_ptr<::network::RemoteClientC
         if (state == ::network::NetworkState::LOGIN) {
             if (auto hello = dynamic_cast<::network::packet::c2s::login::LoginHelloC2SPacket*>(packet.get())) {
                 session->playerName = hello->playerName;
+                session->handler->setPlayerName(session->playerName);
 
                 // Accept the login and switch the client to PLAY.
                 ::network::packet::s2c::login::LoginSuccessS2CPacket loginSuccess;
