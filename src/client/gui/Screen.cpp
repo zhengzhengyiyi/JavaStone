@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <sstream>
 #include <utility>
 
 #include <GLFW/glfw3.h>
@@ -509,6 +510,10 @@ bool Screen::mouseMoved(double mouseX, double mouseY) {
         }
     }
     return handled;
+}
+
+bool Screen::mouseScrolled(double) {
+    return false;
 }
 
 bool Screen::mouseReleased(double mouseX, double mouseY, int button) {

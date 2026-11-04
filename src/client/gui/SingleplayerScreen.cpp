@@ -52,9 +52,13 @@ std::string formatTimestamp(long long timestamp) {
 
 }
 
-SingleplayerScreen::SingleplayerScreen(BackHandler backHandler, SelectHandler selectHandler, OpenScreenHandler openScreenHandler, StartNewWorldHandler startNewWorldHandler)
-    : Screen("menu.singleplayer"), backHandler_(std::move(backHandler)), selectHandler_(std::move(selectHandler)), openScreenHandler_(std::move(openScreenHandler)), startNewWorldHandler_(std::move(startNewWorldHandler)) {
-    savesDirectory_ = "minecraft/saves";
+SingleplayerScreen::SingleplayerScreen(BackHandler backHandler, SelectHandler selectHandler,
+                                                                             OpenScreenHandler openScreenHandler,
+                                                                             StartNewWorldHandler startNewWorldHandler,
+                                                                             std::filesystem::path savesDirectory)
+        : Screen("menu.singleplayer"), backHandler_(std::move(backHandler)),
+            selectHandler_(std::move(selectHandler)), openScreenHandler_(std::move(openScreenHandler)),
+            startNewWorldHandler_(std::move(startNewWorldHandler)), savesDirectory_(std::move(savesDirectory)) {
 }
 
 void SingleplayerScreen::setSelf(std::shared_ptr<Screen> self) {

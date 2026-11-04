@@ -18,7 +18,7 @@ public:
     int slot = 0; // Slot index
     inventory::ItemStack stack;
 
-    int getId() const override { return 0x17; }
+    int getId() const override { return 0x16; }
     void read(PacketByteBuf& buf) override;
     void write(PacketByteBuf& buf) const override;
 };

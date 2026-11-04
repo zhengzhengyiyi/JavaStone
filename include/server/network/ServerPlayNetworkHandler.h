@@ -8,12 +8,14 @@
 #include "network/packet/PlayerActionC2SPacket.h"
 #include "network/packet/PlayerInteractBlockC2CPacket.h"
 #include "network/packet/UpdateSelectedSlotC2SPacket.h"
+#include "network/packet/ClientCommandC2SPacket.h"
 #include "network/Packet.h"
 #include "server/command/CommandManager.h"
 
 #include <functional>
 #include <array>
 #include <optional>
+#include <string>
 
 namespace server::network {
 
@@ -46,9 +48,11 @@ public:
     void onPlayerAction(const ::network::packet::c2s::play::PlayerActionC2SPacket& packet) override;
     void onPlayerInteractBlock(const ::network::packet::c2s::play::PlayerInteractBlockC2CPacket& packet) override;
     void onUpdateSelectedSlot(const ::network::packet::c2s::play::UpdateSelectedSlotC2SPacket& packet) override;
+    void onClientCommand(const ::network::packet::c2s::play::ClientCommandC2SPacket& packet) override;
 
     // Outgoing: send messages to client
     void sendChatMessage(const std::string& message);
+    void setPlayerName(std::string playerName);
 
     // Send any packet to client
     void sendPacket(std::shared_ptr<::network::Packet> packet);
@@ -65,6 +69,7 @@ private:
     SendPacketCallback sendPacket_;
     server::command::CommandManager commandManager_;
     server::command::CommandSource commandSource_;
+    std::string playerName_ = "Player";
     PlayerPositionCallback playerPositionCallback_;
     ChunkRequestCallback chunkRequestCallback_;
     PlayerActionCallback playerActionCallback_;
@@ -76,6 +81,8 @@ private:
     float playerYaw_ = 0.0f;
     float playerPitch_ = 0.0f;
     bool hasPlayerPosition_ = false;
+    int gameModeId_ = 0;
+    bool sneaking_ = false;
     int selectedSlot_ = 0;
     std::optional<std::array<int, 3>> breakingPos_;
 };

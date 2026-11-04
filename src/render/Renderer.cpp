@@ -195,6 +195,10 @@ Client::Gui::DrawContext Renderer::createDrawContext() {
         addImage(asset, x, y, width, height, u, v, sourceWidth, sourceHeight,
                  textureWidth, textureHeight, tint);
     };
+    context.blockItem = [this](const std::string& topTexture, const std::string& xSideTexture,
+                               const std::string& zSideTexture, int x, int y, int size) {
+        addBlockItem(topTexture, xSideTexture, zSideTexture, x, y, size);
+    };
     context.panorama = [this] { renderPanorama(); };
     return context;
 }
@@ -268,6 +272,62 @@ void Renderer::addImage(const std::string& asset, int x, int y, int width, int h
     appendVertex(guiVertices_, x1, y1, red, green, blue, alpha, left, top);
     appendVertex(guiVertices_, x2, y2, red, green, blue, alpha, right, bottom);
     appendVertex(guiVertices_, x1, y2, red, green, blue, alpha, left, bottom);
+}
+
+void Renderer::addBlockItem(const std::string& topTexture, const std::string& xSideTexture,
+                            const std::string& zSideTexture, int x, int y, int size) {
+    if (size <= 0) return;
+
+    struct Point3 { float x; float y; float z; };
+    struct Point2 { float x; float y; };
+    constexpr float invCameraLength = 1.0f / 7.0710678f;
+    constexpr float invHorizontalLength = 1.0f / 6.4031242f;
+    const Point3 camera = {4.0f * invCameraLength, 3.0f * invCameraLength, 5.0f * invCameraLength};
+    const Point3 right = {5.0f * invHorizontalLength, 0.0f, -4.0f * invHorizontalLength};
+    const Point3 up = {
+        camera.y * right.z - camera.z * right.y,
+        camera.z * right.x - camera.x * right.z,
+        camera.x * right.y - camera.y * right.x
+    };
+    const float scale = static_cast<float>(size) * 0.72f;
+    const float centerX = static_cast<float>(x) + static_cast<float>(size) * 0.5f;
+    const float centerY = static_cast<float>(y) + static_cast<float>(size) * 0.57f;
+    const auto project = [&](Point3 point) {
+        const float localX = point.x - 0.5f;
+        const float localY = point.y - 0.5f;
+        const float localZ = point.z - 0.5f;
+        return Point2{
+            centerX + (right.x * localX + right.y * localY + right.z * localZ) * scale,
+            centerY - (up.x * localX + up.y * localY + up.z * localZ) * scale
+        };
+    };
+    const auto drawQuad = [&](const std::string& texture, const std::array<Point3, 4>& points,
+                              unsigned int tint) {
+        const unsigned int textureId = loadTexture(texture);
+        if (batchTexture_ != static_cast<int>(textureId)) {
+            flushGui();
+            batchTexture_ = static_cast<int>(textureId);
+            batchTextureKey_ = texture;
+        }
+        const float red = static_cast<float>((tint >> 16) & 0xff) / 255.0f;
+        const float green = static_cast<float>((tint >> 8) & 0xff) / 255.0f;
+        const float blue = static_cast<float>(tint & 0xff) / 255.0f;
+        constexpr std::array<std::array<float, 2>, 4> uv = {{{0.0f, 1.0f}, {1.0f, 1.0f},
+                                                              {1.0f, 0.0f}, {0.0f, 0.0f}}};
+        std::array<Point2, 4> projected{};
+        for (std::size_t index = 0; index < points.size(); ++index) projected[index] = project(points[index]);
+        const auto append = [&](int index) {
+            appendVertex(guiVertices_, projected[index].x, projected[index].y,
+                         red, green, blue, 1.0f, uv[index][0], uv[index][1]);
+        };
+        append(0); append(1); append(2);
+        append(0); append(2); append(3);
+    };
+
+    // Draw the two vertical faces first, followed by the top face.
+    drawQuad(xSideTexture, {{{1,0,0}, {1,0,1}, {1,1,1}, {1,1,0}}}, 0xffb0b0b0u);
+    drawQuad(zSideTexture, {{{0,0,1}, {1,0,1}, {1,1,1}, {0,1,1}}}, 0xffd0d0d0u);
+    drawQuad(topTexture, {{{0,1,0}, {1,1,0}, {1,1,1}, {0,1,1}}}, 0xffffffffu);
 }
 
 void Renderer::addText(const std::string& text, int x, int y, unsigned int color, bool centered, int scale) {

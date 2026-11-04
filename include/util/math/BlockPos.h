@@ -41,6 +41,10 @@ class BlockPos : public Vec3i {
 public:
     static const BlockPos ORIGIN;
 
+    int x;
+    int y;
+    int z;
+
     BlockPos();
     BlockPos(int x, int y, int z);
     BlockPos(double x, double y, double z);

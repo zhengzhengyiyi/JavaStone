@@ -30,7 +30,7 @@ std::string javaStructureName(const std::string& registryName) {
 CommandResult LocateCommand::execute(const CommandSource& source,
                                      const std::vector<std::string>& arguments) {
     if (arguments.size() != 1) {
-        return {false, "Usage: /locate <Buried_Treasure|Desert_Pyramid|Jungle_Pyramid|Swamp_Hut|Mineshaft|Pillager_Outpost|Fortress|Stronghold|Ocean_Ruin|Igloo|Monument|EndCity|Mansion|Shipwreck|Village>"};
+        return {false, "Usage: /locate <structure>"};
     }
     if (!source.biomeAt) return {false, "Cannot locate structures without a biome source."};
 
@@ -45,8 +45,8 @@ CommandResult LocateCommand::execute(const CommandSource& source,
     const int distance = static_cast<int>(std::sqrt(static_cast<double>(dx) * dx +
                                                     static_cast<double>(dz) * dz));
     std::ostringstream message;
-    message << javaStructureName(located->name) << " at " << located->x << ", " << located->z
-            << " (" << distance << " blocks)";
+        message << "Located " << javaStructureName(located->name) << " at [" << located->x << ", ~, "
+            << located->z << "] (" << distance << " blocks)";
     return {true, message.str()};
 }
 

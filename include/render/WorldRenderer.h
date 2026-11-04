@@ -22,7 +22,7 @@ public:
                 double cameraX, double cameraY, double cameraZ, double cameraEyeHeight,
                 float cameraYaw, float cameraPitch, float fieldOfView,
                 double playerX, double playerY, double playerZ, float playerYaw,
-                float limbAngle, float limbDistance, bool renderPlayer,
+                float limbAngle, float limbDistance, bool renderPlayer, bool playerSneaking,
                 bool hasBlockTarget, int targetX, int targetY, int targetZ);
     void shutdown();
     bool isMeshPending() const;

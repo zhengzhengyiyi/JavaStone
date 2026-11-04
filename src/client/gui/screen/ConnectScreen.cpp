@@ -6,6 +6,9 @@
 #include "network/packet/GameJoinS2CPacket.h"
 #include "network/packet/KeepAliveS2CPacket.h"
 #include "network/packet/KeepAliveC2SPacket.h"
+#include "network/packet/ClientSettingsC2SPacket.h"
+#include "network/packet/PlayerPositionLookS2CPacket.h"
+#include "network/packet/TeleportConfirmC2SPacket.h"
 
 #include <algorithm>
 #include <chrono>
@@ -99,7 +102,9 @@ void ConnectScreen::connect(const std::string& address, int port) {
             if (auto login = dynamic_cast<network::packet::s2c::login::LoginSuccessS2CPacket*>(packet.get())) {
                 nc.setState(network::NetworkState::PLAY);
                 loginComplete_ = true;
-                (void)login;
+                network::packet::c2s::play::ClientSettingsC2SPacket settings;
+                settings.viewDistance = 8;
+                conn->send(settings);
                 return;
             }
 
@@ -116,6 +121,16 @@ void ConnectScreen::connect(const std::string& address, int port) {
                 data.playerName = username_;
                 join_ = data;
                 gameJoined_ = true;
+                return;
+            }
+
+            if (auto position = dynamic_cast<network::packet::s2c::play::PlayerPositionLookS2CPacket*>(packet.get())) {
+                join_.spawnX = position->x;
+                join_.spawnY = position->y;
+                join_.spawnZ = position->z;
+                network::packet::c2s::play::TeleportConfirmC2SPacket confirm;
+                confirm.teleportId = position->teleportId;
+                conn->send(confirm);
                 return;
             }
 
@@ -151,7 +166,7 @@ void ConnectScreen::connect(const std::string& address, int port) {
 
         // In Java: connection.send(new HandshakeC2SPacket(address, port, LOGIN))
         network::packet::c2s::handshake::HandshakeC2SPacket handshake;
-        handshake.protocolVersion = 1;
+        handshake.protocolVersion = network::packet::c2s::handshake::JAVA_REFERENCE_PROTOCOL_VERSION;
         handshake.address = address;
         handshake.port = static_cast<std::uint16_t>(port);
         handshake.nextState = network::NetworkState::LOGIN;

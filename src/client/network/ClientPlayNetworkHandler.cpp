@@ -1,5 +1,6 @@
 #include "client/network/ClientPlayNetworkHandler.h"
 #include "network/PacketByteBuf.h"
+#include "network/packet/TeleportConfirmC2SPacket.h"
 
 namespace client::network {
 
@@ -28,6 +29,8 @@ void ClientPlayNetworkHandler::handlePacket(const ::network::Packet& packet) {
         onPlayerPositionLook(*positionPacket);
     } else if (auto blockUpdate = dynamic_cast<const ::network::packet::s2c::play::BlockUpdateS2CPacket*>(&packet)) {
         onBlockUpdate(*blockUpdate);
+    } else if (auto gameState = dynamic_cast<const ::network::packet::s2c::play::GameStateChangeS2CPacket*>(&packet)) {
+        onGameStateChange(*gameState);
     } else if (auto keepAlive = dynamic_cast<const ::network::packet::s2c::play::KeepAliveS2CPacket*>(&packet)) {
         // Keep-alives are handled at the connection level; ignore here.
         (void)keepAlive;
@@ -60,11 +63,23 @@ void ClientPlayNetworkHandler::onPlayerPositionLook(
     if (playerPositionCallback_) {
         playerPositionCallback_(packet.x, packet.y, packet.z, packet.yaw, packet.pitch);
     }
+    if (vanillaJavaProtocol_) {
+        auto confirm = std::make_shared<::network::packet::c2s::play::TeleportConfirmC2SPacket>();
+        confirm->teleportId = packet.teleportId;
+        sendPacket_( *confirm );
+    }
 }
 
 void ClientPlayNetworkHandler::onBlockUpdate(
     const ::network::packet::s2c::play::BlockUpdateS2CPacket& packet) {
     if (blockUpdateCallback_) blockUpdateCallback_(packet);
+}
+
+void ClientPlayNetworkHandler::onGameStateChange(
+    const ::network::packet::s2c::play::GameStateChangeS2CPacket& packet) {
+    if (packet.reason == 3 && gameModeCallback_) {
+        gameModeCallback_(static_cast<int>(packet.value));
+    }
 }
 
 void ClientPlayNetworkHandler::setChatMessageCallback(std::function<void(const std::string&)> callback) {
@@ -88,6 +103,10 @@ void ClientPlayNetworkHandler::setGameJoinCallback(
 void ClientPlayNetworkHandler::setBlockUpdateCallback(
     std::function<void(const ::network::packet::s2c::play::BlockUpdateS2CPacket&)> callback) {
     blockUpdateCallback_ = std::move(callback);
+}
+
+void ClientPlayNetworkHandler::setGameModeCallback(std::function<void(int)> callback) {
+    gameModeCallback_ = std::move(callback);
 }
 
 } // namespace client::network

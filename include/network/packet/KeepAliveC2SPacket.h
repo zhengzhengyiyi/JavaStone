@@ -14,7 +14,7 @@ class KeepAliveC2SPacket : public Packet {
 public:
     long id = 0;
 
-    int getId() const override { return 0x10; }
+    int getId() const override { return 0x0F; }
     void read(PacketByteBuf& buf) override;
     void write(PacketByteBuf& buf) const override;
 };

@@ -144,6 +144,7 @@ void MinecraftClient::run() {
 
 	// Don't show title screen here - let splash screen show it when complete
 	bool wasMouseDown = false;
+	bool wasRightMouseDown = false;
 	constexpr auto tickInterval = std::chrono::milliseconds(50);
 	auto previousTickTime = std::chrono::steady_clock::now();
 	auto tickAccumulator = std::chrono::steady_clock::duration::zero();
@@ -178,12 +179,18 @@ void MinecraftClient::run() {
 		mouseX_ = mouseX;
 		mouseY_ = mouseY;
 		const auto activeScreen = currentScreen_;
+		const double scrollDelta = window.consumeScrollDelta();
 		if (activeScreen) {
+			if (scrollDelta != 0.0) activeScreen->mouseScrolled(scrollDelta);
 			activeScreen->mouseMoved(mouseX, mouseY);
 			const bool mouseDown = window.isMouseButtonDown(GLFW_MOUSE_BUTTON_LEFT);
+			const bool rightMouseDown = window.isMouseButtonDown(GLFW_MOUSE_BUTTON_RIGHT);
 			if (mouseDown && !wasMouseDown) activeScreen->mouseClicked(mouseX, mouseY, 0);
 			if (!mouseDown && wasMouseDown) activeScreen->mouseReleased(mouseX, mouseY, 0);
+			if (rightMouseDown && !wasRightMouseDown) activeScreen->mouseClicked(mouseX, mouseY, 1);
+			if (!rightMouseDown && wasRightMouseDown) activeScreen->mouseReleased(mouseX, mouseY, 1);
 			wasMouseDown = mouseDown;
+			wasRightMouseDown = rightMouseDown;
 			for (const int key : window.consumeKeyPresses()) activeScreen->keyPressed(key);
 			for (const char character : window.consumeCharacterInput()) activeScreen->charTyped(character);
 		}
@@ -271,11 +278,15 @@ void MinecraftClient::render() {
 		memoryMegabytes_ = residentMemoryBytes() / (1024 * 1024);
 	}
 
-	if (drawContext_.fill) drawContext_.fill(8, 8, 144, 30, 0x99000000u);
+	const std::string fpsText = "FPS: " + std::to_string(fps_);
+	const std::string memoryText = "MEM: " + std::to_string(memoryMegabytes_) + " MB";
+	const int debugTextWidth = std::max(
+		drawContext_.textWidth ? drawContext_.textWidth(fpsText, 2) : static_cast<int>(fpsText.size()) * 12,
+		drawContext_.textWidth ? drawContext_.textWidth(memoryText, 2) : static_cast<int>(memoryText.size()) * 12);
+	if (drawContext_.fill) drawContext_.fill(8, 32, debugTextWidth + 16, 48, 0x99000000u);
 	if (drawContext_.text) {
-		drawContext_.text("FPS: " + std::to_string(fps_), 14, 11, 0xffffffffu, false, 1);
-		drawContext_.text("MEM: " + std::to_string(memoryMegabytes_) + " MB",
-			14, 22, 0xffffffffu, false, 1);
+		drawContext_.text(fpsText, 14, 34, 0xffffffffu, false, 2);
+		drawContext_.text(memoryText, 14, 54, 0xffffffffu, false, 2);
 	}
 }
 
@@ -396,6 +407,8 @@ void MinecraftClient::showTitleScreen(Render::Window& window) {
 						openScreen(loadingScreen);
 					});
 				}
+				,
+				arguments_.gameDirectory / "minecraft" / "saves"
 			);
 			singleplayerScreen->setSelf(singleplayerScreen);
 			openScreen(singleplayerScreen);

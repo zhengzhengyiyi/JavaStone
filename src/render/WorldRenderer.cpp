@@ -63,7 +63,7 @@ void WorldRenderer::render(std::shared_ptr<const network::WorldSnapshot> world,
                            double cameraX, double cameraY, double cameraZ, double cameraEyeHeight,
                            float cameraYaw, float cameraPitch, float fieldOfView,
                            double playerX, double playerY, double playerZ, float playerYaw,
-                           float limbAngle, float limbDistance, bool renderPlayer,
+                           float limbAngle, float limbDistance, bool renderPlayer, bool playerSneaking,
                            bool hasBlockTarget, int targetX, int targetY, int targetZ) {
     if (!initialized_ || width <= 0 || height <= 0) return;
     const Camera::Matrix4 viewProjection = Camera::makeViewProjection(
@@ -74,7 +74,7 @@ void WorldRenderer::render(std::shared_ptr<const network::WorldSnapshot> world,
         glEnable(GL_DEPTH_TEST);
         glDepthFunc(GL_LEQUAL);
         playerRenderer_.render(viewProjection, playerX, playerY, playerZ, playerYaw,
-                               limbAngle, limbDistance);
+                               limbAngle, limbDistance, playerSneaking);
         glDisable(GL_DEPTH_TEST);
     }
     if (hasBlockTarget) {

@@ -32,6 +32,7 @@ Window::Window(int width, int height, const char* title, bool fullscreen) : m_wi
     glfwSetWindowUserPointer(m_window, this);
     glfwSetKeyCallback(m_window, &Window::onKey);
     glfwSetCharCallback(m_window, &Window::onCharacter);
+    glfwSetScrollCallback(m_window, &Window::onScroll);
 }
 
 Window::~Window() {
@@ -107,6 +108,12 @@ std::string Window::consumeCharacterInput() {
     return result;
 }
 
+double Window::consumeScrollDelta() {
+    const double result = scrollDelta_;
+    scrollDelta_ = 0.0;
+    return result;
+}
+
 void Window::requestClose() {
     glfwSetWindowShouldClose(m_window, GLFW_TRUE);
 }
@@ -133,6 +140,11 @@ void Window::onCharacter(GLFWwindow* window, unsigned int codepoint) {
     auto* instance = static_cast<Window*>(glfwGetWindowUserPointer(window));
     if (!instance || codepoint < 32 || codepoint > 126) return;
     instance->characterInput_.push_back(static_cast<char>(codepoint));
+}
+
+void Window::onScroll(GLFWwindow* window, double, double yOffset) {
+    auto* instance = static_cast<Window*>(glfwGetWindowUserPointer(window));
+    if (instance) instance->scrollDelta_ += yOffset;
 }
 
 }

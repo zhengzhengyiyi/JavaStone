@@ -1,20 +1,87 @@
 #include "world/structure/StructureManager.h"
-
+#include "world/structure/Structure.h"
+#include "world/structure/pool/StructurePoolBasedGenerator.h"
 #include "world/structure/BuriedTreasureGenerator.h"
 #include "world/structure/DesertTempleGenerator.h"
 #include "world/structure/JungleTempleGenerator.h"
 #include "world/structure/SwampHutGenerator.h"
+#include "world/structure/VillageGenerator.h"
 #include "world/structure/StructureFeature.h"
 #include "world/gen/ChunkRandom.h"
+#include "nbt/NbtIo.h"
 
 #include <algorithm>
 #include <cmath>
 #include <cctype>
 #include <limits>
+#include <filesystem>
 
 namespace world::structure {
-namespace {
 
+StructureManager::StructureManager()
+    : poolRegistry(&pool::StructurePoolBasedGenerator::REGISTRY),
+      structureBasePath("data/minecraft/structures") {}
+
+StructureManager::StructureManager(const std::filesystem::path& structureBasePath)
+    : poolRegistry(&pool::StructurePoolBasedGenerator::REGISTRY),
+      structureBasePath(structureBasePath) {}
+
+void StructureManager::generateStructures(StructureContext& context) {
+    BuriedTreasureGenerator::generate(context);
+    DesertTempleGenerator::generate(context);
+    SwampHutGenerator::generate(context);
+    JungleTempleGenerator::generate(context);
+    VillageGenerator::generate(context);
+}
+
+std::shared_ptr<Structure> StructureManager::getStructureOrBlank(const std::string& id) {
+    auto structure = getStructure(id);
+    if (structure) return structure;
+    
+    // Return blank structure if not found
+    return std::make_shared<Structure>();
+}
+
+std::shared_ptr<Structure> StructureManager::getStructure(const std::string& id) {
+    // Check cache first
+    auto it = structures.find(id);
+    if (it != structures.end()) {
+        return it->second;
+    }
+    
+    // Load from file
+    std::filesystem::path structurePath = structureBasePath / (id + ".nbt");
+    if (!std::filesystem::exists(structurePath)) {
+        // Try with minecraft: prefix
+        std::string idStr = id;
+        if (idStr.rfind("minecraft:", 0) == 0) {
+            idStr = idStr.substr(10);
+        }
+        structurePath = structureBasePath / (idStr + ".nbt");
+    }
+    
+    if (!std::filesystem::exists(structurePath)) {
+        return nullptr;
+    }
+    
+    auto nbt = nbt::NbtIo::readCompressed(structurePath);
+    if (!nbt) {
+        return nullptr;
+    }
+    
+    auto structure = Structure::read(nbt);
+    if (structure) {
+        structures[id] = structure;
+    }
+    
+    return structure;
+}
+
+void StructureManager::unloadStructure(const std::string& id) {
+    structures.erase(id);
+}
+
+namespace {
 std::string canonicalName(std::string name) {
     std::transform(name.begin(), name.end(), name.begin(), [](unsigned char c) {
         return static_cast<char>(std::tolower(c));
@@ -31,7 +98,7 @@ std::string canonicalName(std::string name) {
     if (name == "ocean_ruin") return "ocean_ruin";
     if (name == "igloo") return "igloo";
     if (name == "monument") return "monument";
-    if (name == "end_city") return "end_city";
+    if (name == "end_city" || name == "endcity") return "end_city";
     if (name == "mansion") return "mansion";
     if (name == "shipwreck") return "shipwreck";
     if (name == "village") return "village";
@@ -138,22 +205,10 @@ bool passesStartChance(const std::string& name, std::int64_t seed, int chunkX, i
         random.setStructureSeed(seed, chunkX, chunkZ, 14357618);
         return random.nextFloat() < 0.05f;
     }
-    if (name == "village") {
-        gen::ChunkRandom random;
-        random.setStructureSeed(seed, chunkX, chunkZ, 10387312);
-        return random.nextFloat() < 0.25f;
-    }
     return true;
 }
 
 } // namespace
-
-void StructureManager::generateStructures(StructureContext& context) {
-    BuriedTreasureGenerator::generate(context);
-    DesertTempleGenerator::generate(context);
-    SwampHutGenerator::generate(context);
-    JungleTempleGenerator::generate(context);
-}
 
 std::optional<LocatedStructure> StructureManager::locateStructure(const std::string& requestedName,
                                                                   std::int64_t worldSeed,

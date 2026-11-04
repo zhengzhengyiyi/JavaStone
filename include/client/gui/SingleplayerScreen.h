@@ -29,7 +29,10 @@ public:
     // Called when a new world should be created and entered
     using StartNewWorldHandler = std::function<void(const std::string& worldName, const std::string& seed, const std::string& gameMode, bool cheatsEnabled)>;
 
-    explicit SingleplayerScreen(BackHandler backHandler = {}, SelectHandler selectHandler = {}, OpenScreenHandler openScreenHandler = {}, StartNewWorldHandler startNewWorldHandler = {});
+    explicit SingleplayerScreen(BackHandler backHandler = {}, SelectHandler selectHandler = {},
+                                OpenScreenHandler openScreenHandler = {},
+                                StartNewWorldHandler startNewWorldHandler = {},
+                                std::filesystem::path savesDirectory = "minecraft/saves");
 
     void setSelf(std::shared_ptr<Screen> self);
     void init(int width, int height) override;

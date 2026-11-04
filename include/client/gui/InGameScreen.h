@@ -6,12 +6,14 @@
 #include "client/ClientWorld.h"
 #include "client/GameOptions.h"
 #include "network/Packets.h"
+#include "network/packet/PlayerActionC2SPacket.h"
 #include "render/GameRenderer.h"
 #include "inventory/PlayerInventory.h"
 #include "client/gui/hud/InGameHud.h"
 #include "util/math/BlockPos.h"
 
 #include <atomic>
+#include <chrono>
 #include <deque>
 #include <functional>
 #include <future>
@@ -59,6 +61,8 @@ public:
     bool keyPressed(int key) override;
     bool charTyped(char character) override;
     bool mouseClicked(double mouseX, double mouseY, int button) override;
+    bool mouseScrolled(double amount) override;
+    bool mouseReleased(double mouseX, double mouseY, int button) override;
     bool shouldCloseOnEscape() const override { return false; }
     void setClientViewDistance(int distance);
 
@@ -82,7 +86,21 @@ private:
             int z = 0;
             std::uint16_t state = 0;
         };
+        struct PlayerPositionUpdate {
+            double x = 0.0;
+            double y = 0.0;
+            double z = 0.0;
+            float yaw = 0.0f;
+            float pitch = 0.0f;
+        };
         std::deque<BlockUpdate> blockUpdates;
+        std::optional<PlayerPositionUpdate> playerPosition;
+        std::optional<int> gameModeId;
+    };
+
+    struct ChatMessageQueue {
+        std::mutex mutex;
+        std::deque<std::string> messages;
     };
 
     void openPauseMenu();
@@ -91,10 +109,15 @@ private:
     void startChunkLoad(int centerChunkX, int centerChunkZ, int radius);
     void applyLoadedChunks();
     void applyBlockUpdates();
+    void applyChatMessages();
+    void applyPlayerPositionUpdate();
+    void applyGameModeUpdate();
     void unloadChunksOutsideViewDistance();
-    void openChatScreen();
+    void openChatScreen(bool commandMode);
     void markBlockAndAdjacentChunksDirty(int worldX, int worldZ);
     void markChunkAndAdjacentChunksDirty(int chunkX, int chunkZ);
+    void sendBlockAction(network::packet::c2s::play::PlayerActionC2SPacket::Action action,
+                         const Math::BlockPos& pos, Math::Direction side);
     struct BlockRaycastHit {
         Math::BlockPos pos;
         Math::Direction side;
@@ -129,6 +152,11 @@ private:
     bool initialMeshSubmitted_ = false;
     bool expandedSnapshotPrepared_ = false;
     std::vector<std::string> chatMessages_;
+    bool miningHeld_ = false;
+    bool lastSneakCommand_ = false;
+    std::optional<Math::BlockPos> miningPosition_;
+    Math::Direction miningSide_ = Math::Direction::DOWN;
+    double miningProgress_ = 0.0;
 
     GameOptions& gameOptions_;
 
@@ -138,6 +166,7 @@ private:
     // Re-chunk: fire establish() on a background thread when the player walks
     // far enough from the current snapshot centre.
     std::shared_ptr<ChunkLoadQueue> chunkLoadQueue_ = std::make_shared<ChunkLoadQueue>();
+    std::shared_ptr<ChatMessageQueue> chatMessageQueue_ = std::make_shared<ChatMessageQueue>();
     std::future<bool> pendingSnapshot_;
     int pendingCenterChunkX_ = 0;
     int pendingCenterChunkZ_ = 0;
@@ -146,6 +175,7 @@ private:
     int snapshotCentreZ_ = 0;
     // Monotonically increasing revision so BlockRenderer always detects a new snapshot
     std::uint64_t nextRevision_ = 1;
+    std::chrono::steady_clock::time_point lastPlayerSaveTime_ = std::chrono::steady_clock::now();
 
     // Inventory and HUD
     std::shared_ptr<inventory::PlayerInventory> playerInventory_;

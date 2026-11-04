@@ -33,6 +33,8 @@ private:
     void addImage(const std::string& asset, int x, int y, int width, int height,
                   int u, int v, int sourceWidth, int sourceHeight,
                   int textureWidth, int textureHeight, unsigned int tint);
+    void addBlockItem(const std::string& topTexture, const std::string& xSideTexture,
+                      const std::string& zSideTexture, int x, int y, int size);
     void addText(const std::string& text, int x, int y, unsigned int color, bool centered, int scale);
     unsigned int loadTexture(const std::string& asset);
     void loadPanorama();

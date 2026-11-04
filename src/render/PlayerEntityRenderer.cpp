@@ -167,7 +167,7 @@ void main() {
 
 void PlayerEntityRenderer::render(const Camera::Matrix4& viewProjection,
                                   double x, double y, double z, float yaw,
-                                  float limbAngle, float limbDistance) {
+                                  float limbAngle, float limbDistance, bool sneaking) {
     if (!program_ || !textures_) return;
     if (vertexArray_ == 0) {
         GLuint vertexArray = 0;
@@ -181,6 +181,23 @@ void PlayerEntityRenderer::render(const Camera::Matrix4& viewProjection,
     }
 
     std::vector<float> vertices = buildAnimatedPlayerModel(limbAngle, limbDistance);
+    if (sneaking) {
+        constexpr float crouchAngle = 0.5f;
+        constexpr float pivotY = 1.5f;
+        const float cosineCrouch = std::cos(crouchAngle);
+        const float sineCrouch = std::sin(crouchAngle);
+        for (std::size_t index = 576; index < vertices.size(); index += 8) {
+            if (index >= 1152 && index < 2304) continue;
+            const float relativeY = vertices[index + 1] - pivotY;
+            const float localZ = vertices[index + 2];
+            vertices[index + 1] = pivotY + relativeY * cosineCrouch - localZ * sineCrouch;
+            vertices[index + 2] = relativeY * sineCrouch + localZ * cosineCrouch;
+        }
+        for (std::size_t index = 0; index < 576; index += 8) {
+            vertices[index + 1] -= 0.04f;
+            vertices[index + 2] += 0.08f;
+        }
+    }
     constexpr float pi = 3.14159265358979323846f;
     const float radians = yaw * pi / 180.0f;
     const float cosine = std::cos(radians);

@@ -1,7 +1,9 @@
 #include "server/network/ServerPlayNetworkHandler.h"
 #include "network/packet/ChatMessageS2CPacket.h"
 #include "network/packet/PlayerPositionLookS2CPacket.h"
+#include "network/packet/GameStateChangeS2CPacket.h"
 #include "world/ChunkDistance.h"
+#include "util/math/Box.h"
 #include <cmath>
 #include <sstream>
 
@@ -24,6 +26,8 @@ void ServerPlayNetworkHandler::handlePacket(const ::network::Packet& packet) {
         onPlayerInteractBlock(*interact);
     } else if (auto selectedSlot = dynamic_cast<const ::network::packet::c2s::play::UpdateSelectedSlotC2SPacket*>(&packet)) {
         onUpdateSelectedSlot(*selectedSlot);
+    } else if (auto command = dynamic_cast<const ::network::packet::c2s::play::ClientCommandC2SPacket*>(&packet)) {
+        onClientCommand(*command);
     } else if (auto keepAlive = dynamic_cast<const ::network::packet::c2s::play::KeepAliveC2SPacket*>(&packet)) {
         // Client responded to a keep-alive; nothing to do for now.
         (void)keepAlive;
@@ -39,23 +43,19 @@ void ServerPlayNetworkHandler::onChatMessage(const ::network::packet::c2s::play:
 
     // Check if it's a command (starts with /)
     if (!message.empty() && message[0] == '/') {
-        // Extract command and arguments
-        std::istringstream input(message);
-        std::string commandLine;
-        input >> commandLine; // Skip the /
-
-        // Get the rest as arguments
-        std::string rest;
-        std::getline(input, rest);
-
-        // Execute command
-        auto result = commandManager_.execute(commandLine, commandSource_);
+        auto result = commandManager_.execute(message, commandSource_);
+        if (result.gameModeId >= 0) {
+            gameModeId_ = result.gameModeId;
+            ::network::packet::s2c::play::GameStateChangeS2CPacket gameModeChange;
+            gameModeChange.reason = 3;
+            gameModeChange.value = static_cast<float>(result.gameModeId);
+            sendPacket_(gameModeChange);
+        }
 
         // Send result back to client
         sendChatMessage(result.message);
     } else {
-        // Regular chat message - echo back for now
-        sendChatMessage("Chat: " + message);
+        sendChatMessage("<" + playerName_ + "> " + message);
     }
 }
 
@@ -104,7 +104,7 @@ void ServerPlayNetworkHandler::onRequestChunks(
 void ServerPlayNetworkHandler::onPlayerAction(
     const ::network::packet::c2s::play::PlayerActionC2SPacket& packet) {
     using Action = ::network::packet::c2s::play::PlayerActionC2SPacket::Action;
-    if (!hasPlayerPosition_) return;
+    if (!hasPlayerPosition_ || gameModeId_ == 3) return;
     const double dx = playerX_ - (packet.blockX + 0.5);
     const double dy = playerY_ - (packet.blockY + 0.5) + 1.5;
     const double dz = playerZ_ - (packet.blockZ + 0.5);
@@ -123,11 +123,30 @@ void ServerPlayNetworkHandler::onPlayerAction(
 
 void ServerPlayNetworkHandler::onPlayerInteractBlock(
     const ::network::packet::c2s::play::PlayerInteractBlockC2CPacket& packet) {
-    if (!hasPlayerPosition_ || packet.hand < 0 || packet.hand > 1 || packet.face < 0 || packet.face > 5) return;
+    if (!hasPlayerPosition_ || gameModeId_ == 3 || packet.hand < 0 || packet.hand > 1 || packet.face < 0 || packet.face > 5) return;
     const double dx = playerX_ - (packet.blockX + 0.5);
     const double dy = playerY_ - (packet.blockY + 0.5) + 1.5;
     const double dz = playerZ_ - (packet.blockZ + 0.5);
     if (dx * dx + dy * dy + dz * dz >= 64.0) return;
+
+    int placeOffsetX = 0;
+    int placeOffsetY = 0;
+    int placeOffsetZ = 0;
+    switch (packet.face) {
+    case 0: placeOffsetY = -1; break;
+    case 1: placeOffsetY = 1; break;
+    case 2: placeOffsetZ = -1; break;
+    case 3: placeOffsetZ = 1; break;
+    case 4: placeOffsetX = -1; break;
+    case 5: placeOffsetX = 1; break;
+    default: return;
+    }
+    const Math::Box playerBounds(playerX_ - 0.3, playerY_, playerZ_ - 0.3,
+                                 playerX_ + 0.3, playerY_ + 1.8, playerZ_ + 0.3);
+    if (playerBounds.intersects(packet.blockX + placeOffsetX, packet.blockY + placeOffsetY,
+                                packet.blockZ + placeOffsetZ,
+                                packet.blockX + placeOffsetX + 1.0, packet.blockY + placeOffsetY + 1.0,
+                                packet.blockZ + placeOffsetZ + 1.0)) return;
     if (blockInteractCallback_) blockInteractCallback_(packet, selectedSlot_);
 }
 
@@ -138,11 +157,22 @@ void ServerPlayNetworkHandler::onUpdateSelectedSlot(
     if (selectedSlotCallback_) selectedSlotCallback_(selectedSlot_);
 }
 
+void ServerPlayNetworkHandler::onClientCommand(
+    const ::network::packet::c2s::play::ClientCommandC2SPacket& packet) {
+    using Mode = ::network::packet::c2s::play::ClientCommandC2SPacket::Mode;
+    if (packet.mode == Mode::START_SNEAKING) sneaking_ = true;
+    else if (packet.mode == Mode::STOP_SNEAKING) sneaking_ = false;
+}
+
 void ServerPlayNetworkHandler::sendChatMessage(const std::string& message) {
     ::network::packet::s2c::play::ChatMessageS2CPacket packet;
     packet.message = message;
     packet.type = 0; // Chat message type
     sendPacket_(packet);
+}
+
+void ServerPlayNetworkHandler::setPlayerName(std::string playerName) {
+    playerName_ = std::move(playerName);
 }
 
 void ServerPlayNetworkHandler::sendPacket(std::shared_ptr<::network::Packet> packet) {

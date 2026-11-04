@@ -22,6 +22,7 @@ public:
     bool isKeyDown(int key) const;
     std::vector<int> consumeKeyPresses();
     std::string consumeCharacterInput();
+    double consumeScrollDelta();
     void requestClose();
     void setVSync(bool enabled);
     void swapBuffers();
@@ -30,6 +31,7 @@ public:
 private:
     static void onKey(GLFWwindow* window, int key, int scanCode, int action, int modifiers);
     static void onCharacter(GLFWwindow* window, unsigned int codepoint);
+    static void onScroll(GLFWwindow* window, double xOffset, double yOffset);
 
     GLFWwindow* m_window;
     bool cursorLocked_ = false;
@@ -38,6 +40,7 @@ private:
     double previousCursorY_ = 0.0;
     std::vector<int> keyPresses_;
     std::string characterInput_;
+    double scrollDelta_ = 0.0;
 };
 
 }

@@ -49,7 +49,7 @@ public:
 
     void read(PacketByteBuf& buf) override;
     void write(PacketByteBuf& buf) const override;
-    int getId() const override { return 0x15; }
+    int getId() const override { return 0x11; }
 };
 
 /**
@@ -67,7 +67,7 @@ public:
 
     void read(PacketByteBuf& buf) override;
     void write(PacketByteBuf& buf) const override;
-    int getId() const override { return 0x16; }
+    int getId() const override { return 0x13; }
 };
 
 /**
@@ -92,7 +92,7 @@ public:
 
     void read(PacketByteBuf& buf) override;
     void write(PacketByteBuf& buf) const override;
-    int getId() const override { return 0x17; }
+    int getId() const override { return 0x12; }
 };
 
 } // namespace network::packet::c2s::play

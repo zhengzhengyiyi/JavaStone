@@ -1,16 +1,22 @@
 #include "client/gui/InGameScreen.h"
+#include "server/command/LocateCommand.h"
 #include "client/gui/GameMenuScreen.h"
 #include "client/gui/SettingsScreen.h"
 #include "client/gui/ChatScreen.h"
 #include "client/gui/hud/InGameHud.h"
 #include "client/IntegratedClient.h"
+#include "block/Blocks.h"
 #include "render/Window.h"
 #include "world/ChunkDistance.h"
 #include "world/WorldSaveHandler.h"
+#include "world/structure/StructureContext.h"
 #include "world/structure/StructureManager.h"
+#include "world/structure/VillageGenerator.h"
+#include "world/gen/BiomeRegistry.h"
 #include "network/packet/PlayerActionC2SPacket.h"
 #include "network/packet/PlayerInteractBlockC2CPacket.h"
 #include "network/packet/UpdateSelectedSlotC2SPacket.h"
+#include "network/packet/ClientCommandC2SPacket.h"
 
 #include <GLFW/glfw3.h>
 #include <algorithm>
@@ -66,36 +72,45 @@ InGameScreen::InGameScreen(Render::Window& window,
     inGameHud_ = std::make_unique<Client::Gui::Hud::InGameHud>(playerInventory_);
 
     player_.setPosition(spawnX, spawnY, spawnZ, spawnYaw, spawnPitch);
+    player_.setSpectator(gameMode_ == "spectator");
     player_.initializeMovementTracking();
-    integratedClient_->setPlayerPositionCallback([this](double x, double y, double z, float yaw, float pitch) {
-        player_.setPositionFromServer(x, y, z, yaw, pitch);
+    const auto chunkLoadQueue = chunkLoadQueue_;
+    const auto chatMessageQueue = chatMessageQueue_;
+    integratedClient_->setPlayerPositionCallback([chunkLoadQueue](double x, double y, double z, float yaw, float pitch) {
+        std::lock_guard<std::mutex> lock(chunkLoadQueue->mutex);
+        chunkLoadQueue->playerPosition = ChunkLoadQueue::PlayerPositionUpdate{x, y, z, yaw, pitch};
     });
 
     // Set up chat message callback
-    integratedClient_->setChatMessageCallback([this](const std::string& message) {
-        chatMessages_.push_back(message);
-        if (chatMessages_.size() > 10) {
-            chatMessages_.erase(chatMessages_.begin());
+    integratedClient_->setChatMessageCallback([chatMessageQueue](const std::string& message) {
+        std::lock_guard<std::mutex> lock(chatMessageQueue->mutex);
+        chatMessageQueue->messages.push_back(message);
+        while (chatMessageQueue->messages.size() > 10) {
+            chatMessageQueue->messages.pop_front();
         }
     });
 
     // Set up chunk data callback - receive chunks from server
-    integratedClient_->setChunkDataCallback([this](int chunkX, int chunkZ,
-                                                   const std::vector<std::uint16_t>& blocks,
-                                                   const std::vector<std::uint8_t>& biomes) {
+    integratedClient_->setChunkDataCallback([chunkLoadQueue](int chunkX, int chunkZ,
+                                                             const std::vector<std::uint16_t>& blocks,
+                                                             const std::vector<std::uint8_t>& biomes) {
         LoadedChunk chunk;
         chunk.chunkX = chunkX;
         chunk.chunkZ = chunkZ;
         chunk.blocks = blocks;
         chunk.biomes = biomes;
 
-        std::lock_guard<std::mutex> lock(chunkLoadQueue_->mutex);
-        chunkLoadQueue_->chunks.push_back(std::move(chunk));
+        std::lock_guard<std::mutex> lock(chunkLoadQueue->mutex);
+        chunkLoadQueue->chunks.push_back(std::move(chunk));
     });
-    integratedClient_->getNetworkHandler()->setBlockUpdateCallback([this](const auto& packet) {
-        std::lock_guard<std::mutex> lock(chunkLoadQueue_->mutex);
-        chunkLoadQueue_->blockUpdates.push_back({packet.blockX, packet.blockY, packet.blockZ,
-                                                  static_cast<std::uint16_t>(packet.blockState)});
+    integratedClient_->getNetworkHandler()->setBlockUpdateCallback([chunkLoadQueue](const auto& packet) {
+        std::lock_guard<std::mutex> lock(chunkLoadQueue->mutex);
+        chunkLoadQueue->blockUpdates.push_back({packet.blockX, packet.blockY, packet.blockZ,
+                                                 static_cast<std::uint16_t>(packet.blockState)});
+    });
+    integratedClient_->getNetworkHandler()->setGameModeCallback([chunkLoadQueue](int gameModeId) {
+        std::lock_guard<std::mutex> lock(chunkLoadQueue->mutex);
+        chunkLoadQueue->gameModeId = gameModeId;
     });
 
     if (snapshot_) {
@@ -138,16 +153,79 @@ void InGameScreen::setClientViewDistance(int distance) {
 }
 
 void InGameScreen::tick() {
+    applyPlayerPositionUpdate();
+    applyGameModeUpdate();
+    if (saveHandler_ && std::chrono::steady_clock::now() - lastPlayerSaveTime_ >= std::chrono::seconds(5)) {
+        world::SavedPlayerPosition position;
+        position.x = player_.getX();
+        position.y = player_.getY();
+        position.z = player_.getZ();
+        position.yaw = player_.getYaw();
+        position.pitch = player_.getPitch();
+        position.onGround = player_.isOnGround();
+        saveHandler_->savePlayerData(playerUuid_, position);
+        lastPlayerSaveTime_ = std::chrono::steady_clock::now();
+    }
     double mouseDeltaX = 0.0;
     double mouseDeltaY = 0.0;
     window_.getMouseDelta(mouseDeltaX, mouseDeltaY);
     player_.look(mouseDeltaX, mouseDeltaY, mouseSensitivity_, invertYMouse_);
     player_.setInput(window_.isKeyDown(GLFW_KEY_W), window_.isKeyDown(GLFW_KEY_S),
                      window_.isKeyDown(GLFW_KEY_A), window_.isKeyDown(GLFW_KEY_D),
-                     window_.isKeyDown(GLFW_KEY_SPACE), window_.isKeyDown(GLFW_KEY_LEFT_CONTROL));
+                     window_.isKeyDown(GLFW_KEY_SPACE), window_.isKeyDown(GLFW_KEY_LEFT_SHIFT),
+                     window_.isKeyDown(GLFW_KEY_LEFT_CONTROL));
+    if (player_.isSneaking() != lastSneakCommand_) {
+        auto packet = std::make_shared<network::packet::c2s::play::ClientCommandC2SPacket>();
+        packet->mode = player_.isSneaking()
+            ? network::packet::c2s::play::ClientCommandC2SPacket::Mode::START_SNEAKING
+            : network::packet::c2s::play::ClientCommandC2SPacket::Mode::STOP_SNEAKING;
+        integratedClient_->getNetworkHandler()->sendPacket(packet);
+        lastSneakCommand_ = player_.isSneaking();
+    }
     player_.tickMovement(*clientWorld_);
     player_.sendMovementPackets(*integratedClient_);
     applyBlockUpdates();
+    applyChatMessages();
+
+    if (miningHeld_ && miningPosition_) {
+        const auto hit = raycastBlock(3.0);
+        const bool sameTarget = hit && hit->pos.getX() == miningPosition_->getX() &&
+            hit->pos.getY() == miningPosition_->getY() && hit->pos.getZ() == miningPosition_->getZ();
+        if (!sameTarget) {
+            sendBlockAction(network::packet::c2s::play::PlayerActionC2SPacket::Action::ABORT_DESTROY_BLOCK,
+                            *miningPosition_, miningSide_);
+            miningPosition_.reset();
+            miningProgress_ = 0.0;
+        } else {
+            const int localX = miningPosition_->getX() - snapshot_->originX;
+            const int localZ = miningPosition_->getZ() - snapshot_->originZ;
+            const std::uint16_t blockId = snapshot_->getBlock(localX, miningPosition_->getY(), localZ);
+            const float hardness = block::Blocks::getHardness(static_cast<block::BlockId>(blockId));
+            const block::BlockDefinition& definition =
+                block::Blocks::fromRawId(blockId);
+            const inventory::ItemStack heldItem = playerInventory_->getMainHandStack();
+            const bool hasPickaxe = heldItem.item == 4;
+            const bool harvestable = definition.naturalStone ? hasPickaxe : true;
+            const double toolSpeed = definition.naturalStone && hasPickaxe ? 8.0 : 1.0;
+            if (hardness < 0.0f) {
+                miningProgress_ = 0.0;
+            } else if (hardness == 0.0f) {
+                sendBlockAction(network::packet::c2s::play::PlayerActionC2SPacket::Action::STOP_DESTROY_BLOCK,
+                                *miningPosition_, miningSide_);
+                miningPosition_.reset();
+                miningProgress_ = 0.0;
+            } else {
+                const double hardnessTicks = static_cast<double>(hardness) * (harvestable ? 30.0 : 100.0);
+                miningProgress_ += toolSpeed / hardnessTicks;
+                if (miningProgress_ >= 1.0) {
+                    sendBlockAction(network::packet::c2s::play::PlayerActionC2SPacket::Action::STOP_DESTROY_BLOCK,
+                                    *miningPosition_, miningSide_);
+                    miningPosition_.reset();
+                    miningProgress_ = 0.0;
+                }
+            }
+        }
+    }
 
     // Tick HUD
     if (inGameHud_) {
@@ -289,6 +367,22 @@ void InGameScreen::applyLoadedChunks() {
         const int localZ = chunk.chunkZ * 16 - snapshot_->originZ;
         if (localX < 0 || localZ < 0 || localX + 16 > snapshot_->width || localZ + 16 > snapshot_->depth ||
             chunk.blocks.size() != 16 * 16 * 256) continue;
+        if (saveHandler_ && saveHandler_->loadChunk(*snapshot_, chunk.chunkX, chunk.chunkZ)) {
+            for (int y = 0; y < 256; ++y) {
+                for (int z = 0; z < 16; ++z) {
+                    for (int x = 0; x < 16; ++x) {
+                        chunk.blocks[(static_cast<std::size_t>(y) * 16 + z) * 16 + x] =
+                            snapshot_->getBlock(localX + x, y, localZ + z);
+                    }
+                }
+            }
+            if (!snapshot_->biomes.empty()) {
+                for (int z = 0; z < 16; ++z) {
+                    std::copy_n(snapshot_->biomes.begin() + static_cast<std::size_t>(localZ + z) * snapshot_->width + localX,
+                                16, chunk.biomes.begin() + z * 16);
+                }
+            }
+        }
         for (int y = 0; y < 256; ++y) {
             for (int z = 0; z < 16; ++z) {
                 const std::size_t destination =
@@ -308,7 +402,26 @@ void InGameScreen::applyLoadedChunks() {
         markChunkAndAdjacentChunksDirty(chunk.chunkX, chunk.chunkZ);
         changed = true;
     }
-    if (changed) snapshot_->revision = nextRevision_++;
+    if (changed) {
+        const std::vector<int> noHeightmap;
+        world::structure::StructureContext context{
+            snapshot_->blocks, noHeightmap, noHeightmap,
+            snapshot_->originX, snapshot_->originZ, snapshot_->width, snapshot_->depth,
+            snapshot_->minY, snapshot_->height, worldSeed_,
+            [this](int worldX, int worldZ) -> const world::gen::BiomeDefinition& {
+                const int localX = worldX - snapshot_->originX;
+                const int localZ = worldZ - snapshot_->originZ;
+                if (localX < 0 || localX >= snapshot_->width || localZ < 0 || localZ >= snapshot_->depth ||
+                    snapshot_->biomes.empty()) {
+                    return world::gen::BiomeRegistry::fromName("plains");
+                }
+                const std::size_t index = static_cast<std::size_t>(localZ) * snapshot_->width + localX;
+                return world::gen::BiomeRegistry::fromRawId(snapshot_->biomes[index]);
+            }
+        };
+        world::structure::VillageGenerator::generate(context);
+        snapshot_->revision = nextRevision_++;
+    }
 }
 
 void InGameScreen::applyBlockUpdates() {
@@ -332,6 +445,43 @@ void InGameScreen::applyBlockUpdates() {
         changed = true;
     }
     if (changed) snapshot_->revision = nextRevision_++;
+}
+
+void InGameScreen::applyChatMessages() {
+    std::deque<std::string> messages;
+    {
+        std::lock_guard<std::mutex> lock(chatMessageQueue_->mutex);
+        messages.swap(chatMessageQueue_->messages);
+    }
+    for (auto& message : messages) {
+        chatMessages_.push_back(std::move(message));
+        if (chatMessages_.size() > 10) {
+            chatMessages_.erase(chatMessages_.begin());
+        }
+    }
+}
+
+void InGameScreen::applyPlayerPositionUpdate() {
+    std::optional<ChunkLoadQueue::PlayerPositionUpdate> update;
+    {
+        std::lock_guard<std::mutex> lock(chunkLoadQueue_->mutex);
+        update.swap(chunkLoadQueue_->playerPosition);
+    }
+    if (update) {
+        player_.setPositionFromServer(update->x, update->y, update->z, update->yaw, update->pitch);
+    }
+}
+
+void InGameScreen::applyGameModeUpdate() {
+    std::optional<int> gameModeId;
+    {
+        std::lock_guard<std::mutex> lock(chunkLoadQueue_->mutex);
+        gameModeId.swap(chunkLoadQueue_->gameModeId);
+    }
+    if (!gameModeId || *gameModeId < 0 || *gameModeId > 3) return;
+    static const char* const gameModes[] = {"survival", "creative", "adventure", "spectator"};
+    gameMode_ = gameModes[*gameModeId];
+    player_.setSpectator(gameMode_ == "spectator");
 }
 
 void InGameScreen::unloadChunksOutsideViewDistance() {
@@ -411,7 +561,9 @@ void InGameScreen::renderWorld() {
                       static_cast<float>(gameOptions_.fov),
                       player_.getStandingEyeHeight(),
                       player_.getX(), player_.getY(), player_.getZ(), player_.getYaw(),
-                      player_.getLimbAngle(), player_.getLimbDistance(), cameraPerspective_ != 0,
+                      player_.getLimbAngle(), player_.getLimbDistance(),
+                      cameraPerspective_ != 0 && gameMode_ != "spectator",
+                      player_.isSneaking(),
                       target.has_value(), target ? target->pos.getX() : 0,
                       target ? target->pos.getY() : 0, target ? target->pos.getZ() : 0);
         initialMeshSubmitted_ = true;
@@ -442,16 +594,30 @@ void InGameScreen::render(const DrawContext& context, double /*mouseX*/, double 
             std::to_string(static_cast<int>(player_.getX())) + " / " +
             std::to_string(static_cast<int>(player_.getY())) + " / " +
             std::to_string(static_cast<int>(player_.getZ()));
-        context.text(pos, 4, 4, 0xffffffff, false, 1);
+        context.text(pos, 4, 4, 0xffffffff, false, 2);
         context.text("WASD: move  Space/Shift: up/down  T: chat  Esc: menu",
                      4, height_ - 12, 0xffaaaa00, false, 1);
+        if (gameMode_ == "spectator") {
+            const int speedPercent = static_cast<int>(std::lround(player_.getSpectatorSpeedMultiplier() * 100.0));
+            context.text("Fly speed: " + std::to_string(speedPercent) + "%",
+                         4, height_ - 28, 0xffffffffu, false, 1);
+        }
     }
 
-    // Display chat messages
-    int chatY = height_ - 40;
-    for (const auto& msg : chatMessages_) {
-        if (context.text) context.text(msg, 4, chatY, 0xffffffff, false, 1);
-        chatY -= 12;
+    // Display recent chat like the in-game chat HUD.
+    const int chatWidth = static_cast<int>((width_ - 4) * std::clamp(gameOptions_.chatWidth, 0.0, 1.0));
+    constexpr int chatFontScale = 2;
+    constexpr int chatRowHeight = 20;
+    const int maxChatMessages = std::min(10, std::max(0, (height_ - 80) / chatRowHeight));
+    int chatY = height_ - 64;
+    int displayedMessages = 0;
+    for (auto message = chatMessages_.rbegin(); message != chatMessages_.rend() && displayedMessages < maxChatMessages;
+         ++message, ++displayedMessages, chatY -= chatRowHeight) {
+        const int textWidth = context.textWidth ? context.textWidth(*message, chatFontScale)
+                                                : static_cast<int>(message->size()) * 6 * chatFontScale;
+        const int backgroundWidth = std::min(chatWidth, textWidth + 6);
+        if (context.fill) context.fill(2, chatY - 2, backgroundWidth, chatRowHeight, 0x66000000u);
+        if (context.text) context.text(*message, 4, chatY, 0xffffffffu, false, chatFontScale);
     }
 }
 
@@ -461,7 +627,7 @@ bool InGameScreen::keyPressed(int key) {
         return true;
     }
     if (key == GLFW_KEY_T || key == GLFW_KEY_SLASH) {
-        openChatScreen();
+        openChatScreen(key == GLFW_KEY_SLASH);
         return true;
     }
     if (key == GLFW_KEY_F5) {
@@ -471,6 +637,7 @@ bool InGameScreen::keyPressed(int key) {
     }
     // Hotbar slot selection (1-9 keys)
     if (key >= GLFW_KEY_1 && key <= GLFW_KEY_9) {
+        if (gameMode_ == "spectator") return true;
         int slot = key - GLFW_KEY_1;
         if (playerInventory_) {
             playerInventory_->setSelectedSlot(slot);
@@ -484,21 +651,18 @@ bool InGameScreen::keyPressed(int key) {
 }
 
 bool InGameScreen::mouseClicked(double mouseX, double mouseY, int button) {
+    if (gameMode_ == "spectator") return true;
     // Button 0 = left click (break block)
     // Button 1 = right click (place block)
     if (button == 0) {
         const auto hit = raycastBlock(3.0);
         if (hit) {
-            for (const auto action : {network::packet::c2s::play::PlayerActionC2SPacket::Action::START_DESTROY_BLOCK,
-                                      network::packet::c2s::play::PlayerActionC2SPacket::Action::STOP_DESTROY_BLOCK}) {
-                auto packet = std::make_shared<network::packet::c2s::play::PlayerActionC2SPacket>();
-                packet->action = action;
-                packet->blockX = hit->pos.getX();
-                packet->blockY = hit->pos.getY();
-                packet->blockZ = hit->pos.getZ();
-                packet->direction = static_cast<int>(hit->side);
-                integratedClient_->getNetworkHandler()->sendPacket(packet);
-            }
+            miningHeld_ = true;
+            miningPosition_ = hit->pos;
+            miningSide_ = hit->side;
+            miningProgress_ = 0.0;
+            sendBlockAction(network::packet::c2s::play::PlayerActionC2SPacket::Action::START_DESTROY_BLOCK,
+                            hit->pos, hit->side);
         }
         return true;
     } else if (button == 1) {
@@ -510,9 +674,13 @@ bool InGameScreen::mouseClicked(double mouseX, double mouseY, int button) {
             const bool insideSnapshot = localX >= 0 && localZ >= 0 && localX < snapshot_->width &&
                 localZ < snapshot_->depth && target.getY() >= snapshot_->minY &&
                 target.getY() < snapshot_->minY + snapshot_->height;
+            const Math::Box placementBounds(target);
+            const bool intersectsPlayer = placementBounds.intersects(player_.getBoundingBox());
             const int selectedSlot = playerInventory_->getSelectedSlot();
             inventory::ItemStack stack = playerInventory_->getStack(selectedSlot);
-            if (insideSnapshot && !stack.isEmpty() && snapshot_->getBlock(localX, target.getY(), localZ) == 0) {
+            const auto placeBlockId = inventory::blockIdForItem(stack.item);
+            if (insideSnapshot && !intersectsPlayer && !stack.isEmpty() && placeBlockId &&
+                snapshot_->getBlock(localX, target.getY(), localZ) == 0) {
                 auto packet = std::make_shared<network::packet::c2s::play::PlayerInteractBlockC2CPacket>();
                 packet->blockX = hit->pos.getX();
                 packet->blockY = hit->pos.getY();
@@ -529,10 +697,41 @@ bool InGameScreen::mouseClicked(double mouseX, double mouseY, int button) {
                 }
                 playerInventory_->setStack(selectedSlot, stack);
             }
+
         }
         return true;
     }
     return false;
+}
+
+bool InGameScreen::mouseScrolled(double amount) {
+    if (gameMode_ != "spectator" || amount == 0.0) return false;
+    player_.adjustSpectatorSpeed(amount);
+    return true;
+}
+
+bool InGameScreen::mouseReleased(double, double, int button) {
+    if (button != 0) return false;
+    miningHeld_ = false;
+    if (miningPosition_) {
+        sendBlockAction(network::packet::c2s::play::PlayerActionC2SPacket::Action::ABORT_DESTROY_BLOCK,
+                        *miningPosition_, miningSide_);
+        miningPosition_.reset();
+    }
+    miningProgress_ = 0.0;
+    return true;
+}
+
+void InGameScreen::sendBlockAction(
+    network::packet::c2s::play::PlayerActionC2SPacket::Action action,
+    const Math::BlockPos& pos, Math::Direction side) {
+    auto packet = std::make_shared<network::packet::c2s::play::PlayerActionC2SPacket>();
+    packet->action = action;
+    packet->blockX = pos.getX();
+    packet->blockY = pos.getY();
+    packet->blockZ = pos.getZ();
+    packet->direction = static_cast<int>(side);
+    integratedClient_->getNetworkHandler()->sendPacket(packet);
 }
 
 std::optional<InGameScreen::BlockRaycastHit> InGameScreen::raycastBlock(double maxDistance) const {
@@ -612,12 +811,27 @@ bool InGameScreen::charTyped(char character) {
     return false;
 }
 
-void InGameScreen::openChatScreen() {
+void InGameScreen::openChatScreen(bool commandMode) {
     window_.setCursorLocked(false);
+    const auto inGameScreen = std::static_pointer_cast<InGameScreen>(shared_from_this());
     auto chatScreen = std::make_shared<ChatScreen>(
         integratedClient_->getNetworkHandler(),
-        [this]() {
-            window_.setCursorLocked(true);
+        [this, inGameScreen]() {
+            if (openScreen_) openScreen_(inGameScreen);
+        },
+        commandMode ? "/" : "",
+        gameOptions_.autoSuggestions,
+        [inGameScreen]() {
+            inGameScreen->applyChatMessages();
+            return inGameScreen->chatMessages_;
+        },
+        [this]() -> server::command::CommandSource {
+            server::command::CommandSource source;
+            source.worldSeed = worldSeed_;
+            source.x = static_cast<int>(player_.getX());
+            source.z = static_cast<int>(player_.getZ());
+            source.player = &player_;
+            return source;
         }
     );
     openScreen_(chatScreen);

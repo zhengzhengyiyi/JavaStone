@@ -27,7 +27,81 @@ enum class BlockId : std::uint16_t {
     SNOW_BLOCK = 15,
     MYCELIUM = 16,
     ICE = 17,
-    CLAY = 18
+    CLAY = 18,
+    COBBLESTONE = 19,
+    MOSSY_COBBLESTONE = 20,
+    OAK_PLANKS = 21,
+    OAK_LOG = 22,
+    STRIPPED_OAK_LOG = 23,
+    OAK_STAIRS = 24,
+    GLASS_PANE = 25,
+    WHITE_TERRACOTTA = 26,
+    COBWEB = 27,
+    STRUCTURE_BLOCK = 28,
+    JIGSAW = 29,
+    STRUCTURE_VOID = 30,
+    TORCH = 31,
+    WALL_TORCH = 32,
+    GRASS_PATH = 33,
+    OAK_FENCE = 34,
+    SPRUCE_FENCE = 35,
+    BIRCH_FENCE = 36,
+    JUNGLE_FENCE = 37,
+    ACACIA_FENCE = 38,
+    DARK_OAK_FENCE = 39,
+    NETHER_BRICK_FENCE = 40,
+    LADDER = 41,
+    IRON_BARS = 42,
+    NETHER_BRICKS = 43,
+    PURPUR_BLOCK = 44,
+    END_STONE_BRICKS = 45,
+    WHEAT = 46,
+    CARROTS = 47,
+    POTATOES = 48,
+    BEETROOTS = 49,
+    DOOR = 50,
+    BRICKS = 51,
+    CHEST = 52,
+    DISPENSER = 53,
+    SMOOTH_SANDSTONE = 54,
+    CUT_SANDSTONE = 55,
+    TERRACOTTA = 56,
+    SMOOTH_SANDSTONE_STAIRS = 57,
+    SMOOTH_SANDSTONE_SLAB = 58,
+    MELON_STEM = 59,
+    ACACIA_PLANKS = 60,
+    ACACIA_STAIRS = 61,
+    ACACIA_LOG = 62,
+    ACACIA_WOOD = 63,
+    ORANGE_TERRACOTTA = 64,
+    YELLOW_TERRACOTTA = 65,
+    RED_TERRACOTTA = 66,
+    SPRUCE_PLANKS = 67,
+    SPRUCE_SLAB = 68,
+    STRIPPED_SPRUCE_LOG = 69,
+    STRIPPED_SPRUCE_WOOD = 70,
+    BROWN_STAINED_GLASS_PANE = 71,
+    LANTERN = 72,
+    PUMPKIN_STEM = 73,
+    SMOOTH_SANDSTONE_WALL = 74,
+    SANDSTONE_WALL = 75,
+    CAMPFIRE = 76,
+    PINE = 77,
+    ACACIA_FENCE_GATE = 78,
+    BIRCH_FENCE_GATE = 79,
+    DARK_OAK_FENCE_GATE = 80,
+    JUNGLE_FENCE_GATE = 81,
+    OAK_FENCE_GATE = 82,
+    SPRUCE_FENCE_GATE = 83,
+    SPRUCE_LOG = 84,
+    BIRCH_LOG = 85,
+    JUNGLE_LOG = 86,
+    DARK_OAK_LOG = 87,
+    MELON = 88,
+    PUMPKIN = 89,
+    SWEET_BERRY_BUSH = 90,
+    SANDSTONE_STAIRS = 91,
+    SANDSTONE_SLAB = 92
 };
 
 struct BlockDefinition {
@@ -41,10 +115,105 @@ struct BlockDefinition {
 
 class Blocks {
 public:
+    static std::shared_ptr<class Block> AIR;
+    static std::shared_ptr<class Block> BEDROCK;
+    static std::shared_ptr<class Block> STONE;
+    static std::shared_ptr<class Block> DIRT;
+    static std::shared_ptr<class Block> GRASS_BLOCK;
+    static std::shared_ptr<class Block> WATER;
+    static std::shared_ptr<class Block> GRANITE;
+    static std::shared_ptr<class Block> DIORITE;
+    static std::shared_ptr<class Block> ANDESITE;
+    static std::shared_ptr<class Block> COARSE_DIRT;
+    static std::shared_ptr<class Block> PODZOL;
+    static std::shared_ptr<class Block> SAND;
+    static std::shared_ptr<class Block> GRAVEL;
+    static std::shared_ptr<class Block> RED_SAND;
+    static std::shared_ptr<class Block> SANDSTONE;
+    static std::shared_ptr<class Block> SNOW_BLOCK;
+    static std::shared_ptr<class Block> MYCELIUM;
+    static std::shared_ptr<class Block> ICE;
+    static std::shared_ptr<class Block> CLAY;
+    static std::shared_ptr<class Block> COBBLESTONE;
+    static std::shared_ptr<class Block> MOSSY_COBBLESTONE;
+    static std::shared_ptr<class Block> OAK_PLANKS;
+    static std::shared_ptr<class Block> OAK_LOG;
+    static std::shared_ptr<class Block> STRIPPED_OAK_LOG;
+    static std::shared_ptr<class Block> OAK_STAIRS;
+    static std::shared_ptr<class Block> GLASS_PANE;
+    static std::shared_ptr<class Block> WHITE_TERRACOTTA;
+    static std::shared_ptr<class Block> COBWEB;
+    static std::shared_ptr<class Block> STRUCTURE_BLOCK;
+    static std::shared_ptr<class Block> JIGSAW;
+    static std::shared_ptr<class Block> STRUCTURE_VOID;
+    static std::shared_ptr<class Block> TORCH;
+    static std::shared_ptr<class Block> WALL_TORCH;
+    static std::shared_ptr<class Block> GRASS_PATH;
+    static std::shared_ptr<class Block> OAK_FENCE;
+    static std::shared_ptr<class Block> SPRUCE_FENCE;
+    static std::shared_ptr<class Block> BIRCH_FENCE;
+    static std::shared_ptr<class Block> JUNGLE_FENCE;
+    static std::shared_ptr<class Block> ACACIA_FENCE;
+    static std::shared_ptr<class Block> DARK_OAK_FENCE;
+    static std::shared_ptr<class Block> NETHER_BRICK_FENCE;
+    static std::shared_ptr<class Block> LADDER;
+    static std::shared_ptr<class Block> IRON_BARS;
+    static std::shared_ptr<class Block> NETHER_BRICKS;
+    static std::shared_ptr<class Block> PURPUR_BLOCK;
+    static std::shared_ptr<class Block> END_STONE_BRICKS;
+    static std::shared_ptr<class Block> WHEAT;
+    static std::shared_ptr<class Block> CARROTS;
+    static std::shared_ptr<class Block> POTATOES;
+    static std::shared_ptr<class Block> BEETROOTS;
+    static std::shared_ptr<class Block> DOOR;
+    static std::shared_ptr<class Block> BRICKS;
+    static std::shared_ptr<class Block> CHEST;
+    static std::shared_ptr<class Block> DISPENSER;
+    static std::shared_ptr<class Block> SMOOTH_SANDSTONE;
+    static std::shared_ptr<class Block> CUT_SANDSTONE;
+    static std::shared_ptr<class Block> TERRACOTTA;
+    static std::shared_ptr<class Block> SMOOTH_SANDSTONE_STAIRS;
+    static std::shared_ptr<class Block> SMOOTH_SANDSTONE_SLAB;
+    static std::shared_ptr<class Block> MELON_STEM;
+    static std::shared_ptr<class Block> ACACIA_PLANKS;
+    static std::shared_ptr<class Block> ACACIA_STAIRS;
+    static std::shared_ptr<class Block> ACACIA_LOG;
+    static std::shared_ptr<class Block> ACACIA_WOOD;
+    static std::shared_ptr<class Block> ORANGE_TERRACOTTA;
+    static std::shared_ptr<class Block> YELLOW_TERRACOTTA;
+    static std::shared_ptr<class Block> RED_TERRACOTTA;
+    static std::shared_ptr<class Block> SPRUCE_PLANKS;
+    static std::shared_ptr<class Block> SPRUCE_SLAB;
+    static std::shared_ptr<class Block> STRIPPED_SPRUCE_LOG;
+    static std::shared_ptr<class Block> STRIPPED_SPRUCE_WOOD;
+    static std::shared_ptr<class Block> BROWN_STAINED_GLASS_PANE;
+    static std::shared_ptr<class Block> LANTERN;
+    static std::shared_ptr<class Block> PUMPKIN_STEM;
+    static std::shared_ptr<class Block> SMOOTH_SANDSTONE_WALL;
+    static std::shared_ptr<class Block> SANDSTONE_WALL;
+    static std::shared_ptr<class Block> CAMPFIRE;
+    static std::shared_ptr<class Block> PINE;
+    static std::shared_ptr<class Block> ACACIA_FENCE_GATE;
+    static std::shared_ptr<class Block> BIRCH_FENCE_GATE;
+    static std::shared_ptr<class Block> DARK_OAK_FENCE_GATE;
+    static std::shared_ptr<class Block> JUNGLE_FENCE_GATE;
+    static std::shared_ptr<class Block> OAK_FENCE_GATE;
+    static std::shared_ptr<class Block> SPRUCE_FENCE_GATE;
+    static std::shared_ptr<class Block> SPRUCE_LOG;
+    static std::shared_ptr<class Block> BIRCH_LOG;
+    static std::shared_ptr<class Block> JUNGLE_LOG;
+    static std::shared_ptr<class Block> DARK_OAK_LOG;
+    static std::shared_ptr<class Block> MELON;
+    static std::shared_ptr<class Block> PUMPKIN;
+    static std::shared_ptr<class Block> SWEET_BERRY_BUSH;
+    static std::shared_ptr<class Block> SANDSTONE_STAIRS;
+    static std::shared_ptr<class Block> SANDSTONE_SLAB;
+
     // Loads every blockstate asset as a runtime block definition. The first 19
     // IDs stay fixed for world-generation compatibility; remaining names are
     // assigned in sorted resource-name order.
     static void initialize(const std::filesystem::path& blockstatesDirectory);
+    static void initializeBlocks();
     static const std::vector<BlockDefinition>& all();
     static std::size_t count();
     static bool contains(const std::string& name);
@@ -53,6 +222,7 @@ public:
     static const BlockDefinition& fromRawId(std::uint16_t id);
     static const BlockDefinition& fromName(const std::string& name);
     static std::string getName(BlockId id);
+    static float getHardness(BlockId id);
     static bool isOpaque(BlockId id);
     static bool isNaturalStone(BlockId id);
     static bool isNaturalDirt(BlockId id);

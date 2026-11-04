@@ -2,6 +2,8 @@
 #include "network/NetworkState.h"
 #include "network/Packet.h"
 #include "network/PacketByteBuf.h"
+#include "network/packet/GameJoinS2CPacket.h"
+#include "network/packet/ChunkDataS2CPacket.h"
 
 #include <algorithm>
 #include <cstring>
@@ -99,6 +101,38 @@ void NetworkConnection::feed(const std::uint8_t* data, std::size_t length) {
 
         PacketByteBuf buf(body);
         const std::int32_t packetId = buf.readVarInt();
+
+        if (vanillaJavaProtocol_ && state_ == NetworkState::PLAY &&
+            side_ == NetworkSide::CLIENTBOUND) {
+            if (packetId == 0x25) {
+                auto join = std::make_unique<packet::s2c::play::GameJoinS2CPacket>();
+                try {
+                    join->entityId = buf.readInt();
+                    const std::uint8_t gameModeAndFlags = buf.readUnsignedByte();
+                    join->gameMode = gameModeAndFlags & 0x07;
+                    join->dimensionType = std::to_string(buf.readInt());
+                    join->maxPlayers = static_cast<std::int8_t>(buf.readUnsignedByte());
+                    join->levelType = buf.readString(16);
+                    join->viewDistance = buf.readVarInt();
+                    join->reducedDebugInfo = buf.readBoolean();
+                    join->enableRespawnScreen = true;
+                    join->worldSeed = 0;
+                    join->spawnX = 0.0;
+                    join->spawnY = 80.0;
+                    join->spawnZ = 0.0;
+                    join->levelName.clear();
+                } catch (...) {
+                    continue;
+                }
+                if (packetHandler_) packetHandler_(std::move(join));
+                continue;
+            }
+            if (packetId == 0x21) {
+                // Vanilla chunk data contains NBT, palettes, and packed states.
+                // Consume the framed packet without applying unsupported chunk contents.
+                continue;
+            }
+        }
 
         auto& registry = NetworkStateRegistry::getInstance();
         auto packet = registry.createPacket(state_, side_, packetId);
