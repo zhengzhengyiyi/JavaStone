@@ -9,10 +9,12 @@
 #include "inventory/PlayerInventory.h"
 #include "entity/PassiveAnimalEntity.h"
 
+#include <atomic>
 #include <memory>
 #include <chrono>
 #include <condition_variable>
 #include <functional>
+#include <deque>
 #include <mutex>
 #include <thread>
 #include <unordered_map>
@@ -48,7 +50,14 @@ public:
                            std::string levelName, int spawnX, int spawnY, int spawnZ);
 
     // Update player position (for command source and chunk sending)
-    void updatePlayerPosition(double x, double y, double z);
+    void updatePlayerPosition(double x, double y, double z,
+                              float yaw = 0.0f, float pitch = 0.0f, bool onGround = false);
+
+    // Record which player this server is saving for and where they are, e.g.
+    // when a dedicated-server client finishes login. Autosave then persists
+    // their position to playerdata like singleplayer does.
+    void setSavedPlayer(std::string playerUuid, double x, double y, double z,
+                        float yaw = 0.0f, float pitch = 0.0f, bool onGround = false);
 
     // Request chunks around player position (now async via ServerChunkManager)
     void requestChunksAroundPlayer(double x, double z, int viewDistance);
@@ -57,6 +66,8 @@ private:
     void configureHandlerCallbacks();
     void saveBasicData();
     void advanceAnimalsToNow();
+    void animalLoop();
+    void broadcastAnimalPositions();
     void handlePlayerAction(const ::network::packet::c2s::play::PlayerActionC2SPacket& packet);
     void handleBlockInteract(const ::network::packet::c2s::play::PlayerInteractBlockC2CPacket& packet,
                              int selectedSlot);
@@ -71,6 +82,9 @@ private:
     double playerX_ = 0.0;
     double playerY_ = 0.0;
     double playerZ_ = 0.0;
+    float playerYaw_ = 0.0f;
+    float playerPitch_ = 0.0f;
+    bool playerOnGround_ = false;
     double prevPlayerX_ = 0.0;
     double prevPlayerZ_ = 0.0;
     std::function<const ::world::gen::BiomeDefinition&(int, int)> biomeLookup_;
@@ -81,6 +95,12 @@ private:
     std::chrono::duration<double> animalTickRemainder_{};
     std::mutex animalsMutex_;
     std::unordered_map<int, std::shared_ptr<entity::PassiveAnimalEntity>> animals_;
+    // Entity IDs erased in advanceAnimalsToNow, flushed as despawn packets by
+    // broadcastAnimalPositions. Guarded by animalsMutex_.
+    std::deque<int> pendingEntityDespawns_;
+    std::atomic<bool> animalThreadRunning_{false};
+    std::thread animalThread_;
+    std::mutex networkSendMutex_;
     std::shared_ptr<::world::WorldSaveHandler> saveHandler_;
     std::string savePlayerUuid_;
     std::string saveGameMode_ = "survival";

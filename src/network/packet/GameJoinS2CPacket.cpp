@@ -16,6 +16,8 @@ void GameJoinS2CPacket::read(PacketByteBuf& buf) {
     spawnX = buf.readDouble();
     spawnY = buf.readDouble();
     spawnZ = buf.readDouble();
+    spawnYaw = buf.readFloat();
+    spawnPitch = buf.readFloat();
     levelName = buf.readString(128);
 }
 
@@ -32,6 +34,8 @@ void GameJoinS2CPacket::write(PacketByteBuf& buf) const {
     buf.writeDouble(spawnX);
     buf.writeDouble(spawnY);
     buf.writeDouble(spawnZ);
+    buf.writeFloat(spawnYaw);
+    buf.writeFloat(spawnPitch);
     buf.writeString(levelName, 128);
 }
 

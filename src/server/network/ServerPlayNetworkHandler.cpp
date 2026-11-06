@@ -1,4 +1,5 @@
 #include "server/network/ServerPlayNetworkHandler.h"
+#include "util/Logger.h"
 #include "network/packet/ChatMessageS2CPacket.h"
 #include "network/packet/PlayerPositionLookS2CPacket.h"
 #include "network/packet/GameStateChangeS2CPacket.h"
@@ -94,7 +95,7 @@ void ServerPlayNetworkHandler::onPlayerMove(const ::network::packet::c2s::play::
     if (onGround_) fallDistance_ = 0.0;
     else if (y < previousY) fallDistance_ += previousY - y;
     hasPlayerPosition_ = true;
-    if (playerPositionCallback_) playerPositionCallback_(playerX_, playerY_, playerZ_);
+    if (playerPositionCallback_) playerPositionCallback_(playerX_, playerY_, playerZ_, playerYaw_, playerPitch_, onGround_);
 }
 
 void ServerPlayNetworkHandler::onRequestChunks(
@@ -176,6 +177,11 @@ void ServerPlayNetworkHandler::onClientCommand(
 void ServerPlayNetworkHandler::onPlayerInteractEntity(
     const ::network::packet::c2s::play::PlayerInteractEntityC2SPacket& packet) {
     using InteractionType = ::network::packet::c2s::play::PlayerInteractEntityC2SPacket::InteractionType;
+    ::util::Logger::info("Net", "InteractEntity id=" + std::to_string(packet.entityId) +
+        " type=" + std::to_string(static_cast<int>(packet.type)) +
+        " hasPos=" + std::string(hasPlayerPosition_ ? "1" : "0") +
+        " gm=" + std::to_string(gameModeId_) +
+        " cb=" + std::string(entityAttackCallback_ ? "1" : "0"));
     if (!hasPlayerPosition_ || gameModeId_ == 3 || packet.type != InteractionType::ATTACK ||
         !entityAttackCallback_) return;
 

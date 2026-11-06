@@ -115,6 +115,8 @@ void ConnectScreen::connect(const std::string& address, int port) {
                 data.spawnX = join->spawnX;
                 data.spawnY = join->spawnY;
                 data.spawnZ = join->spawnZ;
+                data.spawnYaw = join->spawnYaw;
+                data.spawnPitch = join->spawnPitch;
                 data.viewDistance = std::max(2, std::min(join->viewDistance, 32));
                 data.gameMode = join->gameMode;
                 data.levelName = join->levelName.empty() ? serverInfo_.name : join->levelName;

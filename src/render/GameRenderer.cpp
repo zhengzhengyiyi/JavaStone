@@ -22,6 +22,7 @@ void GameRenderer::render(std::shared_ptr<const network::WorldSnapshot> world, i
                           double cameraEyeHeight,
                           double playerX, double playerY, double playerZ, float playerYaw,
                           float limbAngle, float limbDistance, bool renderPlayer, bool playerSneaking,
+                          bool renderHand, int mainHandItem, int offHandItem, float handSwing,
                           const std::vector<std::shared_ptr<entity::PassiveAnimalEntity>>& animals,
                           bool hasBlockTarget, int targetX, int targetY, int targetZ,
                           bool hasBreakingTarget, int breakingX, int breakingY, int breakingZ,
@@ -30,7 +31,8 @@ void GameRenderer::render(std::shared_ptr<const network::WorldSnapshot> world, i
         worldRenderer_->render(std::move(world), width, height,
                                cameraX, cameraY, cameraZ, cameraEyeHeight, cameraYaw, cameraPitch, fieldOfView,
                                playerX, playerY, playerZ, playerYaw,
-                               limbAngle, limbDistance, renderPlayer, playerSneaking,
+                               limbAngle, limbDistance, renderPlayer, playerSneaking, renderHand,
+                               mainHandItem, offHandItem, handSwing,
                                animals,
                                hasBlockTarget, targetX, targetY, targetZ,
                                hasBreakingTarget, breakingX, breakingY, breakingZ, breakingStage);

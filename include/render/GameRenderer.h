@@ -23,6 +23,7 @@ public:
                 double cameraEyeHeight,
                 double playerX, double playerY, double playerZ, float playerYaw,
                 float limbAngle, float limbDistance, bool renderPlayer, bool playerSneaking,
+                bool renderHand, int mainHandItem, int offHandItem, float handSwing,
                 const std::vector<std::shared_ptr<entity::PassiveAnimalEntity>>& animals,
                 bool hasBlockTarget, int targetX, int targetY, int targetZ,
                 bool hasBreakingTarget, int breakingX, int breakingY, int breakingZ,

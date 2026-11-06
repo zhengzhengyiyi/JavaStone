@@ -1,4 +1,5 @@
 #include "client/gui/CreateWorldScreen.h"
+#include "util/Logger.h"
 #include "util/text/TextPackage.h"
 
 #include <algorithm>
@@ -140,14 +141,14 @@ void CreateWorldScreen::initWidgets() {
 }
 
 void CreateWorldScreen::createWorld() {
-    std::cout << "CreateWorldScreen::createWorld() called with: name=" << worldName_
-              << ", seed=" << seed_ << ", mode=" << gameMode_
-              << ", cheats=" << cheatsEnabled_ << std::endl;
+    ::util::Logger::info("World", "CreateWorldScreen::createWorld() called with: name=" + worldName_
+              + ", seed=" + seed_ + ", mode=" + gameMode_
+              + ", cheats=" + (cheatsEnabled_ ? "true" : "false"));
     if (createHandler_) {
-        std::cout << "CreateWorldScreen: Calling createHandler_" << std::endl;
+        ::util::Logger::debug("World", "CreateWorldScreen: Calling createHandler_");
         createHandler_(worldName_, seed_, gameMode_, cheatsEnabled_);
     } else {
-        std::cout << "CreateWorldScreen: createHandler_ is null!" << std::endl;
+        ::util::Logger::warn("World", "CreateWorldScreen: createHandler_ is null!");
     }
 }
 

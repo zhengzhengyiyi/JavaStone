@@ -66,6 +66,12 @@ namespace SuggestionProviders {
         const CommandSource& source
     );
 
+    std::vector<std::string> gamerules(
+        const std::string& command,
+        int cursorPos,
+        const CommandSource& source
+    );
+
     std::vector<std::string> structures(
         const std::string& command,
         int cursorPos,

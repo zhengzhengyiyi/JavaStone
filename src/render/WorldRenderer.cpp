@@ -65,6 +65,7 @@ void WorldRenderer::render(std::shared_ptr<const network::WorldSnapshot> world,
                            float cameraYaw, float cameraPitch, float fieldOfView,
                            double playerX, double playerY, double playerZ, float playerYaw,
                            float limbAngle, float limbDistance, bool renderPlayer, bool playerSneaking,
+                           bool renderHand, int mainHandItem, int offHandItem, float handSwing,
                            const std::vector<std::shared_ptr<entity::PassiveAnimalEntity>>& animals,
                            bool hasBlockTarget, int targetX, int targetY, int targetZ,
                            bool hasBreakingTarget, int breakingX, int breakingY, int breakingZ,
@@ -84,6 +85,17 @@ void WorldRenderer::render(std::shared_ptr<const network::WorldSnapshot> world,
         glDepthFunc(GL_LEQUAL);
         playerRenderer_.render(viewProjection, playerX, playerY, playerZ, playerYaw,
                                limbAngle, limbDistance, playerSneaking);
+        glDisable(GL_DEPTH_TEST);
+    }
+    if (renderHand) {
+        const Camera::Matrix4 handProjection = Camera::makeProjection(
+            static_cast<float>(width) / height, fieldOfView);
+        // Match GameRenderer.renderHand: clear depth so the hand always draws on
+        // top of the world but still self-occludes correctly (no inside-out faces).
+        glClear(GL_DEPTH_BUFFER_BIT);
+        glEnable(GL_DEPTH_TEST);
+        glDepthFunc(GL_LEQUAL);
+        playerRenderer_.renderFirstPersonHand(handProjection, mainHandItem, offHandItem, handSwing);
         glDisable(GL_DEPTH_TEST);
     }
     if (hasBlockTarget) {

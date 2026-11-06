@@ -23,6 +23,8 @@
 #include <optional>
 #include <set>
 #include <string>
+#include <unordered_map>
+#include <unordered_set>
 
 namespace Render { class Window; }
 namespace world { class WorldSaveHandler; }
@@ -52,6 +54,7 @@ public:
                  float spawnYaw, float spawnPitch, std::string playerUuid,
                  std::string gameMode, std::string levelName,
                  std::int64_t worldSeed,
+                 int worldSpawnX, int worldSpawnY, int worldSpawnZ,
                  double mouseSensitivity, bool invertYMouse,
                  ReturnToTitleCallback returnToTitle,
                  OpenScreenCallback openScreen);
@@ -109,8 +112,27 @@ private:
             bool strong = false;
             bool sprintKnockback = false;
         };
+        struct EntityPositionUpdate {
+            int entityId = 0;
+            double x = 0.0;
+            double y = 0.0;
+            double z = 0.0;
+            float yaw = 0.0f;
+            float pitch = 0.0f;
+            bool onGround = false;
+        };
+        struct EntitySpawnUpdate {
+            int entityId = 0;
+            int kind = 0;
+            double x = 0.0;
+            double y = 0.0;
+            double z = 0.0;
+        };
         std::deque<BlockUpdate> blockUpdates;
         std::deque<EntityDamageUpdate> entityDamageUpdates;
+        std::deque<EntityPositionUpdate> entityPositionUpdates;
+        std::deque<EntitySpawnUpdate> entitySpawnUpdates;
+        std::deque<int> entityDespawnIds;
         std::optional<PlayerPositionUpdate> playerPosition;
         std::optional<int> gameModeId;
     };
@@ -132,6 +154,9 @@ private:
     void spawnPassiveAnimals();
     void spawnPassiveAnimalsForChunk(int chunkX, int chunkZ, const std::vector<std::uint16_t>& blocks);
     void applyEntityDamageUpdates();
+    void applyEntityPositionUpdates();
+    void applyEntitySpawnUpdates();
+    void applyEntityDespawnUpdates();
     void unloadChunksOutsideViewDistance();
     void openChatScreen(bool commandMode);
     void markBlockAndAdjacentChunksDirty(int worldX, int worldZ);
@@ -151,6 +176,7 @@ private:
         double distance = 0.0;
     };
     std::optional<AnimalRaycastHit> raycastAnimal(double maxDistance) const;
+    bool tryAttackAnimal();
 
     Render::Window& window_;
     std::shared_ptr<Render::GameRenderer> gameRenderer_;
@@ -165,6 +191,9 @@ private:
     int spawnX_ = 0;
     int spawnY_ = 64;
     int spawnZ_ = 0;
+    int worldSpawnX_ = 0;
+    int worldSpawnY_ = 64;
+    int worldSpawnZ_ = 0;
     std::shared_ptr<world::WorldSaveHandler> saveHandler_;
     int    cameraPerspective_ = 0; // 0=first, 1=third-back, 2=third-front (following Java)
     double mouseSensitivity_ = 0.5;
@@ -179,12 +208,28 @@ private:
     std::vector<std::string> chatMessages_;
     std::vector<std::shared_ptr<entity::PassiveAnimalEntity>> passiveAnimals_;
     std::set<std::pair<int, int>> spawnedAnimalChunks_;
+    // Latest server-reported animal transform; animals ease toward it instead
+    // of snapping, which removes the teleport/shake from prediction drift.
+    struct AnimalNetTarget {
+        double x = 0.0;
+        double y = 0.0;
+        double z = 0.0;
+        float yaw = 0.0f;
+        float pitch = 0.0f;
+        std::chrono::steady_clock::time_point lastUpdate{};
+    };
+    std::unordered_map<int, AnimalNetTarget> animalNetTargets_;
+    bool receivedEntityPositions_ = false;
+    bool receivedEntitySpawns_ = false;
+    std::unordered_set<int> serverSpawnedAnimalIds_;
     bool miningHeld_ = false;
     bool lastSneakCommand_ = false;
     bool lastSprintCommand_ = false;
     std::optional<Math::BlockPos> miningPosition_;
     Math::Direction miningSide_ = Math::Direction::DOWN;
     double miningProgress_ = 0.0;
+    int swingTicks_ = 0;
+    double attackRepeatProgress_ = 0.0;
 
     GameOptions& gameOptions_;
 

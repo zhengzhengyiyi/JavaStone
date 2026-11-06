@@ -1,4 +1,5 @@
 #include "client/gui/MultiplayerScreen.h"
+#include "util/Logger.h"
 #include "client/gui/screen/DirectConnectScreen.h"
 #include "client/gui/screen/ConnectScreen.h"
 #include "client/gui/screen/DisconnectedScreen.h"
@@ -43,7 +44,7 @@ std::string formatPing(long long ping) {
 MultiplayerScreen::MultiplayerScreen(BackHandler backHandler, SelectHandler selectHandler, ScreenOpenHandler screenOpenHandler)
     : Screen("menu.multiplayer"), backHandler_(backHandler), selectHandler_(std::move(selectHandler)), screenOpenHandler_(std::move(screenOpenHandler)) {
     serversFile_ = "minecraft/servers.dat";
-    std::cout << "MultiplayerScreen constructed, backHandler_: " << (backHandler_ != nullptr) << ", screenOpenHandler_: " << (screenOpenHandler_ != nullptr) << std::endl;
+    ::util::Logger::debug("Net", "MultiplayerScreen constructed, backHandler_: " + std::string(backHandler_ != nullptr ? "true" : "false") + ", screenOpenHandler_: " + std::string(screenOpenHandler_ != nullptr ? "true" : "false"));
 }
 
 void MultiplayerScreen::setSelf(std::shared_ptr<Screen> self) {
@@ -325,7 +326,7 @@ void MultiplayerScreen::joinSelectedServer() {
 }
 
 void MultiplayerScreen::directConnect() {
-    std::cout << "directConnect() called, backHandler_: " << (backHandler_ != nullptr) << ", screenOpenHandler_: " << (screenOpenHandler_ != nullptr) << std::endl;
+    ::util::Logger::debug("Net", "directConnect() called, backHandler_: " + std::string(backHandler_ != nullptr ? "true" : "false") + ", screenOpenHandler_: " + std::string(screenOpenHandler_ != nullptr ? "true" : "false"));
     // In Java: minecraft.setScreen(new DirectConnectScreen(this::connectToServer, serverEntry))
     // Create ServerInfo for direct connect
     ServerInfo serverInfo;
@@ -350,9 +351,9 @@ void MultiplayerScreen::directConnect() {
     std::shared_ptr<DirectConnectScreen> directScreen;
     directScreen = std::make_shared<DirectConnectScreen>(
         [backHandlerCopy, screenOpenHandlerCopy, selectHandlerCopy, selfCopy, directScreen](bool success, const ServerInfo& info) {
-            std::cout << "DirectConnectScreen callback: success=" << success << std::endl;
+            ::util::Logger::debug("Net", "DirectConnectScreen callback: success=" + std::string(success ? "true" : "false"));
             if (success && selectHandlerCopy) {
-                std::cout << "Opening ConnectScreen to " << info.ip << ":" << info.port << std::endl;
+                ::util::Logger::info("Net", "Opening ConnectScreen to " + info.ip + ":" + std::to_string(info.port));
                 // For now, just call the select handler which will open ConnectScreen
                 selectHandlerCopy(info);
             } else {

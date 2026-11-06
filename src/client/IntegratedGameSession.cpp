@@ -23,11 +23,15 @@ void IntegratedGameSession::start(
     std::function<const world::gen::BiomeDefinition&(int, int)> biomeLookup,
     std::shared_ptr<::world::WorldSaveHandler> saveHandler,
     std::string playerUuid, std::string gameMode, std::string levelName,
-    int spawnX, int spawnY, int spawnZ) {
+    int worldSpawnX, int worldSpawnY, int worldSpawnZ,
+    double playerX, double playerY, double playerZ,
+    float playerYaw, float playerPitch) {
     ::network::initializePacketRegistry();
     state_->server->initialize(worldSeed, std::move(biomeLookup));
-    state_->server->configureAutosave(std::move(saveHandler), std::move(playerUuid),
-        std::move(gameMode), std::move(levelName), spawnX, spawnY, spawnZ);
+    state_->server->configureAutosave(std::move(saveHandler), playerUuid,
+        std::move(gameMode), std::move(levelName), worldSpawnX, worldSpawnY, worldSpawnZ);
+    state_->server->setSavedPlayer(playerUuid, playerX, playerY, playerZ,
+                                   playerYaw, playerPitch, true);
     state_->client->connectToNetwork(*state_->bridge);
     state_->server->connectToNetwork(*state_->bridge);
 }

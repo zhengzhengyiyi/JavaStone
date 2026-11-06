@@ -1,6 +1,9 @@
 #include "client/network/ClientPlayNetworkHandler.h"
 #include "network/PacketByteBuf.h"
 #include "network/packet/TeleportConfirmC2SPacket.h"
+#include "network/packet/SpawnEntityS2CPacket.h"
+#include "network/packet/EntityDespawnS2CPacket.h"
+#include "util/Logger.h"
 
 namespace client::network {
 
@@ -33,6 +36,12 @@ void ClientPlayNetworkHandler::handlePacket(const ::network::Packet& packet) {
         onGameStateChange(*gameState);
     } else if (auto entityDamage = dynamic_cast<const ::network::packet::s2c::play::EntityDamageS2CPacket*>(&packet)) {
         onEntityDamage(*entityDamage);
+    } else if (auto entityPosition = dynamic_cast<const ::network::packet::s2c::play::EntityPositionS2CPacket*>(&packet)) {
+        onEntityPosition(*entityPosition);
+    } else if (auto entitySpawn = dynamic_cast<const ::network::packet::s2c::play::EntitySpawnS2CPacket*>(&packet)) {
+        onEntitySpawn(*entitySpawn);
+    } else if (auto entityDespawn = dynamic_cast<const ::network::packet::s2c::play::EntityDespawnS2CPacket*>(&packet)) {
+        onEntityDespawn(*entityDespawn);
     } else if (auto keepAlive = dynamic_cast<const ::network::packet::s2c::play::KeepAliveS2CPacket*>(&packet)) {
         // Keep-alives are handled at the connection level; ignore here.
         (void)keepAlive;
@@ -55,6 +64,7 @@ void ClientPlayNetworkHandler::onChunkData(const ::network::packet::s2c::play::C
 }
 
 void ClientPlayNetworkHandler::onChatMessage(const ::network::packet::s2c::play::ChatMessageS2CPacket& packet) {
+    ::util::Logger::info("Chat", packet.message);
     if (chatMessageCallback_) {
         chatMessageCallback_(packet.message);
     }
@@ -89,6 +99,21 @@ void ClientPlayNetworkHandler::onEntityDamage(
     if (entityDamageCallback_) entityDamageCallback_(packet);
 }
 
+void ClientPlayNetworkHandler::onEntityPosition(
+    const ::network::packet::s2c::play::EntityPositionS2CPacket& packet) {
+    if (entityPositionCallback_) entityPositionCallback_(packet);
+}
+
+void ClientPlayNetworkHandler::onEntitySpawn(
+    const ::network::packet::s2c::play::EntitySpawnS2CPacket& packet) {
+    if (entitySpawnCallback_) entitySpawnCallback_(packet);
+}
+
+void ClientPlayNetworkHandler::onEntityDespawn(
+    const ::network::packet::s2c::play::EntityDespawnS2CPacket& packet) {
+    if (entityDespawnCallback_) entityDespawnCallback_(packet);
+}
+
 void ClientPlayNetworkHandler::setChatMessageCallback(std::function<void(const std::string&)> callback) {
     chatMessageCallback_ = std::move(callback);
 }
@@ -119,6 +144,21 @@ void ClientPlayNetworkHandler::setGameModeCallback(std::function<void(int)> call
 void ClientPlayNetworkHandler::setEntityDamageCallback(
     std::function<void(const ::network::packet::s2c::play::EntityDamageS2CPacket&)> callback) {
     entityDamageCallback_ = std::move(callback);
+}
+
+void ClientPlayNetworkHandler::setEntityPositionCallback(
+    std::function<void(const ::network::packet::s2c::play::EntityPositionS2CPacket&)> callback) {
+    entityPositionCallback_ = std::move(callback);
+}
+
+void ClientPlayNetworkHandler::setEntitySpawnCallback(
+    std::function<void(const ::network::packet::s2c::play::EntitySpawnS2CPacket&)> callback) {
+    entitySpawnCallback_ = std::move(callback);
+}
+
+void ClientPlayNetworkHandler::setEntityDespawnCallback(
+    std::function<void(const ::network::packet::s2c::play::EntityDespawnS2CPacket&)> callback) {
+    entityDespawnCallback_ = std::move(callback);
 }
 
 } // namespace client::network

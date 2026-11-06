@@ -5,7 +5,10 @@
 #include <string>
 #include <vector>
 #include <filesystem>
+#include <map>
 #include <mutex>
+#include <utility>
+#include <vector>
 
 // Forward declarations (placeholder types)
 class DataFixer;
@@ -85,11 +88,20 @@ public:
     DataFixer* getDataFixer();
 
 private:
+    // Returns the raw bytes of a region file, caching them so repeated chunk
+    // lookups do not re-read the whole .mca file each time. Caller must hold
+    // ioMutex_. Entries are keyed by region coordinates and validated by the
+    // file's last-write time.
+    const std::vector<std::uint8_t>& regionBytes(int regionX, int regionZ) const;
+
     std::string worldName_;
     std::int64_t saveStartTime_;
     StructureManager* structureManager_;
     DataFixer* dataFixer_;
     mutable std::mutex ioMutex_;
+    mutable std::map<std::pair<int, int>,
+                     std::pair<std::filesystem::file_time_type, std::vector<std::uint8_t>>> regionCache_;
+    static std::vector<std::uint8_t> emptyRegionBytes_;
 };
 
 } // namespace world

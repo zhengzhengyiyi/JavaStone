@@ -1,4 +1,5 @@
 #include "world/WorldSaveHandler.h"
+#include "util/Logger.h"
 
 #include "network/Packets.h"
 #include "world/ChunkSerializer.h"
@@ -362,12 +363,8 @@ bool decompressChunk(const std::uint8_t* compressed, std::size_t size,
     return result == Z_STREAM_END;
 }
 
-bool readChunkNbt(const std::filesystem::path& path, std::size_t index,
+bool readChunkNbt(const std::vector<std::uint8_t>& bytes, std::size_t index,
                   std::vector<std::uint8_t>& nbt) {
-    std::ifstream input(path, std::ios::binary);
-    if (!input) return false;
-    std::vector<std::uint8_t> bytes((std::istreambuf_iterator<char>(input)),
-                                   std::istreambuf_iterator<char>());
     if (bytes.size() < REGION_HEADER_SIZE || index >= REGION_CHUNK_COUNT) return false;
     const std::size_t header = index * 4;
     const std::uint32_t sectorOffset = (static_cast<std::uint32_t>(bytes[header]) << 16) |
@@ -666,7 +663,7 @@ WorldSaveHandler::WorldSaveHandler(const std::string& worldName,
         throw std::filesystem::filesystem_error("Could not create world directory", worldDir, directoryError);
     }
     if (!directoryExisted) {
-        std::cout << "WorldSaveHandler: Created directory: " << worldDir.string() << std::endl;
+        ::util::Logger::info("World", "WorldSaveHandler: Created directory: " + worldDir.string());
     }
 
     // Create playerdata directory if server is provided
@@ -878,8 +875,38 @@ bool WorldSaveHandler::saveChunks(const network::WorldSnapshot& snapshot, std::i
         const std::filesystem::path path = regionDirectory /
             ("r." + std::to_string(regionX) + "." + std::to_string(regionZ) + ".mca");
         if (!writeRegion(path, entry.second, timestamp)) return false;
+        regionCache_.erase({regionX, regionZ});
     }
     return true;
+}
+
+std::vector<std::uint8_t> WorldSaveHandler::emptyRegionBytes_;
+
+const std::vector<std::uint8_t>& WorldSaveHandler::regionBytes(int regionX, int regionZ) const {
+    const auto key = std::make_pair(regionX, regionZ);
+    const std::filesystem::path path = std::filesystem::path(worldName_) / "region" /
+        ("r." + std::to_string(regionX) + "." + std::to_string(regionZ) + ".mca");
+    std::error_code error;
+    const auto writeTime = std::filesystem::last_write_time(path, error);
+    if (error) return emptyRegionBytes_;
+
+    const auto cached = regionCache_.find(key);
+    if (cached != regionCache_.end() && cached->second.first == writeTime) {
+        return cached->second.second;
+    }
+
+    if (regionCache_.size() >= 32) regionCache_.clear();
+    std::ifstream input(path, std::ios::binary);
+    if (!input) {
+        regionCache_.erase(key);
+        return emptyRegionBytes_;
+    }
+    std::vector<std::uint8_t> bytes((std::istreambuf_iterator<char>(input)),
+                                   std::istreambuf_iterator<char>());
+    auto& entry = regionCache_[key];
+    entry.first = writeTime;
+    entry.second = std::move(bytes);
+    return entry.second;
 }
 
 bool WorldSaveHandler::loadChunk(network::WorldSnapshot& snapshot, int chunkX, int chunkZ) const {
@@ -888,10 +915,9 @@ bool WorldSaveHandler::loadChunk(network::WorldSnapshot& snapshot, int chunkX, i
     const int regionZ = floorDiv(chunkZ, 32);
     const std::size_t localIndex = static_cast<std::size_t>(chunkX - regionX * 32) +
                                    static_cast<std::size_t>(chunkZ - regionZ * 32) * 32;
-    const std::filesystem::path path = std::filesystem::path(worldName_) / "region" /
-        ("r." + std::to_string(regionX) + "." + std::to_string(regionZ) + ".mca");
     std::vector<std::uint8_t> nbt;
-    return readChunkNbt(path, localIndex, nbt) && ChunkSerializer::deserialize(nbt, chunkX, chunkZ, snapshot);
+    return readChunkNbt(regionBytes(regionX, regionZ), localIndex, nbt) &&
+           ChunkSerializer::deserialize(nbt, chunkX, chunkZ, snapshot);
 }
 
 bool WorldSaveHandler::loadOrGenerateChunks(network::WorldSnapshot& snapshot, std::int64_t worldSeed) {
@@ -1004,7 +1030,7 @@ void WorldSaveHandler::writeSessionLock() {
         file.write(reinterpret_cast<const char*>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
         file.close();
     } else {
-        std::cerr << "Failed to write session lock for world: " << worldName_ << std::endl;
+        ::util::Logger::error("World", "Failed to write session lock for world: " + worldName_);
     }
 }
 
@@ -1013,7 +1039,7 @@ void WorldSaveHandler::checkSessionLock() {
     std::filesystem::path sessionLock = worldDir / "session.lock";
 
     if (!std::filesystem::exists(sessionLock)) {
-        std::cerr << "Session lock file not found for world: " << worldName_ << std::endl;
+        ::util::Logger::warn("World", "Session lock file not found for world: " + worldName_);
         return;
     }
 
@@ -1027,12 +1053,12 @@ void WorldSaveHandler::checkSessionLock() {
         file.close();
 
         if (savedTime != saveStartTime_) {
-            std::cerr << "Session lock mismatch for world: " << worldName_
-                      << " (saved: " << savedTime << ", current: " << saveStartTime_ << ")" << std::endl;
+            ::util::Logger::warn("World", "Session lock mismatch for world: " + worldName_
+                      + " (saved: " + std::to_string(savedTime) + ", current: " + std::to_string(saveStartTime_) + ")");
             // In Java, this throws SessionLockException
         }
     } else {
-        std::cerr << "Failed to read session lock for world: " << worldName_ << std::endl;
+        ::util::Logger::error("World", "Failed to read session lock for world: " + worldName_);
     }
 }
 

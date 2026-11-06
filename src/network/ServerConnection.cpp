@@ -1,4 +1,5 @@
 #include "network/ServerConnection.h"
+#include "util/Logger.h"
 
 #include <sys/socket.h>
 #include <netinet/in.h>
@@ -98,7 +99,7 @@ int ServerConnection::start(int port, ClientConnectedCallback callback) {
 
     listenSocket_ = ::socket(AF_INET, SOCK_STREAM, 0);
     if (listenSocket_ < 0) {
-        std::cerr << "ServerConnection: failed to create listen socket" << std::endl;
+        ::util::Logger::error("Net", "ServerConnection: failed to create listen socket");
         return -1;
     }
 
@@ -111,14 +112,14 @@ int ServerConnection::start(int port, ClientConnectedCallback callback) {
     address.sin_port = htons(static_cast<std::uint16_t>(port));
 
     if (bind(listenSocket_, reinterpret_cast<sockaddr*>(&address), sizeof(address)) < 0) {
-        std::cerr << "ServerConnection: failed to bind port " << port << std::endl;
+        ::util::Logger::error("Net", "ServerConnection: failed to bind port " + std::to_string(port));
         ::close(listenSocket_);
         listenSocket_ = -1;
         return -1;
     }
 
     if (listen(listenSocket_, 8) < 0) {
-        std::cerr << "ServerConnection: listen failed" << std::endl;
+        ::util::Logger::error("Net", "ServerConnection: listen failed");
         ::close(listenSocket_);
         listenSocket_ = -1;
         return -1;
@@ -134,7 +135,7 @@ int ServerConnection::start(int port, ClientConnectedCallback callback) {
     listening_ = true;
     acceptThread_ = std::thread(&ServerConnection::acceptThread, this);
 
-    std::cout << "ServerConnection: listening on port " << boundPort << std::endl;
+    ::util::Logger::info("Net", "ServerConnection: listening on port " + std::to_string(boundPort));
     return boundPort;
 }
 
@@ -168,7 +169,7 @@ void ServerConnection::acceptThread() {
         int clientSocket = accept(listenSocket_, reinterpret_cast<sockaddr*>(&clientAddress), &clientLen);
         if (clientSocket < 0) {
             if (!stopping_) {
-                std::cerr << "ServerConnection: accept failed" << std::endl;
+                ::util::Logger::error("Net", "ServerConnection: accept failed");
             }
             break;
         }

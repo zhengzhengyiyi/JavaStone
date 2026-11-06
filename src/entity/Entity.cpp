@@ -27,7 +27,9 @@ void Entity::setPosition(double x, double y, double z, float yaw, float pitch) {
 }
 
 void Entity::setRotation(float yaw, float pitch) {
-    yaw_ = yaw;
+    yaw_ = std::fmod(yaw + 180.0f, 360.0f);
+    if (yaw_ < 0.0f) yaw_ += 360.0f;
+    yaw_ -= 180.0f;
     pitch_ = std::clamp(pitch, -90.0f, 90.0f);
 }
 
