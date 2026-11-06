@@ -10,6 +10,7 @@ public:
 
     static Matrix4 makeViewProjection(float aspect, double eyeX, double eyeY, double eyeZ,
                                       float yawDegrees, float pitchDegrees, float fovDegrees = 70.0f);
+    static Matrix4 makeProjection(float aspect, float fovDegrees = 70.0f);
 };
 
 }

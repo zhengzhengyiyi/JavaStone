@@ -1,4 +1,5 @@
 #include "client/gui/LevelLoadingScreen.h"
+#include "util/Logger.h"
 #include "util/text/TextPackage.h"
 
 #include <algorithm>
@@ -20,9 +21,9 @@ LevelLoadingScreen::LevelLoadingScreen(CompletionCallback onComplete, Reason rea
                                        std::int64_t worldSeed)
     : Screen("levelLoading"), onComplete_(std::move(onComplete)), reason_(reason),
       worldName_(worldName), gameMode_(gameMode), worldSeed_(worldSeed) {
-    std::cout << "LevelLoadingScreen constructed with reason: "
-              << (reason == Reason::NEW_WORLD ? "NEW_WORLD" : "LOAD_WORLD")
-              << ", worldName: " << worldName << ", seed: " << worldSeed << std::endl;
+    ::util::Logger::debug("World", std::string("LevelLoadingScreen constructed with reason: ")
+              + (reason == Reason::NEW_WORLD ? "NEW_WORLD" : "LOAD_WORLD")
+              + ", worldName: " + worldName + ", seed: " + std::to_string(worldSeed));
 }
 
 void LevelLoadingScreen::init(int width, int height) {
@@ -74,7 +75,7 @@ void LevelLoadingScreen::tick() {
 
     if (progress_ >= 1.0f && !completed_) {
         completed_ = true;
-        std::cout << "LevelLoadingScreen: Progress complete, calling completion callback" << std::endl;
+        ::util::Logger::debug("World", "LevelLoadingScreen: Progress complete, calling completion callback");
         if (onComplete_) {
             onComplete_();
         }

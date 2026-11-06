@@ -1,4 +1,6 @@
 #include "server/command/CommandManager.h"
+#include "server/command/GameruleCommand.h"
+#include "util/Logger.h"
 
 #include <sstream>
 #include <vector>
@@ -18,6 +20,12 @@ void CommandManager::init() {
     commands.emplace_back("teleport", [](const CommandSource& source, const std::vector<std::string>& arguments) {
         return TeleportCommand::execute(source, arguments);
     });
+    commands.emplace_back("gamerule", [](const CommandSource& source, const std::vector<std::string>& arguments) {
+        return GameruleCommand::execute(source, arguments);
+    });
+    commands.emplace_back("gamerules", [](const CommandSource& source, const std::vector<std::string>& arguments) {
+        return GameruleCommand::execute(source, arguments);
+    });
 }
 
 CommandResult CommandManager::execute(const std::string& commandLine,
@@ -33,7 +41,7 @@ CommandResult CommandManager::execute(const std::string& commandLine,
 
     for (const auto& _command : commands) {
         if (_command.first == command) {
-            std::cout << _command.first << std::endl;
+            ::util::Logger::debug("Cmd", _command.first);
             return _command.second(source, arguments);
         }
     }

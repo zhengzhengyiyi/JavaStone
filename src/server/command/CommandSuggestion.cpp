@@ -1,4 +1,5 @@
 #include "server/command/CommandSuggestion.h"
+#include "server/command/GameRule.h"
 #include "server/command/LocateCommand.h"
 #include "entity/PlayerEntity.h"
 
@@ -58,6 +59,8 @@ std::vector<std::string> CommandSuggestionRegistry::getSuggestions(
 
 void CommandSuggestionRegistry::initializeDefaults() {
     registerProvider("/gamemode", SuggestionProviders::gameModes);
+    registerProvider("/gamerule", SuggestionProviders::gamerules);
+    registerProvider("/gamerules", SuggestionProviders::gamerules);
     registerProvider("/locate", SuggestionProviders::structures);
     registerProvider("/", SuggestionProviders::commands);
     registerProvider("/tp", SuggestionProviders::coordinates);
@@ -85,6 +88,35 @@ std::vector<std::string> gameModes(const std::string& command, int cursorPos, co
     }
 
     return {};
+}
+
+std::vector<std::string> gamerules(const std::string& command, int cursorPos, const CommandSource& source) {
+    std::istringstream iss(command);
+    std::string token;
+    std::vector<std::string> args;
+    while (iss >> token) args.push_back(token);
+
+    std::vector<std::string> suggestions;
+    if (args.size() == 1) {
+        for (const auto& [name, value, type] : GameRule::defaults()) {
+            suggestions.push_back("/gamerule " + name);
+        }
+    } else if (args.size() == 2) {
+        const std::string& rule = args[1];
+        for (const auto& [name, value, type] : GameRule::defaults()) {
+            if (name == rule) {
+                if (type == "bool") {
+                    suggestions.push_back("/gamerule " + name + " true");
+                    suggestions.push_back("/gamerule " + name + " false");
+                } else {
+                    suggestions.push_back("/gamerule " + name + " 0");
+                    suggestions.push_back("/gamerule " + name + " 1");
+                    suggestions.push_back("/gamerule " + name + " 3");
+                }
+            }
+        }
+    }
+    return suggestions;
 }
 
 std::vector<std::string> structures(const std::string& command, int cursorPos, const CommandSource& source) {
@@ -115,7 +147,7 @@ std::vector<std::string> structures(const std::string& command, int cursorPos, c
 
 std::vector<std::string> commands(const std::string& command, int cursorPos, const CommandSource& source) {
     static const std::vector<std::string> allCommands = {
-        "/gamemode", "/locate", "/tp", "/teleport"
+        "/gamemode", "/gamerule", "/locate", "/tp", "/teleport"
     };
 
     // If typing the command itself

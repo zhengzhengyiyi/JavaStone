@@ -1,8 +1,15 @@
 #include "entity/PassiveAnimalEntity.h"
+
 #include "block/Blocks.h"
+#include "entity/ai/goal/EatGrassGoal.h"
+#include "entity/ai/goal/EscapeDangerGoal.h"
+#include "entity/ai/goal/LookAroundGoal.h"
+#include "entity/ai/goal/LookAtEntityGoal.h"
+#include "entity/ai/goal/WanderAroundFarGoal.h"
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <random>
 
 namespace entity {
@@ -60,11 +67,31 @@ PassiveAnimalEntity::PassiveAnimalEntity(PassiveAnimalKind kind, std::int32_t id
                                          double x, double y, double z)
     : LivingEntity(id), kind_(kind),
       width_(kind == PassiveAnimalKind::COW ? 0.9 : 0.9),
-      height_(kind == PassiveAnimalKind::COW ? 1.4 : kind == PassiveAnimalKind::SHEEP ? 1.3 : 0.9) {
+      height_(kind == PassiveAnimalKind::COW ? 1.4 : kind == PassiveAnimalKind::SHEEP ? 1.3 : 0.9),
+      random_(static_cast<std::uint32_t>(id) * 2654435761u + 0x9e3779b9u) {
     maxHealth_ = kind == PassiveAnimalKind::SHEEP ? 8.0f : 10.0f;
     health_ = maxHealth_;
     setPosition(x, y, z);
     groundY_ = y;
+    lastAnimX_ = x;
+    lastAnimZ_ = z;
+    initGoals();
+}
+
+int PassiveAnimalEntity::nextInt(int bound) {
+    if (bound <= 0) return 0;
+    return std::uniform_int_distribution<int>(0, bound - 1)(random_);
+}
+
+void PassiveAnimalEntity::initGoals() {
+    // Mirrors AnimalEntity.initGoals / SheepEntity.initGoals goal priorities.
+    goalSelector_.add(1, std::make_unique<ai::EscapeDangerGoal>(*this, 1.25));
+    if (kind_ == PassiveAnimalKind::SHEEP) {
+        goalSelector_.add(5, std::make_unique<ai::EatGrassGoal>(*this));
+    }
+    goalSelector_.add(6, std::make_unique<ai::WanderAroundFarGoal>(*this, 1.0));
+    goalSelector_.add(7, std::make_unique<ai::LookAtEntityGoal>(*this, 6.0f));
+    goalSelector_.add(8, std::make_unique<ai::LookAroundGoal>(*this));
 }
 
 void PassiveAnimalEntity::tick() {
@@ -73,9 +100,21 @@ void PassiveAnimalEntity::tick() {
     });
 }
 
-void PassiveAnimalEntity::tickWithCollision(const std::function<bool(const Math::Box&)>& collides) {
-    if (hurtTime_ > 0) --hurtTime_;
+void PassiveAnimalEntity::tickWithCollision(const std::function<bool(const Math::Box&)>& collides,
+                                            const ai::AiContext& context) {
+    tickStatusEffects();
     if (dead_) return;
+
+    // AI goals write their steering intent for this tick, then it is merged
+    // into the physics velocity so knockback momentum can still carry over.
+    steerX_ = 0.0;
+    steerZ_ = 0.0;
+    jumpRequested_ = false;
+    goalSelector_.tick(context);
+    velocityX_ = steerX_ + velocityX_ * 0.6;
+    velocityZ_ = steerZ_ + velocityZ_ * 0.6;
+    if (jumpRequested_ && onGround_) velocityY_ = 0.42;
+
     if (velocityX_ == 0.0 && velocityY_ == 0.0 && velocityZ_ == 0.0) return;
 
     const auto boundsAt = [&](double x, double y, double z) {
@@ -102,10 +141,34 @@ void PassiveAnimalEntity::tickWithCollision(const std::function<bool(const Math:
     setPosition(nextX, nextY, nextZ);
     onGround_ = landed || collides(boundsAt(x_, y_ - 0.05, z_));
     if (!onGround_) velocityY_ = (velocityY_ - 0.08) * 0.98;
-    velocityX_ *= 0.91;
-    velocityZ_ *= 0.91;
+    // Mirrors LivingEntity travel friction: slipperiness * 0.91 on ground,
+    // 0.91 in air (slipperiness defaults to the vanilla 0.6).
+    float slipperiness = 0.6f;
+    if (context.getSlipperiness) {
+        slipperiness = context.getSlipperiness(boundsAt(x_, y_, z_));
+    }
+    const float friction = onGround_ ? 0.91f * slipperiness : 0.91f;
+    velocityX_ *= friction;
+    velocityZ_ *= friction;
     if (std::abs(velocityX_) < 0.003) velocityX_ = 0.0;
     if (std::abs(velocityZ_) < 0.003) velocityZ_ = 0.0;
+}
+
+void PassiveAnimalEntity::tickStatusEffects() {
+    if (hurtTime_ > 0) --hurtTime_;
+    if (fleeTime_ > 0) --fleeTime_;
+    if (eatingGrassTimer_ > 0) --eatingGrassTimer_;
+}
+
+void PassiveAnimalEntity::updateWalkAnimation() {
+    const double dx = x_ - lastAnimX_;
+    const double dz = z_ - lastAnimZ_;
+    lastAnimX_ = x_;
+    lastAnimZ_ = z_;
+    const double speed = std::sqrt(dx * dx + dz * dz);
+    walkPhase_ += static_cast<float>(speed * 1.9);
+    if (walkPhase_ > 6.2831853f) walkPhase_ -= 6.2831853f;
+    walkSwing_ = static_cast<float>(std::clamp(speed / 0.18, 0.0, 1.0));
 }
 
 Math::Box PassiveAnimalEntity::getBoundingBox() const {
@@ -132,6 +195,12 @@ void PassiveAnimalEntity::applyKnockback(double impulseX, double strength, doubl
     velocityX_ = velocityX_ * 0.5 + impulseX;
     velocityZ_ = velocityZ_ * 0.5 + impulseZ;
     if (onGround_) velocityY_ = std::min(0.4, velocityY_ * 0.5 + strength);
+    const double length = std::hypot(impulseX, impulseZ);
+    if (length > 1.0e-4) {
+        fleeDirX_ = impulseX / length;
+        fleeDirZ_ = impulseZ / length;
+        fleeTime_ = 60;
+    }
 }
 
 void PassiveAnimalEntity::applyServerHit(float health, bool dead, double x, double y, double z,
@@ -142,7 +211,15 @@ void PassiveAnimalEntity::applyServerHit(float health, bool dead, double x, doub
     velocityX_ = velocityX;
     velocityY_ = velocityY;
     velocityZ_ = velocityZ;
-    if (!dead_) hurtTime_ = 10;
+    if (!dead_) {
+        hurtTime_ = 10;
+        const double length = std::hypot(velocityX, velocityZ);
+        if (length > 1.0e-4) {
+            fleeDirX_ = velocityX / length;
+            fleeDirZ_ = velocityZ / length;
+            fleeTime_ = 60;
+        }
+    }
     onGround_ = y_ <= groundY_;
 }
 

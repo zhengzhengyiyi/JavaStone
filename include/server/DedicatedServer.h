@@ -13,6 +13,8 @@
 #include <mutex>
 #include <string>
 
+namespace world { class WorldSaveHandler; }
+
 namespace server {
 
 /**
@@ -57,6 +59,7 @@ private:
     void onClientConnected(std::shared_ptr<::network::RemoteClientConnection> remote);
 
     Options options_;
+    std::shared_ptr<::world::WorldSaveHandler> saveHandler_;
     std::shared_ptr<IntegratedServer> world_;
     std::unique_ptr<::network::ServerConnection> serverConnection_;
     std::function<const ::world::gen::BiomeDefinition&(int, int)> biomeLookup_;

@@ -30,7 +30,7 @@ namespace server::network {
 class ServerPlayNetworkHandler : public ::network::listener::ServerPlayPacketListener {
 public:
     using SendPacketCallback = std::function<void(const ::network::Packet&)>;
-    using PlayerPositionCallback = std::function<void(double, double, double)>;
+    using PlayerPositionCallback = std::function<void(double, double, double, float, float, bool)>;
     using ChunkRequestCallback = std::function<void(double, double, int)>;
     using PlayerActionCallback = std::function<void(const ::network::packet::c2s::play::PlayerActionC2SPacket&)>;
     using BlockInteractCallback = std::function<void(const ::network::packet::c2s::play::PlayerInteractBlockC2CPacket&, int)>;

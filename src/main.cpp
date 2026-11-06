@@ -1,4 +1,5 @@
 #include "client/MainArguments.h"
+#include "util/Logger.h"
 #include "client/MinecraftClient.h"
 #include "server/DedicatedServer.h"
 #include "server/command/CommandSuggestion.h"
@@ -73,7 +74,7 @@ int runDedicatedServer(int argc, char* argv[]) {
     std::signal(SIGTERM, handleInterrupt);
 
     if (!server.start(options, assetRoot.string())) {
-        std::cerr << "JavaStone server: failed to start on port " << options.port << '\n';
+        ::util::Logger::error("Server", "JavaStone server: failed to start on port " + std::to_string(options.port));
         g_dedicatedServer = nullptr;
         return 2;
     }
@@ -97,14 +98,14 @@ int main(int argc, char* argv[]) {
 
         const Client::MainArguments arguments = Client::MainArguments::parse(argc, argv);
         for (const auto& ignored : arguments.ignoredArguments) {
-            std::cerr << "Ignoring unrecognized argument: " << ignored << '\n';
+            ::util::Logger::warn("Client", "Ignoring unrecognized argument: " + ignored);
         }
         Client::MinecraftClient client(arguments);
         client.run();
     } catch (const std::exception& error) {
-        std::cerr << "JavaStone: " << error.what() << '\n'
-                  << "Usage: JavaStone [client options]\n"
-                  << "       JavaStone --server [--port N] [--seed S] [--worldName NAME]\n";
+        ::util::Logger::error("Client", std::string("JavaStone: ") + error.what()
+                  + "\nUsage: JavaStone [client options]\n"
+                  + "       JavaStone --server [--port N] [--seed S] [--worldName NAME]");
         return 2;
     }
 

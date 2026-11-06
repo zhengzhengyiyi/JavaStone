@@ -9,8 +9,8 @@ void EntityPositionS2CPacket::read(PacketByteBuf& buf) {
     x = buf.readDouble();
     y = buf.readDouble();
     z = buf.readDouble();
-    yaw = buf.readByte();
-    pitch = buf.readByte();
+    yaw = buf.readFloat();
+    pitch = buf.readFloat();
     onGround = buf.readBoolean();
 }
 
@@ -20,8 +20,8 @@ void EntityPositionS2CPacket::write(PacketByteBuf& buf) const {
     buf.writeDouble(x);
     buf.writeDouble(y);
     buf.writeDouble(z);
-    buf.writeByte(yaw);
-    buf.writeByte(pitch);
+    buf.writeFloat(yaw);
+    buf.writeFloat(pitch);
     buf.writeBoolean(onGround);
 }
 

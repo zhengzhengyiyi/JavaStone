@@ -29,7 +29,9 @@ public:
         int priority; // Lower = higher priority (center chunks first)
     };
 
-    using ChunkDataCallback = std::function<void(int, int, const std::vector<std::uint16_t>&, const std::vector<std::uint8_t>&)>;
+    // Callback receives the chunk data plus whether the chunk was already
+    // present in the server world (true = cached, skip disk reload).
+    using ChunkDataCallback = std::function<void(int, int, const std::vector<std::uint16_t>&, const std::vector<std::uint8_t>&, bool)>;
 
     ServerChunkManager(ServerWorld* serverWorld);
     ~ServerChunkManager();
@@ -46,7 +48,8 @@ public:
 
 private:
     void workerThread();
-    void processQueue();
+    // Returns false when the queue was empty.
+    bool processQueue();
     bool isWithinCircularDistance(int chunkX, int chunkZ, int centerX, int centerZ, int radius);
 
     ServerWorld* serverWorld_;

@@ -6,7 +6,9 @@
 #include "network/packet/LoginHelloC2SPacket.h"
 #include "network/packet/LoginSuccessS2CPacket.h"
 #include "network/packet/GameJoinS2CPacket.h"
+#include "network/packet/ChatMessageS2CPacket.h"
 #include "block/Blocks.h"
+#include "util/Logger.h"
 #include "world/ChunkSerializer.h"
 #include "world/WorldSaveHandler.h"
 
@@ -42,10 +44,10 @@ DedicatedServer::~DedicatedServer() {
 
 bool DedicatedServer::start(const Options& options, const std::string& assetRoot) {
     options_ = options;
-    auto saveHandler = std::make_shared<::world::WorldSaveHandler>(
+    saveHandler_ = std::make_shared<::world::WorldSaveHandler>(
         (std::filesystem::path("minecraft/saves") / options_.worldName).string(), nullptr, nullptr);
     ::world::SavedWorldMetadata savedMetadata;
-    if (saveHandler->loadWorldMetadata(savedMetadata)) {
+    if (saveHandler_->loadWorldMetadata(savedMetadata)) {
         options_.seed = savedMetadata.seed;
         options_.gameMode = savedMetadata.gameMode;
         options_.spawnX = savedMetadata.spawnX;
@@ -66,7 +68,7 @@ bool DedicatedServer::start(const Options& options, const std::string& assetRoot
         return ::world::gen::BiomeRegistry::fromRawId(biome.front());
     };
     world_->initialize(options_.seed, biomeLookup_);
-    world_->configureAutosave(std::move(saveHandler), {}, options_.gameMode, options_.worldName,
+    world_->configureAutosave(saveHandler_, {}, options_.gameMode, options_.worldName,
         static_cast<int>(std::floor(options_.spawnX)), static_cast<int>(std::floor(options_.spawnY)),
         static_cast<int>(std::floor(options_.spawnZ)));
 
@@ -78,14 +80,14 @@ bool DedicatedServer::start(const Options& options, const std::string& assetRoot
         });
 
     if (boundPort < 0) {
-        std::cerr << "DedicatedServer: failed to start on port " << options_.port << std::endl;
+        ::util::Logger::error("Server", "DedicatedServer: failed to start on port " + std::to_string(options_.port));
         return false;
     }
 
     options_.port = boundPort;
-    std::cout << "DedicatedServer: started. World '" << options_.worldName
-              << "' seed=" << options_.seed << " on port " << boundPort
-              << ". Connect with Direct Connect to this host." << std::endl;
+    ::util::Logger::info("Server", "DedicatedServer: started. World '" + options_.worldName
+              + "' seed=" + std::to_string(options_.seed) + " on port " + std::to_string(boundPort)
+              + ". Connect with Direct Connect to this host.");
     running_ = true;
     return true;
 }
@@ -97,8 +99,14 @@ void DedicatedServer::onClientConnected(std::shared_ptr<::network::RemoteClientC
     session->remote = remote;
 
     // Outgoing: serialize every server->client packet over this client's socket.
+    // Chat packets are also echoed to the server console.
     session->handler = std::make_shared<network::ServerPlayNetworkHandler>(
-        [remote](const ::network::Packet& packet) { remote->send(packet); });
+        [remote](const ::network::Packet& packet) {
+            if (auto chat = dynamic_cast<const ::network::packet::s2c::play::ChatMessageS2CPacket*>(&packet)) {
+                ::util::Logger::info("Chat", chat->message);
+            }
+            remote->send(packet);
+        });
 
     // Wire the world's chunk generation + position tracking to this handler.
     world_->attachHandler(session->handler);
@@ -110,7 +118,7 @@ void DedicatedServer::onClientConnected(std::shared_ptr<::network::RemoteClientC
 
     std::weak_ptr<ClientSession> weakSession = session;
     remote->setDisconnectCallback([this, weakSession]() {
-        std::cout << "DedicatedServer: client disconnected" << std::endl;
+        ::util::Logger::info("Server", "DedicatedServer: client disconnected");
         std::lock_guard<std::mutex> lock(sessionsMutex_);
         if (auto s = weakSession.lock()) {
             if (activeSession_ == s) activeSession_.reset();
@@ -138,6 +146,29 @@ void DedicatedServer::onClientConnected(std::shared_ptr<::network::RemoteClientC
                 session->playerName = hello->playerName;
                 session->handler->setPlayerName(session->playerName);
 
+                // Resolve the player identity the same way the client does and
+                // restore their saved position so they rejoin where they left
+                // off instead of the world spawn.
+                const std::string playerUuid =
+                    ::world::resolvePlayerUuid(session->playerName);
+                ::world::SavedPlayerPosition savedPosition;
+                double spawnX = options_.spawnX;
+                double spawnY = options_.spawnY;
+                double spawnZ = options_.spawnZ;
+                float spawnYaw = 0.0f;
+                float spawnPitch = 0.0f;
+                bool spawnOnGround = false;
+                if (saveHandler_ && saveHandler_->loadPlayerData(playerUuid, savedPosition)) {
+                    spawnX = savedPosition.x;
+                    spawnY = savedPosition.y;
+                    spawnZ = savedPosition.z;
+                    spawnYaw = savedPosition.yaw;
+                    spawnPitch = savedPosition.pitch;
+                    spawnOnGround = savedPosition.onGround;
+                }
+                world_->setSavedPlayer(playerUuid, spawnX, spawnY, spawnZ,
+                                       spawnYaw, spawnPitch, spawnOnGround);
+
                 // Accept the login and switch the client to PLAY.
                 ::network::packet::s2c::login::LoginSuccessS2CPacket loginSuccess;
                 loginSuccess.playerId = "server-player";
@@ -156,13 +187,15 @@ void DedicatedServer::onClientConnected(std::shared_ptr<::network::RemoteClientC
                 join.viewDistance = options_.viewDistance;
                 join.reducedDebugInfo = false;
                 join.enableRespawnScreen = true;
-                join.spawnX = options_.spawnX;
-                join.spawnY = options_.spawnY;
-                join.spawnZ = options_.spawnZ;
+                join.spawnX = spawnX;
+                join.spawnY = spawnY;
+                join.spawnZ = spawnZ;
+                join.spawnYaw = spawnYaw;
+                join.spawnPitch = spawnPitch;
                 join.levelName = options_.worldName;
                 session->remote->send(join);
 
-                std::cout << "DedicatedServer: player '" << hello->playerName << "' joined" << std::endl;
+                ::util::Logger::info("Server", "DedicatedServer: player '" + hello->playerName + "' joined");
                 return;
             }
             return;
@@ -189,7 +222,7 @@ void DedicatedServer::stop() {
     world_.reset();
     serverConnection_.reset();
     runCondition_.notify_all();
-    std::cout << "DedicatedServer: stopped" << std::endl;
+    ::util::Logger::info("Server", "DedicatedServer: stopped");
 }
 
 } // namespace server

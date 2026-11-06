@@ -56,17 +56,22 @@ Camera::Matrix4 Camera::makeViewProjection(float aspect, double eyeX, double eye
         side[2], up[2], -forward[2], 0.0f,
         -dot(side, eye), -dot(up, eye), dot(forward, eye), 1.0f
     };
+    return multiply(makeProjection(aspect, fovDegrees), view);
+}
+
+Camera::Matrix4 Camera::makeProjection(float aspect, float fovDegrees) {
+    constexpr float pi = 3.14159265358979323846f;
     constexpr float nearPlane = 0.1f;
     constexpr float farPlane = 300.0f;
+    const float safeAspect = std::max(aspect, 0.01f);
     const float clampedFov = std::clamp(fovDegrees, 1.0f, 179.0f);
     const float focalLength = 1.0f / std::tan(clampedFov * pi / 360.0f);
-    const Matrix4 projection = {
-        focalLength / aspect, 0.0f, 0.0f, 0.0f,
+    return {
+        focalLength / safeAspect, 0.0f, 0.0f, 0.0f,
         0.0f, focalLength, 0.0f, 0.0f,
         0.0f, 0.0f, (farPlane + nearPlane) / (nearPlane - farPlane), -1.0f,
         0.0f, 0.0f, (2.0f * farPlane * nearPlane) / (nearPlane - farPlane), 0.0f
     };
-    return multiply(projection, view);
 }
 
 }

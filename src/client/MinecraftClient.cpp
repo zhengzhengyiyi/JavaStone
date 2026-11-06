@@ -1,4 +1,5 @@
 #include "client/MinecraftClient.h"
+#include "util/Logger.h"
 #include "client/IntegratedClient.h"
 #include "block/Blocks.h"
 #include "client/gui/InGameScreen.h"
@@ -296,7 +297,7 @@ void MinecraftClient::shutdown() {
         gameOptions_.save();
     } catch (const std::exception& e) {
         // Log error but don't crash - this is during shutdown
-        std::cerr << "Failed to save game options: " << e.what() << std::endl;
+        ::util::Logger::error("Client", "Failed to save game options: " + std::string(e.what()));
     }
 }
 
@@ -366,7 +367,7 @@ void MinecraftClient::showTitleScreen(Render::Window& window) {
 				},
 				[this, &window](const std::string& worldName, const std::string& seed, const std::string& gameMode, bool cheatsEnabled) {
 					// New world creation: deferred for the same reason as above.
-					std::cout << "Creating world: " << worldName << " (seed: " << seed << ", mode: " << gameMode << ")" << std::endl;
+					::util::Logger::info("World", "Creating world: " + worldName + " (seed: " + seed + ", mode: " + gameMode + ")");
 					// Match Java CreateWorldScreen.createLevel() seed logic exactly:
 					//   blank      → new Random().nextLong() (truly random)
 					//   valid long → parsed directly
@@ -424,12 +425,12 @@ void MinecraftClient::showTitleScreen(Render::Window& window) {
 				},
 				[this, &window](const Gui::ServerInfo& server) {
 					// Select handler - connect to the selected server
-					std::cout << "Connecting to server: " << server.name << " at " << server.ip << ":" << server.port << std::endl;
+					::util::Logger::info("Net", "Connecting to server: " + server.name + " at " + server.ip + ":" + std::to_string(server.port));
 					// Open ConnectScreen for actual connection
 					scheduleScreen([this, server, &window] {
 						auto current = getCurrentScreen();
 						if (!current) {
-							std::cout << "Cannot open ConnectScreen: no current screen" << std::endl;
+							::util::Logger::warn("Net", "Cannot open ConnectScreen: no current screen");
 							return;
 						}
 						
@@ -441,12 +442,12 @@ void MinecraftClient::showTitleScreen(Render::Window& window) {
 								std::shared_ptr<network::ClientConnection> connection,
 								const Gui::MultiplayerJoinData& join) {
 								if (success && connection) {
-									std::cout << "Connected successfully! Entering world..." << std::endl;
+									::util::Logger::info("Net", "Connected successfully! Entering world...");
 									scheduleScreen([this, &window, connection, join] {
 										showMultiplayerInGameScreen(window, connection, join);
 									});
 								} else {
-									std::cout << "Connection failed: " << error << std::endl;
+									::util::Logger::warn("Net", "Connection failed: " + error);
 									scheduleScreen([this, &window] {
 										showTitleScreen(window);
 									});
@@ -491,21 +492,33 @@ void MinecraftClient::showInGameScreen(Render::Window& window,
 		spawnZ = savedWorld.spawnZ;
 	}
 	const std::string playerUuid = world::resolvePlayerUuid(arguments_.username, arguments_.uuid.value_or(""));
+	// World spawn comes from level.dat metadata (or the caller's fallback);
+	// the player's entry position comes from their playerdata file.
+	const double worldSpawnX = spawnX;
+	const double worldSpawnY = spawnY;
+	const double worldSpawnZ = spawnZ;
+	double playerX = spawnX;
+	double playerY = spawnY;
+	double playerZ = spawnZ;
+	float playerYaw = 0.0f;
+	float playerPitch = 0.0f;
 	world::SavedPlayerPosition savedPosition;
 	const bool hasSavedPosition = saveHandler->loadPlayerData(playerUuid, savedPosition);
 	if (hasSavedPosition) {
-		spawnX = savedPosition.x;
-		spawnY = savedPosition.y;
-		spawnZ = savedPosition.z;
-	} else if (spawnY <= 64.0) {
-		spawnY = 80.0;
-		std::cout << "Using default spawn Y: " << spawnY << std::endl;
+		playerX = savedPosition.x;
+		playerY = savedPosition.y;
+		playerZ = savedPosition.z;
+		playerYaw = savedPosition.yaw;
+		playerPitch = savedPosition.pitch;
+	} else if (playerY <= 64.0) {
+		playerY = 80.0;
+		::util::Logger::debug("World", "Using default spawn Y: " + std::to_string(playerY));
 	}
     network::WorldSnapshot snapshot;
 	const int clientViewDistance = world::ChunkDistance::clampClientViewDistance(gameOptions_.viewDistance);
 	constexpr int initialChunkCount = 2;
-	const int spawnChunkX = static_cast<int>(std::floor(spawnX / 16.0));
-	const int spawnChunkZ = static_cast<int>(std::floor(spawnZ / 16.0));
+	const int spawnChunkX = static_cast<int>(std::floor(playerX / 16.0));
+	const int spawnChunkZ = static_cast<int>(std::floor(playerZ / 16.0));
 	snapshot.originX = (spawnChunkX - 1) * 16;
 	snapshot.originZ = (spawnChunkZ - 1) * 16;
 	snapshot.minY = 0;
@@ -515,7 +528,7 @@ void MinecraftClient::showInGameScreen(Render::Window& window,
 	snapshot.blocks.resize(static_cast<std::size_t>(snapshot.width) * snapshot.depth * snapshot.height);
 	snapshot.biomes.resize(static_cast<std::size_t>(snapshot.width) * snapshot.depth);
 	if (!saveHandler->loadOrGenerateChunks(snapshot, worldSeed, spawnChunkX, spawnChunkZ, 1, false)) {
-		std::cerr << "Could not load or save world chunks in " << worldDir.string() << std::endl;
+		::util::Logger::error("World", "Could not load or save world chunks in " + worldDir.string());
         showTitleScreen(window);
         return;
     }
@@ -526,7 +539,7 @@ void MinecraftClient::showInGameScreen(Render::Window& window,
 						   static_cast<int>(std::floor(spawnY)),
 						   static_cast<int>(std::floor(spawnZ)));
 	} else {
-		std::cerr << "World seed unavailable in legacy save metadata; preserving existing level.dat" << std::endl;
+		::util::Logger::warn("World", "World seed unavailable in legacy save metadata; preserving existing level.dat");
 	}
 
     // 3. Build the GameRenderer (initialised once per world entry)
@@ -540,8 +553,11 @@ void MinecraftClient::showInGameScreen(Render::Window& window,
 		return world::gen::BiomeRegistry::fromRawId(biome.front());
 	};
 	integratedGameSession_->start(worldSeed, biomeLookup, saveHandler, playerUuid,
-		selectedGameMode, levelName, static_cast<int>(std::floor(spawnX)),
-		static_cast<int>(std::floor(spawnY)), static_cast<int>(std::floor(spawnZ)));
+		selectedGameMode, levelName,
+		static_cast<int>(std::floor(worldSpawnX)),
+		static_cast<int>(std::floor(worldSpawnY)),
+		static_cast<int>(std::floor(worldSpawnZ)),
+		playerX, playerY, playerZ, playerYaw, playerPitch);
 
     // 4. Open the in-game screen
     auto inGameScreen = std::make_shared<Gui::InGameScreen>(
@@ -552,12 +568,14 @@ void MinecraftClient::showInGameScreen(Render::Window& window,
 		saveHandler,
 		gameOptions_,
 		clientViewDistance,
-        spawnX, spawnY, spawnZ,
-		hasSavedPosition ? savedPosition.yaw : 0.0f,
-		hasSavedPosition ? savedPosition.pitch : 0.0f,
+        playerX, playerY, playerZ,
+		playerYaw, playerPitch,
 		playerUuid,
 		selectedGameMode, levelName,
         worldSeed,
+		static_cast<int>(std::floor(worldSpawnX)),
+		static_cast<int>(std::floor(worldSpawnY)),
+		static_cast<int>(std::floor(worldSpawnZ)),
 		gameOptions_.mouseSensitivity, gameOptions_.invertYMouse,
 		/* returnToTitle */ [this, &window]() {
             activeInGameScreen_.reset();
@@ -624,10 +642,13 @@ void MinecraftClient::showMultiplayerInGameScreen(Render::Window& window,
 		gameOptions_,
         clientViewDistance,
         join.spawnX, join.spawnY, join.spawnZ,
-        0.0f, 0.0f, // spawn yaw/pitch
+        join.spawnYaw, join.spawnPitch, // spawn yaw/pitch
         playerUuid,
         gameMode, levelName,
         join.worldSeed,
+        static_cast<int>(std::floor(join.spawnX)),
+        static_cast<int>(std::floor(join.spawnY)),
+        static_cast<int>(std::floor(join.spawnZ)),
         gameOptions_.mouseSensitivity, gameOptions_.invertYMouse,
         /* returnToTitle */ [this, &window]() {
             activeInGameScreen_.reset();

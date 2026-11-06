@@ -1,8 +1,6 @@
 #include "client/MainArguments.h"
 
 #include <algorithm>
-#include <chrono>
-#include <random>
 #include <stdexcept>
 #include <string_view>
 #include <vector>
@@ -21,13 +19,10 @@ int parseInteger(const std::string& value, const std::string& option) {
     }
 }
 
-std::string generateRandomUsername() {
-    // Generate random 3-digit number
-    std::random_device rd;
-    std::mt19937 gen(rd());
-    std::uniform_int_distribution<> dis(100, 999);
-    int randomNum = dis(gen);
-    return "Player" + std::to_string(randomNum);
+std::string defaultUsername() {
+    // Must be stable across launches: the offline-mode UUID (and therefore the
+    // playerdata save file) is derived from this name.
+    return "Player";
 }
 
 }
@@ -40,7 +35,7 @@ MainArguments MainArguments::parse(int argc, char* argv[]) {
         "fullscreenWidth", "fullscreenHeight", "userProperties", "profileProperties",
         "assetIndex", "userType", "versionType"
     };
-    result.username = generateRandomUsername();
+    result.username = defaultUsername();
 
     bool hasAccessToken = false;
     bool hasVersion = false;

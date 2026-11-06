@@ -17,13 +17,25 @@ ServerWorld::ServerWorld(std::int64_t seed) : seed_(seed) {
     // ChunkGenerator will be implemented later
 }
 
-void ServerWorld::generateChunk(int chunkX, int chunkZ,
+bool ServerWorld::generateChunk(int chunkX, int chunkZ,
                                std::vector<std::uint16_t>& blocks,
                                std::vector<std::uint8_t>& biomes) {
+    {
+        std::lock_guard<std::mutex> lock(chunksMutex_);
+        if (ChunkData* chunk = findChunkLocked(chunkX, chunkZ)) {
+            blocks = chunk->blocks;
+            biomes = chunk->biomes;
+            return true;
+        }
+    }
+    // Generate outside the lock: terrain generation is expensive and would
+    // otherwise stall every getBlock/collides query for its whole duration.
+    ChunkData data = makeChunkData(chunkX, chunkZ);
     std::lock_guard<std::mutex> lock(chunksMutex_);
-    ChunkData& chunk = getOrCreateChunkLocked(chunkX, chunkZ);
-    blocks = chunk.blocks;
-    biomes = chunk.biomes;
+    auto [iterator, inserted] = chunks_.try_emplace({chunkX, chunkZ}, std::move(data));
+    blocks = iterator->second.blocks;
+    biomes = iterator->second.biomes;
+    return !inserted;
 }
 
 std::uint16_t ServerWorld::getBlock(int x, int y, int z) {
@@ -32,9 +44,19 @@ std::uint16_t ServerWorld::getBlock(int x, int y, int z) {
     const int chunkZ = static_cast<int>(std::floor(z / 16.0));
     const int localX = x - chunkX * 16;
     const int localZ = z - chunkZ * 16;
+    const std::size_t index = (static_cast<std::size_t>(y) * 16 + localZ) * 16 + localX;
+    {
+        std::lock_guard<std::mutex> lock(chunksMutex_);
+        if (const ChunkData* chunk = findChunkLocked(chunkX, chunkZ)) {
+            return chunk->blocks[index];
+        }
+    }
+    ensureChunk(chunkX, chunkZ);
     std::lock_guard<std::mutex> lock(chunksMutex_);
-    const ChunkData& chunk = getOrCreateChunkLocked(chunkX, chunkZ);
-    return chunk.blocks[(static_cast<std::size_t>(y) * 16 + localZ) * 16 + localX];
+    if (const ChunkData* chunk = findChunkLocked(chunkX, chunkZ)) {
+        return chunk->blocks[index];
+    }
+    return 0;
 }
 
 bool ServerWorld::setBlock(int x, int y, int z, std::uint16_t blockId) {
@@ -43,9 +65,22 @@ bool ServerWorld::setBlock(int x, int y, int z, std::uint16_t blockId) {
     const int chunkZ = static_cast<int>(std::floor(z / 16.0));
     const int localX = x - chunkX * 16;
     const int localZ = z - chunkZ * 16;
+    const std::size_t index = (static_cast<std::size_t>(y) * 16 + localZ) * 16 + localX;
+    {
+        std::lock_guard<std::mutex> lock(chunksMutex_);
+        if (ChunkData* chunk = findChunkLocked(chunkX, chunkZ)) {
+            std::uint16_t& currentBlock = chunk->blocks[index];
+            if (currentBlock == blockId) return true;
+            currentBlock = blockId;
+            dirtyChunks_[{chunkX, chunkZ}] = ++chunkRevision_;
+            return true;
+        }
+    }
+    ensureChunk(chunkX, chunkZ);
     std::lock_guard<std::mutex> lock(chunksMutex_);
-    ChunkData& chunk = getOrCreateChunkLocked(chunkX, chunkZ);
-    std::uint16_t& currentBlock = chunk.blocks[(static_cast<std::size_t>(y) * 16 + localZ) * 16 + localX];
+    ChunkData* chunk = findChunkLocked(chunkX, chunkZ);
+    if (!chunk) return false;
+    std::uint16_t& currentBlock = chunk->blocks[index];
     if (currentBlock == blockId) return true;
     currentBlock = blockId;
     dirtyChunks_[{chunkX, chunkZ}] = ++chunkRevision_;
@@ -69,10 +104,34 @@ bool ServerWorld::collides(const Math::Box& box) {
     const int maxX = static_cast<int>(std::floor(box.x2 - 1.0e-7));
     const int maxY = static_cast<int>(std::floor(box.y2 - 1.0e-7));
     const int maxZ = static_cast<int>(std::floor(box.z2 - 1.0e-7));
+    // Make sure every chunk the box can touch exists before taking the lock;
+    // generation happens outside chunksMutex_ inside ensureChunk.
+    const int minChunkX = static_cast<int>(std::floor(minX / 16.0));
+    const int maxChunkX = static_cast<int>(std::floor(maxX / 16.0));
+    const int minChunkZ = static_cast<int>(std::floor(minZ / 16.0));
+    const int maxChunkZ = static_cast<int>(std::floor(maxZ / 16.0));
+    for (int chunkZ = minChunkZ; chunkZ <= maxChunkZ; ++chunkZ) {
+        for (int chunkX = minChunkX; chunkX <= maxChunkX; ++chunkX) {
+            ensureChunk(chunkX, chunkZ);
+        }
+    }
+
+    // Hold the chunk lock for the whole box instead of once per block; animal
+    // AI issues many of these queries per tick.
+    std::lock_guard<std::mutex> lock(chunksMutex_);
     for (int y = minY; y <= maxY; ++y) {
+        if (y < 0 || y >= 256) continue;
         for (int z = minZ; z <= maxZ; ++z) {
             for (int x = minX; x <= maxX; ++x) {
-                if (!block::Blocks::fromRawId(getBlock(x, y, z)).solid) continue;
+                const int chunkX = static_cast<int>(std::floor(x / 16.0));
+                const int chunkZ = static_cast<int>(std::floor(z / 16.0));
+                const int localX = x - chunkX * 16;
+                const int localZ = z - chunkZ * 16;
+                const ChunkData* chunk = findChunkLocked(chunkX, chunkZ);
+                if (!chunk) continue;
+                const std::uint16_t blockId =
+                    chunk->blocks[(static_cast<std::size_t>(y) * 16 + localZ) * 16 + localX];
+                if (!block::Blocks::fromRawId(blockId).solid) continue;
                 if (box.intersects(x, y, z, x + 1.0, y + 1.0, z + 1.0)) return true;
             }
         }
@@ -213,16 +272,28 @@ void ServerWorld::acknowledgeSavedChunks(
     }
 }
 
-ServerWorld::ChunkData& ServerWorld::getOrCreateChunkLocked(int chunkX, int chunkZ) {
-    const auto key = std::make_pair(chunkX, chunkZ);
-    auto [iterator, inserted] = chunks_.try_emplace(key);
-    if (inserted) {
-        iterator->second.blocks = ::world::ChunkSerializer::generateBlockVolume(
-            seed_, chunkX * 16, chunkZ * 16, 16, 16, 0, 256);
-        iterator->second.biomes = ::world::ChunkSerializer::generateBiomeMap(
-            seed_, chunkX * 16, chunkZ * 16, 16, 16);
+ServerWorld::ChunkData* ServerWorld::findChunkLocked(int chunkX, int chunkZ) {
+    const auto iterator = chunks_.find({chunkX, chunkZ});
+    return iterator == chunks_.end() ? nullptr : &iterator->second;
+}
+
+ServerWorld::ChunkData ServerWorld::makeChunkData(int chunkX, int chunkZ) const {
+    ChunkData data;
+    data.blocks = ::world::ChunkSerializer::generateBlockVolume(
+        seed_, chunkX * 16, chunkZ * 16, 16, 16, 0, 256);
+    data.biomes = ::world::ChunkSerializer::generateBiomeMap(
+        seed_, chunkX * 16, chunkZ * 16, 16, 16);
+    return data;
+}
+
+void ServerWorld::ensureChunk(int chunkX, int chunkZ) {
+    {
+        std::lock_guard<std::mutex> lock(chunksMutex_);
+        if (chunks_.find({chunkX, chunkZ}) != chunks_.end()) return;
     }
-    return iterator->second;
+    ChunkData data = makeChunkData(chunkX, chunkZ);
+    std::lock_guard<std::mutex> lock(chunksMutex_);
+    chunks_.try_emplace({chunkX, chunkZ}, std::move(data));
 }
 
 } // namespace server::world

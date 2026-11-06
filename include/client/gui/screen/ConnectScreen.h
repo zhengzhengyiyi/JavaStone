@@ -19,6 +19,8 @@ struct MultiplayerJoinData {
     double spawnX = 0.0;
     double spawnY = 80.0;
     double spawnZ = 0.0;
+    float spawnYaw = 0.0f;
+    float spawnPitch = 0.0f;
     int viewDistance = 8;
     int gameMode = 0;
     std::string levelName;

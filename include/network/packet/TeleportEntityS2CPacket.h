@@ -8,7 +8,8 @@ namespace network::packet::s2c::play {
 
 /**
  * Entity Position packet (server to client)
- * Following Java's EntityPositionS2CPacket
+ * Following Java's EntityPositionS2CPacket. Yaw/pitch are sent as floats
+ * (degrees) since this protocol uses a private packet id, not the Java one.
  */
 class EntityPositionS2CPacket : public Packet {
 public:
@@ -16,11 +17,11 @@ public:
     double x = 0;
     double y = 0;
     double z = 0;
-    char yaw = 0;
-    char pitch = 0;
+    float yaw = 0;
+    float pitch = 0;
     bool onGround = false;
 
-    int getId() const override { return 0x26; }
+    int getId() const override { return 0x7C; }
     void read(PacketByteBuf& buf) override;
     void write(PacketByteBuf& buf) const override;
 };

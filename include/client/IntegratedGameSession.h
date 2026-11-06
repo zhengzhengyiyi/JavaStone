@@ -16,11 +16,15 @@ public:
     IntegratedGameSession();
     ~IntegratedGameSession();
 
+    // worldSpawn* is the world's spawn point (persisted to level.dat);
+    // player* is where this player actually enters the world.
     void start(std::int64_t worldSeed,
                std::function<const world::gen::BiomeDefinition&(int, int)> biomeLookup,
                std::shared_ptr<::world::WorldSaveHandler> saveHandler,
                std::string playerUuid, std::string gameMode, std::string levelName,
-               int spawnX, int spawnY, int spawnZ);
+               int worldSpawnX, int worldSpawnY, int worldSpawnZ,
+               double playerX, double playerY, double playerZ,
+               float playerYaw = 0.0f, float playerPitch = 0.0f);
     std::shared_ptr<IntegratedClient> getClient() const;
 
 private:

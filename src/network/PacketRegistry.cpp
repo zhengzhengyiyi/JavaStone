@@ -14,6 +14,7 @@
 
 // Additional packets for multiplayer (following Java structure)
 #include "network/packet/SpawnEntityS2CPacket.h"
+#include "network/packet/TeleportEntityS2CPacket.h"
 #include "network/packet/UpdateHealthS2CPacket.h"
 #include "network/packet/KeepAliveS2CPacket.h"
 #include "network/packet/KeepAliveC2SPacket.h"
@@ -28,6 +29,7 @@
 #include "network/packet/GameStateChangeS2CPacket.h"
 #include "network/packet/PlayerInteractEntityC2SPacket.h"
 #include "network/packet/EntityDamageS2CPacket.h"
+#include "network/packet/EntityDespawnS2CPacket.h"
 
 namespace network {
 
@@ -83,10 +85,12 @@ void initializePacketRegistry() {
             return std::make_unique<packet::s2c::play::EntitySpawnS2CPacket>();
         });
 
-    // NOTE: EntityPositionS2CPacket previously reused id 0x26, which collided
-    // with GameJoinS2CPacket and would have made GameJoin decode as the wrong
-    // type over a real socket. It is intentionally not registered here; it is
-    // unused by the play flow.
+    // Private C++ extension: streams passive-animal positions to the client.
+    // 0x26 is avoided because it collides with GameJoinS2CPacket's id space.
+    registry.registerPacket(NetworkState::PLAY, NetworkSide::CLIENTBOUND, 0x7C,
+        []() -> std::unique_ptr<Packet> {
+            return std::make_unique<packet::s2c::play::EntityPositionS2CPacket>();
+        });
 
     registry.registerPacket(NetworkState::PLAY, NetworkSide::CLIENTBOUND, 0x48,
         []() -> std::unique_ptr<Packet> {
@@ -112,6 +116,13 @@ void initializePacketRegistry() {
     registry.registerPacket(NetworkState::PLAY, NetworkSide::CLIENTBOUND, 0x7D,
         []() -> std::unique_ptr<Packet> {
             return std::make_unique<packet::s2c::play::EntityDamageS2CPacket>();
+        });
+
+    // Private C++ extension: authoritative entity despawn (death or left the
+    // server's active radius). 0x7F follows the other private extensions.
+    registry.registerPacket(NetworkState::PLAY, NetworkSide::CLIENTBOUND, 0x7F,
+        []() -> std::unique_ptr<Packet> {
+            return std::make_unique<packet::s2c::play::EntityDespawnS2CPacket>();
         });
 
     // PLAY state - SERVERBOUND

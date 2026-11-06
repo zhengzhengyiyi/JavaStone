@@ -1,4 +1,5 @@
 #include "client/gui/options/ControlsOptionsScreen.h"
+#include "util/Logger.h"
 #include "util/text/TextPackage.h"
 
 #include <GLFW/glfw3.h>
@@ -33,7 +34,7 @@ void ControlsOptionsScreen::initWidgets() {
         auto keyBind = std::make_shared<KeyBindWidget>(x, y, OPTION_WIDTH, OPTION_HEIGHT, label, defaultKey,
             [this, label](int newKey) {
                 // Store the key binding in options (TODO: persist to file)
-                std::cout << "Key " << label << " bound to " << newKey << std::endl;
+                ::util::Logger::debug("Options", "Key " + label + " bound to " + std::to_string(newKey));
             });
         addWidget(keyBind);
     };
