@@ -216,6 +216,11 @@ public:
     static void initialize(const std::filesystem::path& blockstatesDirectory);
     static void initializeBlocks();
     static const std::vector<BlockDefinition>& all();
+    // Registers an additional runtime block-state variant (e.g. water flow
+    // levels). The variant shares `name` with its base block so name-based
+    // lookups (models, collision, translucency) treat it identically; only
+    // the raw id differs. Returns the new BlockId.
+    static BlockId registerVariant(const std::string& name, bool solid, bool fluid);
     static std::size_t count();
     static bool contains(const std::string& name);
     static BlockId getId(const std::string& name);

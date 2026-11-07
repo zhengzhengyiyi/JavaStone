@@ -22,6 +22,7 @@
 #include "network/packet/BlockUpdateS2CPacket.h"
 #include "network/packet/PlayerActionC2SPacket.h"
 #include "network/packet/UpdateSelectedSlotC2SPacket.h"
+#include "network/packet/SetInventorySlotC2SPacket.h"
 #include "network/packet/ClientSettingsC2SPacket.h"
 #include "network/packet/TeleportConfirmC2SPacket.h"
 #include "network/packet/ClientCommandC2SPacket.h"
@@ -196,6 +197,12 @@ void initializePacketRegistry() {
     registry.registerPacket(NetworkState::PLAY, NetworkSide::SERVERBOUND, 0x7E,
         []() -> std::unique_ptr<Packet> {
             return std::make_unique<packet::c2s::play::RequestChunksC2SPacket>();
+        });
+
+    // Private C++ extension for inventory slot synchronization.
+    registry.registerPacket(NetworkState::PLAY, NetworkSide::SERVERBOUND, 0x7F,
+        []() -> std::unique_ptr<Packet> {
+            return std::make_unique<packet::c2s::play::SetInventorySlotC2SPacket>();
         });
 
     // Bundled Java NetworkState reference catalog. Entries below are comments

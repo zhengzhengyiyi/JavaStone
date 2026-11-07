@@ -1,6 +1,7 @@
 #include "world/structure/VillageGenerator.h"
 #include "world/structure/StructureContext.h"
 #include "world/structure/StructureFeature.h"
+#include "world/structure/TemplateFeature.h"
 #include "world/structure/PlainsVillageData.h"
 #include "world/structure/DesertVillageData.h"
 #include "world/structure/SavannaVillageData.h"
@@ -9,16 +10,24 @@
 #include "world/structure/pool/StructurePoolBasedGenerator.h"
 #include "world/gen/feature/VillageFeatureConfig.h"
 #include "world/gen/ChunkRandom.h"
+#include "util/Random.h"
 
+#include <cmath>
 #include <string>
+#include <vector>
 
 namespace world::structure {
 
 namespace {
 
 bool isVillageBiome(const std::string& biome) {
-	return biome == "plains" || biome == "desert" || biome == "savanna" ||
-		   biome == "taiga" || biome == "snowy_tundra";
+	return biome == "plains" || biome == "sunflower_plains" || biome == "desert" ||
+		   biome == "savanna" || biome == "savanna_plateau" ||
+		   biome == "shattered_savanna" || biome == "shattered_savanna_plateau" ||
+		   biome == "taiga" || biome == "taiga_hills" || biome == "taiga_mountains" ||
+		   biome == "giant_tree_taiga" || biome == "giant_tree_taiga_hills" ||
+		   biome == "giant_spruce_taiga" || biome == "giant_spruce_taiga_hills" ||
+		   biome == "snowy_tundra" || biome == "snowy_taiga" || biome == "snowy_taiga_hills";
 }
 
 std::string getVillageStartPool(const std::string& biome) {
@@ -30,38 +39,115 @@ std::string getVillageStartPool(const std::string& biome) {
 	return "village/plains/town_centers"; // Default
 }
 
+std::string getVillageFolder(const std::string& biome) {
+	if (biome == "desert" || biome == "desert_hills" || biome == "desert_lakes") return "desert";
+	if (biome == "savanna" || biome == "savanna_plateau" ||
+		biome == "shattered_savanna" || biome == "shattered_savanna_plateau") return "savanna";
+	if (biome == "snowy_tundra" || biome == "snowy_taiga" || biome == "snowy_taiga_hills") return "snowy";
+	if (biome == "taiga" || biome == "taiga_hills" || biome == "taiga_mountains" ||
+		biome == "giant_tree_taiga" || biome == "giant_tree_taiga_hills" ||
+		biome == "giant_spruce_taiga" || biome == "giant_spruce_taiga_hills") return "taiga";
+	return "plains";
+}
+
 } // namespace
 
 void VillageGenerator::generate(StructureContext& context) {
-	if (!context.biomeAt || context.width <= 0 || context.depth <= 0) return;
-
-	// Initialize all village data pools
+	// Initialize all village data pools (used by addPieces/PoolStructurePiece)
 	PlainsVillageData::initialize();
 	DesertVillageData::initialize();
 	SavannaVillageData::initialize();
 	SnowyVillageData::initialize();
 	TaigaVillageData::initialize();
 
-	const int minChunkX = StructureFeature::floorDiv(context.originX, 16) - 1;
-	const int minChunkZ = StructureFeature::floorDiv(context.originZ, 16) - 1;
-	const int maxChunkX = StructureFeature::floorDiv(context.originX + context.width - 1, 16) + 1;
-	const int maxChunkZ = StructureFeature::floorDiv(context.originZ + context.depth - 1, 16) + 1;
-	for (int chunkZ = minChunkZ; chunkZ <= maxChunkZ; ++chunkZ) {
-		for (int chunkX = minChunkX; chunkX <= maxChunkX; ++chunkX) {
-			const auto [startX, startZ] = StructureFeature::getSpacedStartChunk(
-				context.worldSeed, chunkX, chunkZ, 32, 8, 10387312);
-			if (startX != chunkX || startZ != chunkZ ||
-				!isVillageBiome(context.biomeAt(chunkX * 16 + 9, chunkZ * 16 + 9).name)) continue;
+	// Stamp NBT-template villages: a town centre plus a ring of houses
+	// and street pieces. The full jigsaw pool pipeline (addPieces below)
+	// remains for API parity but generation uses StructureTemplate.
+	TemplateFeature::forEachStart(
+		context,
+		/*spacing*/ 32, /*separation*/ 8, /*seedModifier*/ 10387312,
+		/*scanChunks*/ 4,
+		[&](int wx, int wz) {
+			return isVillageBiome(context.biomeAt(wx, wz).name);
+		},
+		[&](int startWorldX, int startWorldZ) {
+			const int cx = startWorldX + 8;
+			const int cz = startWorldZ + 8;
+			const std::string biomeName = context.biomeAt(cx, cz).name;
+			const std::string folder = getVillageFolder(biomeName);
 
-			// TODO: Use StructurePoolBasedGenerator to generate the village
-			// This requires implementing the full structure pool system with:
-			// - Structure loading from NBT files
-			// - Jigsaw block connection logic
-			// - Recursive piece expansion
-			// For now, we've set up the structure pools which can be used once
-			// the full system is implemented.
-		}
-	}
+			::Random rng = TemplateFeature::structureRandom(
+				context.worldSeed, startWorldX, startWorldZ, 0x7A6E11);
+
+			// Town centre (meeting point / plaza with well).
+			const auto& centers =
+				TemplateFeature::listTemplates("village/" + folder + "/town_centers");
+			if (centers.empty()) return;
+			const int centerRot = rng.nextInt(4);
+			auto center = StructureTemplate::load(
+				centers[static_cast<std::size_t>(rng.nextInt(
+					static_cast<int>(centers.size())))]);
+			if (!center) return;
+			const int gy = TemplateFeature::groundY(context, cx, cz);
+			if (gy < 0) return;
+			center->place(context, cx, gy + 1, cz, centerRot, 0, true);
+
+			// Ring of houses.
+			const auto& houses =
+				TemplateFeature::listTemplates("village/" + folder + "/houses");
+			const auto& streets =
+				TemplateFeature::listTemplates("village/" + folder + "/streets");
+			const int houseCount = 6 + rng.nextInt(5);
+			for (int i = 0; i < houseCount; ++i) {
+				if (houses.empty()) break;
+				const double angle =
+					(i * 2.0 * 3.14159265358979 / houseCount) +
+					rng.nextFloat() * 0.7 - 0.35;
+				const int dist = 17 + rng.nextInt(10);
+				const int hx = cx + static_cast<int>(std::cos(angle) * dist);
+				const int hz = cz + static_cast<int>(std::sin(angle) * dist);
+
+				auto house = StructureTemplate::load(
+					houses[static_cast<std::size_t>(rng.nextInt(
+						static_cast<int>(houses.size())))]);
+				if (!house) continue;
+				const int hgy = TemplateFeature::groundY(context, hx, hz);
+				if (hgy < 0) continue;
+				house->place(context, hx, hgy + 1, hz, rng.nextInt(4), 0, true);
+
+				// Street tile roughly between centre and house.
+				if (!streets.empty() && rng.nextInt(4) != 0) {
+					const int mx = (cx + hx) / 2 + rng.nextInt(5) - 2;
+					const int mz = (cz + hz) / 2 + rng.nextInt(5) - 2;
+					auto street = StructureTemplate::load(
+						streets[static_cast<std::size_t>(rng.nextInt(
+							static_cast<int>(streets.size())))]);
+					if (street) {
+						const int mgy = TemplateFeature::groundY(context, mx, mz);
+						if (mgy >= 0)
+							street->place(context, mx, mgy + 1, mz, rng.nextInt(4), 0, true);
+					}
+				}
+			}
+
+			// Occasional lamp post near the centre.
+			if (rng.nextInt(3) == 0) {
+				const auto& lamps = TemplateFeature::listTemplates(
+					"village/" + folder);
+				for (const auto& p : lamps) {
+					if (p.filename().string().find("lamp") != std::string::npos) {
+						if (auto lamp = StructureTemplate::load(p)) {
+							const int lx = cx + rng.nextInt(9) - 4;
+							const int lz = cz + rng.nextInt(9) - 4;
+							const int lgy = TemplateFeature::groundY(context, lx, lz);
+							if (lgy >= 0)
+								lamp->place(context, lx, lgy + 1, lz, rng.nextInt(4), 0, true);
+						}
+						break;
+					}
+				}
+			}
+		});
 }
 
 void VillageGenerator::addPieces(gen::chunk::ChunkGenerator* chunkGenerator, StructureManager* structureManager,

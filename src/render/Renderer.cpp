@@ -1,5 +1,6 @@
 #include "render/Renderer.h"
 #include "render/ShaderProgram.h"
+#include "render/Camera.h"
 
 #if defined(__APPLE__)
 #define GL_SILENCE_DEPRECATION
@@ -92,6 +93,8 @@ Renderer::~Renderer() { shutdown(); }
 void Renderer::initialize(const std::filesystem::path& assetRoot) {
     assetRoot_ = assetRoot;
     textureManager_ = std::make_unique<TextureManager>(assetRoot_);
+    playerPreviewRenderer_ = std::make_unique<PlayerEntityRenderer>();
+    playerPreviewRenderer_->initialize(assetRoot_);
     panoramaStart_ = std::chrono::steady_clock::now();
     glClearColor(0.025f, 0.035f, 0.055f, 1.0f);
     guiProgram_ = std::make_unique<ShaderProgram>(GUI_VERTEX_SHADER, GUI_FRAGMENT_SHADER);
@@ -139,6 +142,8 @@ void Renderer::shutdown() {
     if (panoramaVertexArray_ != 0) glDeleteVertexArrays(1, &panoramaVertexArray_);
     if (panoramaVertexBuffer_ != 0) glDeleteBuffers(1, &panoramaVertexBuffer_);
     textureManager_.reset();
+    if (playerPreviewRenderer_) playerPreviewRenderer_->shutdown();
+    playerPreviewRenderer_.reset();
     guiVertexBuffer_ = 0;
     guiVertexArray_ = 0;
     panoramaVertexArray_ = 0;
@@ -198,6 +203,29 @@ Client::Gui::DrawContext Renderer::createDrawContext() {
     context.blockItem = [this](const std::string& topTexture, const std::string& xSideTexture,
                                const std::string& zSideTexture, int x, int y, int size) {
         addBlockItem(topTexture, xSideTexture, zSideTexture, x, y, size);
+    };
+    context.playerModel = [this](int x, int y, int w, int h, float yawDegrees) {
+        if (!playerPreviewRenderer_ || w <= 0 || h <= 0 || guiHeight_ <= 0) return;
+        flushGui();
+        // GUI coords are top-left origin; GL viewport is bottom-left.
+        GLint previousViewport[4] = {0, 0, 0, 0};
+        glGetIntegerv(GL_VIEWPORT, previousViewport);
+        const int glY = guiHeight_ - y - h;
+        glViewport(x, glY, w, h);
+        glEnable(GL_SCISSOR_TEST);
+        glScissor(x, glY, w, h);
+        glClear(GL_DEPTH_BUFFER_BIT);
+        glEnable(GL_DEPTH_TEST);
+        glDepthFunc(GL_LEQUAL);
+        const Camera::Matrix4 viewProjection = Camera::makeViewProjection(
+            static_cast<float>(w) / static_cast<float>(h),
+            0.0, 1.15, -3.4, 0.0f, 8.0f, 40.0f);
+        playerPreviewRenderer_->render(viewProjection, 0.0, 0.0, 0.0,
+                                       yawDegrees, 0.0f, 0.0f, false);
+        glDisable(GL_DEPTH_TEST);
+        glDisable(GL_SCISSOR_TEST);
+        glViewport(previousViewport[0], previousViewport[1],
+                   previousViewport[2], previousViewport[3]);
     };
     context.panorama = [this] { renderPanorama(); };
     return context;

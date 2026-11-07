@@ -3,6 +3,8 @@
 #include "world/ChunkSerializer.h"
 
 #include <cmath>
+#include <queue>
+#include <unordered_set>
 
 namespace server::world {
 namespace {
@@ -60,6 +62,12 @@ std::uint16_t ServerWorld::getBlock(int x, int y, int z) {
 }
 
 bool ServerWorld::setBlock(int x, int y, int z, std::uint16_t blockId) {
+    const bool changed = setBlockRaw(x, y, z, blockId);
+    if (changed) updateWaterAround(x, y, z);
+    return changed;
+}
+
+bool ServerWorld::setBlockRaw(int x, int y, int z, std::uint16_t blockId) {
     if (y < 0 || y >= 256) return false;
     const int chunkX = static_cast<int>(std::floor(x / 16.0));
     const int chunkZ = static_cast<int>(std::floor(z / 16.0));
@@ -294,6 +302,136 @@ void ServerWorld::ensureChunk(int chunkX, int chunkZ) {
     ChunkData data = makeChunkData(chunkX, chunkZ);
     std::lock_guard<std::mutex> lock(chunksMutex_);
     chunks_.try_emplace({chunkX, chunkZ}, std::move(data));
+}
+
+// ============================================================
+// Water flow — block-state levels like Java's water:
+//   level 0 = source, 1..7 = flowing (distance from source),
+//   level 8 = falling. Levels are stored as variant block ids that
+//   share the "minecraft:water" name, so rendering/collision treat
+//   them identically.
+// ============================================================
+namespace {
+
+std::uint16_t waterIds_[9];   // [0]=source .. [7]=flow7, [8]=falling
+bool waterIdsReady_ = false;
+
+void ensureWaterIds() {
+    if (waterIdsReady_) return;
+    waterIdsReady_ = true;
+    waterIds_[0] = static_cast<std::uint16_t>(block::Blocks::getId("minecraft:water"));
+    for (int i = 1; i <= 7; ++i)
+        waterIds_[i] = static_cast<std::uint16_t>(
+            block::Blocks::registerVariant("minecraft:water", false, true));
+    waterIds_[8] = static_cast<std::uint16_t>(
+        block::Blocks::registerVariant("minecraft:water", false, true));
+}
+
+// Returns the water level (0..8) for a block id, or -1 if not water.
+int waterLevelOf(std::uint16_t id) {
+    ensureWaterIds();
+    for (int i = 0; i <= 8; ++i)
+        if (waterIds_[i] == id) return i;
+    return -1;
+}
+
+} // namespace
+
+void ServerWorld::updateWaterAround(int x, int y, int z) {
+    ensureWaterIds();
+    // Fast path: nothing water-related nearby.
+    bool nearWater = waterLevelOf(getBlock(x, y, z)) >= 0;
+    if (!nearWater) {
+        for (int dy = -1; dy <= 1 && !nearWater; ++dy)
+            for (int dz = -1; dz <= 1 && !nearWater; ++dz)
+                for (int dx = -1; dx <= 1; ++dx)
+                    if (waterLevelOf(getBlock(x + dx, y + dy, z + dz)) >= 0) {
+                        nearWater = true;
+                        break;
+                    }
+    }
+    if (!nearWater) return;
+
+    auto canReplace = [this](int bx, int by, int bz) {
+        if (by < 0 || by >= 256) return false;
+        const std::uint16_t id = getBlock(bx, by, bz);
+        return id == 0 || (!block::Blocks::fromRawId(id).solid && waterLevelOf(id) < 0);
+    };
+    auto isWater = [this](int bx, int by, int bz) {
+        return by >= 0 && by < 256 && waterLevelOf(getBlock(bx, by, bz)) >= 0;
+    };
+
+    struct Node { int x, y, z; };
+    std::queue<Node> queue;
+    std::unordered_set<std::uint64_t> visited;
+    auto push = [&](int bx, int by, int bz) {
+        const std::uint64_t key = (static_cast<std::uint64_t>(static_cast<std::uint32_t>(bx)) << 32)
+            ^ (static_cast<std::uint64_t>(static_cast<std::uint32_t>(bz)) << 16)
+            ^ static_cast<std::uint32_t>(by);
+        if (visited.insert(key).second) queue.push({bx, by, bz});
+    };
+    // Seed with every water cell in the 3x3x3 neighbourhood of the edit.
+    for (int dy = -1; dy <= 1; ++dy)
+        for (int dz = -1; dz <= 1; ++dz)
+            for (int dx = -1; dx <= 1; ++dx)
+                if (isWater(x + dx, y + dy, z + dz)) push(x + dx, y + dy, z + dz);
+
+    // Pass 1 — spread: each water cell feeds replaceable neighbours.
+    int processed = 0;
+    while (!queue.empty() && processed++ < 4096) {
+        const Node c = queue.front();
+        queue.pop();
+        const int lvl = waterLevelOf(getBlock(c.x, c.y, c.z));
+        if (lvl < 0) continue;
+        static const int dirs[4][2] = {{1,0},{-1,0},{0,1},{0,-1}};
+        for (const auto& d : dirs) {
+            const int nx = c.x + d[0], ny = c.y, nz = c.z + d[1];
+            if (!canReplace(nx, ny, nz)) continue;
+            int nl = lvl >= 8 ? 8 : std::min(7, lvl + 1);
+            // Water falling onto air becomes falling water (level 8).
+            if (canReplace(nx, ny - 1, nz) && nl < 8) nl = 8;
+            const std::uint16_t cur = getBlock(nx, ny, nz);
+            if (waterLevelOf(cur) != nl) {
+                setBlockRaw(nx, ny, nz, waterIds_[nl]);
+                push(nx, ny, nz);
+            }
+        }
+        // Flow downward into air below.
+        if (canReplace(c.x, c.y - 1, c.z)) {
+            const int nl = lvl == 0 ? 8 : std::min(8, lvl + 1);
+            setBlockRaw(c.x, c.y - 1, c.z, waterIds_[nl]);
+            push(c.x, c.y - 1, c.z);
+        }
+    }
+
+    // Pass 2 — drain: water cells with no lower-level supplier and no water
+    // below lose their supply and are removed (Java's fluid ticks do the
+    // same when the source is broken).
+    for (int pass = 0; pass < 8; ++pass) {
+        bool changed = false;
+        for (const auto& key : visited) {
+            const int by = static_cast<int>(key & 0xFFFFu);
+            const int bx = static_cast<int>((key >> 32) & 0xFFFFFFFFu);
+            const int bz = static_cast<int>((key >> 16) & 0xFFFFu);
+            const int lvl = waterLevelOf(getBlock(bx, by, bz));
+            if (lvl <= 0) continue; // sources never drain
+            // Keep if any neighbour has a lower level (upstream supply) or
+            // the cell below is water (falling column continues downward).
+            bool supplied = isWater(bx, by - 1, bz);
+            if (!supplied) {
+                static const int dirs[4][2] = {{1,0},{-1,0},{0,1},{0,-1}};
+                for (const auto& d : dirs) {
+                    const int nl = waterLevelOf(getBlock(bx + d[0], by, bz + d[1]));
+                    if (nl >= 0 && nl < lvl) { supplied = true; break; }
+                }
+            }
+            if (!supplied) {
+                setBlockRaw(bx, by, bz, 0);
+                changed = true;
+            }
+        }
+        if (!changed) break;
+    }
 }
 
 } // namespace server::world

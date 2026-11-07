@@ -3,6 +3,8 @@
 #include "network/packet/TeleportConfirmC2SPacket.h"
 #include "network/packet/SpawnEntityS2CPacket.h"
 #include "network/packet/EntityDespawnS2CPacket.h"
+#include "network/packet/ContainerSlotUpdateS2CPacket.h"
+#include "inventory/PlayerInventory.h"
 #include "util/Logger.h"
 
 namespace client::network {
@@ -42,6 +44,12 @@ void ClientPlayNetworkHandler::handlePacket(const ::network::Packet& packet) {
         onEntitySpawn(*entitySpawn);
     } else if (auto entityDespawn = dynamic_cast<const ::network::packet::s2c::play::EntityDespawnS2CPacket*>(&packet)) {
         onEntityDespawn(*entityDespawn);
+    } else if (auto slotUpdate = dynamic_cast<const ::network::packet::s2c::play::ContainerSlotUpdateS2CPacket*>(&packet)) {
+        if (slotUpdate->slot >= 0 && slotUpdate->slot < inventory::PlayerInventory::SLOT_COUNT &&
+            slotUpdate->stack.count >= 0 && slotUpdate->stack.count <= 64 &&
+            inventorySlotUpdateCallback_) {
+            inventorySlotUpdateCallback_(slotUpdate->slot, slotUpdate->stack);
+        }
     } else if (auto keepAlive = dynamic_cast<const ::network::packet::s2c::play::KeepAliveS2CPacket*>(&packet)) {
         // Keep-alives are handled at the connection level; ignore here.
         (void)keepAlive;
@@ -159,6 +167,11 @@ void ClientPlayNetworkHandler::setEntitySpawnCallback(
 void ClientPlayNetworkHandler::setEntityDespawnCallback(
     std::function<void(const ::network::packet::s2c::play::EntityDespawnS2CPacket&)> callback) {
     entityDespawnCallback_ = std::move(callback);
+}
+
+void ClientPlayNetworkHandler::setInventorySlotUpdateCallback(
+    std::function<void(int, const inventory::ItemStack&)> callback) {
+    inventorySlotUpdateCallback_ = std::move(callback);
 }
 
 } // namespace client::network

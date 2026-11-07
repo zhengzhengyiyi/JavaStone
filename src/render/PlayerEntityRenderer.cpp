@@ -152,6 +152,15 @@ Mat4 matRotateZ(float degrees) {
     return result;
 }
 
+Mat4 matScale(float x, float y, float z) {
+    Mat4 result{};
+    result[0] = x;
+    result[5] = y;
+    result[10] = z;
+    result[15] = 1.0f;
+    return result;
+}
+
 void transformHandVertices(std::vector<float>& vertices, std::size_t firstVertex,
                            const Mat4& matrix) {
     for (std::size_t index = firstVertex; index < vertices.size(); index += 8) {
@@ -240,17 +249,14 @@ struct HeldItemTextures {
 };
 
 HeldItemTextures heldItemTexturesFor(int itemId) {
-    if (itemId == 4) {
-        return {"minecraft/textures/item/diamond_pickaxe.png", "", true};
+    const inventory::ItemIcon icon = inventory::iconForItem(itemId);
+    if (icon.blockCube) {
+        return {icon.block.top, icon.block.xSide, false};
     }
-    const auto blockId = inventory::blockIdForItem(itemId);
-    if (!blockId) return {};
-    const std::string name = block::Blocks::getName(static_cast<block::BlockId>(*blockId));
-    const std::string shortName = name.substr(name.find(':') + 1);
-    const std::string base = "minecraft/textures/block/" + shortName;
-    if (shortName == "grass_block") return {base + "_top.png", base + "_side.png", false};
-    if (shortName == "oak_log") return {base + "_top.png", base + ".png", false};
-    return {base + ".png", base + ".png", false};
+    if (!icon.sprite.empty()) {
+        return {icon.sprite, "", true};
+    }
+    return {};
 }
 
 // Flat item sprite quad in the XY plane, centered at the origin.
@@ -261,6 +267,26 @@ void appendItemQuad(std::vector<float>& vertices, float half) {
     appendItemFace(vertices, {{{x0,y0,z},{x1,y0,z},{x1,y1,z},{x0,y1,z}}});
     // Double-sided: also emit the back face so the sprite is visible from behind.
     appendItemFace(vertices, {{{x1,y0,z},{x0,y0,z},{x0,y1,z},{x1,y1,z}}});
+}
+
+// Java item space: baked item models span [0,1] on x/y (z=0 for sprites, [0,1]
+// for block cubes) with the origin at the min corner. Display transforms are
+// authored around that anchor.
+void appendUnitItemQuad(std::vector<float>& vertices) {
+    appendItemFace(vertices, {{{0,0,0},{1,0,0},{1,1,0},{0,1,0}}});
+    appendItemFace(vertices, {{{1,0,0},{0,0,0},{0,1,0},{1,1,0}}});
+}
+
+void appendUnitItemCube(std::vector<float>& caps, std::vector<float>& sides) {
+    const float x0 = 0.0f, x1 = 1.0f;
+    const float y0 = 0.0f, y1 = 1.0f;
+    const float z0 = 0.0f, z1 = 1.0f;
+    appendItemFace(sides, {{{x0,y0,z1},{x1,y0,z1},{x1,y1,z1},{x0,y1,z1}}});
+    appendItemFace(sides, {{{x1,y0,z0},{x0,y0,z0},{x0,y1,z0},{x1,y1,z0}}});
+    appendItemFace(sides, {{{x1,y0,z1},{x1,y0,z0},{x1,y1,z0},{x1,y1,z1}}});
+    appendItemFace(sides, {{{x0,y0,z0},{x0,y0,z1},{x0,y1,z1},{x0,y1,z0}}});
+    appendItemFace(caps, {{{x0,y1,z1},{x1,y1,z1},{x1,y1,z0},{x0,y1,z0}}});
+    appendItemFace(caps, {{{x0,y0,z0},{x1,y0,z0},{x1,y0,z1},{x0,y0,z1}}});
 }
 
 std::vector<float> buildFirstPersonHandModel(float equipProgress, float swingProgress,
@@ -477,22 +503,53 @@ void PlayerEntityRenderer::renderFirstPersonHand(const Camera::Matrix4& projecti
     auto drawHeldItem = [&](int itemId, bool leftHand) {
         const HeldItemTextures texturesFor = heldItemTexturesFor(itemId);
         if (texturesFor.top.empty() && texturesFor.side.empty()) return;
-        // Item sits at the fist and tilts forward like MC's held-item transform.
-        const float cx = leftHand ? 0.0625f : -0.0625f;
-        Mat4 local = matTranslate(cx, 0.78f, -0.10f);
-        local = matMultiply(local, matRotateX(-35.0f));
+        // Position the item with the model JSON's display.firstperson_*
+        // transform (ModelTransformation.applyGl: translate, XYZ-euler
+        // rotate, scale; leftyFlip negates x translation and y/z rotation).
+        const inventory::ItemDisplayTransform xf =
+            inventory::firstPersonDisplayTransform(itemId, leftHand);
+        Mat4 local;
+        if (xf.valid) {
+            float tx = xf.translation[0], ty = xf.translation[1], tz = xf.translation[2];
+            float rx = xf.rotation[0], ry = xf.rotation[1], rz = xf.rotation[2];
+            if (leftHand) {
+                tx = -tx;
+                ry = -ry;
+                rz = -rz;
+            }
+            local = matTranslate(tx / 16.0f, ty / 16.0f, tz / 16.0f);
+            const Mat4 rotation = matMultiply(
+                matMultiply(matRotateX(rx), matRotateY(ry)), matRotateZ(rz));
+            local = matMultiply(local, rotation);
+            local = matMultiply(local,
+                                matScale(xf.scale[0], xf.scale[1], xf.scale[2]));
+        } else {
+            // No display transform in the model chain: keep the previous
+            // hand-tuned placement for centered item geometry.
+            const float cx = leftHand ? 0.0625f : -0.0625f;
+            local = matTranslate(cx, 0.78f, -0.10f);
+            local = matMultiply(local, matRotateX(-35.0f));
+        }
         const Mat4 total = matMultiply(
             firstPersonArmTotalMatrix(leftHand, 0.0f, swingProgress), local);
         if (texturesFor.sprite) {
             std::vector<float> quad;
-            appendItemQuad(quad, 0.22f);
+            if (xf.valid) {
+                appendUnitItemQuad(quad);
+            } else {
+                appendItemQuad(quad, 0.22f);
+            }
             transformItemVertices(quad, 0, total);
             drawVertices(quad, texturesFor.top.c_str());
             return;
         }
         std::vector<float> caps;
         std::vector<float> sides;
-        appendItemCube(caps, sides, 0.16f);
+        if (xf.valid) {
+            appendUnitItemCube(caps, sides);
+        } else {
+            appendItemCube(caps, sides, 0.16f);
+        }
         transformItemVertices(caps, 0, total);
         transformItemVertices(sides, 0, total);
         drawVertices(sides, texturesFor.side.c_str());

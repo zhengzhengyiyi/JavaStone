@@ -58,33 +58,11 @@ private:
 
 /**
  * Built-in suggestion providers
+ * Most providers now live on their command classes (Command::suggest) and are
+ * registered from CommandManager::commands; only the root command list remains.
  */
 namespace SuggestionProviders {
-    std::vector<std::string> gameModes(
-        const std::string& command,
-        int cursorPos,
-        const CommandSource& source
-    );
-
-    std::vector<std::string> gamerules(
-        const std::string& command,
-        int cursorPos,
-        const CommandSource& source
-    );
-
-    std::vector<std::string> structures(
-        const std::string& command,
-        int cursorPos,
-        const CommandSource& source
-    );
-
     std::vector<std::string> commands(
-        const std::string& command,
-        int cursorPos,
-        const CommandSource& source
-    );
-
-    std::vector<std::string> coordinates(
         const std::string& command,
         int cursorPos,
         const CommandSource& source

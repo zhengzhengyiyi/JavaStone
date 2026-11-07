@@ -11,6 +11,8 @@
 #include <array>
 #include <cmath>
 #include <memory>
+#include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 namespace world {
@@ -68,6 +70,37 @@ static const std::array<float, 25> BIOME_WEIGHTS = [](){
             w[(i+2) + (j+2)*5] = 10.0f / std::sqrt(float(i*i + j*j) + 0.2f);
     return w;
 }();
+
+// ============================================================
+// Terrain noise sampler bundle.
+//
+// Replicates the exact seeding sequence used by generateBlockVolume:
+//   Random(seed) → 4 biome OPNs(2)
+//   Random(seed) → consume(2620) → depthSampler(16) → noiseA(16)
+//                → noiseB(16) → noiseC(8) → surfDepth(4)
+// Shared with terrainSurfaceY so structure anchors sample the same
+// deterministic terrain field regardless of which chunk generates.
+// ============================================================
+struct TerrainSamplers {
+    Random biomeRng;
+    Random terrainRng;
+    OPN tN, rN, cN, eN;
+    OPN depthSampler, noiseA, noiseB, noiseC, surfDepth;
+
+    explicit TerrainSamplers(std::int64_t seed)
+        : biomeRng(seed),
+          terrainRng(preparedTerrainRandom(seed)),
+          tN(biomeRng, 2), rN(biomeRng, 2), cN(biomeRng, 2), eN(biomeRng, 2),
+          depthSampler(terrainRng, 16),
+          noiseA(terrainRng, 16), noiseB(terrainRng, 16),
+          noiseC(terrainRng, 8), surfDepth(terrainRng, 4) {}
+
+    static Random preparedTerrainRandom(std::int64_t seed) {
+        Random r(seed);
+        for (int i = 0; i < 2620; ++i) r.next(1);
+        return r;
+    }
+};
 
 // ============================================================
 // Biome lookup  (at block-scale coordinates)
@@ -157,10 +190,10 @@ static double sampleNoise3D(OPN& noiseA, OPN& noiseB, OPN& selector,
         double n  = OPN::maintainPrecision(y * D_Y  * k);
         double o  = OPN::maintainPrecision(z * D_XZ * k);
         double p  = D_Y * k;
-        h  += noiseA.getOctave(l)->sample(m, n, o, p, y * p) / k;
-        iv += noiseB.getOctave(l)->sample(m, n, o, p, y * p) / k;
+        if (auto* octave = noiseA.getOctave(l)) h  += octave->sample(m, n, o, p, y * p) / k;
+        if (auto* octave = noiseB.getOctave(l)) iv += octave->sample(m, n, o, p, y * p) / k;
         if (l < 8) {
-            j += selector.getOctave(l)->sample(
+            if (auto* octave = selector.getOctave(l)) j += octave->sample(
                 OPN::maintainPrecision(x * D_XZ_SEL * k),
                 OPN::maintainPrecision(y * D_Y_SEL  * k),
                 OPN::maintainPrecision(z * D_XZ_SEL * k),
@@ -288,6 +321,306 @@ void placeSpruce(BlockVol& B, Random& rng, int bx,int by,int bz, int W,int D,int
             }
     }
     for (int t=0;t<th;++t) setLog(B,bx,by+t,bz,W,D,minY,H,log);
+}
+
+// ============================================================
+// Cave carving — faithful port of Minecraft's Carver/CaveCarver
+// (minecraftsource/net/minecraft/world/gen/carver/).
+//
+// For every target chunk, carvers run for a 17x17 neighborhood of
+// origin chunks (ChunkGenerator.carve iterates j-8..j+8), each seeded
+// via ChunkRandom.setStructureSeed(worldSeed, ox, oz). Tunnels are
+// random walks that stamp ellipsoids; a region is skipped entirely
+// when it contains water (isRegionUncarvable). Carvable blocks are
+// alwaysCarvableBlocks plus sand/gravel when not waterlogged.
+// y < 11 carves to lava, otherwise air.
+// ============================================================
+std::uint16_t lavaBlockId() {
+    static std::uint16_t id = [] {
+        if (block::Blocks::contains("minecraft:lava"))
+            return static_cast<std::uint16_t>(block::Blocks::fromName("minecraft:lava").id);
+        return static_cast<std::uint16_t>(block::BlockId::WATER);
+    }();
+    return id;
+}
+
+std::uint16_t blockIdOf(const char* name) {
+    if (!block::Blocks::contains(name)) return 0;
+    return static_cast<std::uint16_t>(block::Blocks::fromName(name).id);
+}
+
+// Carver.alwaysCarvableBlocks
+const std::unordered_set<std::uint16_t>& alwaysCarvableIds() {
+    static const std::unordered_set<std::uint16_t> ids = [] {
+        std::unordered_set<std::uint16_t> s;
+        const char* names[] = {
+            "minecraft:stone", "minecraft:granite", "minecraft:diorite", "minecraft:andesite",
+            "minecraft:dirt", "minecraft:coarse_dirt", "minecraft:podzol", "minecraft:grass_block",
+            "minecraft:mycelium", "minecraft:snow", "minecraft:packed_ice",
+            "minecraft:terracotta", "minecraft:white_terracotta", "minecraft:orange_terracotta",
+            "minecraft:magenta_terracotta", "minecraft:light_blue_terracotta",
+            "minecraft:yellow_terracotta", "minecraft:lime_terracotta", "minecraft:pink_terracotta",
+            "minecraft:gray_terracotta", "minecraft:light_gray_terracotta",
+            "minecraft:cyan_terracotta", "minecraft:purple_terracotta", "minecraft:blue_terracotta",
+            "minecraft:brown_terracotta", "minecraft:green_terracotta", "minecraft:red_terracotta",
+            "minecraft:black_terracotta", "minecraft:sandstone", "minecraft:red_sandstone"};
+        for (const char* n : names) {
+            const std::uint16_t id = blockIdOf(n);
+            if (id) s.insert(id);
+        }
+        return s;
+    }();
+    return ids;
+}
+
+// ChunkRandom.setStructureSeed(worldSeed, x, z)
+void setStructureSeed(Random& r, std::int64_t worldSeed, int x, int z) {
+    r.setSeed(worldSeed);
+    const std::int64_t l = r.nextLong();
+    const std::int64_t m = r.nextLong();
+    r.setSeed((static_cast<std::int64_t>(x) * l) ^ (static_cast<std::int64_t>(z) * m) ^ worldSeed);
+}
+
+constexpr int CARVER_HEIGHT_LIMIT = 256;
+
+// Cell access for the carving volume. `blocks` is the y-major volume
+// produced by generateBlockVolume; carving only writes inside it.
+struct CarveVolume {
+    BlockVol& blocks;
+    int originX, originZ, W, D, minY, H;
+    std::uint16_t water, sand, gravel;
+
+    bool inside(int wx, int wy, int wz) const {
+        const int lx = wx - originX, lz = wz - originZ;
+        return lx >= 0 && lx < W && lz >= 0 && lz < D && wy >= minY && wy < minY + H;
+    }
+    std::uint16_t get(int wx, int wy, int wz) const {
+        if (!inside(wx, wy, wz)) return 0;
+        return blocks[(static_cast<std::size_t>(wy - minY) * D + (wz - originZ)) * W + (wx - originX)];
+    }
+    void set(int wx, int wy, int wz, std::uint16_t id) {
+        if (!inside(wx, wy, wz)) return;
+        blocks[(static_cast<std::size_t>(wy - minY) * D + (wz - originZ)) * W + (wx - originX)] = id;
+    }
+};
+
+// Carver.isPositionExcluded — flattens the bottom of each ellipsoid.
+bool carvePositionExcluded(double fx, double fy, double fz) {
+    return fy <= -0.7 || fx * fx + fy * fy + fz * fz >= 1.0;
+}
+
+struct CaveCarver {
+    CarveVolume& vol;
+    int tCX, tCZ;                 // target chunk coords (carveRegion clamps here)
+    std::uint16_t lava;
+    std::vector<std::uint64_t> mask; // 16*16*256 bits, chunk-local
+
+    static constexpr int MASK_WORDS = (16 * 16 * 256 + 63) / 64;
+
+    bool maskGet(int rx, int wy, int rz) const {
+        const int i = rx | (rz << 4) | (wy << 8);
+        return (mask[i >> 6] >> (i & 63)) & 1ULL;
+    }
+    void maskSet(int rx, int wy, int rz) {
+        const int i = rx | (rz << 4) | (wy << 8);
+        mask[i >> 6] |= 1ULL << (i & 63);
+    }
+
+    bool canCarveBlock(std::uint16_t state, std::uint16_t above) const {
+        if (alwaysCarvableIds().count(state)) return true;
+        return (state == vol.sand || state == vol.gravel) && above != vol.water;
+    }
+
+    // Carver.carveAtPoint
+    void carveAtPoint(int wx, int wy, int wz, int rx, int rz, bool& touchedGrass) {
+        if (maskGet(rx, wy, rz)) return;
+        maskSet(rx, wy, rz);
+        const std::uint16_t state = vol.get(wx, wy, wz);
+        const std::uint16_t above = vol.get(wx, wy + 1, wz);
+        const std::uint16_t below = vol.get(wx, wy - 1, wz);
+        if (state == static_cast<std::uint16_t>(block::BlockId::GRASS_BLOCK) ||
+            state == blockIdOf("minecraft:mycelium")) {
+            touchedGrass = true;
+        }
+        if (!canCarveBlock(state, above)) return;
+        if (wy < 11) {
+            vol.set(wx, wy, wz, lava);
+        } else {
+            vol.set(wx, wy, wz, 0);
+            if (touchedGrass && below == static_cast<std::uint16_t>(block::BlockId::DIRT)) {
+                // Java replaces the exposed dirt with the biome's top material.
+                vol.set(wx, wy - 1, wz,
+                        state == blockIdOf("minecraft:mycelium")
+                            ? blockIdOf("minecraft:mycelium")
+                            : static_cast<std::uint16_t>(block::BlockId::GRASS_BLOCK));
+            }
+        }
+    }
+
+    // Carver.isRegionUncarvable — abort the whole ellipsoid if it contains water.
+    bool regionHasWater(double cx, double cy, double cz, double xzSize, double ySize) const {
+        int i = std::max(static_cast<int>(std::floor(cx - xzSize)) - tCX * 16 - 1, 0);
+        int j = std::min(static_cast<int>(std::floor(cx + xzSize)) - tCX * 16 + 1, 16);
+        int k = std::max(static_cast<int>(std::floor(cy - ySize)) - 1, 1);
+        int l = std::min(static_cast<int>(std::floor(cy + ySize)) + 1, CARVER_HEIGHT_LIMIT - 8);
+        int m = std::max(static_cast<int>(std::floor(cz - xzSize)) - tCZ * 16 - 1, 0);
+        int n = std::min(static_cast<int>(std::floor(cz + xzSize)) - tCZ * 16 + 1, 16);
+        for (int ox = i; ox < j; ++ox)
+            for (int oz = m; oz < n; ++oz)
+                for (int oy = k - 1; oy <= l + 1; ++oy)
+                    if (vol.get(tCX * 16 + ox, oy, tCZ * 16 + oz) == vol.water) return true;
+        return false;
+    }
+
+    // Carver.carveRegion
+    void carveRegion(std::int64_t seed, double cx, double cy, double cz,
+                     double xzSize, double ySize) {
+        (void)seed; // Java derives a per-region Random from it; unused here.
+        const int chunkBX = tCX * 16, chunkBZ = tCZ * 16;
+        const double dcx = chunkBX + 8, dcz = chunkBZ + 8;
+        if (cx < dcx - 16.0 - xzSize * 2.0 || cz < dcz - 16.0 - xzSize * 2.0 ||
+            cx > dcx + 16.0 + xzSize * 2.0 || cz > dcz + 16.0 + xzSize * 2.0) return;
+        int i = std::max(static_cast<int>(std::floor(cx - xzSize)) - chunkBX - 1, 0);
+        int j = std::min(static_cast<int>(std::floor(cx + xzSize)) - chunkBX + 1, 16);
+        int k = std::max(static_cast<int>(std::floor(cy - ySize)) - 1, 1);
+        int l = std::min(static_cast<int>(std::floor(cy + ySize)) + 1, CARVER_HEIGHT_LIMIT - 8);
+        int m = std::max(static_cast<int>(std::floor(cz - xzSize)) - chunkBZ - 1, 0);
+        int n = std::min(static_cast<int>(std::floor(cz + xzSize)) - chunkBZ + 1, 16);
+        if (i >= j || k >= l || m >= n) return;
+        if (regionHasWater(cx, cy, cz, xzSize, ySize)) return;
+
+        for (int o = i; o < j; ++o) {
+            const int p = o + chunkBX;
+            const double f = (p + 0.5 - cx) / xzSize;
+            for (int q = m; q < n; ++q) {
+                const int r = q + chunkBZ;
+                const double g = (r + 0.5 - cz) / xzSize;
+                if (f * f + g * g >= 1.0) continue;
+                // Java's AtomicBoolean is per (o,q) column, shared down the y loop.
+                bool touchedGrass = false;
+                for (int s = l; s > k; --s) {
+                    const double h = (s - 0.5 - cy) / ySize;
+                    if (carvePositionExcluded(f, h, g)) continue;
+                    carveAtPoint(p, s, r, o, q, touchedGrass);
+                }
+            }
+        }
+    }
+
+    // Carver.canCarveBranch — stop tunnels that can no longer reach the target chunk.
+    bool canCarveBranch(double x, double z, int branch, int branchCount, float baseWidth) const {
+        const double d = tCX * 16 + 8;
+        const double f = x - d;
+        const double e = tCZ * 16 + 8;
+        const double g = z - e;
+        const double h = branchCount - branch;
+        const double i = baseWidth + 2.0f + 16.0f;
+        return f * f + g * g - h * h <= i * i;
+    }
+
+    // CaveCarver.carveTunnels
+    void carveTunnels(std::int64_t seed, double x, double y, double z,
+                      float baseWidth, float xzAngle, float yAngle,
+                      int currentBranch, int height, double heightWidthRatio) {
+        Random random(seed);
+        const int i = random.nextInt(height / 2) + height / 4;
+        const bool bl = random.nextInt(6) == 0;
+        float f = 0.0f, g = 0.0f;
+        for (int j = currentBranch; j < height; ++j) {
+            const double d = 1.5 + std::sin(static_cast<float>(M_PI) * static_cast<float>(j) /
+                                            static_cast<float>(height)) * baseWidth;
+            const double e = d * heightWidthRatio;
+            const float h = std::cos(yAngle);
+            x += std::cos(xzAngle) * h;
+            y += std::sin(yAngle);
+            z += std::sin(xzAngle) * h;
+            yAngle *= bl ? 0.92f : 0.7f;
+            yAngle += g * 0.1f;
+            xzAngle += f * 0.1f;
+            g *= 0.9f;
+            f *= 0.75f;
+            g += (random.nextFloat() - random.nextFloat()) * random.nextFloat() * 2.0f;
+            f += (random.nextFloat() - random.nextFloat()) * random.nextFloat() * 4.0f;
+            if (j == i && baseWidth > 1.0f) {
+                carveTunnels(random.nextLong(), x, y, z,
+                             random.nextFloat() * 0.5f + 0.5f, xzAngle - static_cast<float>(M_PI) / 2.0f,
+                             yAngle / 3.0f, j, height, 1.0);
+                carveTunnels(random.nextLong(), x, y, z,
+                             random.nextFloat() * 0.5f + 0.5f, xzAngle + static_cast<float>(M_PI) / 2.0f,
+                             yAngle / 3.0f, j, height, 1.0);
+                return;
+            }
+            if (random.nextInt(4) == 0) continue;
+            if (!canCarveBranch(x, z, j, height, baseWidth)) return;
+            carveRegion(seed, x, y, z, d, e);
+        }
+    }
+
+    // CaveCarver.carveCave — the occasional large blob.
+    void carveBlob(std::int64_t seed, double x, double y, double z,
+                   float width, double heightWidthRatio) {
+        const double d = 1.5 + std::sin(static_cast<float>(M_PI) / 2.0f) * width;
+        const double e = d * heightWidthRatio;
+        carveRegion(seed, x + 1.0, y, z, d, e);
+    }
+
+    // CaveCarver.carve — runs for one origin chunk (oCX,oCZ) carving into target (tCX,tCZ).
+    void carveOriginChunk(int oCX, int oCZ, Random& rng) {
+        constexpr int n = (4 * 2 - 1) * 16; // getBranchFactor()*2-1 * 16
+        const int o = rng.nextInt(rng.nextInt(rng.nextInt(15) + 1) + 1);
+        for (int p = 0; p < o; ++p) {
+            const double sx = oCX * 16 + rng.nextInt(16);
+            const double sy = rng.nextInt(rng.nextInt(120) + 8);
+            const double sz = oCZ * 16 + rng.nextInt(16);
+            int q = 1;
+            if (rng.nextInt(4) == 0) {
+                const float w = 1.0f + rng.nextFloat() * 6.0f;
+                carveBlob(rng.nextLong(), sx, sy, sz, w, 0.5);
+                q += rng.nextInt(4);
+            }
+            for (int r = 0; r < q; ++r) {
+                const float ang = rng.nextFloat() * (static_cast<float>(M_PI) * 2.0f);
+                const float yang = (rng.nextFloat() - 0.5f) / 4.0f;
+                float wid = rng.nextFloat() * 2.0f + rng.nextFloat();
+                if (rng.nextInt(10) == 0) wid *= rng.nextFloat() * rng.nextFloat() * 3.0f + 1.0f;
+                const int len = n - rng.nextInt(n / 4);
+                carveTunnels(rng.nextLong(), sx, sy, sz, wid, ang, yang, 0, len, 1.0);
+            }
+        }
+    }
+};
+
+// ChunkGenerator.carve — for target chunk (tCX,tCZ), run carvers for every
+// origin chunk in the 17x17 neighborhood. Land-biome cave probability is
+// 0.14285715 (DefaultBiomeFeatures).
+void carveTargetChunk(CarveVolume& vol, int tCX, int tCZ, std::int64_t worldSeed) {
+    CaveCarver carver{vol, tCX, tCZ, lavaBlockId(), {}};
+    carver.mask.assign(CaveCarver::MASK_WORDS, 0);
+    Random rng;
+    for (int ox = tCX - 8; ox <= tCX + 8; ++ox) {
+        for (int oz = tCZ - 8; oz <= tCZ + 8; ++oz) {
+            setStructureSeed(rng, worldSeed + 0 /* carver index: cave */, ox, oz);
+            if (rng.nextFloat() > 0.14285715f) continue; // shouldCarve
+            carver.carveOriginChunk(ox, oz, rng);
+        }
+    }
+}
+
+void recordPostCarveSurfaces(CarveVolume& vol, int cx, int cz, std::int64_t seed);
+
+void carveCaves(BlockVol& blocks, int originX, int originZ, int W, int D,
+                int minY, int H, std::int64_t worldSeed) {
+    CarveVolume vol{blocks, originX, originZ, W, D, minY, H,
+                    blockIdOf("minecraft:water"), blockIdOf("minecraft:sand"),
+                    blockIdOf("minecraft:gravel")};
+    // Carve each 16x16 chunk overlapping the volume, like Java's per-chunk pass.
+    const int cx0 = originX / 16, cx1 = (originX + W - 1) / 16;
+    const int cz0 = originZ / 16, cz1 = (originZ + D - 1) / 16;
+    for (int cx = cx0; cx <= cx1; ++cx)
+        for (int cz = cz0; cz <= cz1; ++cz) {
+            carveTargetChunk(vol, cx, cz, worldSeed);
+            recordPostCarveSurfaces(vol, cx, cz, worldSeed);
+        }
 }
 
 struct TCfg { int min; int extra; enum class K{OAK,BIRCH,SPRUCE} k; };
@@ -423,27 +756,12 @@ std::vector<std::uint16_t> ChunkSerializer::generateBlockVolume(
     // But: we need separate biome-lookup samplers. We seed those from
     // seed+{0..3} to keep them consistent and separate.
     // ============================================================
-    Random biomeRng(seed);
-    OPN tN(biomeRng, 2);
-    OPN rN(biomeRng, 2);
-    OPN cN(biomeRng, 2);
-    OPN eN(biomeRng, 2);
-
-    // Main terrain random — matches Java's ChunkRandom(seed)
-    Random terrainRng(seed);
-    // consume(2620): advance by 2620 next(1) calls
-    for (int i = 0; i < 2620; ++i) terrainRng.next(1);
-
-    // Depth sampler (the noiseSampler field in OverworldChunkGenerator)
-    OPN depthSampler(terrainRng, 16);
-
-    // field_16574, field_16581, field_16575, surfaceDepthNoise
-    // (order matches SurfaceChunkGenerator constructor)
-    OPN noiseA(terrainRng, 16);   // field_16574
-    OPN noiseB(terrainRng, 16);   // field_16581
-    OPN noiseC(terrainRng, 8);    // field_16575 (selector)
-    // surfaceDepthNoise uses 4 octaves (simplex in Java, but we use Perlin)
-    OPN surfDepth(terrainRng, 4);
+    TerrainSamplers ts(seed);
+    OPN& tN = ts.tN; OPN& rN = ts.rN;
+    OPN& cN = ts.cN; OPN& eN = ts.eN;
+    OPN& depthSampler = ts.depthSampler;
+    OPN& noiseA = ts.noiseA; OPN& noiseB = ts.noiseB;
+    OPN& noiseC = ts.noiseC; OPN& surfDepth = ts.surfDepth;
 
     // ---- Build noise columns ----
     // For a volume of width W × depth D, we need noise columns at
@@ -534,6 +852,9 @@ std::vector<std::uint16_t> ChunkSerializer::generateBlockVolume(
         }
     }
 
+    // ---- Cave carving (before heightmaps so carved terrain is measured) ----
+    carveCaves(blocks, originX, originZ, W, D, minY, H, seed);
+
     // ---- Heightmaps ----
     const std::vector<int> worldSurface =
         Heightmap::build(blocks, W, D, H, minY, Heightmap::Type::WORLD_SURFACE_WG);
@@ -595,6 +916,157 @@ std::vector<std::uint16_t> ChunkSerializer::generateBlockVolume(
                    originX, originZ, W, D, minY, H, seed);
 
     return blocks;
+}
+
+// ============================================================
+// terrainSurfaceY
+//
+// Returns the world Y of the topmost solid (density > 0) terrain
+// block at column (wx, wz), or -1 if the column is all air.
+// This is a pure function of (seed, wx, wz) — independent of which
+// chunk snapshot is being generated — so structures anchored to it
+// stay vertically consistent across chunk boundaries.
+// ============================================================
+namespace {
+
+// Topmost terrain Y at a world column — the pre-carve theoretical surface.
+// This is a pure function of (seed, wx, wz) — independent of which
+// chunk snapshot is being generated — so structure anchors sample the
+// same value from every overlapping chunk.
+int surfaceYImpl(std::int64_t seed, int wx, int wz) {
+    auto floorDiv = [](int v, int d) {
+        int q = v / d;
+        if (v % d < 0) --q;
+        return q;
+    };
+
+    TerrainSamplers ts(seed);
+    const int cx = floorDiv(wx, HRES);
+    const int cz = floorDiv(wz, HRES);
+
+    // Noise columns at the four corners of the containing cell.
+    std::vector<double> c00(NSY + 1), c10(NSY + 1), c01(NSY + 1), c11(NSY + 1);
+    sampleNoiseColumn(c00, cx,   cz,   ts.noiseA, ts.noiseB, ts.noiseC,
+                      ts.tN, ts.rN, ts.cN, ts.eN, ts.depthSampler);
+    sampleNoiseColumn(c10, cx+1, cz,   ts.noiseA, ts.noiseB, ts.noiseC,
+                      ts.tN, ts.rN, ts.cN, ts.eN, ts.depthSampler);
+    sampleNoiseColumn(c01, cx,   cz+1, ts.noiseA, ts.noiseB, ts.noiseC,
+                      ts.tN, ts.rN, ts.cN, ts.eN, ts.depthSampler);
+    sampleNoiseColumn(c11, cx+1, cz+1, ts.noiseA, ts.noiseB, ts.noiseC,
+                      ts.tN, ts.rN, ts.cN, ts.eN, ts.depthSampler);
+
+    const double tx = static_cast<double>(wx - cx * HRES) / HRES;
+    const double tz = static_cast<double>(wz - cz * HRES) / HRES;
+
+    for (int wy = 255; wy >= 0; --wy) {
+        const int cy = wy / VRES;
+        const double ty = static_cast<double>(wy - cy * VRES) / VRES;
+        const double d000 = c00[cy],     d100 = c10[cy];
+        const double d010 = c01[cy],     d110 = c11[cy];
+        const double d001 = c00[cy + 1], d101 = c10[cy + 1];
+        const double d011 = c01[cy + 1], d111 = c11[cy + 1];
+        const double aq =
+            d000*(1-tx)*(1-ty)*(1-tz) + d100*  tx  *(1-ty)*(1-tz) +
+            d010*(1-tx)*(1-ty)*  tz   + d110*  tx  *(1-ty)*  tz   +
+            d001*(1-tx)*  ty  *(1-tz) + d101*  tx  *  ty  *(1-tz) +
+            d011*(1-tx)*  ty  *  tz   + d111*  tx  *  ty  *  tz;
+        double ar = clamp(aq / 200.0, -1.0, 1.0);
+        ar = ar / 2.0 - ar * ar * ar / 24.0;
+        if (ar <= 0.0) continue;
+        return wy;
+    }
+    return -1;
+}
+
+int cachedSurfaceY(std::int64_t seed, int wx, int wz) {
+    // Results are cached per thread; structure anchors are queried once
+    // per candidate chunk and reused by every overlapping chunk.
+    static thread_local std::unordered_map<std::uint64_t, int> cache;
+    const std::uint64_t key =
+        static_cast<std::uint64_t>(seed) * 0x9E3779B97F4A7C15ULL
+        ^ (static_cast<std::uint64_t>(static_cast<std::uint32_t>(wx)) << 32)
+        ^ static_cast<std::uint64_t>(static_cast<std::uint32_t>(wz));
+    if (auto it = cache.find(key); it != cache.end()) return it->second;
+    if (cache.size() > 16384) cache.clear();
+    const int result = surfaceYImpl(seed, wx, wz);
+    cache.emplace(key, result);
+    return result;
+}
+
+// Post-carve column surfaces recorded while carving each chunk.
+// nonAir: topmost non-air block (Java WORLD_SURFACE_WG heightmap —
+// includes water/lava). solid: topmost non-fluid block (seabed/ground).
+struct PostCarveSurfaces {
+    std::array<std::int16_t, 256> nonAir;
+    std::array<std::int16_t, 256> solid;
+};
+
+std::unordered_map<std::uint64_t, PostCarveSurfaces>& postCarveSurfaceCache() {
+    static thread_local std::unordered_map<std::uint64_t, PostCarveSurfaces> cache;
+    return cache;
+}
+
+std::uint64_t chunkSurfaceKey(std::int64_t seed, int cx, int cz) {
+    return static_cast<std::uint64_t>(seed) * 0x9E3779B97F4A7C15ULL
+        ^ (static_cast<std::uint64_t>(static_cast<std::uint32_t>(cx)) << 40)
+        ^ (static_cast<std::uint64_t>(static_cast<std::uint32_t>(cz)) << 16);
+}
+
+// Called by carveCaves after a chunk is carved: scans the volume and
+// records the topmost surviving block of every column in the chunk.
+void recordPostCarveSurfaces(CarveVolume& vol, int cx, int cz, std::int64_t seed) {
+    auto& cache = postCarveSurfaceCache();
+    if (cache.size() > 8192) cache.clear();
+    PostCarveSurfaces s;
+    s.nonAir.fill(-1);
+    s.solid.fill(-1);
+    for (int rz = 0; rz < 16; ++rz) {
+        for (int rx = 0; rx < 16; ++rx) {
+            const int wx = cx * 16 + rx, wz = cz * 16 + rz;
+            for (int wy = vol.minY + vol.H - 1; wy >= vol.minY; --wy) {
+                if (!vol.inside(wx, wy, wz)) continue;
+                const std::uint16_t id = vol.get(wx, wy, wz);
+                if (id == 0) continue;
+                const std::size_t ci = static_cast<std::size_t>(rz) * 16 + rx;
+                if (s.nonAir[ci] < 0) s.nonAir[ci] = static_cast<std::int16_t>(wy);
+                if (id != vol.water && id != lavaBlockId() && s.solid[ci] < 0)
+                    s.solid[ci] = static_cast<std::int16_t>(wy);
+                if (s.nonAir[ci] >= 0 && s.solid[ci] >= 0) break;
+            }
+        }
+    }
+    cache[chunkSurfaceKey(seed, cx, cz)] = s;
+}
+
+int postCarveSurfaceY(std::int64_t seed, int wx, int wz, bool solid) {
+    auto floorDiv = [](int v, int d) {
+        int q = v / d;
+        if (v % d < 0) --q;
+        return q;
+    };
+    const int cx = floorDiv(wx, 16), cz = floorDiv(wz, 16);
+    const auto it = postCarveSurfaceCache().find(chunkSurfaceKey(seed, cx, cz));
+    if (it == postCarveSurfaceCache().end()) {
+        // Chunk not carved in this session — fall back to the theoretical surface.
+        return cachedSurfaceY(seed, wx, wz);
+    }
+    const std::size_t ci = static_cast<std::size_t>(wz - cz * 16) * 16 + (wx - cx * 16);
+    const std::int16_t y = solid ? it->second.solid[ci] : it->second.nonAir[ci];
+    return y < 0 ? cachedSurfaceY(seed, wx, wz) : static_cast<int>(y);
+}
+
+} // namespace
+
+int ChunkSerializer::terrainSurfaceY(std::int64_t seed, int wx, int wz) {
+    return cachedSurfaceY(seed, wx, wz);
+}
+
+int ChunkSerializer::surfaceYAfterCaves(std::int64_t seed, int wx, int wz) {
+    return postCarveSurfaceY(seed, wx, wz, false);
+}
+
+int ChunkSerializer::surfaceYAfterCavesSolid(std::int64_t seed, int wx, int wz) {
+    return postCarveSurfaceY(seed, wx, wz, true);
 }
 
 } // namespace world

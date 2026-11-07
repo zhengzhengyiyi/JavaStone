@@ -139,14 +139,14 @@ std::vector<BlockDefinition> definitions = {
     {BlockId::STRUCTURE_VOID, "minecraft:structure_void", false, false, false, false},
     {BlockId::TORCH, "minecraft:torch", false, false, false, false},
     {BlockId::WALL_TORCH, "minecraft:wall_torch", false, false, false, false},
-    {BlockId::GRASS_PATH, "minecraft:grass_path", false, false, false, true},
-    {BlockId::OAK_FENCE, "minecraft:oak_fence", false, false, false, false},
-    {BlockId::SPRUCE_FENCE, "minecraft:spruce_fence", false, false, false, false},
-    {BlockId::BIRCH_FENCE, "minecraft:birch_fence", false, false, false, false},
-    {BlockId::JUNGLE_FENCE, "minecraft:jungle_fence", false, false, false, false},
-    {BlockId::ACACIA_FENCE, "minecraft:acacia_fence", false, false, false, false},
-    {BlockId::DARK_OAK_FENCE, "minecraft:dark_oak_fence", false, false, false, false},
-    {BlockId::NETHER_BRICK_FENCE, "minecraft:nether_brick_fence", false, false, false, false},
+    {BlockId::GRASS_PATH, "minecraft:grass_path", true, false, false, true},
+    {BlockId::OAK_FENCE, "minecraft:oak_fence", true, false, false, false},
+    {BlockId::SPRUCE_FENCE, "minecraft:spruce_fence", true, false, false, false},
+    {BlockId::BIRCH_FENCE, "minecraft:birch_fence", true, false, false, false},
+    {BlockId::JUNGLE_FENCE, "minecraft:jungle_fence", true, false, false, false},
+    {BlockId::ACACIA_FENCE, "minecraft:acacia_fence", true, false, false, false},
+    {BlockId::DARK_OAK_FENCE, "minecraft:dark_oak_fence", true, false, false, false},
+    {BlockId::NETHER_BRICK_FENCE, "minecraft:nether_brick_fence", true, false, false, false},
     {BlockId::LADDER, "minecraft:ladder", false, false, false, false},
     {BlockId::IRON_BARS, "minecraft:iron_bars", false, false, false, false},
     {BlockId::NETHER_BRICKS, "minecraft:nether_bricks", true, false, true, false},
@@ -208,12 +208,12 @@ bool containsName(const std::string& name) {
 }
 
 bool isNonSolidName(const std::string& name) {
-    static const std::array<const char*, 27> prefixes = {
+    static const std::array<const char*, 30> prefixes = {
         "air", "cave_air", "void_air", "water", "lava", "seagrass", "tall_seagrass",
         "kelp", "kelp_plant", "grass", "fern", "dead_bush", "dandelion", "poppy",
         "blue_orchid", "allium", "azure_bluet", "tulip", "oxeye_daisy", "cornflower",
         "wither_rose", "lily_of_the_valley", "sapling", "flower", "torch", "wall_torch",
-        "redstone_torch"
+        "redstone_torch", "sunflower", "peony", "lantern"
     };
     for (const char* prefix : prefixes) {
         if (name == prefix || name.rfind(std::string(prefix) + "_", 0) == 0) return true;
@@ -380,6 +380,13 @@ void Blocks::initialize(const std::filesystem::path& blockstatesDirectory) {
 
 const std::vector<BlockDefinition>& Blocks::all() {
     return definitions;
+}
+
+BlockId Blocks::registerVariant(const std::string& name, bool solid, bool fluid) {
+    const std::string resourceName = name.find(':') == std::string::npos ? "minecraft:" + name : name;
+    const auto rawId = static_cast<BlockId>(definitions.size());
+    definitions.push_back({rawId, resourceName, solid, fluid, false, false, 0.6f});
+    return rawId;
 }
 
 std::size_t Blocks::count() {

@@ -6,6 +6,11 @@
 #include "world/structure/JungleTempleGenerator.h"
 #include "world/structure/SwampHutGenerator.h"
 #include "world/structure/VillageGenerator.h"
+#include "world/structure/IglooGenerator.h"
+#include "world/structure/ShipwreckGenerator.h"
+#include "world/structure/FossilGenerator.h"
+#include "world/structure/UnderwaterRuinGenerator.h"
+#include "world/structure/PillagerOutpostGenerator.h"
 #include "world/structure/StructureFeature.h"
 #include "world/gen/ChunkRandom.h"
 #include "nbt/NbtIo.h"
@@ -32,6 +37,11 @@ void StructureManager::generateStructures(StructureContext& context) {
     SwampHutGenerator::generate(context);
     JungleTempleGenerator::generate(context);
     VillageGenerator::generate(context);
+    IglooGenerator::generate(context);
+    ShipwreckGenerator::generate(context);
+    FossilGenerator::generate(context);
+    UnderwaterRuinGenerator::generate(context);
+    PillagerOutpostGenerator::generate(context);
 }
 
 std::shared_ptr<Structure> StructureManager::getStructureOrBlank(const std::string& id) {
@@ -150,8 +160,13 @@ bool hasValidBiome(const std::string& name, const std::string& biome) {
                biome == "beach" || biome == "snowy_beach" || biome == "stone_shore";
     }
     if (name == "village") {
-        return biome == "plains" || biome == "desert" || biome == "savanna" ||
-               biome == "taiga" || biome == "snowy_tundra";
+        return biome == "plains" || biome == "sunflower_plains" || biome == "desert" ||
+               biome == "savanna" || biome == "savanna_plateau" ||
+               biome == "shattered_savanna" || biome == "shattered_savanna_plateau" ||
+               biome == "taiga" || biome == "taiga_hills" || biome == "taiga_mountains" ||
+               biome == "giant_tree_taiga" || biome == "giant_tree_taiga_hills" ||
+               biome == "giant_spruce_taiga" || biome == "giant_spruce_taiga_hills" ||
+               biome == "snowy_tundra" || biome == "snowy_taiga" || biome == "snowy_taiga_hills";
     }
     return false;
 }
@@ -233,7 +248,8 @@ std::optional<LocatedStructure> StructureManager::locateStructure(const std::str
                 const auto [startX, startZ] = startFor(name, worldSeed, chunkX, chunkZ);
                 if (startX != chunkX || startZ != chunkZ ||
                     !passesStartChance(name, worldSeed, chunkX, chunkZ)) continue;
-                if (!hasValidBiome(name, biomeAt(chunkX * 16 + 9, chunkZ * 16 + 9).name)) continue;
+                // Sample the same column generation checks (startWorld + 8).
+                if (!hasValidBiome(name, biomeAt(chunkX * 16 + 8, chunkZ * 16 + 8).name)) continue;
 
                 const std::int64_t distanceSquared =
                     static_cast<std::int64_t>(offsetX) * offsetX + static_cast<std::int64_t>(offsetZ) * offsetZ;

@@ -2,6 +2,7 @@
 #include "util/Logger.h"
 #include "client/IntegratedClient.h"
 #include "block/Blocks.h"
+#include "inventory/ItemRegistry.h"
 #include "client/gui/InGameScreen.h"
 #include "client/gui/LevelLoadingScreen.h"
 #include "client/gui/MultiplayerScreen.h"
@@ -104,6 +105,7 @@ void MinecraftClient::run() {
 	// Must be called before any world generation so block names like oak_log
 	// are registered and ChunkSerializer can look them up by name.
 	block::Blocks::initialize(assetRoot / "minecraft" / "blockstates");
+	inventory::ItemRegistry::initialize(assetRoot);
 	translationStorage_ = std::make_shared<Texts::TranslationStorage>();
 	translationStorage_->load(assetRoot, "en_us");
 	Texts::I18n::setStorage(translationStorage_);
@@ -236,7 +238,12 @@ void MinecraftClient::initialize() {
 
 void MinecraftClient::tick() {
 	if (currentScreen_) currentScreen_->tick();
+	// Non-pausing screens (inventory) keep the world simulating behind them.
 	if (const auto inGame = activeInGameScreen_.lock()) {
+		if (currentScreen_.get() != inGame.get() &&
+			(!currentScreen_ || !currentScreen_->pausesGame())) {
+			inGame->tick();
+		}
 		inGame->setClientViewDistance(gameOptions_.viewDistance);
 	}
 	
@@ -557,7 +564,8 @@ void MinecraftClient::showInGameScreen(Render::Window& window,
 		static_cast<int>(std::floor(worldSpawnX)),
 		static_cast<int>(std::floor(worldSpawnY)),
 		static_cast<int>(std::floor(worldSpawnZ)),
-		playerX, playerY, playerZ, playerYaw, playerPitch);
+		playerX, playerY, playerZ, playerYaw, playerPitch,
+		hasSavedPosition ? &savedPosition : nullptr);
 
     // 4. Open the in-game screen
     auto inGameScreen = std::make_shared<Gui::InGameScreen>(
@@ -584,7 +592,8 @@ void MinecraftClient::showInGameScreen(Render::Window& window,
         },
         /* openScreen */    [this](std::shared_ptr<Gui::Screen> screen) {
             openScreen(screen);
-        }
+        },
+        hasSavedPosition ? &savedPosition : nullptr
     );
     activeInGameScreen_ = inGameScreen;
     openScreen(inGameScreen);

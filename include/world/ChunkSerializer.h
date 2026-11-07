@@ -24,6 +24,16 @@ public:
     static std::vector<std::uint8_t> generateBiomeMap(std::int64_t worldSeed, int originX, int originZ,
                                                       int width, int depth);
     static int findSpawnHeight(std::int64_t worldSeed, int spawnX, int spawnZ);
+    // Topmost solid terrain Y at a world column — deterministic per
+    // (seed, x, z), independent of the chunk being generated.
+    static int terrainSurfaceY(std::int64_t worldSeed, int worldX, int worldZ);
+    // Same as terrainSurfaceY but skips cells carved away by caves, matching
+    // the block volume structures actually place into. Returns the topmost
+    // non-air block (Java WORLD_SURFACE_WG semantics — includes water).
+    static int surfaceYAfterCaves(std::int64_t worldSeed, int worldX, int worldZ);
+    // Like surfaceYAfterCaves but returns the topmost non-fluid block, i.e.
+    // the seabed/ground under water (Java OCEAN_FLOOR_WG semantics).
+    static int surfaceYAfterCavesSolid(std::int64_t worldSeed, int worldX, int worldZ);
 };
 
 } // namespace world

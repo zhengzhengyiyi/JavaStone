@@ -6,12 +6,15 @@
 #include "network/packet/BlockUpdateS2CPacket.h"
 #include "network/packet/EntityDamageS2CPacket.h"
 #include "network/packet/EntityDespawnS2CPacket.h"
+#include "network/packet/ContainerSlotUpdateS2CPacket.h"
 #include "network/packet/SpawnEntityS2CPacket.h"
 #include "network/packet/TeleportEntityS2CPacket.h"
+#include "network/packet/PlayerPositionLookS2CPacket.h"
 #include "server/command/GameRule.h"
 #include "block/Blocks.h"
 #include "util/math/BlockPos.h"
 #include "world/WorldSaveHandler.h"
+#include "inventory/ItemRegistry.h"
 
 #include <algorithm>
 #include <chrono>
@@ -190,7 +193,12 @@ void IntegratedServer::configureHandlerCallbacks() {
         handleBlockInteract(packet, selectedSlot);
     });
     networkHandler_->setSelectedSlotCallback([this](int selectedSlot) {
+        std::lock_guard<std::mutex> lock(inventoryMutex_);
         playerInventory_.setSelectedSlot(selectedSlot);
+    });
+    networkHandler_->setInventorySlotCallback([this](int slot, const inventory::ItemStack& stack) {
+        std::lock_guard<std::mutex> lock(inventoryMutex_);
+        playerInventory_.setSlotByIndex(slot, stack);
     });
     networkHandler_->setEntityAttackCallback([this](int entityId, float damage, float knockbackX,
                                                     float knockbackZ, bool critical, bool strong,
@@ -214,8 +222,12 @@ void IntegratedServer::handleBlockInteract(
     const ::network::packet::c2s::play::PlayerInteractBlockC2CPacket& packet,
     int selectedSlot) {
     if (!serverWorld_ || selectedSlot < 0 || selectedSlot >= inventory::PlayerInventory::HOTBAR_SIZE) return;
-    playerInventory_.setSelectedSlot(selectedSlot);
-    const inventory::ItemStack stack = playerInventory_.getMainHandStack();
+    inventory::ItemStack stack;
+    {
+        std::lock_guard<std::mutex> lock(inventoryMutex_);
+        playerInventory_.setSelectedSlot(selectedSlot);
+        stack = playerInventory_.getMainHandStack();
+    }
     if (stack.isEmpty()) return;
     const auto placeBlockId = inventory::blockIdForItem(stack.item);
     if (!placeBlockId) return;
@@ -227,13 +239,18 @@ void IntegratedServer::handleBlockInteract(
                                 *placeBlockId)) return;
 
     sendBlockUpdate(placePos.getX(), placePos.getY(), placePos.getZ(), *placeBlockId);
+    // Creative mode does not consume blocks, like Java.
+    if (networkHandler_ && networkHandler_->gameModeId() == 1) return;
     inventory::ItemStack remaining = stack;
     if (remaining.count > 1) {
         --remaining.count;
     } else {
         remaining = inventory::ItemStack();
     }
-    playerInventory_.setStack(selectedSlot, remaining);
+    {
+        std::lock_guard<std::mutex> lock(inventoryMutex_);
+        playerInventory_.setStack(selectedSlot, remaining);
+    }
 }
 
 bool IntegratedServer::handleAnimalAttack(int entityId, float damage, float knockbackX, float knockbackZ,
@@ -319,7 +336,39 @@ void IntegratedServer::updatePlayerPosition(double x, double y, double z,
     source.worldSeed = worldSeed_;
     source.x = static_cast<int>(x);
     source.z = static_cast<int>(z);
+    source.y = y;
+    source.yaw = yaw;
+    source.pitch = pitch;
     source.biomeAt = biomeLookup_;
+    source.inventory = &playerInventory_;
+    source.sendInventorySlot = [this](int slot, const inventory::ItemStack& stack) {
+        auto packet = std::make_shared<::network::packet::s2c::play::ContainerSlotUpdateS2CPacket>();
+        packet->syncId = 0;
+        packet->slot = slot;
+        packet->stack = stack;
+        std::lock_guard<std::mutex> sendLock(networkSendMutex_);
+        if (networkHandler_) networkHandler_->sendPacket(packet);
+    };
+    source.teleportPlayer = [this](double tx, double ty, double tz,
+                                   float tyaw, float tpitch) {
+        {
+            std::lock_guard<std::mutex> lock(playerStateMutex_);
+            playerX_ = tx;
+            playerY_ = ty;
+            playerZ_ = tz;
+            playerYaw_ = tyaw;
+            playerPitch_ = tpitch;
+        }
+        auto packet = std::make_shared<::network::packet::s2c::play::PlayerPositionLookS2CPacket>();
+        packet->x = tx;
+        packet->y = ty;
+        packet->z = tz;
+        packet->yaw = tyaw;
+        packet->pitch = tpitch;
+        packet->teleportId = nextTeleportId_++;
+        std::lock_guard<std::mutex> sendLock(networkSendMutex_);
+        if (networkHandler_) networkHandler_->sendPacket(packet);
+    };
     networkHandler_->setCommandSource(source);
 }
 
@@ -338,6 +387,24 @@ void IntegratedServer::setSavedPlayer(std::string playerUuid, double x, double y
         playerPitch_ = pitch;
         playerOnGround_ = onGround;
     }
+}
+
+void IntegratedServer::loadSavedInventory(const ::world::SavedPlayerPosition& saved) {
+    std::lock_guard<std::mutex> lock(inventoryMutex_);
+    for (const ::world::SavedInventoryItem& item : saved.inventory) {
+        if (item.slot < 0 || item.slot >= inventory::PlayerInventory::SLOT_COUNT ||
+            item.count <= 0) continue;
+        int itemId = item.itemId;
+        if (!inventory::ItemRegistry::byId(itemId) && !item.identifier.empty()) {
+            if (const auto* def = inventory::ItemRegistry::byIdentifier(item.identifier)) {
+                itemId = def->id;
+            }
+        }
+        if (!inventory::ItemRegistry::byId(itemId)) continue;
+        playerInventory_.setSlotByIndex(item.slot, inventory::ItemStack(itemId, item.count));
+    }
+    playerInventory_.setSelectedSlot(
+        std::clamp(saved.selectedSlot, 0, inventory::PlayerInventory::HOTBAR_SIZE - 1));
 }
 
 void IntegratedServer::saveBasicData() {
@@ -363,6 +430,22 @@ void IntegratedServer::saveBasicData() {
         player.yaw = playerYaw_;
         player.pitch = playerPitch_;
         player.onGround = playerOnGround_;
+    }
+    {
+        std::lock_guard<std::mutex> lock(inventoryMutex_);
+        player.selectedSlot = playerInventory_.getSelectedSlot();
+        for (int slot = 0; slot < inventory::PlayerInventory::SLOT_COUNT; ++slot) {
+            const inventory::ItemStack& stack = playerInventory_.getSlotByIndex(slot);
+            if (stack.isEmpty()) continue;
+            ::world::SavedInventoryItem item;
+            item.slot = slot;
+            item.itemId = stack.item;
+            item.count = stack.count;
+            if (const auto* def = inventory::ItemRegistry::byId(stack.item)) {
+                item.identifier = def->identifier;
+            }
+            player.inventory.push_back(item);
+        }
     }
     success = saveHandler_->saveWorld(worldSeed_, saveGameMode_, saveLevelName_,
         saveSpawnX_, saveSpawnY_, saveSpawnZ_) && success;

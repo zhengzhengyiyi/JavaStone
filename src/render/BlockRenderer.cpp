@@ -1,6 +1,7 @@
 #include "render/BlockRenderer.h"
 
 #include "block/Blocks.h"
+#include "render/BlockModelResolver.h"
 #include "render/Camera.h"
 #include "render/ShaderProgram.h"
 #include "render/TextureManager.h"
@@ -22,6 +23,7 @@
 #include <limits>
 #include <map>
 #include <string>
+#include <unordered_map>
 #include <utility>
 
 namespace Render {
@@ -119,22 +121,44 @@ bool isChunkVisible(const Camera::Matrix4& matrix, int chunkX, int chunkZ) {
     return !(outsideLeft || outsideRight || outsideBottom || outsideTop || outsideNear || outsideFar);
 }
 
-constexpr std::uint16_t GRASS_TOP_MATERIAL = 0xfff0;
-constexpr std::uint16_t GRASS_SIDE_MATERIAL = 0xfff1;
+// Materials with the high bit set encode (blockId, face) pairs resolved from
+// the block model JSONs; plain values below it are raw block ids.
+constexpr std::uint16_t MATERIAL_FACE_BIT = 0x8000u;
+std::vector<render::BlockModelTextures> g_blockModels;
+
+std::uint16_t blockIdFromMaterial(std::uint16_t material) {
+    return (material & MATERIAL_FACE_BIT) != 0
+               ? static_cast<std::uint16_t>((material & ~MATERIAL_FACE_BIT) / 8u)
+               : material;
+}
 
 std::uint16_t materialFor(std::uint16_t block, int face) {
-    switch (block) {
-    case static_cast<std::uint16_t>(block::BlockId::GRASS_BLOCK):
-        return face == 0 ? GRASS_TOP_MATERIAL : face == 1 ? static_cast<std::uint16_t>(block::BlockId::DIRT)
-                                                         : GRASS_SIDE_MATERIAL;
-    default:
-        return block;
+    if (block < g_blockModels.size()) {
+        const render::BlockModelTextures& entry = g_blockModels[block];
+        if (entry.resolved) {
+            if (entry.uniform) return block;
+            return static_cast<std::uint16_t>(
+                MATERIAL_FACE_BIT | (block * 8u + static_cast<std::uint16_t>(face)));
+        }
     }
+    return block;
 }
 
 std::string textureForMaterial(std::uint16_t material) {
-    if (material == GRASS_TOP_MATERIAL) return "minecraft/textures/block/grass_block_top.png";
-    if (material == GRASS_SIDE_MATERIAL) return "minecraft/textures/block/grass_block_side.png";
+    if ((material & MATERIAL_FACE_BIT) != 0) {
+        const std::uint16_t raw = material & ~MATERIAL_FACE_BIT;
+        const std::uint16_t block = static_cast<std::uint16_t>(raw / 8u);
+        const int face = raw % 8u;
+        if (block < g_blockModels.size() && g_blockModels[block].resolved &&
+            face < 6 && !g_blockModels[block].faces[face].empty()) {
+            return g_blockModels[block].faces[face];
+        }
+        return "minecraft/textures/block/stone.png";
+    }
+    if (material < g_blockModels.size() && g_blockModels[material].resolved &&
+        !g_blockModels[material].primary.empty()) {
+        return g_blockModels[material].primary;
+    }
     if (material == static_cast<std::uint16_t>(block::BlockId::WATER)) {
         return "minecraft/textures/block/water_still.png";
     }
@@ -153,18 +177,40 @@ std::string textureForMaterial(std::uint16_t material) {
     const std::string resourceName = block::Blocks::get(static_cast<block::BlockId>(material)).name;
     const std::size_t separator = resourceName.find(':');
     const std::string name = separator == std::string::npos ? resourceName : resourceName.substr(separator + 1);
+    // Blocks without a same-named texture use a dedicated face/stage texture.
+    static const std::unordered_map<std::string, std::string> textureOverrides = {
+        {"wheat", "wheat_stage7"}, {"carrots", "carrots_stage3"},
+        {"potatoes", "potatoes_stage3"}, {"beetroots", "beetroots_stage3"},
+        {"sweet_berry_bush", "sweet_berry_bush_stage3"},
+        {"dropper", "dropper_front"}, {"jukebox", "jukebox_side"}, {"tnt", "tnt_side"},
+        {"daylight_detector", "daylight_detector_top"}, {"comparator", "comparator_on"},
+        {"furnace", "furnace_front"}, {"smoker", "smoker_front"},
+        {"blast_furnace", "blast_furnace_front"}, {"crafting_table", "crafting_table_top"},
+        {"enchanting_table", "enchanting_table_top"}, {"hopper", "hopper_outside"},
+        {"cartography_table", "cartography_table_top"}, {"fletching_table", "fletching_table_front"},
+        {"loom", "loom_front"}, {"stonecutter", "stonecutter_top"},
+        {"grindstone", "grindstone_side"}, {"composter", "composter_side"},
+        {"cauldron", "cauldron_side"}, {"barrel", "barrel_side"}, {"bell", "bell_side"},
+        {"end_portal_frame", "end_portal_frame_top"},
+        {"sunflower", "sunflower_top"}, {"peony", "peony_top"},
+    };
+    if (const auto it = textureOverrides.find(name); it != textureOverrides.end()) {
+        return "minecraft/textures/block/" + it->second + ".png";
+    }
     return "minecraft/textures/block/" + name + ".png";
 }
 
 bool isTranslucentMaterial(std::uint16_t material) {
-    if (material == static_cast<std::uint16_t>(block::BlockId::WATER) ||
-        material == static_cast<std::uint16_t>(block::BlockId::GLASS_PANE)) return true;
-    const std::string& name = block::Blocks::get(static_cast<block::BlockId>(material)).name;
+    const std::uint16_t block = blockIdFromMaterial(material);
+    if (block == static_cast<std::uint16_t>(block::BlockId::WATER) ||
+        block == static_cast<std::uint16_t>(block::BlockId::GLASS_PANE)) return true;
+    const std::string& name = block::Blocks::get(static_cast<block::BlockId>(block)).name;
     return name.find("glass") != std::string::npos || name == "minecraft:ice";
 }
 
 float opacityForMaterial(std::uint16_t material) {
-    const std::string& name = block::Blocks::get(static_cast<block::BlockId>(material)).name;
+    const std::string& name =
+        block::Blocks::get(static_cast<block::BlockId>(blockIdFromMaterial(material))).name;
     if (name == "minecraft:water") return 0.42f;
     if (name == "minecraft:ice") return 0.62f;
     return 0.48f;
@@ -181,6 +227,118 @@ void appendQuad(std::vector<float>& vertices, const std::array<Vec3, 4>& corners
     appendVertex(vertices, corners[0], 0.0f, 0.0f, tint);
     appendVertex(vertices, corners[2], 1.0f, 1.0f, tint);
     appendVertex(vertices, corners[3], 0.0f, 1.0f, tint);
+}
+
+void appendBoxQuads(std::vector<float>& vertices, float x0, float y0, float z0,
+                    float x1, float y1, float z1, const Vec3& tint, bool includeBottom) {
+    appendQuad(vertices, {{{x0, y1, z0}, {x0, y1, z1}, {x1, y1, z1}, {x1, y1, z0}}}, tint);
+    if (includeBottom) {
+        appendQuad(vertices, {{{x0, y0, z1}, {x0, y0, z0}, {x1, y0, z0}, {x1, y0, z1}}}, tint);
+    }
+    appendQuad(vertices, {{{x0, y0, z1}, {x1, y0, z1}, {x1, y1, z1}, {x0, y1, z1}}}, tint);
+    appendQuad(vertices, {{{x1, y0, z0}, {x0, y0, z0}, {x0, y1, z0}, {x1, y1, z0}}}, tint);
+    appendQuad(vertices, {{{x1, y0, z1}, {x1, y0, z0}, {x1, y1, z0}, {x1, y1, z1}}}, tint);
+    appendQuad(vertices, {{{x0, y0, z0}, {x0, y0, z1}, {x0, y1, z1}, {x0, y1, z0}}}, tint);
+}
+
+// UV axis mapping per direction (kDirections order: up,down,west,east,north,south).
+// uAxis/vAxis are 0=x,1=y,2=z; sign -1 flips the texture direction so it reads
+// correctly from outside the face, like Java's FaceBakery.
+struct FaceUvAxes { int uAxis, vAxis; float uSign, vSign; };
+constexpr FaceUvAxes kFaceUvAxes[6] = {
+    {0, 2,  1.0f,  1.0f},  // up:    u=+x, v=+z
+    {0, 2,  1.0f, -1.0f},  // down:  u=+x, v=-z
+    {2, 1,  1.0f,  1.0f},  // west:  u=+z, v=+y
+    {2, 1, -1.0f,  1.0f},  // east:  u=-z, v=+y
+    {0, 1, -1.0f,  1.0f},  // north: u=-x, v=+y
+    {0, 1,  1.0f,  1.0f},  // south: u=+x, v=+y
+};
+
+// Corner order mirrors the full-cube faces[] arrays in buildChunkMesh.
+std::array<Vec3, 4> elementFaceCorners(float x0, float y0, float z0,
+                                       float x1, float y1, float z1, int dir) {
+    switch (dir) {
+    case 0: return {{{x0,y1,z0}, {x0,y1,z1}, {x1,y1,z1}, {x1,y1,z0}}};
+    case 1: return {{{x0,y0,z1}, {x0,y0,z0}, {x1,y0,z0}, {x1,y0,z1}}};
+    case 2: return {{{x0,y0,z0}, {x0,y0,z1}, {x0,y1,z1}, {x0,y1,z0}}};
+    case 3: return {{{x1,y0,z1}, {x1,y0,z0}, {x1,y1,z0}, {x1,y1,z1}}};
+    case 4: return {{{x1,y0,z0}, {x0,y0,z0}, {x0,y1,z0}, {x1,y1,z0}}};
+    default:return {{{x0,y0,z1}, {x1,y0,z1}, {x1,y1,z1}, {x0,y1,z1}}};
+    }
+}
+
+void appendElementQuad(std::vector<float>& vertices, const std::array<Vec3, 4>& corners,
+                       const std::array<std::array<float, 2>, 4>& uvs, const Vec3& tint) {
+    const int order[6] = {0, 1, 2, 0, 2, 3};
+    for (const int i : order) {
+        appendVertex(vertices, corners[i], uvs[i][0], uvs[i][1], tint);
+    }
+}
+
+// Emits one model element's faces for a solid block. Returns quantized
+// (axis, planeCoord, dir) keys so callers can drop coplanar duplicates.
+struct EmittedPlane { int axis, coord, dir; };
+
+float axisParam(float value, float lo, float hi, float sign) {
+    if (hi - lo < 1e-6f) return 0.0f;
+    const float t = (value - lo) / (hi - lo);
+    return sign < 0.0f ? 1.0f - t : t;
+}
+
+bool isCrossPlantName(const std::string& name) {
+    static const char* tokens[] = {
+        "grass", "fern", "flower", "bush", "wheat", "carrot", "potato",
+        "beetroot", "sapling", "seagrass", "kelp", "lily", "mushroom",
+        "dead_bush", "sweet_berry", "melon_stem", "pumpkin_stem", "cocoa",
+        "sugar_cane", "bamboo", "vine", "roots", "sprouts", "blossom",
+        "dripleaf", "pitcher", "torchflower", "dandelion", "poppy",
+        "orchid", "allium", "azure_bluet", "tulip", "oxeye_daisy",
+        "cornflower", "wither_rose"
+    };
+    for (const char* token : tokens) {
+        if (name.find(token) != std::string::npos) return true;
+    }
+    return false;
+}
+
+bool isFlatDecorName(const std::string& name) {
+    return name == "rail" ||
+           (name.size() > 5 && name.compare(name.size() - 5, 5, "_rail") == 0) ||
+           name.find("pressure_plate") != std::string::npos ||
+           name.find("carpet") != std::string::npos ||
+           name == "lily_pad" || name.find("snow_layer") != std::string::npos;
+}
+
+// Non-solid blocks (plants, torches, rails, ...) render as Java-style
+// decorative geometry instead of a full cube: crossed quads for plants,
+// a thin plate for flat blocks, and a small centered box otherwise.
+void appendNonSolidBlock(std::map<std::uint16_t, std::vector<float>>& materialVertices,
+                         std::uint16_t block, int chunkX, int chunkZ, int x, int y, int z) {
+    const std::string fullName = block::Blocks::get(static_cast<block::BlockId>(block)).name;
+    const std::string name = fullName.substr(fullName.find(':') + 1);
+    auto& vertices = materialVertices[block];
+    const Vec3 tint{1.0f, 1.0f, 1.0f};
+    const float minX = static_cast<float>(chunkX * 16 + x - 1);
+    const float minY = static_cast<float>(y);
+    const float minZ = static_cast<float>(chunkZ * 16 + z - 1);
+    const float maxX = minX + 1.0f;
+    const float maxY = minY + 1.0f;
+    const float maxZ = minZ + 1.0f;
+
+    if (isCrossPlantName(name)) {
+        appendQuad(vertices, {{{minX, minY, minZ}, {maxX, minY, maxZ},
+                               {maxX, maxY, maxZ}, {minX, maxY, minZ}}}, tint);
+        appendQuad(vertices, {{{maxX, minY, minZ}, {minX, minY, maxZ},
+                               {minX, maxY, maxZ}, {maxX, maxY, minZ}}}, tint);
+    } else if (isFlatDecorName(name)) {
+        appendBoxQuads(vertices, minX, minY, minZ, maxX, minY + 0.125f, maxZ, tint, false);
+    } else {
+        const bool torchLike = name.find("torch") != std::string::npos;
+        const float inset = torchLike ? 0.4375f : 0.3125f;
+        const float top = torchLike ? 0.75f : 0.625f;
+        appendBoxQuads(vertices, minX + inset, minY, minZ + inset,
+                       maxX - inset, minY + top, maxZ - inset, tint, false);
+    }
 }
 
 std::uint32_t colorFromImage(const png_image& image, const std::vector<png_byte>& pixels, int x, int y) {
@@ -247,6 +405,16 @@ void BlockRenderer::initialize(const std::filesystem::path& assetRoot) {
     }
     glGenVertexArrays(1, &breakingVertexArray_);
     glGenBuffers(1, &breakingVertexBuffer_);
+    // Resolve every registered block's textures from the Java-style
+    // blockstates/models JSON assets (same paths as the reference assets).
+    render::BlockModelResolver::initialize(assetRoot_);
+    g_blockModels.assign(block::Blocks::count(), {});
+    for (const block::BlockDefinition& definition : block::Blocks::all()) {
+        const auto raw = static_cast<std::uint16_t>(definition.id);
+        if (raw < g_blockModels.size()) {
+            g_blockModels[raw] = render::BlockModelResolver::forBlock(definition.name);
+        }
+    }
     initialized_ = true;
 }
 
@@ -277,6 +445,25 @@ BlockRenderer::ChunkMeshData BlockRenderer::buildChunkMesh(
         if (x < 0 || x >= 18 || y < 0 || y >= 256 || z < 0 || z >= 18) return 0;
         return blocks[(static_cast<std::size_t>(y) * 18 + z) * 18 + x];
     };
+    // A neighbor only occludes a face when it is an opaque full cube (like
+    // Java's isOpaque). Thin/partial blocks (torches, plants, snow layers,
+    // fences, stairs, ...) must not cull the faces behind them, otherwise you
+    // can see straight through terrain.
+    auto occludes = [](std::uint16_t n) {
+        if (n == 0 || isTranslucentMaterial(n)) return false;
+        if (!block::Blocks::get(static_cast<block::BlockId>(n)).solid) return false;
+        if (n < g_blockModels.size()) {
+            const render::BlockModelTextures& e = g_blockModels[n];
+            if (e.resolved && !e.elements.empty()) {
+                for (const render::BlockModelElement& el : e.elements) {
+                    if (el.x0 > 0.001f || el.y0 > 0.001f || el.z0 > 0.001f ||
+                        el.x1 < 0.999f || el.y1 < 0.999f || el.z1 < 0.999f)
+                        return false;
+                }
+            }
+        }
+        return true;
+    };
     for (int y = 0; y < 256; ++y) {
         for (int z = 1; z <= 16; ++z) {
             for (int x = 1; x <= 16; ++x) {
@@ -284,8 +471,18 @@ BlockRenderer::ChunkMeshData BlockRenderer::buildChunkMesh(
                 if (block == 0) continue;
                 const bool isGlassPane = block == static_cast<std::uint16_t>(block::BlockId::GLASS_PANE);
                 const bool isDoor = block == static_cast<std::uint16_t>(block::BlockId::DOOR);
+                const render::BlockModelTextures* modelEntry = nullptr;
+                if (block < g_blockModels.size()) {
+                    const render::BlockModelTextures& entry = g_blockModels[block];
+                    if (entry.resolved && !entry.elements.empty()) modelEntry = &entry;
+                }
+                const bool hasModelGeometry = modelEntry != nullptr;
                 if (block != static_cast<std::uint16_t>(block::BlockId::WATER) && !isGlassPane && !isDoor &&
-                    !block::Blocks::get(static_cast<block::BlockId>(block)).solid) continue;
+                    !hasModelGeometry &&
+                    !block::Blocks::get(static_cast<block::BlockId>(block)).solid) {
+                    appendNonSolidBlock(materialVertices, block, chunkX, chunkZ, x, y, z);
+                    continue;
+                }
 
                 if (isGlassPane || isDoor) {
                     const float minX = static_cast<float>(chunkX * 16 + x - 1);
@@ -359,16 +556,82 @@ BlockRenderer::ChunkMeshData BlockRenderer::buildChunkMesh(
                 const Vec3 foliageTint = isSpruceLeaves ? colorComponents(0x619961) :
                     isBirchLeaves ? colorComponents(8431445) :
                     colorComponents(foliageColors[biomeId]);
-                for (int face = 0; face < 6; ++face) {
-                    if (neighbors[face] != 0 &&
-                        (currentIsTranslucent || !isTranslucentMaterial(neighbors[face]))) continue;
-                    Vec3 tint = shade[face];
-                    if (block == 4 && face == 0) tint = {0.60f, 0.82f, 0.48f};
-                    if (block == 5) tint = {0.66f, 0.82f, 1.0f};
-                    if (isSpruceLeaves || isBirchLeaves || isBiomeTintedLeaves) {
-                        tint = {tint[0] * foliageTint[0], tint[1] * foliageTint[1], tint[2] * foliageTint[2]};
+                if (modelEntry) {
+                    // Render the block's model elements (slabs, stairs, fences,
+                    // panes, ...) instead of a plain cube, like Java's baked model.
+                    const float bx = static_cast<float>(chunkX * 16 + x - 1);
+                    const float by = static_cast<float>(y);
+                    const float bz = static_cast<float>(chunkZ * 16 + z - 1);
+                    const float blockOrigin[3] = {bx, by, bz};
+                    std::vector<EmittedPlane> emitted;
+                    for (const render::BlockModelElement& element : modelEntry->elements) {
+                        const float bounds[3][2] = {
+                            {bx + element.x0, bx + element.x1},
+                            {by + element.y0, by + element.y1},
+                            {bz + element.z0, bz + element.z1}};
+                        for (int dir = 0; dir < 6; ++dir) {
+                            const auto& face = element.faces[dir];
+                            if (!face) continue;
+                            if (occludes(neighbors[dir]) ||
+                                (currentIsTranslucent && neighbors[dir] == block)) continue;
+                            // Skip faces coplanar with an opposite face already
+                            // emitted for this block (hidden interior walls).
+                            const int planeAxis = dir < 2 ? 1 : (dir < 4 ? 0 : 2);
+                            const float planeCoord = bounds[planeAxis][(dir & 1) == 0 ? 1 : 0];
+                            const int quantized = static_cast<int>(std::lround(planeCoord * 16.0f));
+                            bool duplicate = false;
+                            for (const EmittedPlane& plane : emitted) {
+                                if (plane.axis == planeAxis && plane.coord == quantized &&
+                                    plane.dir == (dir ^ 1)) {
+                                    duplicate = true;
+                                    break;
+                                }
+                            }
+                            if (duplicate) continue;
+                            emitted.push_back({planeAxis, quantized, dir});
+
+                            Vec3 tint = shade[dir];
+                            if (block == 4 && dir == 0) tint = {0.60f, 0.82f, 0.48f};
+                            if (block == 5) tint = {0.66f, 0.82f, 1.0f};
+                            if (isSpruceLeaves || isBirchLeaves || isBiomeTintedLeaves) {
+                                tint = {tint[0] * foliageTint[0], tint[1] * foliageTint[1],
+                                        tint[2] * foliageTint[2]};
+                            }
+                            const auto corners = elementFaceCorners(
+                                bounds[0][0], bounds[1][0], bounds[2][0],
+                                bounds[0][1], bounds[1][1], bounds[2][1], dir);
+                            const FaceUvAxes& axes = kFaceUvAxes[dir];
+                            // Java's FaceBakery maps UVs in block space: a
+                            // vertex at block coord c samples texel c*16 of the
+                            // face's uv rect, so partial elements keep their
+                            // correct texel region instead of stretching.
+                            std::array<std::array<float, 2>, 4> uvs;
+                            for (int c = 0; c < 4; ++c) {
+                                const float pv[3] = {corners[c][0], corners[c][1], corners[c][2]};
+                                const float tU = axisParam(pv[axes.uAxis] - blockOrigin[axes.uAxis],
+                                                           0.0f, 1.0f, axes.uSign);
+                                const float tV = axisParam(pv[axes.vAxis] - blockOrigin[axes.vAxis],
+                                                           0.0f, 1.0f, axes.vSign);
+                                uvs[c] = {face->u0 + tU * (face->u1 - face->u0),
+                                          face->v0 + tV * (face->v1 - face->v0)};
+                            }
+                            appendElementQuad(materialVertices[materialFor(block, dir)],
+                                              corners, uvs, tint);
+                        }
                     }
-                    appendQuad(materialVertices[materialFor(block, face)], faces[face], tint);
+                } else {
+                    for (int face = 0; face < 6; ++face) {
+                        if (occludes(neighbors[face]) ||
+                            (currentIsTranslucent && neighbors[face] == block)) continue;
+                        Vec3 tint = shade[face];
+                        if (block == 4 && face == 0) tint = {0.60f, 0.82f, 0.48f};
+                        if (block == 5) tint = {0.66f, 0.82f, 1.0f};
+                        if (isSpruceLeaves || isBirchLeaves || isBiomeTintedLeaves) {
+                            tint = {tint[0] * foliageTint[0], tint[1] * foliageTint[1],
+                                    tint[2] * foliageTint[2]};
+                        }
+                        appendQuad(materialVertices[materialFor(block, face)], faces[face], tint);
+                    }
                 }
             }
         }

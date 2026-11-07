@@ -1,4 +1,5 @@
 #include "server/command/LocateCommand.h"
+#include "world/structure/StructureRegistry.h"
 
 #include <cmath>
 #include <sstream>
@@ -48,6 +49,24 @@ CommandResult LocateCommand::execute(const CommandSource& source,
         message << "Located " << javaStructureName(located->name) << " at [" << located->x << ", ~, "
             << located->z << "] (" << distance << " blocks)";
     return {true, message.str()};
+}
+
+std::vector<std::string> LocateCommand::suggest(const std::string& command, int /*cursorPos*/,
+                                                const CommandSource& /*source*/) {
+    std::istringstream iss(command);
+    std::string token;
+    std::vector<std::string> args;
+    while (iss >> token) args.push_back(token);
+
+    if (args.size() == 1) {
+        std::vector<std::string> suggestions;
+        suggestions.reserve(world::structure::StructureRegistry::REGISTRY.getAllStructureNames().size());
+        for (const auto& name : world::structure::StructureRegistry::REGISTRY.getAllStructureNames()) {
+            suggestions.push_back("/locate " + name);
+        }
+        return suggestions;
+    }
+    return {};
 }
 
 } // namespace server::command

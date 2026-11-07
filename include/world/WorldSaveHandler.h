@@ -21,6 +21,13 @@ namespace network { struct WorldSnapshot; }
 
 namespace world {
 
+struct SavedInventoryItem {
+    int slot = -1;        // unified inventory index (0-35 main, 36-39 armor, 40 offhand)
+    int itemId = 0;       // ItemRegistry id
+    int count = 0;
+    std::string identifier; // registry identifier, e.g. "minecraft:dirt"
+};
+
 struct SavedPlayerPosition {
     double x = 0.0;
     double y = 0.0;
@@ -28,6 +35,8 @@ struct SavedPlayerPosition {
     float yaw = 0.0f;
     float pitch = 0.0f;
     bool onGround = false;
+    int selectedSlot = 0;
+    std::vector<SavedInventoryItem> inventory;
 };
 
 struct SavedWorldMetadata {

@@ -27,7 +27,7 @@
 #include <unordered_set>
 
 namespace Render { class Window; }
-namespace world { class WorldSaveHandler; }
+namespace world { class WorldSaveHandler; struct SavedPlayerPosition; }
 namespace util { namespace math { class BlockPos; } }
 
 namespace client { class IntegratedClient; }
@@ -57,7 +57,8 @@ public:
                  int worldSpawnX, int worldSpawnY, int worldSpawnZ,
                  double mouseSensitivity, bool invertYMouse,
                  ReturnToTitleCallback returnToTitle,
-                 OpenScreenCallback openScreen);
+                 OpenScreenCallback openScreen,
+                 const ::world::SavedPlayerPosition* savedPlayer = nullptr);
 
     void init(int width, int height) override;
     void removed() override;
@@ -128,11 +129,16 @@ private:
             double y = 0.0;
             double z = 0.0;
         };
+        struct InventorySlotUpdate {
+            int slot = 0;
+            inventory::ItemStack stack;
+        };
         std::deque<BlockUpdate> blockUpdates;
         std::deque<EntityDamageUpdate> entityDamageUpdates;
         std::deque<EntityPositionUpdate> entityPositionUpdates;
         std::deque<EntitySpawnUpdate> entitySpawnUpdates;
         std::deque<int> entityDespawnIds;
+        std::deque<InventorySlotUpdate> inventorySlotUpdates;
         std::optional<PlayerPositionUpdate> playerPosition;
         std::optional<int> gameModeId;
     };
@@ -143,6 +149,7 @@ private:
     };
 
     void openPauseMenu();
+    void openInventoryScreen();
     void maybeRechunk();
     void prepareSnapshot(int centerChunkX, int centerChunkZ, int radius);
     void startChunkLoad(int centerChunkX, int centerChunkZ, int radius);
@@ -157,6 +164,7 @@ private:
     void applyEntityPositionUpdates();
     void applyEntitySpawnUpdates();
     void applyEntityDespawnUpdates();
+    void applyInventorySlotUpdates();
     void unloadChunksOutsideViewDistance();
     void openChatScreen(bool commandMode);
     void markBlockAndAdjacentChunksDirty(int worldX, int worldZ);

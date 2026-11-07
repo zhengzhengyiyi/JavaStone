@@ -88,9 +88,9 @@ int runDedicatedServer(int argc, char* argv[]) {
 
 int main(int argc, char* argv[]) {
     try {
-        // Initialize command suggestion system
-        server::command::CommandSuggestionRegistry::getInstance().initializeDefaults();
+        // Initialize command system first so suggestions can read the registry
         server::command::CommandManager::init();
+        server::command::CommandSuggestionRegistry::getInstance().initializeDefaults();
 
         if (hasFlag(argc, argv, "server")) {
             return runDedicatedServer(argc, argv);

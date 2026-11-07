@@ -3,6 +3,8 @@
 #include "client/gui/GameMenuScreen.h"
 #include "client/gui/SettingsScreen.h"
 #include "client/gui/ChatScreen.h"
+#include "client/gui/screen/ingame/InventoryScreen.h"
+#include "client/gui/screen/ingame/CreativeInventoryScreen.h"
 #include "client/gui/hud/InGameHud.h"
 #include "client/IntegratedClient.h"
 #include "block/Blocks.h"
@@ -18,6 +20,7 @@
 #include "network/packet/PlayerInteractBlockC2CPacket.h"
 #include "network/packet/PlayerInteractEntityC2SPacket.h"
 #include "network/packet/UpdateSelectedSlotC2SPacket.h"
+#include "network/packet/SetInventorySlotC2SPacket.h"
 #include "network/packet/ClientCommandC2SPacket.h"
 #include "util/Logger.h"
 
@@ -62,7 +65,8 @@ InGameScreen::InGameScreen(Render::Window& window,
                            int worldSpawnX, int worldSpawnY, int worldSpawnZ,
                            double mouseSensitivity, bool invertYMouse,
                            ReturnToTitleCallback returnToTitle,
-                           OpenScreenCallback openScreen)
+                           OpenScreenCallback openScreen,
+                           const ::world::SavedPlayerPosition* savedPlayer)
     : Screen("in_game")
     , window_(window)
     , gameRenderer_(std::move(gameRenderer))
@@ -89,7 +93,25 @@ InGameScreen::InGameScreen(Render::Window& window,
 {
     // Initialize player inventory
     playerInventory_ = std::make_shared<inventory::PlayerInventory>();
-    
+    if (savedPlayer) {
+        // Restore the persisted inventory, resolving registry ids with the
+        // namespaced identifier as a fallback (same as the server side).
+        for (const ::world::SavedInventoryItem& item : savedPlayer->inventory) {
+            if (item.slot < 0 || item.slot >= inventory::PlayerInventory::SLOT_COUNT ||
+                item.count <= 0) continue;
+            int itemId = item.itemId;
+            if (!inventory::ItemRegistry::byId(itemId) && !item.identifier.empty()) {
+                if (const auto* def = inventory::ItemRegistry::byIdentifier(item.identifier)) {
+                    itemId = def->id;
+                }
+            }
+            if (!inventory::ItemRegistry::byId(itemId)) continue;
+            playerInventory_->setSlotByIndex(item.slot, inventory::ItemStack(itemId, item.count));
+        }
+        playerInventory_->setSelectedSlot(std::clamp(
+            savedPlayer->selectedSlot, 0, inventory::PlayerInventory::HOTBAR_SIZE - 1));
+    }
+
     // Initialize HUD
     inGameHud_ = std::make_unique<Client::Gui::Hud::InGameHud>(playerInventory_);
 
@@ -155,6 +177,11 @@ InGameScreen::InGameScreen(Render::Window& window,
         std::lock_guard<std::mutex> lock(chunkLoadQueue->mutex);
         chunkLoadQueue->entityDespawnIds.push_back(packet.entityId);
     });
+    integratedClient_->getNetworkHandler()->setInventorySlotUpdateCallback(
+        [chunkLoadQueue](int slot, const inventory::ItemStack& stack) {
+            std::lock_guard<std::mutex> lock(chunkLoadQueue->mutex);
+            chunkLoadQueue->inventorySlotUpdates.push_back({slot, stack});
+        });
 
     if (snapshot_) {
         snapshot_->revision = nextRevision_++;
@@ -185,6 +212,21 @@ void InGameScreen::removed() {
         position.yaw = player_.getYaw();
         position.pitch = player_.getPitch();
         position.onGround = player_.isOnGround();
+        if (playerInventory_) {
+            position.selectedSlot = playerInventory_->getSelectedSlot();
+            for (int slot = 0; slot < inventory::PlayerInventory::SLOT_COUNT; ++slot) {
+                const inventory::ItemStack stack = playerInventory_->getSlotByIndex(slot);
+                if (stack.isEmpty()) continue;
+                world::SavedInventoryItem item;
+                item.slot = slot;
+                item.itemId = stack.item;
+                item.count = stack.count;
+                if (const auto* def = inventory::ItemRegistry::byId(stack.item)) {
+                    item.identifier = def->identifier;
+                }
+                position.inventory.push_back(item);
+            }
+        }
         saveHandler_->savePlayerData(playerUuid_, position);
         saveHandler_->saveWorld(worldSeed_, gameMode_, levelName_, worldSpawnX_, worldSpawnY_, worldSpawnZ_,
                     playerUuid_, &position);
@@ -200,16 +242,22 @@ void InGameScreen::setClientViewDistance(int distance) {
 
 void InGameScreen::tick() {
     if (swingTicks_ > 0) --swingTicks_;
+    // A non-pausing screen (inventory) may be open: the world keeps ticking,
+    // but player input is frozen while the cursor is unlocked.
+    const bool uiOpen = !window_.isCursorLocked();
     applyPlayerPositionUpdate();
     applyGameModeUpdate();
     double mouseDeltaX = 0.0;
     double mouseDeltaY = 0.0;
     window_.getMouseDelta(mouseDeltaX, mouseDeltaY);
-    player_.look(mouseDeltaX, mouseDeltaY, mouseSensitivity_, invertYMouse_);
-    player_.setInput(window_.isKeyDown(GLFW_KEY_W), window_.isKeyDown(GLFW_KEY_S),
-                     window_.isKeyDown(GLFW_KEY_A), window_.isKeyDown(GLFW_KEY_D),
-                     window_.isKeyDown(GLFW_KEY_SPACE), window_.isKeyDown(GLFW_KEY_LEFT_SHIFT),
-                     window_.isKeyDown(GLFW_KEY_LEFT_CONTROL));
+    if (!uiOpen) player_.look(mouseDeltaX, mouseDeltaY, mouseSensitivity_, invertYMouse_);
+    player_.setInput(!uiOpen && window_.isKeyDown(GLFW_KEY_W),
+                     !uiOpen && window_.isKeyDown(GLFW_KEY_S),
+                     !uiOpen && window_.isKeyDown(GLFW_KEY_A),
+                     !uiOpen && window_.isKeyDown(GLFW_KEY_D),
+                     !uiOpen && window_.isKeyDown(GLFW_KEY_SPACE),
+                     !uiOpen && window_.isKeyDown(GLFW_KEY_LEFT_SHIFT),
+                     !uiOpen && window_.isKeyDown(GLFW_KEY_LEFT_CONTROL));
     if (player_.isSprinting() != lastSprintCommand_) {
         auto packet = std::make_shared<network::packet::c2s::play::ClientCommandC2SPacket>();
         packet->mode = player_.isSprinting()
@@ -301,11 +349,12 @@ void InGameScreen::tick() {
     applyEntityPositionUpdates();
     applyEntitySpawnUpdates();
     applyEntityDespawnUpdates();
+    applyInventorySlotUpdates();
     applyChatMessages();
 
     // Hold-to-attack: while left click is held, repeat the attack ~6 times per
     // second (0.3 progress per 50ms tick), like holding space keeps jumping.
-    if (window_.isMouseButtonDown(GLFW_MOUSE_BUTTON_LEFT) && gameMode_ != "spectator") {
+    if (!uiOpen && window_.isMouseButtonDown(GLFW_MOUSE_BUTTON_LEFT) && gameMode_ != "spectator") {
         attackRepeatProgress_ += 0.3;
         if (attackRepeatProgress_ >= 1.0) {
             attackRepeatProgress_ -= 1.0;
@@ -316,7 +365,13 @@ void InGameScreen::tick() {
         attackRepeatProgress_ = 0.0;
     }
 
-    if (miningHeld_ && miningPosition_) {
+    if (uiOpen && miningPosition_) {
+        sendBlockAction(network::packet::c2s::play::PlayerActionC2SPacket::Action::ABORT_DESTROY_BLOCK,
+                        *miningPosition_, miningSide_);
+        miningPosition_.reset();
+        miningProgress_ = 0.0;
+    }
+    if (!uiOpen && miningHeld_ && miningPosition_) {
         const auto hit = raycastBlock(3.0);
         const bool sameTarget = hit && hit->pos.getX() == miningPosition_->getX() &&
             hit->pos.getY() == miningPosition_->getY() && hit->pos.getZ() == miningPosition_->getZ();
@@ -715,6 +770,20 @@ void InGameScreen::applyEntityDespawnUpdates() {
     }
 }
 
+void InGameScreen::applyInventorySlotUpdates() {
+    std::deque<ChunkLoadQueue::InventorySlotUpdate> updates;
+    {
+        std::lock_guard<std::mutex> lock(chunkLoadQueue_->mutex);
+        updates.swap(chunkLoadQueue_->inventorySlotUpdates);
+    }
+    if (!playerInventory_) return;
+    for (const auto& update : updates) {
+        if (update.slot >= 0 && update.slot < inventory::PlayerInventory::SLOT_COUNT) {
+            playerInventory_->setSlotByIndex(update.slot, update.stack);
+        }
+    }
+}
+
 void InGameScreen::unloadChunksOutsideViewDistance() {
     if (!snapshot_ || snapshot_->loadedChunks.empty()) return;
 
@@ -888,6 +957,10 @@ bool InGameScreen::keyPressed(int key) {
         openPauseMenu();
         return true;
     }
+    if (key == GLFW_KEY_E) {
+        openInventoryScreen();
+        return true;
+    }
     if (key == GLFW_KEY_T || key == GLFW_KEY_SLASH) {
         openChatScreen(key == GLFW_KEY_SLASH);
         return true;
@@ -999,12 +1072,15 @@ bool InGameScreen::mouseClicked(double mouseX, double mouseY, int button) {
                 packet->hitY = hit->hitY;
                 packet->hitZ = hit->hitZ;
                 integratedClient_->getNetworkHandler()->sendPacket(packet);
-                if (stack.count > 1) {
-                    --stack.count;
-                } else {
-                    stack = inventory::ItemStack();
+                // Creative mode does not consume blocks, like Java.
+                if (gameMode_ != "creative") {
+                    if (stack.count > 1) {
+                        --stack.count;
+                    } else {
+                        stack = inventory::ItemStack();
+                    }
+                    playerInventory_->setStack(selectedSlot, stack);
                 }
-                playerInventory_->setStack(selectedSlot, stack);
             }
 
         }
@@ -1255,6 +1331,32 @@ void InGameScreen::markChunkAndAdjacentChunksDirty(int chunkX, int chunkZ) {
         for (int offsetX = -1; offsetX <= 1; ++offsetX) {
             gameRenderer_->markChunkDirty(chunkX + offsetX, chunkZ + offsetZ);
         }
+    }
+}
+
+void InGameScreen::openInventoryScreen() {
+    if (!openScreen_ || !playerInventory_ || gameMode_ == "spectator") return;
+    window_.setCursorLocked(false);
+
+    auto self = shared_from_this();
+    auto onSlotChanged = [this](int slot, const inventory::ItemStack& stack) {
+        auto packet = std::make_shared<network::packet::c2s::play::SetInventorySlotC2SPacket>();
+        packet->slot = slot;
+        packet->stack = stack;
+        if (integratedClient_) {
+            integratedClient_->getNetworkHandler()->sendPacket(packet);
+        }
+    };
+    auto onClose = [this, self]() { openScreen_(self); };
+
+    // Like Java's InventoryScreen.tick(): creative players get the creative
+    // inventory, everyone else gets the survival inventory.
+    if (gameMode_ == "creative") {
+        openScreen_(std::make_shared<Client::Gui::Screens::InGame::CreativeInventoryScreen>(
+            playerInventory_, onSlotChanged, onClose));
+    } else {
+        openScreen_(std::make_shared<Client::Gui::Screens::InGame::InventoryScreen>(
+            playerInventory_, onSlotChanged, onClose));
     }
 }
 

@@ -3,6 +3,7 @@
 #include "network/packet/ChatMessageS2CPacket.h"
 #include "network/packet/PlayerPositionLookS2CPacket.h"
 #include "network/packet/GameStateChangeS2CPacket.h"
+#include "inventory/PlayerInventory.h"
 #include "world/ChunkDistance.h"
 #include "util/math/Box.h"
 #include <cmath>
@@ -27,6 +28,8 @@ void ServerPlayNetworkHandler::handlePacket(const ::network::Packet& packet) {
         onPlayerInteractBlock(*interact);
     } else if (auto selectedSlot = dynamic_cast<const ::network::packet::c2s::play::UpdateSelectedSlotC2SPacket*>(&packet)) {
         onUpdateSelectedSlot(*selectedSlot);
+    } else if (auto slotUpdate = dynamic_cast<const ::network::packet::c2s::play::SetInventorySlotC2SPacket*>(&packet)) {
+        onSetInventorySlot(*slotUpdate);
     } else if (auto command = dynamic_cast<const ::network::packet::c2s::play::ClientCommandC2SPacket*>(&packet)) {
         onClientCommand(*command);
     } else if (auto interactEntity = dynamic_cast<const ::network::packet::c2s::play::PlayerInteractEntityC2SPacket*>(&packet)) {
@@ -165,6 +168,19 @@ void ServerPlayNetworkHandler::onUpdateSelectedSlot(
     if (selectedSlotCallback_) selectedSlotCallback_(selectedSlot_);
 }
 
+void ServerPlayNetworkHandler::onSetInventorySlot(
+    const ::network::packet::c2s::play::SetInventorySlotC2SPacket& packet) {
+    if (packet.slot < 0 || packet.slot >= inventory::PlayerInventory::SLOT_COUNT) return;
+    if (packet.stack.count < 0 || packet.stack.count > 64) return;
+    if (packet.stack.item < 0 || packet.stack.count == 0) {
+        if (packet.stack.count == 0) {
+            if (inventorySlotCallback_) inventorySlotCallback_(packet.slot, inventory::ItemStack());
+        }
+        return;
+    }
+    if (inventorySlotCallback_) inventorySlotCallback_(packet.slot, packet.stack);
+}
+
 void ServerPlayNetworkHandler::onClientCommand(
     const ::network::packet::c2s::play::ClientCommandC2SPacket& packet) {
     using Mode = ::network::packet::c2s::play::ClientCommandC2SPacket::Mode;
@@ -229,6 +245,7 @@ void ServerPlayNetworkHandler::sendPacket(std::shared_ptr<::network::Packet> pac
 
 void ServerPlayNetworkHandler::setCommandSource(const server::command::CommandSource& source) {
     commandSource_ = source;
+    commandSource_.playerName = playerName_;
 }
 
 void ServerPlayNetworkHandler::setPlayerPositionCallback(PlayerPositionCallback callback) {
@@ -249,6 +266,10 @@ void ServerPlayNetworkHandler::setBlockInteractCallback(BlockInteractCallback ca
 
 void ServerPlayNetworkHandler::setSelectedSlotCallback(SelectedSlotCallback callback) {
     selectedSlotCallback_ = std::move(callback);
+}
+
+void ServerPlayNetworkHandler::setInventorySlotCallback(InventorySlotCallback callback) {
+    inventorySlotCallback_ = std::move(callback);
 }
 
 void ServerPlayNetworkHandler::setEntityAttackCallback(EntityAttackCallback callback) {

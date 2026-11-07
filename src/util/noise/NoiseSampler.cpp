@@ -147,6 +147,7 @@ double OctavePerlinNoiseSampler::sample(double x, double y, double z,
     double result = 0.0;
     double g = 1.0;   // Java's g — starts at 1, halves each octave
     for (const PerlinNoiseSampler* ps : octaves_) {
+        if (!ps) continue; // defensive: never sample a null octave
         double scaledY = bl ? -ps->originY : maintainPrecision(y * g);
         result += ps->sample(
             maintainPrecision(x * g),

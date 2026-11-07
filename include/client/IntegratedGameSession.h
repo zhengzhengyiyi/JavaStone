@@ -7,7 +7,7 @@
 
 namespace client { class IntegratedClient; }
 namespace world::gen { struct BiomeDefinition; }
-namespace world { class WorldSaveHandler; }
+namespace world { class WorldSaveHandler; struct SavedPlayerPosition; }
 
 namespace client {
 
@@ -24,7 +24,8 @@ public:
                std::string playerUuid, std::string gameMode, std::string levelName,
                int worldSpawnX, int worldSpawnY, int worldSpawnZ,
                double playerX, double playerY, double playerZ,
-               float playerYaw = 0.0f, float playerPitch = 0.0f);
+               float playerYaw = 0.0f, float playerPitch = 0.0f,
+               const ::world::SavedPlayerPosition* savedPlayer = nullptr);
     std::shared_ptr<IntegratedClient> getClient() const;
 
 private:

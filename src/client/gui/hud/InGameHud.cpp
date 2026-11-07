@@ -1,32 +1,6 @@
 #include "client/gui/hud/InGameHud.h"
 #include "block/Blocks.h"
-
-namespace {
-
-struct BlockIconTextures {
-    std::string top;
-    std::string xSide;
-    std::string zSide;
-};
-
-BlockIconTextures iconTextures(std::uint16_t blockId) {
-    const std::string name = block::Blocks::getName(static_cast<block::BlockId>(blockId));
-    const std::string shortName = name.substr(name.find(':') + 1);
-    if (shortName == "grass_block") {
-        return {"minecraft/textures/block/grass_block_top.png",
-                "minecraft/textures/block/grass_block_side.png",
-                "minecraft/textures/block/grass_block_side.png"};
-    }
-    if (shortName == "oak_log") {
-        return {"minecraft/textures/block/oak_log_top.png",
-                "minecraft/textures/block/oak_log.png",
-                "minecraft/textures/block/oak_log.png"};
-    }
-    const std::string texture = "minecraft/textures/block/" + shortName + ".png";
-    return {texture, texture, texture};
-}
-
-}
+#include "inventory/ItemRegistry.h"
 
 namespace Client::Gui::Hud {
 
@@ -82,14 +56,12 @@ void InGameHud::renderHotbar(const DrawContext& context, int screenWidth, int sc
 
         inventory::ItemStack stack = playerInventory_->getStack(i);
         if (!stack.isEmpty()) {
-            const auto blockId = inventory::blockIdForItem(stack.item);
-            if (blockId && context.blockItem) {
-                const BlockIconTextures textures = iconTextures(*blockId);
-                context.blockItem(textures.top, textures.xSide, textures.zSide,
+            const inventory::ItemIcon icon = inventory::iconForItem(stack.item);
+            if (icon.blockCube && context.blockItem) {
+                context.blockItem(icon.block.top, icon.block.xSide, icon.block.zSide,
                                   slotX + 5, slotY - 5, 44);
-            } else if (stack.item == 4 && context.image) {
-                context.image("minecraft/textures/item/diamond_pickaxe.png",
-                              slotX, slotY - 8, 48, 48,
+            } else if (!icon.sprite.empty() && context.image) {
+                context.image(icon.sprite, slotX, slotY - 8, 48, 48,
                               0, 0, 16, 16, 16, 16, 0xffffffffu);
             }
             

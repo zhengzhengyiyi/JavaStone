@@ -294,13 +294,13 @@ bool writeSection(NbtWriter& list, const network::WorldSnapshot& snapshot,
     }
     if (palette.size() == 1) return false;
 
-    list.header(10, "");
+    // NBT list elements are raw payloads: no per-element type/name header.
+    // The section compound begins directly with its tags and ends with 0x00.
     list.byteTag("Y", static_cast<std::uint8_t>(sectionY));
     list.header(9, "Palette");
     list.byte(10);
     list.intValue(static_cast<std::uint32_t>(palette.size()));
     for (std::uint16_t id : palette) {
-        list.header(10, "");
         list.stringTag("Name", block::Blocks::getName(static_cast<block::BlockId>(id)));
         list.endCompound();
     }

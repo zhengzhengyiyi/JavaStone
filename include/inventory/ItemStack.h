@@ -1,6 +1,7 @@
 #pragma once
 
 #include "block/Blocks.h"
+#include "inventory/ItemRegistry.h"
 
 #include <cstdint>
 #include <optional>
@@ -26,13 +27,7 @@ public:
     int getMaxCount() const { return 64; } // Default max stack size
 };
 
-inline std::optional<std::uint16_t> blockIdForItem(int itemId) {
-    switch (itemId) {
-    case 1: return static_cast<std::uint16_t>(block::BlockId::DIRT);
-    case 2: return static_cast<std::uint16_t>(block::BlockId::STONE);
-    case 3: return static_cast<std::uint16_t>(block::Blocks::getId("minecraft:oak_log"));
-    default: return std::nullopt;
-    }
-}
+// Defined in ItemRegistry.cpp; resolves through the item registry table.
+std::optional<std::uint16_t> blockIdForItem(int itemId);
 
 } // namespace inventory

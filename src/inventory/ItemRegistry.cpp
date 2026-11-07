@@ -1,0 +1,716 @@
+#include "inventory/ItemRegistry.h"
+
+#include "render/BlockModelResolver.h"
+#include "util/text/JsonValue.h"
+
+#include <algorithm>
+#include <array>
+#include <cctype>
+#include <filesystem>
+#include <fstream>
+#include <optional>
+#include <sstream>
+#include <unordered_map>
+
+namespace inventory {
+namespace {
+
+std::string displayNameFor(const std::string& identifier) {
+    std::string name = identifier.substr(identifier.find(':') + 1);
+    bool capitalize = true;
+    for (char& c : name) {
+        if (c == '_') {
+            c = ' ';
+            capitalize = true;
+        } else if (capitalize) {
+            c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
+            capitalize = false;
+        }
+    }
+    return name;
+}
+
+// Placeable block item: the item name doubles as the block name, resolved
+// through the block registry (Blocks::fromName) at query time.
+ItemDefinition blockItem(int id, const char* name, const char* tab) {
+    const std::string identifier = std::string("minecraft:") + name;
+    return {id, identifier, displayNameFor(identifier), identifier, "", 64, tab};
+}
+
+// Item without a placeable block; itemTexture is a flat icon.
+ItemDefinition flatItem(int id, const char* name, const char* texture, const char* tab,
+                        int maxCount = 64) {
+    const std::string identifier = std::string("minecraft:") + name;
+    return {id, identifier, displayNameFor(identifier), std::nullopt,
+            std::string("minecraft/textures/item/") + texture + ".png", maxCount, tab};
+}
+
+const std::vector<ItemDefinition> ITEMS = {
+    // Existing ids 1-16 are kept stable.
+    blockItem(1,  "dirt",          "nature"),
+    blockItem(2,  "stone",         "building"),
+    blockItem(3,  "oak_log",       "nature"),
+    flatItem(4,   "diamond_pickaxe",      "diamond_pickaxe", "tools"),
+    blockItem(5,  "grass_block",   "nature"),
+    blockItem(6,  "sand",          "nature"),
+    blockItem(7,  "cobblestone",   "building"),
+    blockItem(8,  "oak_planks",    "building"),
+    blockItem(9,  "bricks",        "building"),
+    blockItem(10, "nether_bricks", "building"),
+    blockItem(11, "sandstone",     "building"),
+    blockItem(12, "gravel",        "nature"),
+    blockItem(13, "granite",       "nature"),
+    blockItem(14, "diorite",       "nature"),
+    blockItem(15, "andesite",      "nature"),
+    blockItem(16, "terracotta",    "building"),
+
+    // ---- Building blocks ----
+    blockItem(17, "bedrock",        "building"),
+    blockItem(18, "mossy_cobblestone", "building"),
+    blockItem(19, "cobweb",         "building"),
+    blockItem(20, "coarse_dirt",    "nature"),
+    blockItem(21, "podzol",         "nature"),
+    blockItem(22, "mycelium",       "nature"),
+    blockItem(23, "clay",           "nature"),
+    blockItem(24, "ice",            "nature"),
+    blockItem(25, "snow_block",     "nature"),
+    blockItem(26, "red_sand",       "nature"),
+    blockItem(27, "spruce_planks",  "building"),
+    blockItem(28, "birch_planks",   "building"),
+    blockItem(29, "jungle_planks",  "building"),
+    blockItem(30, "acacia_planks",  "building"),
+    blockItem(31, "dark_oak_planks","building"),
+    blockItem(32, "spruce_log",     "nature"),
+    blockItem(33, "birch_log",      "nature"),
+    blockItem(34, "jungle_log",     "nature"),
+    blockItem(35, "dark_oak_log",   "nature"),
+    blockItem(36, "acacia_log",     "nature"),
+    blockItem(37, "stripped_oak_log",    "nature"),
+    blockItem(38, "stripped_spruce_log", "nature"),
+    blockItem(39, "white_terracotta",   "building"),
+    blockItem(40, "orange_terracotta",  "building"),
+    blockItem(41, "yellow_terracotta",  "building"),
+    blockItem(42, "red_terracotta",     "building"),
+    blockItem(43, "cut_sandstone",      "building"),
+    blockItem(44, "purpur_block",       "building"),
+    blockItem(45, "end_stone_bricks",   "building"),
+    blockItem(46, "glass",          "building"),
+    blockItem(47, "glass_pane",     "building"),
+    blockItem(48, "oak_door",       "building"),
+    blockItem(49, "lantern",        "building"),
+    blockItem(50, "torch",          "building"),
+    blockItem(51, "grass_path",     "nature"),
+    blockItem(52, "stone_bricks",         "building"),
+    blockItem(53, "mossy_stone_bricks",   "building"),
+    blockItem(54, "chiseled_stone_bricks", "building"),
+    blockItem(55, "smooth_stone",         "building"),
+    blockItem(56, "bookshelf",            "building"),
+
+    // ---- Nature (ores, stones, storage - Java's building_blocks tab) ----
+    blockItem(57, "oak_leaves",      "decorations"),
+    blockItem(58, "spruce_leaves",   "decorations"),
+    blockItem(59, "birch_leaves",    "decorations"),
+    blockItem(60, "jungle_leaves",   "decorations"),
+    blockItem(61, "acacia_leaves",   "decorations"),
+    blockItem(62, "dark_oak_leaves", "decorations"),
+    blockItem(63, "coal_ore",        "nature"),
+    blockItem(64, "iron_ore",        "nature"),
+    blockItem(65, "gold_ore",        "nature"),
+    blockItem(66, "diamond_ore",     "nature"),
+    blockItem(67, "redstone_ore",    "nature"),
+    blockItem(68, "lapis_ore",       "nature"),
+    blockItem(69, "emerald_ore",     "nature"),
+    blockItem(70, "glowstone",       "nature"),
+    blockItem(71, "iron_block",      "nature"),
+    blockItem(72, "gold_block",      "nature"),
+    blockItem(73, "diamond_block",   "nature"),
+    blockItem(74, "emerald_block",   "nature"),
+    blockItem(75, "lapis_block",     "nature"),
+    blockItem(76, "redstone_block",  "nature"),
+    blockItem(77, "obsidian",        "nature"),
+    blockItem(78, "netherrack",      "nature"),
+    blockItem(79, "soul_sand",       "nature"),
+    blockItem(80, "slime_block",     "nature"),
+    blockItem(81, "sponge",          "nature"),
+    blockItem(82, "wet_sponge",      "nature"),
+    blockItem(83, "dragon_egg",      "nature"),
+    blockItem(84, "melon",           "nature"),
+    blockItem(85, "pumpkin",         "nature"),
+    blockItem(86, "melon_stem",      "decorations"),
+    blockItem(87, "pumpkin_stem",    "decorations"),
+    blockItem(88, "sweet_berry_bush","decorations"),
+
+    // ---- Redstone ----
+    blockItem(89, "dispenser",    "redstone"),
+    blockItem(90, "redstone_lamp","redstone"),
+    blockItem(91, "redstone_torch","redstone"),
+    blockItem(92, "lever",        "redstone"),
+    blockItem(93, "dropper",      "redstone"),
+    blockItem(94, "jukebox",      "redstone"),
+    blockItem(95, "note_block",   "redstone"),
+    blockItem(96, "beacon",       "redstone"),
+    blockItem(97, "anvil",        "redstone"),
+    blockItem(98, "tnt",          "redstone"),
+    blockItem(99, "tripwire_hook","redstone"),
+    blockItem(100, "daylight_detector","redstone"),
+    blockItem(101, "comparator",  "redstone"),
+    blockItem(102, "repeater",    "redstone"),
+    flatItem(103, "redstone",     "redstone", "redstone"),
+
+    // ---- Food ----
+    blockItem(104, "wheat",        "food"),
+    blockItem(105, "carrots",      "food"),
+    blockItem(106, "potatoes",     "food"),
+    blockItem(107, "beetroots",    "food"),
+    flatItem(108, "apple",                "apple",           "food"),
+    flatItem(109, "bread",                "bread",           "food"),
+    flatItem(110, "cooked_beef",          "cooked_beef",     "food"),
+    flatItem(111, "porkchop",             "porkchop",        "food"),
+    flatItem(112, "cooked_porkchop",      "cooked_porkchop", "food"),
+    flatItem(113, "chicken",              "chicken",         "food"),
+    flatItem(114, "cooked_chicken",       "cooked_chicken",  "food"),
+    flatItem(115, "mutton",               "mutton",          "food"),
+    flatItem(116, "cooked_mutton",        "cooked_mutton",   "food"),
+    flatItem(117, "rabbit",               "rabbit",          "food"),
+    flatItem(118, "cooked_rabbit",        "cooked_rabbit",   "food"),
+    flatItem(119, "beef",                 "beef",            "food"),
+    flatItem(120, "beetroot",             "beetroot",        "food"),
+    flatItem(121, "beetroot_soup",        "beetroot_soup",   "food"),
+    flatItem(122, "carrot",               "carrot",          "food"),
+    flatItem(123, "golden_carrot",        "golden_carrot",   "food"),
+    flatItem(124, "potato",               "potato",          "food"),
+    flatItem(125, "baked_potato",         "baked_potato",    "food"),
+    flatItem(126, "poisonous_potato",     "poisonous_potato","food"),
+    flatItem(127, "melon_slice",          "melon_slice",     "food"),
+    flatItem(128, "sweet_berries",        "sweet_berries",   "food"),
+    flatItem(129, "cookie",               "cookie",          "food"),
+    flatItem(130, "cake",                 "cake",            "food"),
+    flatItem(131, "pumpkin_pie",          "pumpkin_pie",     "food"),
+    flatItem(132, "mushroom_stew",        "mushroom_stew",   "food"),
+    flatItem(133, "rabbit_stew",          "rabbit_stew",     "food"),
+    flatItem(134, "suspicious_stew",      "suspicious_stew", "food"),
+    flatItem(135, "golden_apple",         "golden_apple",    "food"),
+    flatItem(136, "chorus_fruit",         "chorus_fruit",    "food"),
+    flatItem(137, "popped_chorus_fruit",  "popped_chorus_fruit", "food"),
+    flatItem(138, "dried_kelp",           "dried_kelp",      "food"),
+    flatItem(139, "kelp",                 "kelp",            "food"),
+    flatItem(140, "egg",                  "egg",             "food"),
+    flatItem(141, "rotten_flesh",         "rotten_flesh",    "food"),
+    flatItem(142, "pufferfish",           "pufferfish",      "food"),
+    flatItem(143, "tropical_fish",        "tropical_fish",   "food"),
+    flatItem(144, "cod",                  "cod",             "food"),
+    flatItem(145, "salmon",               "salmon",          "food"),
+    flatItem(146, "cod_bucket",           "cod_bucket",      "food", 1),
+    flatItem(147, "salmon_bucket",        "salmon_bucket",   "food", 1),
+    flatItem(148, "pufferfish_bucket",    "pufferfish_bucket","food", 1),
+    flatItem(149, "tropical_fish_bucket", "tropical_fish_bucket", "food", 1),
+
+    // ---- Tools ----
+    flatItem(150, "wooden_pickaxe",   "wooden_pickaxe",   "tools"),
+    flatItem(151, "stone_pickaxe",    "stone_pickaxe",    "tools"),
+    flatItem(152, "iron_pickaxe",     "iron_pickaxe",     "tools"),
+    flatItem(153, "golden_pickaxe",   "golden_pickaxe",   "tools"),
+    flatItem(154, "wooden_axe",       "wooden_axe",       "tools"),
+    flatItem(155, "stone_axe",        "stone_axe",        "tools"),
+    flatItem(156, "iron_axe",         "iron_axe",         "tools"),
+    flatItem(157, "golden_axe",       "golden_axe",       "tools"),
+    flatItem(158, "diamond_axe",      "diamond_axe",      "tools"),
+    flatItem(159, "wooden_shovel",    "wooden_shovel",    "tools"),
+    flatItem(160, "stone_shovel",     "stone_shovel",     "tools"),
+    flatItem(161, "iron_shovel",      "iron_shovel",      "tools"),
+    flatItem(162, "golden_shovel",    "golden_shovel",    "tools"),
+    flatItem(163, "diamond_shovel",   "diamond_shovel",   "tools"),
+    flatItem(164, "wooden_hoe",       "wooden_hoe",       "tools"),
+    flatItem(165, "stone_hoe",        "stone_hoe",        "tools"),
+    flatItem(166, "iron_hoe",         "iron_hoe",         "tools"),
+    flatItem(167, "golden_hoe",       "golden_hoe",       "tools"),
+    flatItem(168, "diamond_hoe",      "diamond_hoe",      "tools"),
+    flatItem(169, "shears",           "shears",           "tools"),
+    flatItem(170, "compass",          "compass_00",       "tools"),
+    flatItem(171, "clock",            "clock_00",         "tools"),
+
+    // ---- Combat ----
+    flatItem(172, "wooden_sword",     "wooden_sword",     "combat"),
+    flatItem(173, "stone_sword",      "stone_sword",      "combat"),
+    flatItem(174, "iron_sword",       "iron_sword",       "combat"),
+    flatItem(175, "golden_sword",     "golden_sword",     "combat"),
+    flatItem(176, "diamond_sword",    "diamond_sword",    "combat"),
+    flatItem(178, "bow",              "bow",              "combat"),
+    flatItem(179, "trident",          "trident",          "combat"),
+    flatItem(180, "leather_helmet",   "leather_helmet",   "combat"),
+    flatItem(181, "leather_chestplate","leather_chestplate","combat"),
+    flatItem(182, "leather_leggings", "leather_leggings", "combat"),
+    flatItem(183, "leather_boots",    "leather_boots",    "combat"),
+    flatItem(184, "chainmail_helmet", "chainmail_helmet", "combat"),
+    flatItem(185, "chainmail_chestplate","chainmail_chestplate","combat"),
+    flatItem(186, "chainmail_leggings","chainmail_leggings","combat"),
+    flatItem(187, "chainmail_boots",  "chainmail_boots",  "combat"),
+    flatItem(188, "iron_helmet",      "iron_helmet",      "combat"),
+    flatItem(189, "iron_chestplate",  "iron_chestplate",  "combat"),
+    flatItem(190, "iron_leggings",    "iron_leggings",    "combat"),
+    flatItem(191, "iron_boots",       "iron_boots",       "combat"),
+    flatItem(192, "golden_helmet",    "golden_helmet",    "combat"),
+    flatItem(193, "golden_chestplate","golden_chestplate","combat"),
+    flatItem(194, "golden_leggings",  "golden_leggings",  "combat"),
+    flatItem(195, "golden_boots",     "golden_boots",     "combat"),
+    flatItem(196, "diamond_helmet",   "diamond_helmet",   "combat"),
+    flatItem(197, "diamond_chestplate","diamond_chestplate","combat"),
+    flatItem(198, "diamond_leggings", "diamond_leggings", "combat"),
+    flatItem(199, "diamond_boots",    "diamond_boots",    "combat"),
+    flatItem(200, "turtle_helmet",    "turtle_helmet",    "combat"),
+    flatItem(201, "leather_horse_armor","leather_horse_armor","combat"),
+    flatItem(202, "iron_horse_armor", "iron_horse_armor", "combat"),
+    flatItem(203, "golden_horse_armor","golden_horse_armor","combat"),
+    flatItem(204, "diamond_horse_armor","diamond_horse_armor","combat"),
+    flatItem(205, "elytra",           "elytra",           "combat"),
+    flatItem(206, "arrow",            "arrow",            "combat"),
+    flatItem(207, "spectral_arrow",   "spectral_arrow",   "combat"),
+
+    // ---- Misc / materials ----
+    flatItem(208, "stick",             "stick",            "misc"),
+    flatItem(209, "bone",              "bone",             "misc"),
+    flatItem(210, "bone_meal",         "bone_meal",        "misc"),
+    flatItem(211, "string",            "string",           "misc"),
+    flatItem(212, "feather",           "feather",          "misc"),
+    flatItem(213, "leather",           "leather",          "misc"),
+    flatItem(214, "ink_sac",           "ink_sac",          "misc"),
+    flatItem(215, "paper",             "paper",             "misc"),
+    flatItem(216, "book",              "book",             "misc"),
+    flatItem(217, "writable_book",     "writable_book",    "misc"),
+    flatItem(218, "written_book",      "written_book",     "misc"),
+    flatItem(219, "enchanted_book",    "enchanted_book",   "misc"),
+    flatItem(220, "flint",             "flint",            "misc"),
+    flatItem(221, "flint_and_steel",   "flint_and_steel",  "misc"),
+    flatItem(222, "name_tag",          "name_tag",         "misc"),
+    flatItem(223, "lead",              "lead",             "misc"),
+    flatItem(224, "saddle",            "saddle",           "misc"),
+    flatItem(225, "ender_pearl",       "ender_pearl",      "misc"),
+    flatItem(227, "ender_eye",         "ender_eye",        "misc"),
+    flatItem(228, "blaze_rod",         "blaze_rod",        "misc"),
+    flatItem(229, "nether_star",       "nether_star",      "misc"),
+    flatItem(230, "rabbit_foot",       "rabbit_foot",      "misc"),
+    flatItem(231, "rabbit_hide",       "rabbit_hide",      "misc"),
+    flatItem(232, "slime_ball",        "slime_ball",       "misc"),
+    flatItem(233, "prismarine_shard",  "prismarine_shard", "misc"),
+    flatItem(234, "prismarine_crystals","prismarine_crystals","misc"),
+    flatItem(235, "quartz",            "quartz",           "misc"),
+    flatItem(236, "clay_ball",         "clay_ball",        "misc"),
+    flatItem(237, "brick",             "brick",            "misc"),
+    flatItem(238, "nether_brick",      "nether_brick",     "misc"),
+    flatItem(239, "coal",              "coal",             "misc"),
+    flatItem(240, "charcoal",          "charcoal",         "misc"),
+    flatItem(241, "iron_ingot",        "iron_ingot",       "misc"),
+    flatItem(242, "iron_nugget",       "iron_nugget",      "misc"),
+    flatItem(243, "gold_ingot",        "gold_ingot",       "misc"),
+    flatItem(244, "gold_nugget",       "gold_nugget",      "misc"),
+    flatItem(245, "diamond",           "diamond",          "misc"),
+    flatItem(246, "emerald",           "emerald",          "misc"),
+    flatItem(247, "lapis_lazuli",      "lapis_lazuli",     "misc"),
+    flatItem(248, "black_dye",         "black_dye",        "misc"),
+    flatItem(249, "red_dye",           "red_dye",          "misc"),
+    flatItem(250, "green_dye",         "green_dye",        "misc"),
+    flatItem(251, "brown_dye",         "brown_dye",        "misc"),
+    flatItem(252, "blue_dye",          "blue_dye",         "misc"),
+    flatItem(253, "purple_dye",        "purple_dye",       "misc"),
+    flatItem(254, "cyan_dye",          "cyan_dye",         "misc"),
+    flatItem(255, "light_gray_dye",    "light_gray_dye",   "misc"),
+    flatItem(256, "gray_dye",          "gray_dye",         "misc"),
+    flatItem(257, "pink_dye",          "pink_dye",         "misc"),
+    flatItem(258, "lime_dye",          "lime_dye",         "misc"),
+    flatItem(259, "yellow_dye",        "yellow_dye",       "misc"),
+    flatItem(260, "light_blue_dye",    "light_blue_dye",   "misc"),
+    flatItem(261, "magenta_dye",       "magenta_dye",      "misc"),
+    flatItem(262, "orange_dye",        "orange_dye",       "misc"),
+    flatItem(263, "white_dye",         "white_dye",        "misc"),
+    flatItem(264, "totem_of_undying",  "totem_of_undying", "misc"),
+    flatItem(265, "firework_rocket",   "firework_rocket",  "misc"),
+    flatItem(266, "firework_star",     "firework_star",    "misc"),
+    flatItem(267, "music_disc_11",     "music_disc_11",    "misc"),
+    flatItem(268, "music_disc_13",     "music_disc_13",    "misc"),
+    flatItem(269, "music_disc_blocks", "music_disc_blocks","misc"),
+    flatItem(270, "music_disc_cat",    "music_disc_cat",   "misc"),
+    flatItem(271, "music_disc_chirp",  "music_disc_chirp", "misc"),
+    flatItem(272, "music_disc_far",    "music_disc_far",   "misc"),
+    flatItem(273, "music_disc_mall",   "music_disc_mall",  "misc"),
+    flatItem(274, "music_disc_mellohi","music_disc_mellohi","misc"),
+    flatItem(275, "music_disc_stal",   "music_disc_stal",  "misc"),
+    flatItem(276, "music_disc_strad",  "music_disc_strad", "misc"),
+    flatItem(277, "music_disc_ward",   "music_disc_ward",  "misc"),
+    flatItem(278, "lava_bucket",       "lava_bucket",      "misc", 1),
+    flatItem(279, "water_bucket",      "water_bucket",     "brewing", 16),
+    flatItem(280, "milk_bucket",       "milk_bucket",      "brewing", 16),
+    flatItem(281, "bowl",              "bowl",             "misc", 16),
+
+    // ---- Transportation ----
+    flatItem(282, "oak_boat",          "oak_boat",         "transport"),
+    flatItem(283, "spruce_boat",       "spruce_boat",      "transport"),
+    flatItem(284, "birch_boat",        "birch_boat",       "transport"),
+    flatItem(285, "jungle_boat",       "jungle_boat",      "transport"),
+    flatItem(286, "acacia_boat",       "acacia_boat",      "transport"),
+    flatItem(287, "dark_oak_boat",     "dark_oak_boat",    "transport"),
+    flatItem(288, "minecart",          "minecart",         "transport"),
+    flatItem(289, "chest_minecart",    "chest_minecart",   "transport"),
+    flatItem(290, "furnace_minecart",  "furnace_minecart", "transport"),
+    flatItem(291, "tnt_minecart",      "tnt_minecart",     "transport"),
+    flatItem(292, "hopper_minecart",   "hopper_minecart",  "transport"),
+    flatItem(293, "command_block_minecart","command_block_minecart","transport"),
+
+    // ---- Brewing ----
+    flatItem(294, "blaze_powder",      "blaze_powder",     "brewing"),
+    flatItem(295, "ghast_tear",        "ghast_tear",       "brewing"),
+    flatItem(296, "magma_cream",       "magma_cream",      "brewing"),
+    flatItem(297, "gunpowder",         "gunpowder",        "brewing"),
+    flatItem(298, "glowstone_dust",    "glowstone_dust",   "brewing"),
+    flatItem(299, "sugar",             "sugar",            "brewing"),
+    flatItem(300, "spider_eye",        "spider_eye",       "brewing"),
+    flatItem(301, "fermented_spider_eye", "fermented_spider_eye", "brewing"),
+    flatItem(302, "experience_bottle", "experience_bottle","brewing"),
+    flatItem(303, "wheat_seeds",       "wheat_seeds",      "food"),
+    flatItem(304, "beetroot_seeds",    "beetroot_seeds",   "food"),
+    flatItem(305, "melon_seeds",       "melon_seeds",      "food"),
+    flatItem(306, "pumpkin_seeds",     "pumpkin_seeds",    "food"),
+    flatItem(307, "cocoa_beans",       "cocoa_beans",      "food"),
+
+    // ---- Remaining misc ----
+    flatItem(308, "armor_stand",       "armor_stand",      "misc"),
+
+    // ---- New placeable blocks (resolved via the block registry) ----
+    blockItem(309, "barrel",             "building"),
+    blockItem(310, "furnace",            "building"),
+    blockItem(311, "smoker",             "building"),
+    blockItem(312, "blast_furnace",      "building"),
+    blockItem(313, "crafting_table",     "building"),
+    blockItem(314, "enchanting_table",   "building"),
+    blockItem(315, "brewing_stand",      "brewing"),
+    blockItem(316, "hopper",             "redstone"),
+    blockItem(317, "cartography_table",  "building"),
+    blockItem(318, "fletching_table",    "building"),
+    blockItem(319, "loom",               "building"),
+    blockItem(320, "stonecutter",        "building"),
+    blockItem(321, "grindstone",         "building"),
+    blockItem(322, "composter",          "building"),
+    blockItem(323, "cauldron",           "building"),
+    blockItem(324, "end_portal_frame",   "building"),
+    blockItem(325, "bell",               "building"),
+    blockItem(326, "rail",               "transport"),
+    blockItem(327, "powered_rail",       "transport"),
+    blockItem(328, "activator_rail",     "transport"),
+    blockItem(329, "detector_rail",      "transport"),
+
+    // ---- Decorations: flowers ----
+    blockItem(330, "dandelion",          "decorations"),
+    blockItem(331, "poppy",              "decorations"),
+    blockItem(332, "blue_orchid",        "decorations"),
+    blockItem(333, "allium",             "decorations"),
+    blockItem(334, "azure_bluet",        "decorations"),
+    blockItem(335, "red_tulip",          "decorations"),
+    blockItem(336, "orange_tulip",       "decorations"),
+    blockItem(337, "white_tulip",        "decorations"),
+    blockItem(338, "pink_tulip",         "decorations"),
+    blockItem(339, "oxeye_daisy",        "decorations"),
+    blockItem(340, "cornflower",         "decorations"),
+    blockItem(341, "lily_of_the_valley", "decorations"),
+    blockItem(342, "sunflower",          "decorations"),
+    blockItem(343, "peony",              "decorations"),
+    blockItem(344, "wither_rose",        "decorations"),
+
+    // ---- Brewing: potions & bottles ----
+    flatItem(345, "potion",              "potion",           "brewing"),
+    flatItem(346, "splash_potion",       "splash_potion",    "brewing"),
+    flatItem(347, "lingering_potion",    "lingering_potion", "brewing"),
+    flatItem(348, "glass_bottle",        "glass_bottle",     "brewing", 16),
+    flatItem(349, "dragon_breath",       "dragon_breath",    "brewing"),
+};
+
+// NOTE: item ids were renumbered when tabs were reorganized to match Java's
+// ItemGroups; ids are not stable across versions (singleplayer only).
+
+const ItemDefinition* findById(int id) {
+    const auto it = std::find_if(ITEMS.begin(), ITEMS.end(),
+                                 [id](const ItemDefinition& def) { return def.id == id; });
+    return it == ITEMS.end() ? nullptr : &*it;
+}
+
+} // namespace
+
+const std::vector<ItemDefinition>& ItemRegistry::all() { return ITEMS; }
+
+const ItemDefinition* ItemRegistry::byId(int id) { return findById(id); }
+
+const ItemDefinition* ItemRegistry::byIdentifier(std::string_view identifier) {
+    std::string needle(identifier);
+    constexpr std::string_view prefix = "minecraft:";
+    if (needle.rfind(prefix, 0) != 0) needle = std::string(prefix) + needle;
+    const auto it = std::find_if(ITEMS.begin(), ITEMS.end(),
+                                 [&](const ItemDefinition& def) { return def.identifier == needle; });
+    return it == ITEMS.end() ? nullptr : &*it;
+}
+
+const ItemDefinition* ItemRegistry::byNameOrId(std::string_view name) {
+    if (const ItemDefinition* def = byIdentifier(name)) return def;
+    // Numeric fallback so /give 4 still works.
+    bool numeric = !name.empty() &&
+        std::all_of(name.begin(), name.end(), [](char c) { return std::isdigit(static_cast<unsigned char>(c)); });
+    if (numeric) return findById(std::stoi(std::string(name)));
+    return nullptr;
+}
+
+std::string ItemRegistry::displayNameForId(int id) {
+    if (const ItemDefinition* def = findById(id)) return def->displayName;
+    return "Item " + std::to_string(id);
+}
+
+std::vector<std::string> ItemRegistry::identifiers() {
+    std::vector<std::string> result;
+    result.reserve(ITEMS.size());
+    for (const auto& def : ITEMS) result.push_back(def.identifier);
+    return result;
+}
+
+std::optional<std::uint16_t> blockIdForItem(int itemId) {
+    const ItemDefinition* def = findById(itemId);
+    if (!def || !def->block || !block::Blocks::contains(*def->block)) return std::nullopt;
+    return static_cast<std::uint16_t>(block::Blocks::getId(*def->block));
+}
+
+namespace {
+
+std::string blockShortName(block::BlockId id) {
+    const std::string name = block::Blocks::getName(id);
+    return name.substr(name.find(':') + 1);
+}
+
+std::string blockTexture(const std::string& file) {
+    return "minecraft/textures/block/" + file + ".png";
+}
+
+} // namespace
+
+BlockIconTextures blockIconTextures(block::BlockId id) {
+    // Prefer the block model JSON (blockstates -> models/block) like Java's
+    // baked block models; the hand-tuned table below is the fallback.
+    const render::BlockModelTextures& model =
+        render::BlockModelResolver::forBlock(block::Blocks::getName(id));
+    if (model.resolved) {
+        return {model.faces[0], model.faces[3], model.faces[4]};
+    }
+    const std::string shortName = blockShortName(id);
+    const std::string base = blockTexture(shortName);
+
+    // Blocks whose icon uses dedicated top/side/front textures.
+    static const std::unordered_map<std::string, std::array<std::string, 3>> overrides = {
+        {"grass_block", {blockTexture("grass_block_top"), blockTexture("grass_block_side"), blockTexture("grass_block_side")}},
+        {"oak_log",     {blockTexture("oak_log_top"),     blockTexture("oak_log"),         blockTexture("oak_log")}},
+        {"sandstone",   {blockTexture("sandstone_top"),   blockTexture("sandstone"),       blockTexture("sandstone")}},
+        {"podzol",      {blockTexture("podzol_top"),      blockTexture("podzol_side"),     blockTexture("podzol_side")}},
+        {"mycelium",    {blockTexture("mycelium_top"),    blockTexture("mycelium_side"),   blockTexture("mycelium_side")}},
+        {"melon",       {blockTexture("melon_top"),       blockTexture("melon_side"),      blockTexture("melon_side")}},
+        {"pumpkin",     {blockTexture("pumpkin_top"),     blockTexture("pumpkin_side"),    blockTexture("pumpkin_side")}},
+        {"grass_path",  {blockTexture("grass_path_top"),  blockTexture("grass_path_side"), blockTexture("grass_path_side")}},
+        {"carrots",     {blockTexture("carrots_stage3"), blockTexture("carrots_stage3"), blockTexture("carrots_stage3")}},
+        {"potatoes",    {blockTexture("potatoes_stage3"),blockTexture("potatoes_stage3"),blockTexture("potatoes_stage3")}},
+        {"beetroots",   {blockTexture("beetroots_stage3"),blockTexture("beetroots_stage3"),blockTexture("beetroots_stage3")}},
+        {"sweet_berry_bush", {blockTexture("sweet_berry_bush_stage3"), blockTexture("sweet_berry_bush_stage3"), blockTexture("sweet_berry_bush_stage3")}},
+        {"snow_block",  {blockTexture("snow"), blockTexture("snow"), blockTexture("snow")}},
+        {"glass_pane",  {blockTexture("glass_pane_top"), blockTexture("glass_pane_top"), blockTexture("glass_pane_top")}},
+        {"oak_door",    {blockTexture("oak_door_bottom"), blockTexture("oak_door_bottom"), blockTexture("oak_door_bottom")}},
+        {"dispenser",   {blockTexture("dispenser_front"), blockTexture("dispenser_front"), blockTexture("dispenser_front")}},
+        {"dropper",     {blockTexture("dropper_front"), blockTexture("dropper_front"), blockTexture("dropper_front")}},
+        {"jukebox",     {blockTexture("jukebox_side"), blockTexture("jukebox_side"), blockTexture("jukebox_side")}},
+        {"tnt",         {blockTexture("tnt_side"), blockTexture("tnt_side"), blockTexture("tnt_side")}},
+        {"daylight_detector", {blockTexture("daylight_detector_top"), blockTexture("daylight_detector_top"), blockTexture("daylight_detector_top")}},
+        {"comparator",  {blockTexture("comparator_on"), blockTexture("comparator_on"), blockTexture("comparator_on")}},
+        {"furnace",     {blockTexture("furnace_front"), blockTexture("furnace_front"), blockTexture("furnace_front")}},
+        {"smoker",      {blockTexture("smoker_front"), blockTexture("smoker_front"), blockTexture("smoker_front")}},
+        {"blast_furnace", {blockTexture("blast_furnace_front"), blockTexture("blast_furnace_front"), blockTexture("blast_furnace_front")}},
+        {"crafting_table", {blockTexture("crafting_table_top"), blockTexture("crafting_table_top"), blockTexture("crafting_table_top")}},
+        {"enchanting_table", {blockTexture("enchanting_table_top"), blockTexture("enchanting_table_top"), blockTexture("enchanting_table_top")}},
+        {"hopper",      {blockTexture("hopper_outside"), blockTexture("hopper_outside"), blockTexture("hopper_outside")}},
+        {"cartography_table", {blockTexture("cartography_table_top"), blockTexture("cartography_table_top"), blockTexture("cartography_table_top")}},
+        {"fletching_table", {blockTexture("fletching_table_front"), blockTexture("fletching_table_front"), blockTexture("fletching_table_front")}},
+        {"loom",        {blockTexture("loom_front"), blockTexture("loom_front"), blockTexture("loom_front")}},
+        {"stonecutter", {blockTexture("stonecutter_top"), blockTexture("stonecutter_top"), blockTexture("stonecutter_top")}},
+        {"grindstone",  {blockTexture("grindstone_side"), blockTexture("grindstone_side"), blockTexture("grindstone_side")}},
+        {"composter",   {blockTexture("composter_side"), blockTexture("composter_side"), blockTexture("composter_side")}},
+        {"cauldron",    {blockTexture("cauldron_side"), blockTexture("cauldron_side"), blockTexture("cauldron_side")}},
+        {"barrel",      {blockTexture("barrel_side"), blockTexture("barrel_side"), blockTexture("barrel_side")}},
+        {"bell",        {blockTexture("bell_side"), blockTexture("bell_side"), blockTexture("bell_side")}},
+        {"end_portal_frame", {blockTexture("end_portal_frame_top"), blockTexture("end_portal_frame_top"), blockTexture("end_portal_frame_top")}},
+        {"sunflower",   {blockTexture("sunflower_top"), blockTexture("sunflower_top"), blockTexture("sunflower_top")}},
+        {"peony",       {blockTexture("peony_top"), blockTexture("peony_top"), blockTexture("peony_top")}},
+    };
+    if (shortName == "wheat") {
+        const std::string wheat = blockTexture("wheat_stage7");
+        return {wheat, wheat, wheat};
+    }
+    if (const auto it = overrides.find(shortName); it != overrides.end()) {
+        return {it->second[0], it->second[1], it->second[2]};
+    }
+    // Log-type blocks use <name>_top for the top face when present.
+    if (shortName.size() > 4 && shortName.substr(shortName.size() - 4) == "_log") {
+        return {blockTexture(shortName + "_top"), base, base};
+    }
+    return {base, base, base};
+}
+
+namespace {
+
+std::filesystem::path g_assetRoot;
+std::unordered_map<int, ItemIcon> g_iconCache;
+
+} // namespace
+
+void ItemRegistry::initialize(const std::filesystem::path& assetRoot) {
+    g_assetRoot = assetRoot;
+    g_iconCache.clear();
+    render::BlockModelResolver::initialize(assetRoot);
+}
+
+ItemIcon iconForItem(int itemId) {
+    const ItemDefinition* def = findById(itemId);
+    if (!def) return {};
+    if (const auto it = g_iconCache.find(itemId); it != g_iconCache.end()) return it->second;
+
+    ItemIcon icon;
+    // Resolve the icon from assets/minecraft/models/item/<name>.json, like
+    // Java's ModelLoader: a "block/..." parent bakes to a block cube, while
+    // item parents (generated/handheld/templates) use textures.layer0 as a
+    // flat sprite.
+    if (!g_assetRoot.empty()) {
+        const std::string shortName = def->identifier.substr(def->identifier.find(':') + 1);
+        const auto jsonPath =
+            g_assetRoot / "minecraft" / "models" / "item" / (shortName + ".json");
+        std::ifstream in(jsonPath);
+        if (in) {
+            std::ostringstream contents;
+            contents << in.rdbuf();
+            try {
+                const Texts::JsonValue model = Texts::JsonValue::parse(contents.str());
+                const std::string parent =
+                    model.contains("parent") && model.at("parent").isString()
+                        ? model.at("parent").asString()
+                        : "";
+                std::string layer0;
+                if (model.contains("textures") && model.at("textures").isObject() &&
+                    model.at("textures").contains("layer0") &&
+                    model.at("textures").at("layer0").isString()) {
+                    layer0 = model.at("textures").at("layer0").asString();
+                }
+                if (parent.rfind("block/", 0) == 0) {
+                    if (const auto blockId = blockIdForItem(itemId)) {
+                        icon.blockCube = true;
+                        icon.block = blockIconTextures(static_cast<block::BlockId>(*blockId));
+                    } else if (!layer0.empty()) {
+                        icon.sprite = "minecraft/textures/" + layer0 + ".png";
+                    }
+                } else if (!layer0.empty()) {
+                    icon.sprite = "minecraft/textures/" + layer0 + ".png";
+                }
+            } catch (...) {
+            }
+        }
+    }
+    if (!icon.blockCube && icon.sprite.empty()) {
+        // Fallback for items without a usable model JSON.
+        if (const auto blockId = blockIdForItem(itemId)) {
+            icon.blockCube = true;
+            icon.block = blockIconTextures(static_cast<block::BlockId>(*blockId));
+        } else {
+            icon.sprite = def->itemTexture;
+        }
+    }
+    g_iconCache[itemId] = icon;
+    return icon;
+}
+
+namespace {
+
+struct DisplayCache {
+    std::unordered_map<std::int64_t, ItemDisplayTransform> transforms;
+};
+DisplayCache& displayCache() {
+    static DisplayCache cache;
+    return cache;
+}
+
+// Reads assets/minecraft/models/<ref>.json where ref is "item/x" or "block/x".
+std::optional<Texts::JsonValue> readModelJson(const std::string& ref) {
+    if (g_assetRoot.empty() ||
+        (ref.rfind("item/", 0) != 0 && ref.rfind("block/", 0) != 0)) {
+        return std::nullopt;
+    }
+    std::ifstream in(g_assetRoot / "minecraft" / "models" / (ref + ".json"));
+    if (!in) return std::nullopt;
+    std::ostringstream contents;
+    contents << in.rdbuf();
+    try {
+        return Texts::JsonValue::parse(contents.str());
+    } catch (...) {
+        return std::nullopt;
+    }
+}
+
+void readDisplayVec3(const Texts::JsonValue& transform, const char* key,
+                     float* out, float fallback) {
+    for (int i = 0; i < 3; ++i) out[i] = fallback;
+    if (!transform.contains(key) || !transform.at(key).isArray()) return;
+    const auto& values = transform.at(key).asArray();
+    for (std::size_t i = 0; i < values.size() && i < 3; ++i) {
+        if (values[i].isNumber()) out[i] = static_cast<float>(values[i].asNumber());
+    }
+}
+
+ItemDisplayTransform parseFirstPersonTransform(const Texts::JsonValue& model, bool leftHand) {
+    ItemDisplayTransform result;
+    if (!model.isObject() || !model.contains("display") || !model.at("display").isObject()) {
+        return result;
+    }
+    const auto& display = model.at("display");
+    const char* primary = leftHand ? "firstperson_lefthand" : "firstperson_righthand";
+    const char* alternate = leftHand ? "firstperson_righthand" : nullptr;
+    for (const char* context : {primary, alternate}) {
+        if (context == nullptr) continue;
+        if (!display.contains(context) || !display.at(context).isObject()) continue;
+        const auto& transform = display.at(context);
+        readDisplayVec3(transform, "rotation", result.rotation, 0.0f);
+        readDisplayVec3(transform, "translation", result.translation, 0.0f);
+        readDisplayVec3(transform, "scale", result.scale, 1.0f);
+        result.valid = true;
+        return result;
+    }
+    return result;
+}
+
+} // namespace
+
+ItemDisplayTransform firstPersonDisplayTransform(int itemId, bool leftHand) {
+    const std::int64_t key = static_cast<std::int64_t>(itemId) * 2 + (leftHand ? 1 : 0);
+    if (const auto it = displayCache().transforms.find(key);
+        it != displayCache().transforms.end()) {
+        return it->second;
+    }
+    ItemDisplayTransform result;
+    const ItemDefinition* def = findById(itemId);
+    if (def && !g_assetRoot.empty()) {
+        const std::string shortName = def->identifier.substr(def->identifier.find(':') + 1);
+        std::string ref = "item/" + shortName;
+        for (int depth = 0; depth < 8 && !ref.empty(); ++depth) {
+            const auto model = readModelJson(ref);
+            if (!model) break;
+            result = parseFirstPersonTransform(*model, leftHand);
+            if (result.valid) break;
+            ref.clear();
+            if (model->isObject() && model->contains("parent") &&
+                model->at("parent").isString()) {
+                const std::string parent = model->at("parent").asString();
+                if (parent.rfind("item/", 0) == 0 || parent.rfind("block/", 0) == 0) {
+                    ref = parent;
+                }
+            }
+        }
+    }
+    displayCache().transforms[key] = result;
+    return result;
+}
+
+} // namespace inventory

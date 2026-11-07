@@ -31,4 +31,35 @@ CommandResult GameruleCommand::execute(const CommandSource& /*source*/,
     return {true, "Gamerule " + name + " is now set to: " + GameRule::get(name)};
 }
 
+std::vector<std::string> GameruleCommand::suggest(const std::string& command, int /*cursorPos*/,
+                                                  const CommandSource& /*source*/) {
+    std::istringstream iss(command);
+    std::string token;
+    std::vector<std::string> args;
+    while (iss >> token) args.push_back(token);
+
+    std::vector<std::string> suggestions;
+    const std::string prefix = args.empty() ? "/gamerule" : args[0];
+    if (args.size() == 1) {
+        for (const auto& [name, value, type] : GameRule::defaults()) {
+            suggestions.push_back(prefix + " " + name);
+        }
+    } else if (args.size() == 2) {
+        const std::string& rule = args[1];
+        for (const auto& [name, value, type] : GameRule::defaults()) {
+            if (name == rule) {
+                if (type == "bool") {
+                    suggestions.push_back(prefix + " " + name + " true");
+                    suggestions.push_back(prefix + " " + name + " false");
+                } else {
+                    suggestions.push_back(prefix + " " + name + " 0");
+                    suggestions.push_back(prefix + " " + name + " 1");
+                    suggestions.push_back(prefix + " " + name + " 3");
+                }
+            }
+        }
+    }
+    return suggestions;
+}
+
 } // namespace server::command

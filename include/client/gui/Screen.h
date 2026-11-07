@@ -14,6 +14,9 @@ struct DrawContext {
     std::function<int(const std::string&, int)> textWidth;
     std::function<void(const std::string&, int, int, int, int, int, int, int, int, int, int, unsigned int)> image;
     std::function<void(const std::string&, const std::string&, const std::string&, int, int, int)> blockItem;
+    // Renders the 3D player model into a screen-space rect (inventory preview).
+    // Args: x, y, width, height (pixels), yawDegrees.
+    std::function<void(int, int, int, int, float)> playerModel;
     std::function<void()> panorama;
 };
 
@@ -172,6 +175,9 @@ public:
     virtual void render(const DrawContext& context, double mouseX, double mouseY);
     virtual void removed();
     virtual bool shouldCloseOnEscape() const;
+    // Mirrors Java's Screen.shouldPause(): when false the world keeps
+    // simulating while this screen is open (e.g. inventory screens).
+    virtual bool pausesGame() const { return true; }
 
     virtual bool mouseClicked(double mouseX, double mouseY, int button);
     virtual bool mouseMoved(double mouseX, double mouseY);
