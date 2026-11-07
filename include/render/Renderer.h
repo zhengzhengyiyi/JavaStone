@@ -1,6 +1,7 @@
 #pragma once
 
 #include "client/gui/Screen.h"
+#include "render/PlayerEntityRenderer.h"
 #include "render/TextureManager.h"
 
 #include <chrono>
@@ -44,6 +45,7 @@ private:
     std::unique_ptr<ShaderProgram> guiProgram_;
     std::unique_ptr<ShaderProgram> panoramaProgram_;
     std::unique_ptr<TextureManager> textureManager_;
+    std::unique_ptr<PlayerEntityRenderer> playerPreviewRenderer_;
     unsigned int guiVertexArray_ = 0;
     unsigned int guiVertexBuffer_ = 0;
     unsigned int panoramaVertexArray_ = 0;

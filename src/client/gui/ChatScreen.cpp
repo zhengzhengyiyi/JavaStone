@@ -216,8 +216,10 @@ void ChatScreen::updateSuggestions() {
 void ChatScreen::applySelectedSuggestion() {
     if (suggestions_.empty()) return;
     inputText_ = suggestions_[selectedSuggestion_];
-    if (inputText_ == "/locate") inputText_ += ' ';
-    if (inputText_ == "/gamemode") inputText_ += ' ';
+    if (inputText_ == "/locate" || inputText_ == "/gamemode" || inputText_ == "/give" ||
+        inputText_ == "/gamerule" || inputText_ == "/tp" || inputText_ == "/teleport") {
+        inputText_ += ' ';
+    }
     cursorPosition_ = static_cast<int>(inputText_.size());
     updateSuggestions();
 }

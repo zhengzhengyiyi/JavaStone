@@ -1,0 +1,326 @@
+#include "world/structure/StructureTemplate.h"
+
+#include "block/Blocks.h"
+#include "world/ChunkSerializer.h"
+
+#include <zlib.h>
+
+#include <algorithm>
+#include <cstdint>
+#include <cstring>
+#include <map>
+#include <mutex>
+#include <stdexcept>
+#include <unordered_map>
+
+namespace world::structure {
+namespace {
+
+// ============================================================
+// Minimal NBT reader — just enough for structure templates.
+// Produces a small DOM; lists keep their element type.
+// ============================================================
+struct NbtValue {
+    int type = 0;
+    std::string str;
+    std::int32_t i32 = 0;
+    std::int64_t i64 = 0;
+    float f32 = 0.0f;
+    double f64 = 0.0;
+    std::vector<std::uint8_t> bytes;
+    std::vector<std::int32_t> intArray;
+    std::vector<std::pair<std::string, NbtValue>> compound;
+    std::vector<NbtValue> list;
+    int listType = 0;
+
+    const NbtValue* find(const std::string& key) const {
+        for (const auto& [k, v] : compound)
+            if (k == key) return &v;
+        return nullptr;
+    }
+};
+
+struct NbtParser {
+    const std::uint8_t* p;
+    const std::uint8_t* end;
+
+    bool need(std::size_t n) const { return static_cast<std::size_t>(end - p) >= n; }
+
+    std::uint8_t u8() { return need(1) ? *p++ : 0; }
+    std::uint16_t u16() {
+        if (!need(2)) { p = end; return 0; }
+        std::uint16_t v = static_cast<std::uint16_t>((p[0] << 8) | p[1]); p += 2; return v;
+    }
+    std::int16_t i16() { return static_cast<std::int16_t>(u16()); }
+    std::int32_t i32() {
+        if (!need(4)) { p = end; return 0; }
+        std::int32_t v;
+        std::memcpy(&v, p, 4); v = __builtin_bswap32(v); p += 4; return v;
+    }
+    std::int64_t i64() {
+        if (!need(8)) { p = end; return 0; }
+        std::uint64_t v;
+        std::memcpy(&v, p, 8);
+        v = __builtin_bswap64(v); p += 8;
+        return static_cast<std::int64_t>(v);
+    }
+    float f32() {
+        std::uint32_t v = static_cast<std::uint32_t>(i32());
+        float f; std::memcpy(&f, &v, 4); return f;
+    }
+    double f64() {
+        std::uint64_t v = static_cast<std::uint64_t>(i64());
+        double d; std::memcpy(&d, &v, 8); return d;
+    }
+    std::string str() {
+        std::uint16_t n = u16();
+        if (!need(n)) { p = end; return {}; }
+        std::string s(reinterpret_cast<const char*>(p), n); p += n; return s;
+    }
+
+    NbtValue payload(int type) {
+        NbtValue v; v.type = type;
+        switch (type) {
+            case 1: v.i64 = static_cast<std::int8_t>(u8()); break;
+            case 2: v.i64 = i16(); break;
+            case 3: v.i32 = i32(); break;
+            case 4: v.i64 = i64(); break;
+            case 5: v.f32 = f32(); break;
+            case 6: v.f64 = f64(); break;
+            case 7: { // byte array
+                std::int32_t n = i32();
+                if (n < 0 || !need(static_cast<std::size_t>(n))) { p = end; break; }
+                v.bytes.assign(p, p + n); p += n; break;
+            }
+            case 8: v.str = str(); break;
+            case 9: { // list
+                int et = u8();
+                std::int32_t n = i32();
+                v.listType = et;
+                if (n < 0 || n > 1 << 22) { p = end; break; }
+                v.list.reserve(static_cast<std::size_t>(n));
+                for (std::int32_t i = 0; i < n; ++i)
+                    v.list.push_back(payload(et));
+                break;
+            }
+            case 10: v = compoundPayload(); break;
+            case 11: { // int array
+                std::int32_t n = i32();
+                if (n < 0 || !need(static_cast<std::size_t>(n) * 4)) { p = end; break; }
+                v.intArray.reserve(n);
+                for (std::int32_t i = 0; i < n; ++i) v.intArray.push_back(i32());
+                break;
+            }
+            case 12: { // long array — skip
+                std::int32_t n = i32();
+                if (n < 0 || !need(static_cast<std::size_t>(n) * 8)) { p = end; break; }
+                p += static_cast<std::size_t>(n) * 8; break;
+            }
+            default: break;
+        }
+        return v;
+    }
+
+    NbtValue compoundPayload() {
+        NbtValue v; v.type = 10;
+        while (need(3)) {
+            int t = u8();
+            if (t == 0) break;
+            std::string name = str();
+            NbtValue child = payload(t);
+            v.compound.emplace_back(std::move(name), std::move(child));
+        }
+        return v;
+    }
+};
+
+// gzopen/gzread decompress gzip transparently and also read plain
+// files, so this returns the raw NBT byte stream either way.
+std::string readFileBytes(const std::filesystem::path& file) {
+    gzFile gz = gzopen(file.string().c_str(), "rb");
+    if (gz) {
+        std::string out;
+        char buf[32768];
+        int n;
+        while ((n = gzread(gz, buf, sizeof(buf))) > 0)
+            out.append(buf, static_cast<std::size_t>(n));
+        gzclose(gz);
+        return out;
+    }
+    FILE* f = std::fopen(file.string().c_str(), "rb");
+    if (!f) return {};
+    std::string out;
+    char buf[32768];
+    std::size_t n;
+    while ((n = std::fread(buf, 1, sizeof(buf), f)) > 0)
+        out.append(buf, n);
+    std::fclose(f);
+    return out;
+}
+
+std::vector<std::int32_t> intList(const NbtValue* v) {
+    std::vector<std::int32_t> out;
+    if (!v) return out;
+    if (v->type == 9) {
+        for (const auto& e : v->list) out.push_back(e.i32);
+    } else if (v->type == 11) {
+        out = v->intArray;
+    }
+    return out;
+}
+
+std::uint16_t paletteBlockId(const std::string& name) {
+    if (name.empty() || name == "minecraft:air" || name == "minecraft:cave_air" ||
+        name == "minecraft:void_air" || name == "minecraft:structure_void" ||
+        name == "minecraft:jigsaw" || name == "minecraft:structure_block")
+        return 0;
+    if (!block::Blocks::contains(name)) return 0;
+    return static_cast<std::uint16_t>(block::Blocks::fromName(name).id);
+}
+
+} // namespace
+
+std::shared_ptr<StructureTemplate> StructureTemplate::load(const std::filesystem::path& file) {
+    static std::mutex cacheMutex;
+    static std::unordered_map<std::string, std::shared_ptr<StructureTemplate>> cache;
+    const std::string key = file.string();
+    {
+        std::lock_guard<std::mutex> lock(cacheMutex);
+        if (auto it = cache.find(key); it != cache.end()) return it->second;
+    }
+
+    auto tpl = std::make_shared<StructureTemplate>();
+    const std::string raw = readFileBytes(file);
+    if (raw.empty()) return nullptr;
+
+    NbtParser parser{reinterpret_cast<const std::uint8_t*>(raw.data()),
+                     reinterpret_cast<const std::uint8_t*>(raw.data()) + raw.size()};
+    if (!parser.need(3)) return nullptr;
+    int rootType = parser.u8();
+    if (rootType != 10) return nullptr;
+    parser.str(); // root name
+    NbtValue root = parser.compoundPayload();
+
+    // size = int list [x,y,z]
+    const auto sz = intList(root.find("size"));
+    if (sz.size() < 3) return nullptr;
+    tpl->sizeX = sz[0]; tpl->sizeY = sz[1]; tpl->sizeZ = sz[2];
+
+    // Appends one palette's block ids; `listVal` is a list of compounds
+    // each holding a "Name" string.
+    auto parsePalette = [](const NbtValue* listVal,
+                           std::vector<std::uint16_t>& out) {
+        if (!listVal || listVal->type != 9) return;
+        for (const auto& entry : listVal->list) {
+            if (entry.type != 10) continue;
+            const NbtValue* nameV = entry.find("Name");
+            if (!nameV || nameV->type != 8) continue;
+            out.push_back(paletteBlockId(nameV->str));
+        }
+    };
+    if (const NbtValue* p = root.find("palette")) {
+        std::vector<std::uint16_t> pal;
+        parsePalette(p, pal);
+        if (!pal.empty()) tpl->palettes.push_back(std::move(pal));
+    }
+    if (const NbtValue* ps = root.find("palettes")) {
+        tpl->palettes.clear();
+        if (ps->type == 9) {
+            for (const auto& inner : ps->list) {
+                std::vector<std::uint16_t> pal;
+                parsePalette(&inner, pal);
+                if (!pal.empty()) tpl->palettes.push_back(std::move(pal));
+            }
+        }
+    }
+    tpl->paletteCount = static_cast<int>(tpl->palettes.size());
+    if (tpl->palettes.empty()) return nullptr;
+
+    // blocks
+    const NbtValue* blocksV = root.find("blocks");
+    if (!blocksV || blocksV->type != 9) return nullptr;
+    tpl->entries.reserve(blocksV->list.size());
+    for (const auto& b : blocksV->list) {
+        if (b.type != 10) continue;
+        const auto pos = intList(b.find("pos"));
+        const NbtValue* stateV = b.find("state");
+        if (pos.size() < 3 || !stateV) continue;
+        StructureTemplate::Entry e;
+        e.x = static_cast<std::int16_t>(pos[0]);
+        e.y = static_cast<std::int16_t>(pos[1]);
+        e.z = static_cast<std::int16_t>(pos[2]);
+        e.state = static_cast<std::uint16_t>(stateV->i32);
+        tpl->entries.push_back(e);
+    }
+
+    {
+        std::lock_guard<std::mutex> lock(cacheMutex);
+        cache[key] = tpl;
+        if (cache.size() > 512) cache.clear();
+    }
+    return tpl;
+}
+
+void StructureTemplate::place(StructureContext& context,
+                              int centerWX, int baseY, int centerWZ,
+                              int rotation, int paletteIndex,
+                              bool terrainMatch) const {
+    if (entries.empty() || palettes.empty()) return;
+    if (paletteIndex < 0 || paletteIndex >= static_cast<int>(palettes.size()))
+        paletteIndex = 0;
+    const auto& pal = palettes[static_cast<std::size_t>(paletteIndex)];
+
+    // Rotate offsets about the template's horizontal centre so the
+    // footprint stays centred on (centerWX, centerWZ) for any rotation.
+    const double cx = sizeX / 2.0;
+    const double cz = sizeZ / 2.0;
+    const int rot = ((rotation % 4) + 4) % 4;
+
+    const int minLX = 0, maxLX = context.width - 1;
+    const int minLZ = 0, maxLZ = context.depth - 1;
+    const int minLY = context.minY, maxLY = context.minY + context.height - 1;
+
+    for (const auto& e : entries) {
+        if (e.state >= pal.size()) continue;
+        const std::uint16_t id = pal[e.state];
+        if (id == 0) continue;
+
+        const double rx = e.x - cx;
+        const double rz = e.z - cz;
+        double ox = rx, oz = rz;
+        switch (rot) {
+            case 1: ox = -rz; oz = rx; break;
+            case 2: ox = -rx; oz = -rz; break;
+            case 3: ox = rz; oz = -rx; break;
+            default: break;
+        }
+        const int wx = centerWX + static_cast<int>(std::lround(ox));
+        const int wz = centerWZ + static_cast<int>(std::lround(oz));
+        int wy;
+        if (terrainMatch) {
+            // Java's GravityStructureProcessor anchors every column to the
+            // world heightmap (WORLD_SURFACE_WG — topmost non-air, water
+            // included) so pieces conform to terrain. Skip columns whose
+            // topmost non-air is a fluid below sea level: Java never stamps
+            // village pieces on the seabed.
+            constexpr int kSeaLevel = 63;
+            const int surfaceY = world::ChunkSerializer::surfaceYAfterCaves(
+                context.worldSeed, wx, wz);
+            const int groundY = world::ChunkSerializer::surfaceYAfterCavesSolid(
+                context.worldSeed, wx, wz);
+            if (groundY < kSeaLevel && surfaceY > groundY) continue;
+            wy = surfaceY + e.y;
+        } else {
+            wy = baseY + e.y;
+        }
+
+        const int lx = wx - context.originX;
+        const int lz = wz - context.originZ;
+        if (lx < minLX || lx > maxLX || lz < minLZ || lz > maxLZ ||
+            wy < minLY || wy > maxLY) continue;
+        context.blocks[(static_cast<std::size_t>(wy - context.minY) * context.depth + lz) *
+                           context.width + lx] = id;
+    }
+}
+
+} // namespace world::structure

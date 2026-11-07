@@ -168,6 +168,9 @@ void DedicatedServer::onClientConnected(std::shared_ptr<::network::RemoteClientC
                 }
                 world_->setSavedPlayer(playerUuid, spawnX, spawnY, spawnZ,
                                        spawnYaw, spawnPitch, spawnOnGround);
+                if (!savedPosition.inventory.empty()) {
+                    world_->loadSavedInventory(savedPosition);
+                }
 
                 // Accept the login and switch the client to PLAY.
                 ::network::packet::s2c::login::LoginSuccessS2CPacket loginSuccess;

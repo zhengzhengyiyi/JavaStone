@@ -1,8 +1,10 @@
 #pragma once
 
+#include "inventory/PlayerInventory.h"
 #include "world/structure/StructureManager.h"
 
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <string>
 #include <vector>
@@ -15,8 +17,19 @@ struct CommandSource {
     std::int64_t worldSeed = 0;
     int x = 0;
     int z = 0;
+    double y = 0.0;
+    float yaw = 0.0f;
+    float pitch = 0.0f;
+    std::string playerName;
     world::structure::BiomeLookup biomeAt;
     PlayerEntity* player = nullptr;
+    // Server-side player inventory; null on the client suggestion path.
+    inventory::PlayerInventory* inventory = nullptr;
+    // Pushes an updated slot back to the client (server -> client sync).
+    std::function<void(int slot, const inventory::ItemStack& stack)> sendInventorySlot;
+    // Teleports the executing player (server -> client position correction).
+    // Null on the client suggestion path.
+    std::function<void(double x, double y, double z, float yaw, float pitch)> teleportPlayer;
 };
 
 struct CommandResult {
@@ -25,16 +38,23 @@ struct CommandResult {
     int gameModeId = -1;
 };
 
+// A registered command, mirroring Java's CommandDispatcher entries.
+// Each command provides its own execute and suggest functions; suggestion
+// data comes from the relevant registry (items, gamerules, structures).
 struct Command {
     std::string name;
     std::vector<std::string> aliases;
     std::string description;
-    static std::function<CommandResult(const CommandSource&, const std::vector<std::string>&)> execute;
+    std::function<CommandResult(const CommandSource&, const std::vector<std::string>&)> execute;
+    // Brigadier-style suggestion provider: (command line, cursor pos, source).
+    std::function<std::vector<std::string>(const std::string&, int, const CommandSource&)> suggest;
 };
 
-class LocateCommand : public Command {
+class LocateCommand {
 public:
     static CommandResult execute(const CommandSource& source, const std::vector<std::string>& arguments);
+    static std::vector<std::string> suggest(const std::string& command, int cursorPos,
+                                            const CommandSource& source);
 };
 
 } // namespace server::command

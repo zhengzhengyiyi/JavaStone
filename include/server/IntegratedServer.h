@@ -19,7 +19,7 @@
 #include <thread>
 #include <unordered_map>
 
-namespace world { class WorldSaveHandler; }
+namespace world { class WorldSaveHandler; struct SavedPlayerPosition; }
 namespace server {
 
 /**
@@ -59,6 +59,9 @@ public:
     void setSavedPlayer(std::string playerUuid, double x, double y, double z,
                         float yaw = 0.0f, float pitch = 0.0f, bool onGround = false);
 
+    // Restore a saved player inventory (from playerdata) before the client joins.
+    void loadSavedInventory(const ::world::SavedPlayerPosition& saved);
+
     // Request chunks around player position (now async via ServerChunkManager)
     void requestChunksAroundPlayer(double x, double z, int viewDistance);
 
@@ -89,6 +92,7 @@ private:
     double prevPlayerZ_ = 0.0;
     std::function<const ::world::gen::BiomeDefinition&(int, int)> biomeLookup_;
     inventory::PlayerInventory playerInventory_;
+    std::mutex inventoryMutex_;
     std::mutex playerStateMutex_;
     std::mutex animalTickMutex_;
     std::chrono::steady_clock::time_point lastAnimalTickTime_{};
@@ -101,6 +105,7 @@ private:
     std::atomic<bool> animalThreadRunning_{false};
     std::thread animalThread_;
     std::mutex networkSendMutex_;
+    std::uint32_t nextTeleportId_ = 0;
     std::shared_ptr<::world::WorldSaveHandler> saveHandler_;
     std::string savePlayerUuid_;
     std::string saveGameMode_ = "survival";

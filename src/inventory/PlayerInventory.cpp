@@ -45,4 +45,21 @@ void PlayerInventory::setStack(int slot, const ItemStack& stack) {
     }
 }
 
+ItemStack PlayerInventory::getSlotByIndex(int index) const {
+    if (index >= 0 && index < MAIN_SIZE) return main[index];
+    if (index >= ARMOR_BASE && index < ARMOR_BASE + ARMOR_SIZE) return armor[index - ARMOR_BASE];
+    if (index == OFFHAND_INDEX) return offHand[0];
+    return ItemStack();
+}
+
+void PlayerInventory::setSlotByIndex(int index, const ItemStack& stack) {
+    if (index >= 0 && index < MAIN_SIZE) {
+        main[index] = stack;
+    } else if (index >= ARMOR_BASE && index < ARMOR_BASE + ARMOR_SIZE) {
+        armor[index - ARMOR_BASE] = stack;
+    } else if (index == OFFHAND_INDEX) {
+        offHand[0] = stack;
+    }
+}
+
 } // namespace inventory

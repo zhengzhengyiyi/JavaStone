@@ -10,7 +10,9 @@
 #include "network/packet/UpdateSelectedSlotC2SPacket.h"
 #include "network/packet/ClientCommandC2SPacket.h"
 #include "network/packet/PlayerInteractEntityC2SPacket.h"
+#include "network/packet/SetInventorySlotC2SPacket.h"
 #include "network/Packet.h"
+#include "inventory/ItemStack.h"
 #include "server/command/CommandManager.h"
 
 #include <functional>
@@ -35,6 +37,7 @@ public:
     using PlayerActionCallback = std::function<void(const ::network::packet::c2s::play::PlayerActionC2SPacket&)>;
     using BlockInteractCallback = std::function<void(const ::network::packet::c2s::play::PlayerInteractBlockC2CPacket&, int)>;
     using SelectedSlotCallback = std::function<void(int)>;
+    using InventorySlotCallback = std::function<void(int, const inventory::ItemStack&)>;
     using EntityAttackCallback = std::function<bool(int, float, float, float, bool, bool, bool)>;
 
     explicit ServerPlayNetworkHandler(SendPacketCallback sendPacket);
@@ -53,11 +56,13 @@ public:
     void onUpdateSelectedSlot(const ::network::packet::c2s::play::UpdateSelectedSlotC2SPacket& packet) override;
     void onClientCommand(const ::network::packet::c2s::play::ClientCommandC2SPacket& packet) override;
     void onPlayerInteractEntity(const ::network::packet::c2s::play::PlayerInteractEntityC2SPacket& packet) override;
+    void onSetInventorySlot(const ::network::packet::c2s::play::SetInventorySlotC2SPacket& packet);
 
     // Outgoing: send messages to client
     void sendChatMessage(const std::string& message);
     void setPlayerName(std::string playerName);
     void setGameModeId(int gameModeId);
+    int gameModeId() const { return gameModeId_; }
 
     // Send any packet to client
     void sendPacket(std::shared_ptr<::network::Packet> packet);
@@ -69,6 +74,7 @@ public:
     void setPlayerActionCallback(PlayerActionCallback callback);
     void setBlockInteractCallback(BlockInteractCallback callback);
     void setSelectedSlotCallback(SelectedSlotCallback callback);
+    void setInventorySlotCallback(InventorySlotCallback callback);
     void setEntityAttackCallback(EntityAttackCallback callback);
 
 private:
@@ -81,6 +87,7 @@ private:
     PlayerActionCallback playerActionCallback_;
     BlockInteractCallback blockInteractCallback_;
     SelectedSlotCallback selectedSlotCallback_;
+    InventorySlotCallback inventorySlotCallback_;
     EntityAttackCallback entityAttackCallback_;
     double playerX_ = 0.0;
     double playerY_ = 0.0;

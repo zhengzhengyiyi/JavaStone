@@ -11,6 +11,7 @@
 #include "network/packet/GameStateChangeS2CPacket.h"
 #include "network/packet/EntityDamageS2CPacket.h"
 #include "network/packet/EntityDespawnS2CPacket.h"
+#include "inventory/ItemStack.h"
 #include "network/packet/SpawnEntityS2CPacket.h"
 #include "network/packet/TeleportEntityS2CPacket.h"
 #include "network/NetworkConnection.h"
@@ -73,6 +74,7 @@ public:
     void setEntityPositionCallback(std::function<void(const ::network::packet::s2c::play::EntityPositionS2CPacket&)> callback);
     void setEntitySpawnCallback(std::function<void(const ::network::packet::s2c::play::EntitySpawnS2CPacket&)> callback);
     void setEntityDespawnCallback(std::function<void(const ::network::packet::s2c::play::EntityDespawnS2CPacket&)> callback);
+    void setInventorySlotUpdateCallback(std::function<void(int, const inventory::ItemStack&)> callback);
 
 private:
     SendPacketCallback sendPacket_;
@@ -86,6 +88,7 @@ private:
     std::function<void(const ::network::packet::s2c::play::EntityPositionS2CPacket&)> entityPositionCallback_;
     std::function<void(const ::network::packet::s2c::play::EntitySpawnS2CPacket&)> entitySpawnCallback_;
     std::function<void(const ::network::packet::s2c::play::EntityDespawnS2CPacket&)> entityDespawnCallback_;
+    std::function<void(int, const inventory::ItemStack&)> inventorySlotUpdateCallback_;
     bool vanillaJavaProtocol_ = false;
 };
 

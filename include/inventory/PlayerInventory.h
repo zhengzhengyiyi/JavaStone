@@ -26,6 +26,14 @@ public:
     int getSelectedSlot() const { return selectedSlot_; }
     void setSelectedSlot(int slot) { selectedSlot_ = slot; }
 
+    // Unified slot indexing used by inventory screens and slot-sync packets:
+    // 0-35 main (0-8 hotbar, 9-35 storage), 36-39 armor, 40 off-hand.
+    static constexpr int SLOT_COUNT = MAIN_SIZE + ARMOR_SIZE + OFFHAND_SIZE;
+    static constexpr int ARMOR_BASE = MAIN_SIZE;
+    static constexpr int OFFHAND_INDEX = MAIN_SIZE + ARMOR_SIZE;
+    ItemStack getSlotByIndex(int index) const;
+    void setSlotByIndex(int index, const ItemStack& stack);
+
     // Main inventory (36 slots: 9 hotbar + 27 main)
     std::array<ItemStack, MAIN_SIZE> main;
     // Armor inventory (4 slots: head, chest, legs, feet)

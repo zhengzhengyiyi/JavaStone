@@ -1,31 +1,51 @@
 #include "server/command/CommandManager.h"
-#include "server/command/GameruleCommand.h"
 #include "util/Logger.h"
 
+#include <algorithm>
 #include <sstream>
 #include <vector>
 #include <iostream>
 
 namespace server::command {
 
-std::vector<std::pair<std::string, std::function<CommandResult(const CommandSource&, const std::vector<std::string>&)>>> server::command::CommandManager::commands;
+std::vector<Command> CommandManager::commands;
 
 void CommandManager::init() {
-    commands.emplace_back("locate", [](const CommandSource& source, const std::vector<std::string>& arguments) {
-        return LocateCommand::execute(source, arguments);
-    });
-    commands.emplace_back("tp", [](const CommandSource& source, const std::vector<std::string>& arguments) {
-        return TeleportCommand::execute(source, arguments);
-    });
-    commands.emplace_back("teleport", [](const CommandSource& source, const std::vector<std::string>& arguments) {
-        return TeleportCommand::execute(source, arguments);
-    });
-    commands.emplace_back("gamerule", [](const CommandSource& source, const std::vector<std::string>& arguments) {
-        return GameruleCommand::execute(source, arguments);
-    });
-    commands.emplace_back("gamerules", [](const CommandSource& source, const std::vector<std::string>& arguments) {
-        return GameruleCommand::execute(source, arguments);
-    });
+    commands.push_back({"locate", {}, "Finds the closest structure of a type",
+        [](const CommandSource& source, const std::vector<std::string>& arguments) {
+            return LocateCommand::execute(source, arguments);
+        },
+        [](const std::string& command, int cursorPos, const CommandSource& source) {
+            return LocateCommand::suggest(command, cursorPos, source);
+        }});
+    commands.push_back({"tp", {"teleport"}, "Teleports the player",
+        [](const CommandSource& source, const std::vector<std::string>& arguments) {
+            return TeleportCommand::execute(source, arguments);
+        },
+        [](const std::string& command, int cursorPos, const CommandSource& source) {
+            return TeleportCommand::suggest(command, cursorPos, source);
+        }});
+    commands.push_back({"gamemode", {}, "Changes the game mode",
+        [](const CommandSource& source, const std::vector<std::string>& arguments) {
+            return GameModeCommand::execute(source, arguments);
+        },
+        [](const std::string& command, int cursorPos, const CommandSource& source) {
+            return GameModeCommand::suggest(command, cursorPos, source);
+        }});
+    commands.push_back({"gamerule", {"gamerules"}, "Controls game rules",
+        [](const CommandSource& source, const std::vector<std::string>& arguments) {
+            return GameruleCommand::execute(source, arguments);
+        },
+        [](const std::string& command, int cursorPos, const CommandSource& source) {
+            return GameruleCommand::suggest(command, cursorPos, source);
+        }});
+    commands.push_back({"give", {}, "Gives an item to a player",
+        [](const CommandSource& source, const std::vector<std::string>& arguments) {
+            return GiveCommand::execute(source, arguments);
+        },
+        [](const std::string& command, int cursorPos, const CommandSource& source) {
+            return GiveCommand::suggest(command, cursorPos, source);
+        }});
 }
 
 CommandResult CommandManager::execute(const std::string& commandLine,
@@ -39,28 +59,12 @@ CommandResult CommandManager::execute(const std::string& commandLine,
     std::string argument;
     while (input >> argument) arguments.push_back(std::move(argument));
 
-    for (const auto& _command : commands) {
-        if (_command.first == command) {
-            ::util::Logger::debug("Cmd", _command.first);
-            return _command.second(source, arguments);
+    for (const auto& entry : commands) {
+        if (entry.name == command ||
+            std::find(entry.aliases.begin(), entry.aliases.end(), command) != entry.aliases.end()) {
+            ::util::Logger::debug("Cmd", entry.name);
+            return entry.execute(source, arguments);
         }
-    }
-
-    // if (command == "locate") return LocateCommand::execute(source, arguments);
-    // if (command == "tp" || command == "teleport") return TeleportCommand::execute(source, arguments);
-    if (command == "gamemode") {
-        if (arguments.size() != 1) {
-            return {false, "Usage: /gamemode <survival|creative|adventure|spectator>"};
-        }
-        static const std::vector<std::pair<std::string, int>> gameModes = {
-            {"survival", 0}, {"creative", 1}, {"adventure", 2}, {"spectator", 3}
-        };
-        for (const auto& [name, id] : gameModes) {
-            if (arguments.front() == name) {
-                return {true, "Set own game mode to " + name, id};
-            }
-        }
-        return {false, "Unknown game mode: " + arguments.front()};
     }
     return {false, "Unknown command: /" + command};
 }

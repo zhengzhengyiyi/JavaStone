@@ -1,0 +1,283 @@
+#include "client/gui/screen/ingame/AbstractInventoryScreen.h"
+
+#include <algorithm>
+#include <cmath>
+#include <GLFW/glfw3.h>
+
+namespace Client::Gui::Screens::InGame {
+
+namespace {
+
+constexpr int SLOT_PITCH = 18; // container pixels, like Minecraft's 18px slots
+
+} // namespace
+
+AbstractInventoryScreen::AbstractInventoryScreen(
+    std::string title,
+    std::shared_ptr<inventory::PlayerInventory> inventory,
+    SlotChangedCallback onSlotChanged,
+    CloseCallback onClose,
+    bool creative)
+    : Screen(std::move(title))
+    , inventory_(std::move(inventory))
+    , onSlotChanged_(std::move(onSlotChanged))
+    , onClose_(std::move(onClose))
+    , creative_(creative) {
+}
+
+int AbstractInventoryScreen::panelHeight() const {
+    return 166;
+}
+
+std::vector<AbstractInventoryScreen::SlotRect> AbstractInventoryScreen::buildSlots() const {
+    std::vector<SlotRect> slots;
+    slots.reserve(inventory::PlayerInventory::SLOT_COUNT);
+    // Armor column (head, chest, legs, feet) on the left.
+    for (int i = 0; i < inventory::PlayerInventory::ARMOR_SIZE; ++i) {
+        slots.push_back({inventory::PlayerInventory::ARMOR_BASE + i, 0, 8, 8 + i * SLOT_PITCH});
+    }
+    // Off-hand slot.
+    slots.push_back({inventory::PlayerInventory::OFFHAND_INDEX, 0, 77, 62});
+    // 27-slot storage grid.
+    for (int row = 0; row < 3; ++row) {
+        for (int col = 0; col < 9; ++col) {
+            slots.push_back({9 + row * 9 + col, 0, 8 + col * SLOT_PITCH, 84 + row * SLOT_PITCH});
+        }
+    }
+    // Hotbar (PlayerContainer: y = 142).
+    for (int i = 0; i < inventory::PlayerInventory::HOTBAR_SIZE; ++i) {
+        slots.push_back({i, 0, 8 + i * SLOT_PITCH, 142});
+    }
+    return slots;
+}
+
+void AbstractInventoryScreen::init(int width, int height) {
+    Screen::init(width, height);
+    scale_ = guiScale();
+    panelW_ = panelWidth();
+    panelX_ = (width - panelW_ * scale_) / 2;
+    panelY_ = (height - panelHeight() * scale_) / 2;
+    slots_ = buildSlots();
+}
+
+int AbstractInventoryScreen::slotAt(double mouseX, double mouseY) const {
+    const int pitch = SLOT_PITCH * scale_;
+    for (int i = 0; i < static_cast<int>(slots_.size()); ++i) {
+        const int x = panelX_ + slots_[i].x * scale_;
+        const int y = panelY_ + slots_[i].y * scale_;
+        if (mouseX >= x && mouseX < x + pitch && mouseY >= y && mouseY < y + pitch) return i;
+    }
+    return -1;
+}
+
+inventory::ItemStack AbstractInventoryScreen::stackForSlot(const SlotRect& slot) const {
+    if (slot.slotIndex >= 0) return inventory_->getSlotByIndex(slot.slotIndex);
+    return inventory::ItemStack(slot.itemId, 64);
+}
+
+void AbstractInventoryScreen::syncSlot(int slotIndex) {
+    if (onSlotChanged_ && slotIndex >= 0) {
+        onSlotChanged_(slotIndex, inventory_->getSlotByIndex(slotIndex));
+    }
+}
+
+void AbstractInventoryScreen::activateSlot(int viewIndex, int button) {
+    if (viewIndex < 0 || viewIndex >= static_cast<int>(slots_.size())) return;
+    SlotRect& slot = slots_[viewIndex];
+
+    // Creative source slot: pick up an infinite stack.
+    if (slot.slotIndex < 0) {
+        const int amount = button == 1 ? 1 : 64;
+        const inventory::ItemStack give(slot.itemId, amount);
+        if (cursorStack_.isEmpty()) {
+            cursorStack_ = give;
+        } else if (cursorStack_.item == give.item && cursorStack_.count < 64) {
+            cursorStack_.count = 64;
+        }
+        return;
+    }
+
+    const int idx = slot.slotIndex;
+    const inventory::ItemStack current = inventory_->getSlotByIndex(idx);
+    const bool rightClick = button == 1;
+
+    if (!rightClick) {
+        if (cursorStack_.isEmpty()) {
+            if (!current.isEmpty()) {
+                cursorStack_ = current;
+                inventory_->setSlotByIndex(idx, inventory::ItemStack());
+                syncSlot(idx);
+            }
+        } else if (current.isEmpty() || (current.item == cursorStack_.item && current.count < 64)) {
+            const int moved = current.isEmpty()
+                ? std::min(cursorStack_.count, 64)
+                : std::min(64 - current.count, cursorStack_.count);
+            inventory::ItemStack next = current.isEmpty()
+                ? inventory::ItemStack(cursorStack_.item, moved, cursorStack_.damage)
+                : current;
+            if (!current.isEmpty()) next.count += moved;
+            cursorStack_.count -= moved;
+            if (cursorStack_.count <= 0) cursorStack_ = inventory::ItemStack();
+            inventory_->setSlotByIndex(idx, next);
+            syncSlot(idx);
+        } else {
+            inventory_->setSlotByIndex(idx, cursorStack_);
+            cursorStack_ = current;
+            syncSlot(idx);
+        }
+        return;
+    }
+
+    // Right click: pick up half, or place a single item.
+    if (cursorStack_.isEmpty()) {
+        if (!current.isEmpty()) {
+            const int taken = (current.count + 1) / 2;
+            cursorStack_ = inventory::ItemStack(current.item, taken, current.damage);
+            inventory::ItemStack next = current;
+            next.count -= taken;
+            inventory_->setSlotByIndex(idx, next);
+            syncSlot(idx);
+        }
+    } else if (current.isEmpty() || (current.item == cursorStack_.item && current.count < 64)) {
+        inventory::ItemStack next = current.isEmpty() ? inventory::ItemStack(cursorStack_.item, 0, cursorStack_.damage) : current;
+        next.count += 1;
+        cursorStack_.count -= 1;
+        if (cursorStack_.count <= 0) cursorStack_ = inventory::ItemStack();
+        inventory_->setSlotByIndex(idx, next);
+        syncSlot(idx);
+    }
+}
+
+bool AbstractInventoryScreen::mouseClicked(double mouseX, double mouseY, int button) {
+    const int viewIndex = slotAt(mouseX, mouseY);
+    activateSlot(viewIndex, button);
+    return true;
+}
+
+bool AbstractInventoryScreen::mouseScrolled(double amount) {
+    if (visibleGridRows() <= 0) return false;
+    scrollOffset_ = std::clamp(scrollOffset_ + (amount > 0 ? -1 : 1), 0, 64);
+    slots_ = buildSlots();
+    return true;
+}
+
+bool AbstractInventoryScreen::keyPressed(int key) {
+    if (key == GLFW_KEY_E || key == GLFW_KEY_ESCAPE) {
+        if (onClose_) onClose_();
+        return true;
+    }
+    // Number keys swap the cursor stack with a hotbar slot.
+    if (key >= GLFW_KEY_1 && key <= GLFW_KEY_9) {
+        const int idx = key - GLFW_KEY_1;
+        const inventory::ItemStack hotbar = inventory_->getSlotByIndex(idx);
+        inventory_->setSlotByIndex(idx, cursorStack_);
+        cursorStack_ = hotbar;
+        syncSlot(idx);
+        return true;
+    }
+    return Screen::keyPressed(key);
+}
+
+void AbstractInventoryScreen::drawItemIcon(const DrawContext& context, const inventory::ItemStack& stack,
+                                           int x, int y, int size) {
+    if (stack.isEmpty()) return;
+    const inventory::ItemIcon icon = inventory::iconForItem(stack.item);
+    if (icon.blockCube && context.blockItem) {
+        context.blockItem(icon.block.top, icon.block.xSide, icon.block.zSide, x, y, size);
+    } else if (!icon.sprite.empty() && context.image) {
+        context.image(icon.sprite, x, y, size, size,
+                      0, 0, 16, 16, 16, 16, 0xffffffffu);
+    }
+}
+
+std::string AbstractInventoryScreen::itemName(int itemId) {
+    return inventory::ItemRegistry::displayNameForId(itemId);
+}
+
+void AbstractInventoryScreen::drawPlayerModel(const DrawContext& context,
+                                              double mouseX, double mouseY) const {
+    // Like Java's InventoryScreen.drawEntity: render the real 3D player model
+    // into the preview area, yawed slightly by the mouse position.
+    if (!context.playerModel) return;
+    // Preview rect in container space (matches Java's x+51, y+75, size 30).
+    const int rx = 38 + playerModelXOffset();
+    const int ry = 30 + playerModelYOffset();
+    const int rw = playerModelWidth();
+    const int rh = playerModelHeight();
+    const int px = panelX_ + rx * scale_;
+    const int py = panelY_ + ry * scale_;
+    const int pw = rw * scale_;
+    const int ph = rh * scale_;
+    // Model faces the camera (yaw ~180) and drags with the mouse like Java.
+    const float yaw = 180.0f + static_cast<float>(mouseX - (px + pw * 0.5)) * 0.35f;
+    context.playerModel(px, py, pw, ph, yaw);
+}
+
+void AbstractInventoryScreen::render(const DrawContext& context, double mouseX, double mouseY) {
+    const int screenW = width_;
+    const int screenH = height_;
+    const int panelWPx = panelW_ * scale_;
+    const int panelHPx = panelHeight() * scale_;
+
+    if (context.fill) {
+        context.fill(0, 0, screenW, screenH, 0xC0101010u);
+        // Base panel color shows through any gaps in the background texture.
+        context.fill(panelX_, panelY_, panelWPx, panelHPx, 0xFFC6C6C6u);
+    }
+    drawBackground(context);
+    if (hasPlayerModel()) drawPlayerModel(context, mouseX, mouseY);
+    if (context.text) {
+        // Like Java's drawForeground: title near the top of the panel.
+        context.text(title_, panelX_ + 97 * scale_, panelY_ + 8 * scale_,
+                     0xFF404040u, false, std::max(1, scale_ - 1));
+    }
+
+    const int pitch = SLOT_PITCH * scale_;
+    const int iconSize = 14 * scale_;
+    const int iconPad = (pitch - iconSize) / 2;
+    const int hovered = slotAt(mouseX, mouseY);
+    inventory::ItemStack hoveredStack;
+
+    for (int i = 0; i < static_cast<int>(slots_.size()); ++i) {
+        const SlotRect& slot = slots_[i];
+        const int sx = panelX_ + slot.x * scale_;
+        const int sy = panelY_ + slot.y * scale_;
+        if (i == hovered && context.fill) {
+            context.fill(sx, sy, pitch, pitch, 0x40FFFFFFu);
+        }
+        const inventory::ItemStack stack = stackForSlot(slot);
+        if (!stack.isEmpty()) {
+            drawItemIcon(context, stack, sx + iconPad, sy + iconPad, iconSize);
+            if (stack.count > 1 && context.text) {
+                const std::string countText = std::to_string(stack.count);
+                const int countW = context.textWidth ? context.textWidth(countText, 1) : static_cast<int>(countText.size()) * 6;
+                context.text(countText, sx + pitch - countW - 2, sy + pitch - 10, 0xFFFFFFFFu, false, 1);
+            }
+        }
+        if (i == hovered) hoveredStack = stack;
+    }
+
+    // Cursor stack follows the mouse.
+    if (!cursorStack_.isEmpty()) {
+        drawItemIcon(context, cursorStack_, static_cast<int>(mouseX) - iconSize / 2,
+                     static_cast<int>(mouseY) - iconSize / 2, iconSize);
+        if (cursorStack_.count > 1 && context.text) {
+            context.text(std::to_string(cursorStack_.count),
+                         static_cast<int>(mouseX) + iconSize / 2 - 8,
+                         static_cast<int>(mouseY) + iconSize / 2 - 8, 0xFFFFFFFFu, false, 1);
+        }
+    }
+
+    // Hover tooltip.
+    if (hovered >= 0 && !hoveredStack.isEmpty() && context.fill && context.text) {
+        const std::string label = itemName(hoveredStack.item) +
+            (hoveredStack.count > 1 ? " x" + std::to_string(hoveredStack.count) : "");
+        const int tw = context.textWidth ? context.textWidth(label, 1) : static_cast<int>(label.size()) * 6;
+        const int tx = static_cast<int>(mouseX) + 12;
+        const int ty = static_cast<int>(mouseY) - 12;
+        context.fill(tx - 2, ty - 2, tw + 4, 14, 0xFF000000u);
+        context.text(label, tx, ty, 0xFFFFFFFFu, false, 1);
+    }
+}
+
+} // namespace Client::Gui::Screens::InGame

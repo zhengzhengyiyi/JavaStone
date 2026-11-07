@@ -54,6 +54,11 @@ private:
     ChunkData makeChunkData(int chunkX, int chunkZ) const;
     // Ensures the chunk exists, generating it outside the lock on a miss.
     void ensureChunk(int chunkX, int chunkZ);
+    // setBlock without fluid updates (used by the water flow pass itself).
+    bool setBlockRaw(int x, int y, int z, std::uint16_t blockId);
+    // Recompute water flow levels in the area around an edit, like Java's
+    // FluidScheduler ticks: sources spread to level 7, water above air falls.
+    void updateWaterAround(int x, int y, int z);
 
     std::int64_t seed_;
     std::unique_ptr<::world::gen::chunk::ChunkGenerator> chunkGenerator_;

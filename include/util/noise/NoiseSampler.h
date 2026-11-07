@@ -58,7 +58,9 @@ public:
                   double yScale = 0.0, double yMax = 0.0, bool bl = false) const;
 
     // Direct octave access (used by SurfaceChunkGenerator.sampleNoise)
-    PerlinNoiseSampler* getOctave(int index) const { return octaves_[index]; }
+    PerlinNoiseSampler* getOctave(int index) const {
+        return (index >= 0 && index < static_cast<int>(octaves_.size())) ? octaves_[index] : nullptr;
+    }
     int octaveCount() const { return static_cast<int>(octaves_.size()); }
 
     // Java: static double maintainPrecision(double d)

@@ -181,6 +181,12 @@ public:
                 std::uint8_t value = 0;
                 if (!readByte(value)) return false;
                 position.onGround = value != 0;
+            } else if (type == 3 && name == "SelectedItemSlot") {
+                std::int32_t value = 0;
+                if (!readInt(value)) return false;
+                position.selectedSlot = value;
+            } else if (type == 9 && name == "Inventory") {
+                if (!readInventory(position.inventory)) return false;
             } else if (!skipPayload(type)) {
                 return false;
             }
@@ -189,6 +195,53 @@ public:
     }
 
 private:
+    bool readShort(std::int16_t& value) {
+        std::uint16_t raw = 0;
+        if (!readU16(raw)) return false;
+        value = static_cast<std::int16_t>(raw);
+        return true;
+    }
+
+    bool readInventory(std::vector<SavedInventoryItem>& items) {
+        std::uint8_t elementType = 0;
+        std::int32_t length = 0;
+        if (!readByte(elementType) || !readInt(length) || length < 0 || length > 100000) {
+            return false;
+        }
+        for (int i = 0; i < length; ++i) {
+            if (elementType != 10) {
+                if (!skipPayload(elementType)) return false;
+                continue;
+            }
+            SavedInventoryItem item;
+            std::uint8_t childType = 0;
+            while (readByte(childType) && childType != 0) {
+                std::string field;
+                if (!readString(field)) return false;
+                if (childType == 1 && field == "Slot") {
+                    std::uint8_t value = 0;
+                    if (!readByte(value)) return false;
+                    item.slot = value;
+                } else if (childType == 1 && field == "Count") {
+                    std::uint8_t value = 0;
+                    if (!readByte(value)) return false;
+                    item.count = value;
+                } else if (childType == 2 && field == "id") {
+                    std::int16_t value = 0;
+                    if (!readShort(value)) return false;
+                    item.itemId = value;
+                } else if (childType == 8 && field == "item") {
+                    if (!readString(item.identifier)) return false;
+                } else if (!skipPayload(childType)) {
+                    return false;
+                }
+            }
+            if (childType != 0) return false;
+            if (item.slot >= 0 && item.count > 0) items.push_back(item);
+        }
+        return true;
+    }
+
     bool readLevelData(SavedWorldMetadata& metadata) {
         bool hasSeed = false;
         std::uint8_t type = 0;
@@ -629,6 +682,25 @@ void writePlayerNbt(NbtWriter& writer, const std::string& playerUuid,
     writer.shortValue(0);
     writer.tag(2, "DeathTime");
     writer.shortValue(0);
+    writer.tag(3, "SelectedItemSlot");
+    writer.intValue(position.selectedSlot);
+    // Java-style Inventory list: compounds with Slot/id/Count (+ our item tag).
+    writer.tag(9, "Inventory");
+    writer.byte(10);
+    writer.intValue(static_cast<std::int32_t>(position.inventory.size()));
+    for (const SavedInventoryItem& item : position.inventory) {
+        writer.tag(1, "Slot");
+        writer.byte(static_cast<std::uint8_t>(item.slot));
+        writer.tag(2, "id");
+        writer.shortValue(static_cast<std::int16_t>(item.itemId));
+        writer.tag(1, "Count");
+        writer.byte(static_cast<std::uint8_t>(item.count));
+        if (!item.identifier.empty()) {
+            writer.tag(8, "item");
+            writer.string(item.identifier);
+        }
+        writer.endCompound();
+    }
 }
 
 } // namespace

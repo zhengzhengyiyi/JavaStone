@@ -1,0 +1,86 @@
+#pragma once
+
+#include "client/gui/Screen.h"
+#include "inventory/PlayerInventory.h"
+#include "inventory/ItemStack.h"
+
+#include <functional>
+#include <memory>
+#include <string>
+#include <vector>
+
+namespace Client::Gui::Screens::InGame {
+
+// Mirrors net.minecraft.client.gui.screen.ingame.AbstractInventoryScreen.
+// Base class for player-inventory screens: slot grid, cursor stack,
+// click-to-move semantics and item rendering shared by InventoryScreen
+// and CreativeInventoryScreen.
+class AbstractInventoryScreen : public Client::Gui::Screen {
+public:
+    using SlotChangedCallback = std::function<void(int, const inventory::ItemStack&)>;
+    using CloseCallback = std::function<void()>;
+
+    struct SlotRect {
+        int slotIndex = -1;   // unified PlayerInventory index, -1 for creative sources
+        int itemId = 0;       // creative source item id (slotIndex == -1)
+        int x = 0;            // container-space origin
+        int y = 0;
+    };
+
+    AbstractInventoryScreen(std::string title,
+                            std::shared_ptr<inventory::PlayerInventory> inventory,
+                            SlotChangedCallback onSlotChanged,
+                            CloseCallback onClose,
+                            bool creative);
+
+    void init(int width, int height) override;
+    void render(const DrawContext& context, double mouseX, double mouseY) override;
+    // (Screen::resize routes through init(), so layout rebuilds automatically.)
+    bool mouseClicked(double mouseX, double mouseY, int button) override;
+    bool mouseScrolled(double amount) override;
+    bool keyPressed(int key) override;
+    bool pausesGame() const override { return false; }
+
+    // Item icon helpers shared with CreativeInventoryScreen.
+    static void drawItemIcon(const DrawContext& context, const inventory::ItemStack& stack,
+                             int x, int y, int size);
+    static std::string itemName(int itemId);
+
+protected:
+    // Container-space slot layout; overridden by CreativeInventoryScreen.
+    virtual std::vector<SlotRect> buildSlots() const;
+    virtual int panelHeight() const;
+    virtual int panelWidth() const { return 176; }
+    virtual int guiScale() const { return 3; }
+    virtual int visibleGridRows() const { return 0; }
+    // Draws the panel background texture (inventory.png / creative tabs).
+    virtual void drawBackground(const DrawContext& context) const {}
+    // Whether the 3D player-model preview is shown on this screen.
+    virtual bool hasPlayerModel() const { return true; }
+    // Draws the 3D player-model preview inside the panel.
+    void drawPlayerModel(const DrawContext& context, double mouseX, double mouseY) const;
+    virtual int playerModelYOffset() const { return 0; }
+    virtual int playerModelXOffset() const { return 0; }
+    virtual int playerModelWidth() const { return 42; }
+    virtual int playerModelHeight() const { return 74; }
+
+    int slotAt(double mouseX, double mouseY) const; // index into slots_
+    void activateSlot(int slotViewIndex, int button);
+    void syncSlot(int slotIndex);
+    inventory::ItemStack stackForSlot(const SlotRect& slot) const;
+
+    int scale_ = 3;
+    int panelX_ = 0;
+    int panelY_ = 0;
+    int panelW_ = 176;
+    int scrollOffset_ = 0; // in rows
+
+    std::shared_ptr<inventory::PlayerInventory> inventory_;
+    SlotChangedCallback onSlotChanged_;
+    CloseCallback onClose_;
+    bool creative_ = false;
+    inventory::ItemStack cursorStack_;
+    std::vector<SlotRect> slots_;
+};
+
+} // namespace Client::Gui::Screens::InGame
