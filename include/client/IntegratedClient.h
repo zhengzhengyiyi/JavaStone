@@ -33,8 +33,11 @@ public:
     // Set callback for received chat messages
     void setChatMessageCallback(std::function<void(const std::string&)> callback);
 
-    // Set callback for received chunk data
-    void setChunkDataCallback(std::function<void(int, int, const std::vector<std::uint16_t>&, const std::vector<std::uint8_t>&)> callback);
+    // Set callback for received chunk data (dimension = world::Dimension
+    // ordinal so the client can drop stale chunks from other dimensions)
+    void setChunkDataCallback(std::function<void(int, int, const std::vector<std::uint16_t>&, const std::vector<std::uint8_t>&, int dimension)> callback);
+    // Set callback for dimension changes (portal travel)
+    void setDimensionChangeCallback(std::function<void(const ::network::packet::s2c::play::DimensionChangeS2CPacket&)> callback);
 
     // Send player position to server
     void sendPlayerMovement(double x, double y, double z, float yaw, float pitch, bool onGround,

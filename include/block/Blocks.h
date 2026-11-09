@@ -104,7 +104,15 @@ enum class BlockId : std::uint16_t {
     PUMPKIN = 89,
     SWEET_BERRY_BUSH = 90,
     SANDSTONE_STAIRS = 91,
-    SANDSTONE_SLAB = 92
+    SANDSTONE_SLAB = 92,
+    OBSIDIAN = 93,
+    LAVA = 94,
+    FIRE = 95,
+    NETHER_PORTAL = 96,
+    NETHERRACK = 97,
+    SOUL_SAND = 98,
+    GLOWSTONE = 99,
+    NETHER_QUARTZ_ORE = 100
 };
 
 struct BlockDefinition {

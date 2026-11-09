@@ -167,7 +167,8 @@ void DedicatedServer::onClientConnected(std::shared_ptr<::network::RemoteClientC
                     spawnOnGround = savedPosition.onGround;
                 }
                 world_->setSavedPlayer(playerUuid, spawnX, spawnY, spawnZ,
-                                       spawnYaw, spawnPitch, spawnOnGround);
+                                       spawnYaw, spawnPitch, spawnOnGround,
+                                       ::world::dimensionFromNbtId(savedPosition.dimension));
                 if (!savedPosition.inventory.empty()) {
                     world_->loadSavedInventory(savedPosition);
                 }
@@ -184,7 +185,8 @@ void DedicatedServer::onClientConnected(std::shared_ptr<::network::RemoteClientC
                 join.entityId = 1;
                 join.gameMode = gameModeToInt(options_.gameMode);
                 join.worldSeed = options_.seed;
-                join.dimensionType = "minecraft:overworld";
+                join.dimensionType = ::world::dimensionName(
+                    ::world::dimensionFromNbtId(savedPosition.dimension));
                 join.maxPlayers = 20;
                 join.levelType = "default";
                 join.viewDistance = options_.viewDistance;

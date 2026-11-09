@@ -597,6 +597,11 @@ void MinecraftClient::showInGameScreen(Render::Window& window,
 	float playerPitch = 0.0f;
 	world::SavedPlayerPosition savedPosition;
 	const bool hasSavedPosition = saveHandler->loadPlayerData(playerUuid, savedPosition);
+	// Java player NBT Dimension tag: the player rejoins in the dimension
+	// they last saved in (0=overworld, -1=nether).
+	const world::Dimension playerDimension = hasSavedPosition
+		? world::dimensionFromNbtId(savedPosition.dimension)
+		: world::Dimension::Overworld;
 	if (hasSavedPosition) {
 		playerX = savedPosition.x;
 		playerY = savedPosition.y;
@@ -620,15 +625,17 @@ void MinecraftClient::showInGameScreen(Render::Window& window,
 	snapshot.height = 256;
 	snapshot.blocks.resize(static_cast<std::size_t>(snapshot.width) * snapshot.depth * snapshot.height);
 	snapshot.biomes.resize(static_cast<std::size_t>(snapshot.width) * snapshot.depth);
-	if (!saveHandler->loadOrGenerateChunks(snapshot, worldSeed, spawnChunkX, spawnChunkZ, 1, false)) {
+	if (!saveHandler->loadOrGenerateChunks(snapshot, worldSeed, spawnChunkX, spawnChunkZ, 1, false,
+										   {}, playerDimension)) {
 		::util::Logger::error("World", "Could not load or save world chunks in " + worldDir.string());
         showTitleScreen(window);
         return;
     }
 
 	// Java ServerWorld.init(): a new world picks a safe surface spawn near the
-	// origin instead of the fixed fallback position.
-	if (!hasWorldMetadata) {
+	// origin instead of the fixed fallback position. Only applies to the
+	// Overworld — Nether players keep their saved position.
+	if (!hasWorldMetadata && playerDimension == world::Dimension::Overworld) {
 		const SafeSpawnPoint safeSpawn = findSafeSpawnPoint(snapshot);
 		if (safeSpawn.found) {
 			spawnX = safeSpawn.x;
@@ -668,7 +675,8 @@ void MinecraftClient::showInGameScreen(Render::Window& window,
 		static_cast<int>(std::floor(worldSpawnY)),
 		static_cast<int>(std::floor(worldSpawnZ)),
 		playerX, playerY, playerZ, playerYaw, playerPitch,
-		hasSavedPosition ? &savedPosition : nullptr);
+		hasSavedPosition ? &savedPosition : nullptr,
+		playerDimension);
 
     // 4. Open the in-game screen
     auto inGameScreen = std::make_shared<Gui::InGameScreen>(

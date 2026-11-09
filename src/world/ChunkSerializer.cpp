@@ -14,6 +14,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <memory>
+#include <mutex>
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
@@ -267,6 +268,9 @@ struct TreeIds {
 static TreeIds gT;
 
 void loadTreeIds() {
+    if (gT.loaded) return;
+    static std::mutex m;
+    std::lock_guard<std::mutex> lock(m);
     if (gT.loaded) return;
     auto id=[](const char* n)->std::uint16_t{
         return static_cast<std::uint16_t>(block::Blocks::fromName(n).id);
@@ -1064,6 +1068,9 @@ DecorIds gD;
 
 void loadDecorIds() {
     if (gD.loaded) return;
+    static std::mutex m;
+    std::lock_guard<std::mutex> lock(m);
+    if (gD.loaded) return;
     gD.loaded = true;
     gD.shortGrass = blockIdOf("minecraft:grass");
     gD.tallGrassLower = static_cast<std::uint16_t>(block::Blocks::stateId(
@@ -1096,6 +1103,9 @@ struct FlowerPools {
     std::array<std::uint16_t, 16> def{}, pln{}, taiga{}, swamp{};
     bool loaded = false;
     void load() {
+        if (loaded) return;
+        static std::mutex m;
+        std::lock_guard<std::mutex> lock(m);
         if (loaded) return;
         loaded = true;
         auto fill = [](std::array<std::uint16_t,16>& dst, const char* const* src, int n) {
@@ -1218,6 +1228,43 @@ void placeDecorations(BlockVol& blocks,
                 }
                 if (stoneSides != 3 || airSides != 1) continue;
                 set(lx, wy, lz, lava ? gD.lava : gD.water);
+            }
+
+            // -- Feature.LAKE_LAVA (Java LavaLakeFeature) --
+            // Rare buried blob of lava source blocks inside caves. Kept well
+            // below the surface heightmap so it stays underground and only
+            // seeps into cave systems, like Java's lava lakes.
+            if (gD.lava && rng.nextInt(24) == 0) {
+                const int wx = cwx + rng.nextInt(CHUNK);
+                const int wz = cwz + rng.nextInt(CHUNK);
+                const int wy = 8 + rng.nextInt(32);   // y 8..39
+                const int lx = wx - originX, lz = wz - originZ;
+                if (lx >= 0 && lx < W && lz >= 0 && lz < D &&
+                    wy + 8 < Heightmap::getSurface(worldSurf, lx, lz, W)) {
+                    const std::uint16_t center = at(lx, wy, lz);
+                    if (center == 0 || isStoneFamily(center) || isGrassGround(center)) {
+                        const double rx = 3.0 + rng.nextInt(3);
+                        const double ry = 2.0 + rng.nextInt(3);
+                        const double rz = 3.0 + rng.nextInt(3);
+                        const int x0 = static_cast<int>(std::floor(rx));
+                        const int y0 = static_cast<int>(std::floor(ry));
+                        const int z0 = static_cast<int>(std::floor(rz));
+                        for (int dy = -y0; dy <= y0; ++dy) {
+                            for (int dz = -z0; dz <= z0; ++dz) {
+                                for (int dx = -x0; dx <= x0; ++dx) {
+                                    const double nx = dx / rx, ny = dy / ry,
+                                                 nz = dz / rz;
+                                    if (nx * nx + ny * ny + nz * nz > 1.0) continue;
+                                    const std::uint16_t cur =
+                                        at(lx + dx, wy + dy, lz + dz);
+                                    if (cur != 0 && !isStoneFamily(cur) &&
+                                        !isGrassGround(cur)) continue;
+                                    set(lx + dx, wy + dy, lz + dz, gD.lava);
+                                }
+                            }
+                        }
+                    }
+                }
             }
 
             // -- Feature.DISK (sand 3, clay 1, gravel 1 per chunk) --
@@ -1722,6 +1769,183 @@ std::vector<std::uint16_t> ChunkSerializer::generateBlockVolume(
                      originX, originZ, W, D, minY, H, seed);
     profMark("decorations", tPhase);
     profMark("TOTAL", tAll);
+
+    return blocks;
+}
+
+// ============================================================
+// Nether terrain — simplified port of Java's NetherChunkGenerator
+// (net.minecraft.world.gen.chunk.NetherChunkGenerator).
+//
+// Java's nether uses its own noise fields: a rolling netherrack
+// highland surface, a lava sea where the surface dips low, a bedrock
+// floor and roof, 3-D noise caves, and glowstone / nether quartz ore
+// decoration. Biomes are uniformly "nether_wastes".
+// ============================================================
+namespace {
+
+struct NetherIds {
+    std::uint16_t netherrack = 0;
+    std::uint16_t soulSand = 0;
+    std::uint16_t glowstone = 0;
+    std::uint16_t quartzOre = 0;
+    NetherIds() {
+        netherrack = blockIdOf("minecraft:netherrack");
+        soulSand   = blockIdOf("minecraft:soul_sand");
+        glowstone  = blockIdOf("minecraft:glowstone");
+        quartzOre  = blockIdOf("minecraft:nether_quartz_ore");
+        if (!netherrack) netherrack = static_cast<std::uint16_t>(block::BlockId::STONE);
+        if (!soulSand)   soulSand   = netherrack;
+        if (!glowstone)  glowstone  = netherrack;
+        if (!quartzOre)  quartzOre  = netherrack;
+    }
+};
+
+const NetherIds& netherIds() {
+    static const NetherIds ids;
+    return ids;
+}
+
+constexpr int kNetherLavaLevel = 30;
+constexpr int kNetherRoofSolid = 124;   // always-bedrock cap layers
+constexpr int kNetherRoofNoise = 110;   // noisy bedrock band below it
+
+// Java NetherChunkGenerator terrain density, approximated: broad swells
+// plus fine detail, mapped onto a plausible netherrack floor height.
+double netherSurfaceHeight(OPN& broad, OPN& detail, int wx, int wz) {
+    const double a = broad.sample(wx * 0.011, 0.0, wz * 0.011);
+    const double b = detail.sample(wx * 0.045, 0.0, wz * 0.045);
+    return 36.0 + a * 46.0 + b * 16.0;   // roughly [-20, 95]
+}
+
+} // namespace
+
+std::vector<std::uint8_t> ChunkSerializer::generateNetherBiomeMap(
+        std::int64_t seed, int originX, int originZ, int W, int D) {
+    (void)seed; (void)originX; (void)originZ;
+    // BiomeRegistry id 8 is "nether" — the whole dimension is wastes.
+    return std::vector<std::uint8_t>(static_cast<std::size_t>(W) * D, 8);
+}
+
+std::vector<std::uint16_t> ChunkSerializer::generateNetherBlockVolume(
+        std::int64_t seed,
+        int originX, int originZ,
+        int W, int D, int minY, int H) {
+    const NetherIds& ids = netherIds();
+    const std::uint16_t bedrock = static_cast<std::uint16_t>(block::BlockId::BEDROCK);
+    const std::uint16_t netherrack = ids.netherrack;
+    const std::uint16_t soulSand = ids.soulSand;
+    const std::uint16_t glowstone = ids.glowstone;
+    const std::uint16_t quartzOre = ids.quartzOre;
+    const std::uint16_t lava = lavaBlockId();
+
+    // Nether-specific noise fields, seeded apart from the overworld's.
+    Random rng(seed ^ 0x4E455448494552LL);   // "NETHER"
+    OPN broad(rng, 4);
+    OPN detail(rng, 3);
+    OPN cave(rng, 3);
+    OPN roof(rng, 2);
+
+    std::vector<std::uint16_t> blocks(static_cast<std::size_t>(W) * D * H, 0u);
+    auto IDX = [&](int x, int y, int z) -> std::size_t {
+        return (static_cast<std::size_t>(y - minY) * D + z) * W + x;
+    };
+
+    // -- Pass 1: per-column terrain --
+    std::vector<int> heights(static_cast<std::size_t>(W) * D, minY);
+    for (int z = 0; z < D; ++z) {
+        for (int x = 0; x < W; ++x) {
+            const int wx = originX + x;
+            const int wz = originZ + z;
+            const int h = std::clamp(
+                static_cast<int>(std::lround(netherSurfaceHeight(broad, detail, wx, wz))),
+                minY + 6, minY + H - 140);
+            heights[static_cast<std::size_t>(z) * W + x] = h;
+
+            // Ragged bedrock floor (Java BedrockFloorFeature-ish): depth 2-5.
+            const int floorDepth = 2 + static_cast<int>(
+                (detail.sample(wx * 0.09, 0.0, wz * 0.09) + 1.0) * 1.5);
+            const int bf = std::clamp(floorDepth, 2, 5);
+            for (int y = minY; y < minY + bf && y < minY + H; ++y)
+                blocks[IDX(x, y, z)] = bedrock;
+
+            // Soul-sand valley patches: broad noise selects whole regions.
+            const bool soulPatch = detail.sample(wx * 0.018, 8.0, wz * 0.018) < -0.62;
+
+            for (int y = minY + bf; y < h; ++y) {
+                // 3-D cave noise: netherrack with tunnel carved where the
+                // field crosses zero, like Java's nether cave carver.
+                const double c = cave.sample(wx * 0.022, y * 0.05, wz * 0.022);
+                if (std::abs(c) < 0.105 && y > minY + bf + 1) {
+                    blocks[IDX(x, y, z)] = 0;
+                    continue;
+                }
+                const bool surfaceBand = y >= h - 3;
+                blocks[IDX(x, y, z)] =
+                    (soulPatch && surfaceBand) ? soulSand : netherrack;
+            }
+
+            // Lava sea: columns whose surface sits below sea level fill up
+            // to it, leaving a thin netherrack floor under the lava.
+            if (h < kNetherLavaLevel) {
+                for (int y = std::max(minY + bf + 2, minY); y <= kNetherLavaLevel && y < minY + H; ++y)
+                    blocks[IDX(x, y, z)] = lava;
+            }
+        }
+    }
+
+    // -- Pass 2: bedrock roof --
+    for (int z = 0; z < D; ++z) {
+        for (int x = 0; x < W; ++x) {
+            const int wx = originX + x;
+            const int wz = originZ + z;
+            for (int y = kNetherRoofNoise; y <= kNetherRoofSolid; ++y) {
+                if (y < minY || y >= minY + H) continue;
+                const bool solid = y >= kNetherRoofSolid ||
+                    roof.sample(wx * 0.05, y * 0.05, wz * 0.05) > -0.45;
+                if (solid) blocks[IDX(x, y, z)] = bedrock;
+            }
+        }
+    }
+
+    // -- Pass 3: decorations (glowstone clusters, quartz ore) --
+    auto floorDiv16 = [](int v) { return v >= 0 ? v / 16 : (v - 15) / 16; };
+    const int chunkX = floorDiv16(originX);
+    const int chunkZ = floorDiv16(originZ);
+    Random decorRng((seed * 31 + chunkX) * 31 + chunkZ);
+    auto setIfNetherrack = [&](int x, int y, int z, std::uint16_t id) {
+        if (x < 0 || x >= W || z < 0 || z >= D || y < minY || y >= minY + H) return;
+        if (blocks[IDX(x, y, z)] == netherrack) blocks[IDX(x, y, z)] = id;
+    };
+    // Glowstone: small blobs embedded in / on netherrack.
+    const int glowAttempts = 3 + decorRng.nextInt(4);
+    for (int i = 0; i < glowAttempts; ++i) {
+        const int gx = decorRng.nextInt(W);
+        const int gz = decorRng.nextInt(D);
+        const int gy = minY + 8 + decorRng.nextInt(80);
+        const int radius = 1 + decorRng.nextInt(2);
+        for (int dy = -radius; dy <= radius; ++dy)
+            for (int dz = -radius; dz <= radius; ++dz)
+                for (int dx = -radius; dx <= radius; ++dx) {
+                    if (dx * dx + dy * dy + dz * dz > radius * radius + 1) continue;
+                    if (decorRng.nextInt(3) == 0) continue;
+                    setIfNetherrack(gx + dx, gy + dy, gz + dz, glowstone);
+                }
+    }
+    // Nether quartz ore veins.
+    const int oreAttempts = 4 + decorRng.nextInt(4);
+    for (int i = 0; i < oreAttempts; ++i) {
+        const int ox = decorRng.nextInt(W);
+        const int oz = decorRng.nextInt(D);
+        const int oy = minY + 4 + decorRng.nextInt(70);
+        const int radius = 1 + decorRng.nextInt(2);
+        for (int dy = -radius; dy <= radius; ++dy)
+            for (int dz = -radius; dz <= radius; ++dz)
+                for (int dx = -radius; dx <= radius; ++dx) {
+                    if (dx * dx + dy * dy + dz * dz > radius * radius) continue;
+                    setIfNetherrack(ox + dx, oy + dy, oz + dz, quartzOre);
+                }
+    }
 
     return blocks;
 }

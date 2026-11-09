@@ -424,6 +424,7 @@ const std::vector<ItemDefinition> ITEMS = {
     flatItem(347, "lingering_potion",    "lingering_potion", "brewing"),
     flatItem(348, "glass_bottle",        "glass_bottle",     "brewing", 16),
     flatItem(349, "dragon_breath",       "dragon_breath",    "brewing"),
+    blockItem(351, "nether_quartz_ore",  "nature"),
 };
 
 // NOTE: item ids were renumbered when tabs were reorganized to match Java's
@@ -436,12 +437,12 @@ const ItemDefinition* findById(int id) {
 } // namespace
 
 util::Registry<ItemDefinition>& ItemRegistry::registry() {
-    static util::Registry<ItemDefinition> reg = [] {
-        util::Registry<ItemDefinition> r;
+    static util::Registry<ItemDefinition> reg;
+    static std::once_flag once;
+    std::call_once(once, [&] {
         for (const ItemDefinition& def : ITEMS)
-            r.registerObject(def.identifier, def, def.id);
-        return r;
-    }();
+            reg.registerObject(def.identifier, def, def.id);
+    });
     return reg;
 }
 

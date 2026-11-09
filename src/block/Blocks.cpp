@@ -203,7 +203,15 @@ const std::vector<BlockDefinition> seedDefinitions = {
     {BlockId::PUMPKIN, "minecraft:pumpkin", true, false, false, false},
     {BlockId::SWEET_BERRY_BUSH, "minecraft:sweet_berry_bush", false, false, false, false},
     {BlockId::SANDSTONE_STAIRS, "minecraft:sandstone_stairs", false, false, false, false},
-    {BlockId::SANDSTONE_SLAB, "minecraft:sandstone_slab", false, false, false, false}
+    {BlockId::SANDSTONE_SLAB, "minecraft:sandstone_slab", false, false, false, false},
+    {BlockId::OBSIDIAN, "minecraft:obsidian", true, false, true, false},
+    {BlockId::LAVA, "minecraft:lava", false, true, false, false},
+    {BlockId::FIRE, "minecraft:fire", false, false, false, false},
+    {BlockId::NETHER_PORTAL, "minecraft:nether_portal", false, false, false, false},
+    {BlockId::NETHERRACK, "minecraft:netherrack", true, false, true, false},
+    {BlockId::SOUL_SAND, "minecraft:soul_sand", true, false, false, false, 0.8f},
+    {BlockId::GLOWSTONE, "minecraft:glowstone", true, false, true, false},
+    {BlockId::NETHER_QUARTZ_ORE, "minecraft:nether_quartz_ore", true, false, true, false}
 };
 
 bool containsName(const std::string& name) {
@@ -213,12 +221,14 @@ bool containsName(const std::string& name) {
 }
 
 util::Registry<BlockDefinition>& Blocks::registry() {
-    static util::Registry<BlockDefinition> reg = [] {
-        util::Registry<BlockDefinition> r;
+    // Registry is non-copyable (internal shared_mutex) and may be hit
+    // concurrently, so populate the function-local static in place.
+    static util::Registry<BlockDefinition> reg;
+    static std::once_flag once;
+    std::call_once(once, [&] {
         for (const BlockDefinition& def : seedDefinitions)
-            r.registerObject(def.name, def);
-        return r;
-    }();
+            reg.registerObject(def.name, def);
+    });
     return reg;
 }
 
@@ -392,17 +402,14 @@ BlockId Blocks::stateId(const std::string& name,
     if (key.empty()) return fromName(resourceName).id;
 
     const std::string cacheKey = resourceName + "|" + key;
-    {
-        std::lock_guard<std::mutex> lock(g_stateMutex);
-        if (auto it = g_stateIds.find(cacheKey); it != g_stateIds.end())
-            return it->second;
-    }
-    // Register outside the lock is racy if two threads miss together;
-    // stateId is called during single-threaded chunk gen, so a second
-    // check under the lock keeps it safe anyway.
+    // Registering a variant appends to the shared block registry, so the
+    // whole lookup+register+emplace must stay under one lock: chunk gen
+    // workers run stateId concurrently.
+    std::lock_guard<std::mutex> lock(g_stateMutex);
+    if (auto it = g_stateIds.find(cacheKey); it != g_stateIds.end())
+        return it->second;
     const BlockDefinition& base = fromName(resourceName);
     const BlockId id = registerVariant(resourceName, base.solid, base.fluid);
-    std::lock_guard<std::mutex> lock(g_stateMutex);
     auto [it, inserted] = g_stateIds.emplace(cacheKey, id);
     if (!inserted) return it->second;
     g_stateKeys[static_cast<std::uint16_t>(id)] = key;

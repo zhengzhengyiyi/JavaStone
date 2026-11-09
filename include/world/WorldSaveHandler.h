@@ -7,8 +7,11 @@
 #include <filesystem>
 #include <map>
 #include <mutex>
+#include <tuple>
 #include <utility>
 #include <vector>
+
+#include "world/Dimension.h"
 
 // Forward declarations (placeholder types)
 class DataFixer;
@@ -36,6 +39,8 @@ struct SavedPlayerPosition {
     float pitch = 0.0f;
     bool onGround = false;
     int selectedSlot = 0;
+    // Java player-NBT Dimension id: 0=overworld, -1=nether, 1=end.
+    int dimension = 0;
     std::vector<SavedInventoryItem> inventory;
 };
 
@@ -71,13 +76,19 @@ public:
     bool saveWorld(std::int64_t worldSeed, const std::string& gameMode,
                    const std::string& levelName, int spawnX, int spawnY, int spawnZ,
                    const std::string& playerUuid = {}, const SavedPlayerPosition* player = nullptr);
-    bool saveChunks(const network::WorldSnapshot& snapshot, std::int64_t lastUpdate = 0);
-    bool loadChunk(network::WorldSnapshot& snapshot, int chunkX, int chunkZ) const;
-    bool loadOrGenerateChunks(network::WorldSnapshot& snapshot, std::int64_t worldSeed);
+    // Chunk storage is per-dimension like Java's LevelStorage: the
+    // overworld uses <world>/region, the Nether <world>/DIM-1/region.
+    bool saveChunks(const network::WorldSnapshot& snapshot, std::int64_t lastUpdate = 0,
+                    ::world::Dimension dimension = ::world::Dimension::Overworld);
+    bool loadChunk(network::WorldSnapshot& snapshot, int chunkX, int chunkZ,
+                   ::world::Dimension dimension = ::world::Dimension::Overworld) const;
+    bool loadOrGenerateChunks(network::WorldSnapshot& snapshot, std::int64_t worldSeed,
+                              ::world::Dimension dimension = ::world::Dimension::Overworld);
     bool loadOrGenerateChunks(network::WorldSnapshot& snapshot, std::int64_t worldSeed,
                               int centerChunkX, int centerChunkZ, int radius, bool circular,
                               const std::function<void(int, int, std::vector<std::uint16_t>,
-                                                       std::vector<std::uint8_t>)>& onChunkLoaded = {});
+                                                       std::vector<std::uint8_t>)>& onChunkLoaded = {},
+                              ::world::Dimension dimension = ::world::Dimension::Overworld);
 
     // Session lock methods
     void writeSessionLock();
@@ -103,18 +114,22 @@ public:
     DataFixer* getDataFixer();
 
 private:
+    // Directory holding a dimension's region files (Java DIM-1/DIM1 layout).
+    static std::filesystem::path dimensionDirectory(const std::string& worldDir,
+                                                    ::world::Dimension dimension);
     // Returns the raw bytes of a region file, caching them so repeated chunk
     // lookups do not re-read the whole .mca file each time. Caller must hold
-    // ioMutex_. Entries are keyed by region coordinates and validated by the
-    // file's last-write time.
-    const std::vector<std::uint8_t>& regionBytes(int regionX, int regionZ) const;
+    // ioMutex_. Entries are keyed by (dimension, region coordinates) and
+    // validated by the file's last-write time.
+    const std::vector<std::uint8_t>& regionBytes(int regionX, int regionZ,
+                                                 ::world::Dimension dimension) const;
 
     std::string worldName_;
     std::int64_t saveStartTime_;
     StructureManager* structureManager_;
     DataFixer* dataFixer_;
     mutable std::mutex ioMutex_;
-    mutable std::map<std::pair<int, int>,
+    mutable std::map<std::tuple<std::string, int, int>,
                      std::pair<std::filesystem::file_time_type, std::vector<std::uint8_t>>> regionCache_;
     static std::vector<std::uint8_t> emptyRegionBytes_;
 };

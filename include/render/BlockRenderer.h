@@ -59,7 +59,7 @@ private:
                                         std::vector<std::uint8_t> biomes,
                                         std::array<std::uint32_t, 256> foliageColors,
                                         std::array<std::uint32_t, 256> grassColors);
-    void requestNextChunkMesh(const network::WorldSnapshot& world);
+    void requestNextChunkMesh(std::shared_ptr<const network::WorldSnapshot> world);
     void uploadCompletedChunkMesh();
     void renderBreakingOverlay(const Camera::Matrix4& viewProjection);
     bool isChunkLoaded(const network::WorldSnapshot& world, int chunkX, int chunkZ) const;
@@ -84,7 +84,10 @@ private:
     std::unordered_map<std::uint16_t, std::string> materialTextures_;
     std::array<std::uint32_t, 256> foliageColors_{};
     std::array<std::uint32_t, 256> grassColors_{};
-    std::future<ChunkMeshData> pendingChunkMesh_;
+    // In-flight chunk mesh builds; a small pool keeps several workers
+    // meshing at once instead of one chunk at a time.
+    static constexpr std::size_t kMaxPendingChunkMeshes = 3;
+    std::vector<std::future<ChunkMeshData>> pendingChunkMeshes_;
     bool initialized_ = false;
 };
 

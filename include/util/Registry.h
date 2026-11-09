@@ -2,6 +2,7 @@
 
 #include <cstddef>
 #include <deque>
+#include <shared_mutex>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -37,6 +38,7 @@ public:
      * Duplicate identifiers are rejected, like Java's registry.
      */
     T& registerObject(std::string identifier, T value, int rawId = -1) {
+        std::unique_lock lock(mutex_);
         if (byName_.find(identifier) != byName_.end()) {
             throw std::runtime_error("Duplicate registry entry: " + identifier);
         }
@@ -55,6 +57,7 @@ public:
      *  entry for a name. Used for block state variants which share the
      *  base block's identifier but need distinct raw ids. */
     T& registerVariantObject(std::string identifier, T value, int rawId = -1) {
+        std::unique_lock lock(mutex_);
         if (rawId < 0) rawId = static_cast<int>(entries_.size());
         if (byId_.find(rawId) != byId_.end()) {
             throw std::runtime_error("Duplicate registry raw id: " + std::to_string(rawId));
@@ -67,11 +70,13 @@ public:
     }
 
     const Entry* get(std::string_view identifier) const {
+        std::shared_lock lock(mutex_);
         const auto it = byName_.find(std::string(identifier));
         return it == byName_.end() ? nullptr : &entries_[it->second];
     }
 
     const Entry* get(int rawId) const {
+        std::shared_lock lock(mutex_);
         const auto it = byId_.find(rawId);
         return it == byId_.end() ? nullptr : &entries_[it->second];
     }
@@ -92,13 +97,24 @@ public:
     }
 
     bool contains(std::string_view identifier) const {
+        std::shared_lock lock(mutex_);
         return byName_.find(std::string(identifier)) != byName_.end();
     }
 
-    const std::deque<Entry>& entries() const { return entries_; }
-    std::size_t size() const { return entries_.size(); }
+    // Returns a snapshot copy: the live deque can't be handed out safely
+    // because append-only registration may run on worker threads while a
+    // caller iterates (chunk workers call this per generated chunk).
+    std::deque<Entry> entries() const {
+        std::shared_lock lock(mutex_);
+        return entries_;
+    }
+    std::size_t size() const {
+        std::shared_lock lock(mutex_);
+        return entries_.size();
+    }
 
 private:
+    mutable std::shared_mutex mutex_;
     std::deque<Entry> entries_;
     std::unordered_map<std::string, std::size_t> byName_;
     std::unordered_map<int, std::size_t> byId_;

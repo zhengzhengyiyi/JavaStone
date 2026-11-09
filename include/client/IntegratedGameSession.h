@@ -5,6 +5,8 @@
 #include <memory>
 #include <string>
 
+#include "world/Dimension.h"
+
 namespace client { class IntegratedClient; }
 namespace world::gen { struct BiomeDefinition; }
 namespace world { class WorldSaveHandler; struct SavedPlayerPosition; }
@@ -25,7 +27,8 @@ public:
                int worldSpawnX, int worldSpawnY, int worldSpawnZ,
                double playerX, double playerY, double playerZ,
                float playerYaw = 0.0f, float playerPitch = 0.0f,
-               const ::world::SavedPlayerPosition* savedPlayer = nullptr);
+               const ::world::SavedPlayerPosition* savedPlayer = nullptr,
+               ::world::Dimension dimension = ::world::Dimension::Overworld);
     std::shared_ptr<IntegratedClient> getClient() const;
 
 private:

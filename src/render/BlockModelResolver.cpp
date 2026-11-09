@@ -48,6 +48,12 @@ struct ModelElementData {
     bool rotateY = false;
     int quarterTurns = 0;
     float origin[3] = {8, 8, 8};
+    // Arbitrary axis rotation kept for flat-quad elements (one degenerate
+    // axis) like fire's tilted sheets; rotAxis -1 = none.
+    int rotAxis = -1;
+    float rotAngleDeg = 0.0f;
+    float rotOrigin[3] = {0.0f, 0.0f, 0.0f};
+    bool unshaded = false;
     bool unsupportedRotation = false;
 };
 
@@ -60,6 +66,11 @@ struct ModelData {
 };
 
 std::unordered_map<std::string, ModelData> g_modelCache;
+
+// Defined below; used by the stateless multipart fallback to evaluate
+// "when" clauses against Java's default (all-false) connection state.
+bool whenSatisfiedByState(const Texts::JsonValue& when,
+                          const std::unordered_map<std::string, std::string>& props);
 
 std::string readFile(const std::filesystem::path& path) {
     std::ifstream in(path);
@@ -161,9 +172,40 @@ ModelData resolveModel(const std::string& relPath, std::size_t depth) {
                         }
                     }
                 } else if (std::fabs(angle) > 1e-6) {
-                    parsed.unsupportedRotation = true;
+                    // Non-y-axis or non-quarter rotations can't be baked
+                    // into box bounds — but flat quads (one degenerate
+                    // axis, like fire's tilted flame sheets) can be emitted
+                    // with an arbitrary axis rotation at render time.
+                    int axis = -1;
+                    if (rotation.contains("axis") && rotation.at("axis").isString()) {
+                        const std::string& a = rotation.at("axis").asString();
+                        if (a == "x") axis = 0;
+                        else if (a == "y") axis = 1;
+                        else if (a == "z") axis = 2;
+                    }
+                    int degenerate = 0;
+                    for (int i = 0; i < 3; ++i)
+                        if (std::fabs(parsed.from[i] - parsed.to[i]) < 1e-4f) ++degenerate;
+                    if (axis >= 0 && degenerate == 1) {
+                        parsed.rotAxis = axis;
+                        parsed.rotAngleDeg = static_cast<float>(angle);
+                        if (rotation.contains("origin") && rotation.at("origin").isArray()) {
+                            const auto& origin = rotation.at("origin").asArray();
+                            for (int i = 0; i < 3 && i < static_cast<int>(origin.size()); ++i) {
+                                if (origin[i].isNumber())
+                                    parsed.rotOrigin[i] = static_cast<float>(origin[i].asNumber()) / 16.0f;
+                            }
+                        }
+                    } else {
+                        parsed.unsupportedRotation = true;
+                    }
                 }
             }
+            // Java "shade": false marks fullbright elements (fire, lantern
+            // flames, ...) that skip directional face shading.
+            if (element.contains("shade") && element.at("shade").isBool() &&
+                !element.at("shade").asBool())
+                parsed.unshaded = true;
             if (element.contains("faces") && element.at("faces").isObject()) {
                 for (const auto& [direction, face] : element.at("faces").asObject()) {
                     const int dir = directionIndex(direction);
@@ -275,6 +317,17 @@ std::string modelRefFromVariant(const Texts::JsonValue& variant) {
 bool whenClauseSatisfied(const Texts::JsonValue& when) {
     if (!when.isObject()) return true;
     for (const auto& [key, value] : when.asObject()) {
+        if (key == "OR" || key == "AND") {
+            if (!value.isArray()) return false;
+            bool any = false, all = true;
+            for (const auto& sub : value.asArray()) {
+                const bool satisfied = whenClauseSatisfied(sub);
+                any = any || satisfied;
+                all = all && satisfied;
+            }
+            if ((key == "OR" && !any) || (key == "AND" && !all)) return false;
+            continue;
+        }
         if (key != "north" && key != "east" && key != "south" && key != "west" &&
             key != "up" && key != "down") return false;
         const bool truth = (value.isBool() && value.asBool()) ||
@@ -389,13 +442,38 @@ std::vector<ModelApply> modelAppliesFromBlockstate(const Texts::JsonValue& block
         return {};
     }
     if (blockstate.contains("multipart") && blockstate.at("multipart").isArray()) {
+        // Prefer the block's default state (every connection false) — that
+        // is what Java's unmodified state looks like (floor fire, unconnected
+        // fence post). Only if nothing matches do we fall back to the
+        // "treat every connection as present" heuristic for fences/walls.
+        std::unordered_map<std::string, std::string> defaultProps;
+        for (const char* dir : {"north", "east", "south", "west", "up", "down"})
+            defaultProps[dir] = "false";
+        std::vector<ModelApply> defaultApplies;
+        for (const auto& part : blockstate.at("multipart").asArray()) {
+            if (!part.isObject() || !part.contains("apply")) continue;
+            const bool hasWhen = part.contains("when");
+            if (!hasWhen || whenSatisfiedByState(part.at("when"), defaultProps)) {
+                auto partApplies = appliesFromVariantValue(part.at("apply"));
+                defaultApplies.insert(defaultApplies.end(),
+                                      std::make_move_iterator(partApplies.begin()),
+                                      std::make_move_iterator(partApplies.end()));
+            }
+        }
+        if (!defaultApplies.empty()) return defaultApplies;
         std::vector<ModelApply> applies;
         for (const auto& part : blockstate.at("multipart").asArray()) {
             if (!part.isObject() || !part.contains("apply")) continue;
-            const ModelApply apply = applyModel(part.at("apply"));
-            if (apply.ref.empty()) continue;
+            // "apply" may be a list of models (fire's floor/side sets) —
+            // expand it like a variant value so none are dropped.
+            std::vector<ModelApply> partApplies =
+                appliesFromVariantValue(part.at("apply"));
+            if (partApplies.empty()) continue;
             const bool hasWhen = part.contains("when");
-            if (!hasWhen || whenClauseSatisfied(part.at("when"))) applies.push_back(apply);
+            if (!hasWhen || whenClauseSatisfied(part.at("when")))
+                applies.insert(applies.end(),
+                               std::make_move_iterator(partApplies.begin()),
+                               std::make_move_iterator(partApplies.end()));
         }
         if (applies.empty()) {
             // Fall back to the first apply so blocks like walls still render.
@@ -467,6 +545,18 @@ bool whenSatisfiedByState(const Texts::JsonValue& when,
                           const std::unordered_map<std::string, std::string>& props) {
     if (!when.isObject()) return true;
     for (const auto& [key, value] : when.asObject()) {
+        // Java's conditional clauses: "OR"/"AND" hold a list of sub-clauses.
+        if (key == "OR" || key == "AND") {
+            if (!value.isArray()) return false;
+            bool any = false, all = true;
+            for (const auto& sub : value.asArray()) {
+                const bool satisfied = whenSatisfiedByState(sub, props);
+                any = any || satisfied;
+                all = all && satisfied;
+            }
+            if ((key == "OR" && !any) || (key == "AND" && !all)) return false;
+            continue;
+        }
         std::string expected;
         if (value.isBool()) expected = value.asBool() ? "true" : "false";
         else if (value.isString()) expected = value.asString();
@@ -497,11 +587,14 @@ modelAppliesFromBlockstateState(const Texts::JsonValue& blockstate,
         std::vector<ModelApply> applies;
         for (const auto& part : blockstate.at("multipart").asArray()) {
             if (!part.isObject() || !part.contains("apply")) continue;
-            const ModelApply apply = applyModel(part.at("apply"));
-            if (apply.ref.empty()) continue;
+            std::vector<ModelApply> partApplies =
+                appliesFromVariantValue(part.at("apply"));
+            if (partApplies.empty()) continue;
             const bool hasWhen = part.contains("when");
             if (!hasWhen || whenSatisfiedByState(part.at("when"), props))
-                applies.push_back(apply);
+                applies.insert(applies.end(),
+                               std::make_move_iterator(partApplies.begin()),
+                               std::make_move_iterator(partApplies.end()));
         }
         return applies;
     }
@@ -536,10 +629,25 @@ void rotateXZBounds(float& x0, float& x1, float& z0, float& z1, float ox, float 
     z1 = *std::max_element(zs, zs + 4);
 }
 
+// Remap face normals for a y-axis quarter turn, matching rotateXZBounds:
+// one turn cycles west->south->east->north->west; up/down unchanged.
+void rotateFacesYawQuarter(ModelElementData& element, int turns) {
+    static const int kYawCycle[6] = {0, 1, 5, 4, 2, 3}; // newDir[oldDir]
+    for (int turn = 0; turn < (turns & 3); ++turn) {
+        std::array<std::optional<ModelElementFace>, 6> next;
+        for (int d = 0; d < 6; ++d) next[kYawCycle[d]] = element.faces[d];
+        element.faces = next;
+    }
+}
+
 void applyYawRotation(ModelElementData& element) {
     if (!element.rotateY) return;
     rotateXZBounds(element.from[0], element.to[0], element.from[2], element.to[2],
                    element.origin[0], element.origin[2], element.quarterTurns);
+    // Face normals rotate with the bounds: a quad that faced north/south
+    // (fire's side sheets) must face east/west after a 90° turn, otherwise
+    // the emitter produces zero-area geometry on the wrong plane.
+    rotateFacesYawQuarter(element, element.quarterTurns);
 }
 
 // 180° rotation about the x axis (apply-level "x": 180 — top-half
@@ -603,6 +711,7 @@ BlockModelTextures resolveBlock(const std::string& namespacedName,
             if (apply.quarterTurnsX == 2) rotateElementX180(element);
             rotateXZBounds(element.from[0], element.to[0], element.from[2], element.to[2],
                            8.0f, 8.0f, apply.quarterTurnsY);
+            rotateFacesYawQuarter(element, apply.quarterTurnsY);
         }
         for (const auto& [key, value] : part.textures) data.textures.emplace(key, value);
         for (const auto& [key, value] : part.faceRefs) data.faceRefs.emplace(key, value);
@@ -652,6 +761,12 @@ BlockModelTextures resolveBlock(const std::string& namespacedName,
         element.x1 = source.to[0] / 16.0f;
         element.y1 = source.to[1] / 16.0f;
         element.z1 = source.to[2] / 16.0f;
+        if (source.rotAxis >= 0) {
+            element.rotAxis = source.rotAxis;
+            element.rotAngleDeg = source.rotAngleDeg;
+            for (int i = 0; i < 3; ++i) element.rotOrigin[i] = source.rotOrigin[i];
+        }
+        element.unshaded = source.unshaded;
         bool hasFace = false;
         for (std::size_t dir = 0; dir < kDirections.size(); ++dir) {
             const auto& sourceFace = source.faces[dir];

@@ -19,6 +19,8 @@ public:
     double x = 0;
     double y = 0;
     double z = 0;
+    // world::Dimension ordinal — stale spawns are dropped client-side.
+    int dimension = 0;
 
     int getId() const override { return 0x49; }
     void read(PacketByteBuf& buf) override;

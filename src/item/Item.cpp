@@ -5,6 +5,7 @@
 #include "item/BucketItem.h"
 #include "item/FoodItem.h"
 #include "item/ArmorItem.h"
+#include "item/FlintAndSteelItem.h"
 
 #include <algorithm>
 
@@ -55,6 +56,8 @@ std::unique_ptr<Item> Item::forDefinition(
         return std::make_unique<BucketItem>(def.id, "minecraft:lava");
     if (id == "minecraft:bucket")
         return std::make_unique<BucketItem>(def.id, std::nullopt);
+    if (id == "minecraft:flint_and_steel")
+        return std::make_unique<FlintAndSteelItem>(def.id);
     // Java ArmorItem: "<material>_<slot>" names. Protection values are
     // Java's ArmorMaterial.protectionAmounts per slot (head,chest,legs,feet)
     // and toughness from ArmorMaterial.toughness.

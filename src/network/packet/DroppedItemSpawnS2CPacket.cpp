@@ -10,6 +10,7 @@ void DroppedItemSpawnS2CPacket::read(PacketByteBuf& buf) {
     x = buf.readDouble();
     y = buf.readDouble();
     z = buf.readDouble();
+    dimension = buf.readVarInt();
 }
 
 void DroppedItemSpawnS2CPacket::write(PacketByteBuf& buf) const {
@@ -19,6 +20,7 @@ void DroppedItemSpawnS2CPacket::write(PacketByteBuf& buf) const {
     buf.writeDouble(x);
     buf.writeDouble(y);
     buf.writeDouble(z);
+    buf.writeVarInt(dimension);
 }
 
 } // namespace network::packet::s2c::play

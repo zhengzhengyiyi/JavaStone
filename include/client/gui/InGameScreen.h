@@ -8,6 +8,7 @@
 #include "entity/ItemEntity.h"
 #include "client/GameOptions.h"
 #include "network/Packets.h"
+#include "world/Dimension.h"
 #include "network/packet/PlayerActionC2SPacket.h"
 #include "render/GameRenderer.h"
 #include "inventory/PlayerInventory.h"
@@ -86,6 +87,7 @@ private:
     struct LoadedChunk {
         int chunkX = 0;
         int chunkZ = 0;
+        int dimension = 0;
         std::vector<std::uint16_t> blocks;
         std::vector<std::uint8_t> biomes;
     };
@@ -98,6 +100,7 @@ private:
             int y = 0;
             int z = 0;
             std::uint16_t state = 0;
+            int dimension = 0;
         };
         struct PlayerPositionUpdate {
             double x = 0.0;
@@ -135,6 +138,7 @@ private:
             double x = 0.0;
             double y = 0.0;
             double z = 0.0;
+            int dimension = 0;
         };
         struct InventorySlotUpdate {
             int slot = 0;
@@ -147,6 +151,7 @@ private:
             double x = 0.0;
             double y = 0.0;
             double z = 0.0;
+            int dimension = 0;
         };
         struct VitalsUpdate {
             float health = 20.0f;
@@ -164,6 +169,8 @@ private:
         std::optional<VitalsUpdate> vitals;
         std::optional<PlayerPositionUpdate> playerPosition;
         std::optional<int> gameModeId;
+        // world::Dimension ordinal reported by DimensionChangeS2CPacket.
+        std::optional<int> pendingDimension;
     };
 
     struct ChatMessageQueue {
@@ -195,6 +202,9 @@ private:
     void applyEntityDespawnUpdates();
     void applyInventorySlotUpdates();
     void applyDroppedItemSpawnUpdates();
+    // Dimension travel (Java ClientPlayerEntity: on dimension change the
+    // client drops its world and respawns the chunk stream).
+    void applyDimensionChange();
     bool isPlayerDead() const;
     void unloadChunksOutsideViewDistance();
     void openChatScreen(bool commandMode);
@@ -215,6 +225,10 @@ private:
         double distance = 0.0;
     };
     std::optional<AnimalRaycastHit> raycastAnimal(double maxDistance) const;
+    // Entities only exist visually once their chunk's blocks have arrived —
+    // spawn packets can beat the chunk data, which used to leave animals
+    // floating over ungenerated terrain (and made them un-hittable ghosts).
+    bool isEntityChunkReady(double x, double z) const;
     bool tryAttackAnimal();
 
     Render::Window& window_;
@@ -239,6 +253,8 @@ private:
     bool invertYMouse_ = false;
 
     std::int64_t worldSeed_ = 0;
+    // world::Dimension ordinal the client snapshot currently represents.
+    int dimension_ = 0;
     std::filesystem::path worldIconPath_;
     bool worldIconPresent_ = false;
     std::chrono::steady_clock::time_point lastWorldIconUpdate_{};
@@ -293,6 +309,10 @@ private:
 
     // Dropped item entities (loot) synced from the server.
     std::vector<std::shared_ptr<entity::ItemEntity>> droppedItems_;
+    // Per-frame render subsets: only entities in loaded chunks (see
+    // isEntityChunkReady). Rebuilt each frame before gameRenderer_->render.
+    std::vector<std::shared_ptr<entity::PassiveAnimalEntity>> renderableAnimals_;
+    std::vector<std::shared_ptr<entity::ItemEntity>> renderableItems_;
     // Server-authoritative health; <=0 shows the Java-style death screen.
     float playerHealth_ = 20.0f;
     bool deathScreenWasOpen_ = false;

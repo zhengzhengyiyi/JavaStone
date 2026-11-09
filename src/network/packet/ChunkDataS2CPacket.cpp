@@ -37,6 +37,7 @@ void ChunkDataS2CPacket::read(PacketByteBuf& buf) {
     if (dataSize > 0) {
         buf.readBytes(data.data(), static_cast<std::size_t>(dataSize));
     }
+    dimension = buf.readUnsignedByte();
 }
 
 void ChunkDataS2CPacket::write(PacketByteBuf& buf) const {
@@ -58,6 +59,7 @@ void ChunkDataS2CPacket::write(PacketByteBuf& buf) const {
     if (!data.empty()) {
         buf.writeBytes(data.data(), data.size());
     }
+    buf.writeUnsignedByte(dimension);
 }
 
 } // namespace network::packet::s2c::play

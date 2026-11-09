@@ -131,6 +131,11 @@ InGameScreen::InGameScreen(Render::Window& window,
     inGameHud_ = std::make_unique<Client::Gui::Hud::InGameHud>(playerInventory_);
 
     player_.setPosition(spawnX, spawnY, spawnZ, spawnYaw, spawnPitch);
+    // Java player NBT Dimension tag decides which world snapshot the client
+    // starts with (server DimensionChange packets update it afterwards).
+    if (savedPlayer) {
+        dimension_ = static_cast<int>(::world::dimensionFromNbtId(savedPlayer->dimension));
+    }
     player_.setGameMode(gameMode_ == "creative" ? 1 : gameMode_ == "adventure" ? 2 :
                         gameMode_ == "spectator" ? 3 : 0);
     player_.initializeMovementTracking();
@@ -153,10 +158,12 @@ InGameScreen::InGameScreen(Render::Window& window,
     // Set up chunk data callback - receive chunks from server
     integratedClient_->setChunkDataCallback([chunkLoadQueue](int chunkX, int chunkZ,
                                                              const std::vector<std::uint16_t>& blocks,
-                                                             const std::vector<std::uint8_t>& biomes) {
+                                                             const std::vector<std::uint8_t>& biomes,
+                                                             int dimension) {
         LoadedChunk chunk;
         chunk.chunkX = chunkX;
         chunk.chunkZ = chunkZ;
+        chunk.dimension = dimension;
         chunk.blocks = blocks;
         chunk.biomes = biomes;
 
@@ -166,7 +173,13 @@ InGameScreen::InGameScreen(Render::Window& window,
     integratedClient_->getNetworkHandler()->setBlockUpdateCallback([chunkLoadQueue](const auto& packet) {
         std::lock_guard<std::mutex> lock(chunkLoadQueue->mutex);
         chunkLoadQueue->blockUpdates.push_back({packet.blockX, packet.blockY, packet.blockZ,
-                                                 static_cast<std::uint16_t>(packet.blockState)});
+                                                 static_cast<std::uint16_t>(packet.blockState),
+                                                 packet.dimension});
+    });
+    integratedClient_->setDimensionChangeCallback([chunkLoadQueue](const auto& packet) {
+        std::lock_guard<std::mutex> lock(chunkLoadQueue->mutex);
+        chunkLoadQueue->pendingDimension = ::world::dimensionFromName(packet.dimension) == ::world::Dimension::Nether
+            ? 1 : 0;
     });
     integratedClient_->getNetworkHandler()->setGameModeCallback([chunkLoadQueue](int gameModeId) {
         std::lock_guard<std::mutex> lock(chunkLoadQueue->mutex);
@@ -186,7 +199,7 @@ InGameScreen::InGameScreen(Render::Window& window,
     integratedClient_->getNetworkHandler()->setEntitySpawnCallback([chunkLoadQueue](const auto& packet) {
         std::lock_guard<std::mutex> lock(chunkLoadQueue->mutex);
         chunkLoadQueue->entitySpawnUpdates.push_back({packet.id, static_cast<int>(packet.entityData),
-                                                      packet.x, packet.y, packet.z});
+                                                      packet.x, packet.y, packet.z, packet.dimension});
     });
     integratedClient_->getNetworkHandler()->setEntityDespawnCallback([chunkLoadQueue](const auto& packet) {
         std::lock_guard<std::mutex> lock(chunkLoadQueue->mutex);
@@ -206,7 +219,8 @@ InGameScreen::InGameScreen(Render::Window& window,
         [chunkLoadQueue](const auto& packet) {
             std::lock_guard<std::mutex> lock(chunkLoadQueue->mutex);
             chunkLoadQueue->droppedItemSpawns.push_back(
-                {packet.entityId, packet.itemId, packet.count, packet.x, packet.y, packet.z});
+                {packet.entityId, packet.itemId, packet.count, packet.x, packet.y, packet.z,
+                 packet.dimension});
         });
 
     if (snapshot_) {
@@ -215,7 +229,9 @@ InGameScreen::InGameScreen(Render::Window& window,
         snapshotCentreZ_ = snapshot_->originZ + snapshot_->depth / 2;
         viewDistanceChanged_ = true;
     }
-    spawnPassiveAnimals();
+    // Client-side passive-animal generation disabled: entities are spawned
+    // only from server EntitySpawn packets to avoid ghost duplicates.
+    // spawnPassiveAnimals();
 
 }
 
@@ -238,6 +254,8 @@ void InGameScreen::removed() {
         position.yaw = player_.getYaw();
         position.pitch = player_.getPitch();
         position.onGround = player_.isOnGround();
+        position.dimension = ::world::dimensionNbtId(
+            dimension_ == 1 ? ::world::Dimension::Nether : ::world::Dimension::Overworld);
         if (playerInventory_) {
             position.selectedSlot = playerInventory_->getSelectedSlot();
             for (int slot = 0; slot < inventory::PlayerInventory::SLOT_COUNT; ++slot) {
@@ -389,6 +407,9 @@ void InGameScreen::tick() {
     passiveAnimals_.erase(std::remove_if(passiveAnimals_.begin(), passiveAnimals_.end(),
         [](const auto& animal) { return !animal || animal->isDead(); }), passiveAnimals_.end());
     player_.sendMovementPackets(*integratedClient_);
+    // Dimension change first: packets queued behind it belong to the new
+    // dimension and must not be filtered against the old one.
+    applyDimensionChange();
     applyBlockUpdates();
     applyEntityDamageUpdates();
     applyEntityPositionUpdates();
@@ -595,7 +616,7 @@ void InGameScreen::applyLoadedChunks() {
     // Apply several queued chunks per tick so a fresh view distance fills in
     // quickly instead of one chunk every 50 ms.
     bool changed = false;
-    for (int count = 0; count < 8; ++count) {
+    for (int count = 0; count < 16; ++count) {
         LoadedChunk chunk;
         {
             std::lock_guard<std::mutex> lock(chunkLoadQueue_->mutex);
@@ -603,6 +624,9 @@ void InGameScreen::applyLoadedChunks() {
             chunk = std::move(chunkLoadQueue_->chunks.front());
             chunkLoadQueue_->chunks.pop_front();
         }
+        // Drop chunks streamed for a different dimension (they can arrive
+        // late from the previous dimension's chunk manager).
+        if (chunk.dimension != dimension_) continue;
         const int localX = chunk.chunkX * 16 - snapshot_->originX;
         const int localZ = chunk.chunkZ * 16 - snapshot_->originZ;
         if (localX < 0 || localZ < 0 || localX + 16 > snapshot_->width || localZ + 16 > snapshot_->depth ||
@@ -623,31 +647,19 @@ void InGameScreen::applyLoadedChunks() {
                             snapshot_->biomes.begin() + static_cast<std::size_t>(localZ + z) * snapshot_->width + localX);
             }
         }
-        spawnPassiveAnimalsForChunk(chunk.chunkX, chunk.chunkZ, chunk.blocks);
+        // Client-side animal generation disabled (server packets are authoritative).
+        // spawnPassiveAnimalsForChunk(chunk.chunkX, chunk.chunkZ, chunk.blocks);
         const std::size_t chunkIndex = static_cast<std::size_t>(localZ / 16) * (snapshot_->width / 16) + localX / 16;
         snapshot_->loadedChunks[chunkIndex] = 1;
         markChunkAndAdjacentChunksDirty(chunk.chunkX, chunk.chunkZ);
         changed = true;
     }
     if (changed) {
-        spawnPassiveAnimals();
-        const std::vector<int> noHeightmap;
-        world::structure::StructureContext context{
-            snapshot_->blocks, noHeightmap, noHeightmap,
-            snapshot_->originX, snapshot_->originZ, snapshot_->width, snapshot_->depth,
-            snapshot_->minY, snapshot_->height, worldSeed_,
-            [this](int worldX, int worldZ) -> const world::gen::BiomeDefinition& {
-                const int localX = worldX - snapshot_->originX;
-                const int localZ = worldZ - snapshot_->originZ;
-                if (localX < 0 || localX >= snapshot_->width || localZ < 0 || localZ >= snapshot_->depth ||
-                    snapshot_->biomes.empty()) {
-                    return world::gen::BiomeRegistry::fromName("plains");
-                }
-                const std::size_t index = static_cast<std::size_t>(localZ) * snapshot_->width + localX;
-                return world::gen::BiomeRegistry::fromRawId(snapshot_->biomes[index]);
-            }
-        };
-        world::structure::VillageGenerator::generate(context);
+        // spawnPassiveAnimals();
+        // Structures (villages etc.) are already baked into the chunks the
+        // server sends — re-running VillageGenerator here stamped templates
+        // over the whole snapshot once per applied chunk, which dominated
+        // chunk-load time.
         snapshot_->revision = nextRevision_++;
     }
 }
@@ -675,6 +687,7 @@ void InGameScreen::applyBlockUpdates() {
     }
     bool changed = false;
     for (const auto& update : updates) {
+        if (update.dimension != dimension_) continue;
         const int localX = update.x - snapshot_->originX;
         const int localZ = update.z - snapshot_->originZ;
         if (localX < 0 || localX >= snapshot_->width || localZ < 0 || localZ >= snapshot_->depth ||
@@ -776,8 +789,11 @@ void InGameScreen::applyEntityPositionUpdates() {
     if (!updates.empty()) receivedEntityPositions_ = true;
     for (const auto& update : updates) {
         // Dropped item entities share EntityPositionS2CPacket with ids in a
-        // separate range (server kDroppedItemIdBase = 1,000,000).
-        if (update.entityId >= 1000000) {
+        // separate range (server kDroppedItemIdBase = 1,000,000). Passive
+        // animal ids start at 1,000,000,000 — the upper bound keeps their
+        // position updates out of the item branch, otherwise animalNetTargets_
+        // stays empty and the raycast freshness filter rejects every animal.
+        if (update.entityId >= 1000000 && update.entityId < 1000000000) {
             const auto item = std::find_if(droppedItems_.begin(), droppedItems_.end(),
                 [&](const auto& candidate) { return candidate && candidate->getId() == update.entityId; });
             if (item != droppedItems_.end()) {
@@ -824,6 +840,7 @@ void InGameScreen::applyEntitySpawnUpdates() {
         updates.swap(chunkLoadQueue_->entitySpawnUpdates);
     }
     for (const auto& update : updates) {
+        if (update.dimension != dimension_) continue;
         receivedEntitySpawns_ = true;
         serverSpawnedAnimalIds_.insert(update.entityId);
         const bool exists = std::any_of(passiveAnimals_.begin(), passiveAnimals_.end(),
@@ -883,6 +900,7 @@ void InGameScreen::applyDroppedItemSpawnUpdates() {
         updates.swap(chunkLoadQueue_->droppedItemSpawns);
     }
     for (const auto& update : updates) {
+        if (update.dimension != dimension_) continue;
         const auto existing = std::find_if(droppedItems_.begin(), droppedItems_.end(),
             [&](const auto& item) { return item && item->getId() == update.entityId; });
         if (existing != droppedItems_.end()) {
@@ -895,6 +913,60 @@ void InGameScreen::applyDroppedItemSpawnUpdates() {
             droppedItems_.push_back(std::move(item));
         }
     }
+}
+
+void InGameScreen::applyDimensionChange() {
+    std::optional<int> pending;
+    {
+        std::lock_guard<std::mutex> lock(chunkLoadQueue_->mutex);
+        pending.swap(chunkLoadQueue_->pendingDimension);
+    }
+    if (!pending || *pending == dimension_) return;
+    dimension_ = *pending;
+
+    // Java ClientPlayerEntity.onDimensionChanged: the client drops its
+    // world, entities and chunk state, then the server streams the new
+    // dimension's chunks around the (already teleported) player.
+    passiveAnimals_.clear();
+    droppedItems_.clear();
+    spawnedAnimalChunks_.clear();
+    animalNetTargets_.clear();
+    serverSpawnedAnimalIds_.clear();
+    receivedEntityPositions_ = false;
+    receivedEntitySpawns_ = false;
+    {
+        std::lock_guard<std::mutex> lock(chunkLoadQueue_->mutex);
+        chunkLoadQueue_->chunks.clear();
+        chunkLoadQueue_->blockUpdates.clear();
+        chunkLoadQueue_->entitySpawnUpdates.clear();
+        chunkLoadQueue_->entityPositionUpdates.clear();
+        chunkLoadQueue_->entityDamageUpdates.clear();
+        chunkLoadQueue_->entityDespawnIds.clear();
+        chunkLoadQueue_->droppedItemSpawns.clear();
+    }
+
+    // Replace the snapshot with an empty one centred on the player so
+    // maybeRechunk() re-requests the destination dimension's terrain.
+    auto empty = std::make_shared<network::WorldSnapshot>();
+    empty->minY = 0;
+    empty->width = 16;
+    empty->depth = 16;
+    empty->height = 256;
+    empty->blocks.assign(16u * 16u * 256u, 0);
+    empty->biomes.assign(16u * 16u, 0);
+    empty->loadedChunks.assign(1, 0);
+    empty->revision = nextRevision_++;
+    snapshot_ = std::move(empty);
+    if (clientWorld_) clientWorld_->setSnapshot(snapshot_);
+    const int centerChunkX = static_cast<int>(std::floor(player_.getX() / 16.0));
+    const int centerChunkZ = static_cast<int>(std::floor(player_.getZ() / 16.0));
+    snapshotCentreX_ = centerChunkX * 16;
+    snapshotCentreZ_ = centerChunkZ * 16;
+    pendingCenterChunkX_ = centerChunkX;
+    pendingCenterChunkZ_ = centerChunkZ;
+    expandedSnapshotPrepared_ = true;
+    initialMeshSubmitted_ = true;
+    viewDistanceChanged_ = true;
 }
 
 bool InGameScreen::isPlayerDead() const {
@@ -991,6 +1063,21 @@ void InGameScreen::renderWorld() {
             camZ -= forwardZ * thirdPersonDistance;
         }
 
+        // Only draw entities whose chunk blocks have actually arrived —
+        // spawn packets routinely beat chunk data during streaming.
+        renderableAnimals_.clear();
+        renderableAnimals_.reserve(passiveAnimals_.size());
+        for (const auto& animal : passiveAnimals_) {
+            if (animal && !animal->isDead() &&
+                isEntityChunkReady(animal->getX(), animal->getZ()))
+                renderableAnimals_.push_back(animal);
+        }
+        renderableItems_.clear();
+        renderableItems_.reserve(droppedItems_.size());
+        for (const auto& item : droppedItems_) {
+            if (item && isEntityChunkReady(item->getX(), item->getZ()))
+                renderableItems_.push_back(item);
+        }
         gameRenderer_->render(snapshot_, width_, height_,
                       camX, camY, camZ, camYaw, camPitch,
                       static_cast<float>(gameOptions_.fov),
@@ -1007,7 +1094,7 @@ void InGameScreen::renderWorld() {
                       swingTicks_ > 0
                           ? 1.0f - static_cast<float>(swingTicks_) / 8.0f
                           : 0.0f,
-                      passiveAnimals_, droppedItems_,
+                      renderableAnimals_, renderableItems_,
                       target.has_value(), target ? target->pos.getX() : 0,
                       target ? target->pos.getY() : 0, target ? target->pos.getZ() : 0,
                       miningHeld_ && miningPosition_.has_value() && miningProgress_ > 0.0,
@@ -1367,6 +1454,16 @@ std::optional<InGameScreen::BlockRaycastHit> InGameScreen::raycastBlock(double m
     return std::nullopt;
 }
 
+bool InGameScreen::isEntityChunkReady(double x, double z) const {
+    if (!snapshot_ || snapshot_->loadedChunks.empty()) return false;
+    const int columns = snapshot_->width / 16;
+    const int rows = snapshot_->depth / 16;
+    const int chunkX = static_cast<int>(std::floor(x / 16.0)) - snapshot_->originX / 16;
+    const int chunkZ = static_cast<int>(std::floor(z / 16.0)) - snapshot_->originZ / 16;
+    if (chunkX < 0 || chunkX >= columns || chunkZ < 0 || chunkZ >= rows) return false;
+    return snapshot_->loadedChunks[static_cast<std::size_t>(chunkZ) * columns + chunkX] != 0;
+}
+
 std::optional<InGameScreen::AnimalRaycastHit> InGameScreen::raycastAnimal(double maxDistance) const {
     const Math::Box playerBounds = player_.getBoundingBox();
     const double startX = (playerBounds.x1 + playerBounds.x2) * 0.5;
@@ -1391,6 +1488,7 @@ std::optional<InGameScreen::AnimalRaycastHit> InGameScreen::raycastAnimal(double
     const auto now = std::chrono::steady_clock::now();
     for (const auto& animal : passiveAnimals_) {
         if (!animal || animal->isDead()) continue;
+        if (!isEntityChunkReady(animal->getX(), animal->getZ())) continue;
         if (netFlowing) {
             const auto target = animalNetTargets_.find(animal->getId());
             if (target == animalNetTargets_.end() ||
@@ -1412,6 +1510,7 @@ std::optional<InGameScreen::AnimalRaycastHit> InGameScreen::raycastAnimal(double
 }
 
 void InGameScreen::spawnPassiveAnimals() {
+    return; // client-side entity generation disabled; server packets only
     // Server spawn packets are authoritative; only self-generate as a fallback
     // for servers that never send them (e.g. dedicated servers without animal sim).
     if (receivedEntitySpawns_) return;
@@ -1441,6 +1540,9 @@ void InGameScreen::spawnPassiveAnimals() {
 
 void InGameScreen::spawnPassiveAnimalsForChunk(
     int chunkX, int chunkZ, const std::vector<std::uint16_t>& blocks) {
+    return; // client-side entity generation disabled; server packets only
+    // Java: passive animals don't spawn in the Nether.
+    if (dimension_ != 0) return;
     const auto spawns = entity::generatePassiveAnimalSpawns(worldSeed_, chunkX, chunkZ, blocks);
     for (const auto& spawn : spawns) {
         const bool exists = std::any_of(passiveAnimals_.begin(), passiveAnimals_.end(), [&](const auto& animal) {

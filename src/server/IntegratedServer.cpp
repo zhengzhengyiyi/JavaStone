@@ -15,7 +15,9 @@
 #include "network/packet/PlayerInteractItemC2SPacket.h"
 #include "network/packet/UpdateHealthS2CPacket.h"
 #include "network/packet/DroppedItemSpawnS2CPacket.h"
+#include "network/packet/DimensionChangeS2CPacket.h"
 #include "world/LootTables.h"
+#include "world/structure/StructureBootstrap.h"
 #include "server/command/GameRule.h"
 #include "block/Blocks.h"
 #include "util/math/BlockPos.h"
@@ -24,6 +26,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
 #include <random>
 #include <chrono>
 #include <iostream>
@@ -46,7 +49,12 @@ IntegratedServer::IntegratedServer() {
 IntegratedServer::~IntegratedServer() {
     animalThreadRunning_ = false;
     if (animalThread_.joinable()) animalThread_.join();
-    chunkManager_.reset();
+    overworldChunkManager_.reset();
+    netherChunkManager_.reset();
+    overworldWorld_.reset();
+    netherWorld_.reset();
+    serverWorld_ = nullptr;
+    chunkManager_ = nullptr;
     {
         std::lock_guard<std::mutex> lock(autosaveMutex_);
         autosaveRunning_ = false;
@@ -58,13 +66,26 @@ IntegratedServer::~IntegratedServer() {
 
 void IntegratedServer::initialize(std::int64_t worldSeed,
                                    std::function<const ::world::gen::BiomeDefinition&(int, int)> biomeLookup) {
+    // Register all structure pools/registry entries up front, single-threaded,
+    // so parallel chunk-gen workers only ever read them.
+    ::world::structure::StructureBootstrap::initialize();
     worldSeed_ = worldSeed;
     biomeLookup_ = std::move(biomeLookup);
-    serverWorld_ = std::make_unique<world::ServerWorld>(worldSeed);
-    chunkManager_ = std::make_unique<world::ServerChunkManager>(serverWorld_.get());
+    playerDimension_ = ::world::Dimension::Overworld;
+    ensureWorld(::world::Dimension::Overworld);
+    serverWorld_ = overworldWorld_.get();
+    chunkManager_ = overworldChunkManager_.get();
 
-    // Set up chunk data callback to send packets when ready
-    chunkManager_->setChunkDataCallback([this](int chunkX, int chunkZ,
+    // Animals tick on their own 20 TPS thread so they keep moving even when
+    // the player is idle (previously they only advanced on player packets).
+    animalThreadRunning_ = true;
+    animalThread_ = std::thread([this]() { animalLoop(); });
+}
+
+void IntegratedServer::configureChunkManager(world::ServerWorld* world,
+                                             world::ServerChunkManager* manager,
+                                             ::world::Dimension dimension) {
+    manager->setChunkDataCallback([this, world, dimension](int chunkX, int chunkZ,
                                                  const std::vector<std::uint16_t>& blocks,
                                                  const std::vector<std::uint8_t>& biomes,
                                                  bool chunkWasCached) {
@@ -83,35 +104,40 @@ void IntegratedServer::initialize(std::int64_t worldSeed,
             savedChunk.blocks.assign(16u * 16u * 256u, 0);
             savedChunk.biomes.assign(16u * 16u, 0);
             savedChunk.loadedChunks = {1};
-            if (saveHandler_->loadChunk(savedChunk, chunkX, chunkZ)) {
+            if (saveHandler_->loadChunk(savedChunk, chunkX, chunkZ, dimension)) {
                 chunkBlocks = savedChunk.blocks;
                 chunkBiomes = savedChunk.biomes;
-                serverWorld_->setChunkData(chunkX, chunkZ, chunkBlocks, chunkBiomes);
+                world->setChunkData(chunkX, chunkZ, chunkBlocks, chunkBiomes);
             }
         }
-        const auto animalSpawns = ::server::command::GameRule::getBool("doMobSpawning", true)
-            ? entity::generatePassiveAnimalSpawns(worldSeed_, chunkX, chunkZ, chunkBlocks)
-            : std::vector<entity::PassiveAnimalSpawn>{};
-        for (const auto& spawn : animalSpawns) {
-            {
-                std::lock_guard<std::mutex> lock(animalsMutex_);
-                if (animals_.find(spawn.entityId) == animals_.end()) {
-                    animals_.emplace(spawn.entityId, std::make_shared<entity::PassiveAnimalEntity>(
-                        spawn.kind, spawn.entityId, spawn.x, spawn.y, spawn.z));
+        // Passive animals only exist in the Overworld (Java: they don't
+        // spawn in the Nether).
+        if (dimension == ::world::Dimension::Overworld &&
+            ::server::command::GameRule::getBool("doMobSpawning", true)) {
+            const auto animalSpawns = entity::generatePassiveAnimalSpawns(
+                worldSeed_, chunkX, chunkZ, chunkBlocks);
+            for (const auto& spawn : animalSpawns) {
+                {
+                    std::lock_guard<std::mutex> lock(animalsMutex_);
+                    if (animals_.find(spawn.entityId) == animals_.end()) {
+                        animals_.emplace(spawn.entityId, std::make_shared<entity::PassiveAnimalEntity>(
+                            spawn.kind, spawn.entityId, spawn.x, spawn.y, spawn.z));
+                    }
                 }
-            }
-            // Authoritative spawn: sent for every generated spawn (not just new
-            // ones) so the client re-learns animals it culled when chunks left
-            // view. The client dedupes by entity ID.
-            auto spawnPacket = std::make_shared<::network::packet::s2c::play::EntitySpawnS2CPacket>();
-            spawnPacket->id = spawn.entityId;
-            spawnPacket->x = spawn.x;
-            spawnPacket->y = spawn.y;
-            spawnPacket->z = spawn.z;
-            spawnPacket->entityData = entity::EntityTypes::idForKind(spawn.kind);
-            {
-                std::lock_guard<std::mutex> sendLock(networkSendMutex_);
-                networkHandler_->sendPacket(spawnPacket);
+                // Authoritative spawn: sent for every generated spawn (not just new
+                // ones) so the client re-learns animals it culled when chunks left
+                // view. The client dedupes by entity ID.
+                auto spawnPacket = std::make_shared<::network::packet::s2c::play::EntitySpawnS2CPacket>();
+                spawnPacket->id = spawn.entityId;
+                spawnPacket->x = spawn.x;
+                spawnPacket->y = spawn.y;
+                spawnPacket->z = spawn.z;
+                spawnPacket->entityData = entity::EntityTypes::idForKind(spawn.kind);
+                spawnPacket->dimension = static_cast<int>(dimension);
+                {
+                    std::lock_guard<std::mutex> sendLock(networkSendMutex_);
+                    networkHandler_->sendPacket(spawnPacket);
+                }
             }
         }
         auto chunkPacket = std::make_shared<ChunkDataS2CPacket>();
@@ -120,16 +146,443 @@ void IntegratedServer::initialize(std::int64_t worldSeed,
         chunkPacket->blocks = std::move(chunkBlocks);
         chunkPacket->biomes = std::move(chunkBiomes);
         chunkPacket->isFullChunk = true;
+        chunkPacket->dimension = static_cast<int>(dimension);
         {
             std::lock_guard<std::mutex> sendLock(networkSendMutex_);
             networkHandler_->sendPacket(chunkPacket);
         }
     });
+}
 
-    // Animals tick on their own 20 TPS thread so they keep moving even when
-    // the player is idle (previously they only advanced on player packets).
-    animalThreadRunning_ = true;
-    animalThread_ = std::thread([this]() { animalLoop(); });
+world::ServerWorld* IntegratedServer::worldFor(::world::Dimension dimension) {
+    return ensureWorld(dimension);
+}
+
+world::ServerWorld* IntegratedServer::ensureWorld(::world::Dimension dimension) {
+    std::lock_guard<std::mutex> lock(worldsMutex_);
+    if (dimension == ::world::Dimension::Nether) {
+        if (!netherWorld_) {
+            netherWorld_ = std::make_unique<world::ServerWorld>(worldSeed_, dimension);
+            netherWorld_->setDiskChunkLoader(
+                [this, dimension](int chunkX, int chunkZ,
+                                  std::vector<std::uint16_t>& blocks,
+                                  std::vector<std::uint8_t>& biomes) {
+                    return loadChunkFromDisk(chunkX, chunkZ, blocks, biomes, dimension);
+                });
+            netherChunkManager_ =
+                std::make_unique<world::ServerChunkManager>(netherWorld_.get());
+            configureChunkManager(netherWorld_.get(), netherChunkManager_.get(), dimension);
+        }
+        return netherWorld_.get();
+    }
+    if (!overworldWorld_) {
+        overworldWorld_ =
+            std::make_unique<world::ServerWorld>(worldSeed_, ::world::Dimension::Overworld);
+        overworldWorld_->setDiskChunkLoader(
+            [this](int chunkX, int chunkZ,
+                   std::vector<std::uint16_t>& blocks,
+                   std::vector<std::uint8_t>& biomes) {
+                return loadChunkFromDisk(chunkX, chunkZ, blocks, biomes,
+                                         ::world::Dimension::Overworld);
+            });
+        overworldChunkManager_ =
+            std::make_unique<world::ServerChunkManager>(overworldWorld_.get());
+        configureChunkManager(overworldWorld_.get(), overworldChunkManager_.get(),
+                              ::world::Dimension::Overworld);
+    }
+    return overworldWorld_.get();
+}
+
+bool IntegratedServer::loadChunkFromDisk(int chunkX, int chunkZ,
+        std::vector<std::uint16_t>& blocks, std::vector<std::uint8_t>& biomes,
+        ::world::Dimension dimension) {
+    if (!saveHandler_) return false;
+    ::network::WorldSnapshot savedChunk;
+    savedChunk.originX = chunkX * 16;
+    savedChunk.originZ = chunkZ * 16;
+    savedChunk.minY = 0;
+    savedChunk.width = 16;
+    savedChunk.depth = 16;
+    savedChunk.height = 256;
+    savedChunk.blocks.assign(16u * 16u * 256u, 0);
+    savedChunk.biomes.assign(16u * 16u, 0);
+    savedChunk.loadedChunks = {1};
+    if (!saveHandler_->loadChunk(savedChunk, chunkX, chunkZ, dimension)) return false;
+    blocks = std::move(savedChunk.blocks);
+    biomes = std::move(savedChunk.biomes);
+    return true;
+}
+
+world::ServerChunkManager* IntegratedServer::chunkManagerFor(::world::Dimension dimension) {
+    if (dimension == ::world::Dimension::Nether) {
+        ensureWorld(dimension);
+        return netherChunkManager_.get();
+    }
+    ensureWorld(::world::Dimension::Overworld);
+    return overworldChunkManager_.get();
+}
+
+void IntegratedServer::setActiveDimension(::world::Dimension dimension) {
+    if (dimension == ::world::Dimension::End) return; // no End world yet
+    playerDimension_ = dimension;
+    serverWorld_ = worldFor(dimension);
+    chunkManager_ = chunkManagerFor(dimension);
+    // The client dropped its world snapshot on the dimension change, so
+    // every chunk in view must stream again even if this manager already
+    // "sent" them (e.g. warmup-generated or from a previous visit).
+    chunkManager_->clearSentChunks();
+    // Stream the destination dimension's chunks around the player right away
+    // (Java sends a fresh chunk batch on dimension change).
+    double x = 0.0, z = 0.0;
+    {
+        std::lock_guard<std::mutex> lock(playerStateMutex_);
+        x = playerX_;
+        z = playerZ_;
+    }
+    requestChunksAroundPlayer(x, z, lastViewDistance_);
+    resendEntitiesForDimension(dimension);
+}
+
+namespace {
+bool isNetherPortalBlock(std::uint16_t blockId) {
+    return block::Blocks::fromRawId(blockId).name == "minecraft:nether_portal";
+}
+} // namespace
+
+void IntegratedServer::tickPortalTravel() {
+    // Java Entity.updateInPortal / baseTick portal check, run once per
+    // server tick. Standing inside a lit portal starts the travel cooldown.
+    if (portalCooldownTicks_ > 0) {
+        --portalCooldownTicks_;
+    }
+    if (!serverWorld_ || playerDimension_ == ::world::Dimension::End) return;
+    double px = 0.0, py = 0.0, pz = 0.0;
+    {
+        std::lock_guard<std::mutex> lock(playerStateMutex_);
+        px = playerX_;
+        py = playerY_;
+        pz = playerZ_;
+    }
+    const int bx = static_cast<int>(std::floor(px));
+    const int by = static_cast<int>(std::floor(py));
+    const int bz = static_cast<int>(std::floor(pz));
+    // Check the feet and head cells like Java's entity bounding-box portal
+    // test (the portal interior is 2x3, so one of these always overlaps).
+    const bool inside =
+        isNetherPortalBlock(serverWorld_->getBlock(bx, by, bz)) ||
+        isNetherPortalBlock(serverWorld_->getBlock(bx, by + 1, bz));
+    if (!inside) {
+        portalStanding_ = false;
+        portalTravelDelayTicks_ = 0;
+        return;
+    }
+    // Edge-triggered like a door: travel only when the player enters the
+    // portal volume. Java re-travels on a timer while standing inside,
+    // which ping-pongs the player between dimensions every cooldown; with
+    // full world swaps that costs a whole chunk stream each time.
+    if (portalStanding_) {
+        // A crossing is already queued: count down, then execute. If the
+        // player stepped out mid-delay the !inside branch above cancelled it.
+        if (portalTravelDelayTicks_ > 0 && --portalTravelDelayTicks_ == 0) {
+            const ::world::Dimension before = playerDimension_;
+            travelThroughPortal();
+            if (playerDimension_ == before) {
+                // Travel failed (e.g. no floor for a portal frame): let the
+                // player retry instead of leaving them stuck inside.
+                portalStanding_ = false;
+                portalCooldownTicks_ = 40;
+            }
+        }
+        return;
+    }
+    portalStanding_ = true;
+    if (portalCooldownTicks_ > 0) return;
+    beginPortalTravel();
+}
+
+void IntegratedServer::beginPortalTravel() {
+    const ::world::Dimension from = playerDimension_;
+    const ::world::Dimension to = ::world::otherDimension(from);
+    if (to == from || to == ::world::Dimension::End) return;
+
+    double px = 0.0, py = 0.0, pz = 0.0;
+    {
+        std::lock_guard<std::mutex> lock(playerStateMutex_);
+        px = playerX_;
+        py = playerY_;
+        pz = playerZ_;
+    }
+    // Java: the Nether is 1/8 scale, so positions divide/multiply by 8.
+    const double scale = ::world::coordinateScale(to) / ::world::coordinateScale(from);
+    const double tx = px * scale;
+    const double tz = pz * scale;
+
+    // Create the destination world (cheap: no chunks yet) and queue chunk
+    // generation around the arrival point on its worker pool. The crossing
+    // itself is deferred by portalTravelDelayTicks_ so createPortal's
+    // getBlock/setBlock calls hit already-generated terrain instead of
+    // synchronously generating Nether chunks on this thread.
+    world::ServerWorld* targetWorld = ensureWorld(to);
+    if (!targetWorld) return;
+    world::ServerChunkManager* manager = chunkManagerFor(to);
+    if (!manager) return;
+    // Warmup-only: generate around the arrival point without streaming
+    // packets to a client that is still in the other dimension. Radius 2
+    // (13 chunks, circular) covers the portal frame plus a small margin —
+    // Nether generation is heavy enough that a bigger warmup pegs every
+    // core and freezes the client; the rest streams after the crossing.
+    manager->requestChunksWarmup(
+        static_cast<int>(std::floor(tx / 16.0)),
+        static_cast<int>(std::floor(tz / 16.0)), 2);
+    portalTravelDelayTicks_ = 40; // ~2s at 20 TPS
+}
+
+void IntegratedServer::travelThroughPortal() {
+    const ::world::Dimension from = playerDimension_;
+    const ::world::Dimension to = ::world::otherDimension(from);
+    if (to == from) return; // the End has no portal counterpart yet
+
+    double px = 0.0, py = 0.0, pz = 0.0;
+    {
+        std::lock_guard<std::mutex> lock(playerStateMutex_);
+        px = playerX_;
+        py = playerY_;
+        pz = playerZ_;
+    }
+    // Java: the Nether is 1/8 scale, so positions divide/multiply by 8.
+    const double scale = ::world::coordinateScale(to) / ::world::coordinateScale(from);
+    const double tx = px * scale;
+    const double tz = pz * scale;
+
+    world::ServerWorld* targetWorld = ensureWorld(to);
+    if (!targetWorld) return;
+
+    // Java PortalForcer: reuse a portal near the destination if one exists,
+    // otherwise build a new obsidian frame portal.
+    std::array<int, 3> dest{};
+    if (const auto found = findPortalNear(*targetWorld, tx, py, tz)) {
+        dest = *found;
+    } else {
+        const auto created = createPortal(*targetWorld, tx, py, tz);
+        if (!created) return;
+        dest = *created;
+    }
+
+    // Packet order matters: the client swaps its world snapshot on
+    // DimensionChange before the teleport and the new dimension's chunk
+    // stream arrive.
+    double destX = 0.0, destY = 0.0, destZ = 0.0;
+    float destYaw = 0.0f, destPitch = 0.0f;
+    {
+        std::lock_guard<std::mutex> lock(playerStateMutex_);
+        playerX_ = dest[0] + 0.5;
+        playerY_ = dest[1] + 1.0;
+        playerZ_ = dest[2] + 0.5;
+        playerOnGround_ = false;
+        fallDistance_ = 0.0;
+        destX = playerX_;
+        destY = playerY_;
+        destZ = playerZ_;
+        destYaw = playerYaw_;
+        destPitch = playerPitch_;
+    }
+    {
+        std::lock_guard<std::mutex> sendLock(networkSendMutex_);
+        if (networkHandler_) {
+            auto dimensionPacket =
+                std::make_shared<::network::packet::s2c::play::DimensionChangeS2CPacket>();
+            dimensionPacket->dimension = ::world::dimensionName(to);
+            networkHandler_->sendPacket(dimensionPacket);
+
+            auto packet = std::make_shared<::network::packet::s2c::play::PlayerPositionLookS2CPacket>();
+            packet->x = destX;
+            packet->y = destY;
+            packet->z = destZ;
+            packet->yaw = destYaw;
+            packet->pitch = destPitch;
+            packet->teleportId = nextTeleportId_++;
+            networkHandler_->sendPacket(packet);
+        }
+    }
+    portalCooldownTicks_ = 80; // ~4s at 20 TPS, like Java's portal cooldown
+    setActiveDimension(to);
+}
+
+std::optional<std::array<int, 3>> IntegratedServer::findPortalNear(
+        world::ServerWorld& world, double x, double y, double z) const {
+    // Java searches a 128-block radius for an existing portal frame.
+    const auto candidates = world.portalBlocksNear(
+        static_cast<int>(std::floor(x)), static_cast<int>(std::floor(y)),
+        static_cast<int>(std::floor(z)), 128);
+    if (candidates.empty()) return std::nullopt;
+    std::array<int, 3> best{};
+    double bestDistance = std::numeric_limits<double>::max();
+    for (const auto& candidate : candidates) {
+        const double dx = candidate[0] + 0.5 - x;
+        const double dz = candidate[2] + 0.5 - z;
+        const double distance = dx * dx + dz * dz;
+        if (distance < bestDistance) {
+            bestDistance = distance;
+            best = candidate;
+        }
+    }
+    return best;
+}
+
+std::optional<std::array<int, 3>> IntegratedServer::createPortal(
+        world::ServerWorld& world, double x, double y, double z) {
+    // Java PortalForcer.createPortal: a 2x3 interior ringed by obsidian
+    // (4x5 total). Find a solid floor near the target height first.
+    const std::uint16_t obsidian = static_cast<std::uint16_t>(block::BlockId::OBSIDIAN);
+    const std::uint16_t portalId = static_cast<std::uint16_t>(block::BlockId::NETHER_PORTAL);
+    const int cx = static_cast<int>(std::floor(x));
+    const int cz = static_cast<int>(std::floor(z));
+
+    int floorY = -1;
+    const int startY = std::clamp(static_cast<int>(std::floor(y)) + 8, 8, 200);
+    for (int yy = startY; yy > 8; --yy) {
+        const std::uint16_t below = world.getBlock(cx, yy - 1, cz);
+        const std::uint16_t at = world.getBlock(cx, yy, cz);
+        const auto& belowDef = block::Blocks::fromRawId(below);
+        const auto& atDef = block::Blocks::fromRawId(at);
+        if (belowDef.solid && !belowDef.fluid &&
+            !atDef.solid && !atDef.fluid) {
+            floorY = yy;
+            break;
+        }
+    }
+    if (floorY < 0) return std::nullopt;
+
+    // Interior is x in [cx-1, cx], z fixed at cz, y in [floorY, floorY+2];
+    // the obsidian frame wraps it one block wider and taller.
+    const int x0 = cx - 1;   // interior left
+    const int x1 = cx;       // interior right
+    const int y0 = floorY;   // interior bottom
+    const int y1 = floorY + 2; // interior top
+    const int portalZ = cz;
+
+    auto setPortal = [&](int px, int py, int pz, std::uint16_t id) {
+        world.setBlock(px, py, pz, id);
+    };
+    // Clear the interior (2x3) to air, then ring it with obsidian.
+    for (int py = y0; py <= y1; ++py)
+        for (int px = x0; px <= x1; ++px)
+            setPortal(px, py, portalZ, static_cast<std::uint16_t>(block::BlockId::AIR));
+    // Frame: bottom row y0-1, top row y1+1, sides x0-1 and x1+1 across
+    // y0-1 .. y1+1, including the four corners.
+    for (int px = x0 - 1; px <= x1 + 1; ++px) {
+        setPortal(px, y0 - 1, portalZ, obsidian);
+        setPortal(px, y1 + 1, portalZ, obsidian);
+    }
+    for (int py = y0 - 1; py <= y1 + 1; ++py) {
+        setPortal(x0 - 1, py, portalZ, obsidian);
+        setPortal(x1 + 1, py, portalZ, obsidian);
+    }
+    // Interior portal blocks. axis "x" matches a portal plane spanning X
+    // (thin in Z) in the blockstate variants.
+    for (int py = y0; py <= y1; ++py)
+        for (int px = x0; px <= x1; ++px)
+            setPortal(px, py, portalZ, portalId);
+
+    // Return the bottom-centre of the interior: where an arriving player
+    // should stand.
+    return std::array<int, 3>{(x0 + x1) / 2, y0, portalZ};
+}
+
+void IntegratedServer::ensureNetherSpawn() {
+    if (netherSpawnComputed_) return;
+    netherSpawnComputed_ = true;
+    world::ServerWorld* nether = ensureWorld(::world::Dimension::Nether);
+    if (!nether) return;
+    // Java picks a safe surface column near the origin: netherrack floor
+    // with two passable blocks above, lava avoided.
+    const auto passable = [nether](int x, int y, int z) {
+        const auto& def = block::Blocks::fromRawId(nether->getBlock(x, y, z));
+        return !def.solid && !def.fluid;
+    };
+    const auto safeFloor = [nether, &passable](int x, int z) -> int {
+        for (int y = 120; y > 8; --y) {
+            const auto& floorDef = block::Blocks::fromRawId(nether->getBlock(x, y - 1, z));
+            const auto& atDef = block::Blocks::fromRawId(nether->getBlock(x, y, z));
+            const auto& headDef = block::Blocks::fromRawId(nether->getBlock(x, y + 1, z));
+            if (!floorDef.solid || floorDef.fluid) continue;
+            if (atDef.solid || atDef.fluid) continue;
+            if (headDef.solid || headDef.fluid) continue;
+            if (passable(x, y + 2, z)) return y;
+        }
+        return -1;
+    };
+    for (int radius = 0; radius <= 64 && netherSpawnY_ < 0; ++radius) {
+        for (int dx = -radius; dx <= radius && netherSpawnY_ < 0; ++dx) {
+            for (int dz = -radius; dz <= radius; ++dz) {
+                if (std::max(std::abs(dx), std::abs(dz)) != radius) continue;
+                const int y = safeFloor(dx, dz);
+                if (y > 0) {
+                    netherSpawnX_ = dx;
+                    netherSpawnY_ = y;
+                    netherSpawnZ_ = dz;
+                    break;
+                }
+            }
+        }
+    }
+    if (netherSpawnY_ < 0) {
+        // Fallback: open cavern near y=64 (still inside the netherrack band).
+        netherSpawnX_ = 0;
+        netherSpawnY_ = 64;
+        netherSpawnZ_ = 0;
+    }
+}
+
+void IntegratedServer::resendEntitiesForDimension(::world::Dimension dimension) {
+    if (!networkHandler_) return;
+    double px = 0.0, pz = 0.0;
+    {
+        std::lock_guard<std::mutex> lock(playerStateMutex_);
+        px = playerX_;
+        pz = playerZ_;
+    }
+    constexpr double radiusSquared = 128.0 * 128.0;
+    std::vector<std::shared_ptr<::network::Packet>> packets;
+    if (dimension == ::world::Dimension::Overworld) {
+        std::lock_guard<std::mutex> animalsLock(animalsMutex_);
+        for (const auto& [entityId, animal] : animals_) {
+            if (!animal || animal->isDead()) continue;
+            const double dx = animal->getX() - px;
+            const double dz = animal->getZ() - pz;
+            if (dx * dx + dz * dz > radiusSquared) continue;
+            auto spawnPacket = std::make_shared<::network::packet::s2c::play::EntitySpawnS2CPacket>();
+            spawnPacket->id = entityId;
+            spawnPacket->x = animal->getX();
+            spawnPacket->y = animal->getY();
+            spawnPacket->z = animal->getZ();
+            spawnPacket->entityData = entity::EntityTypes::idForKind(animal->getKind());
+            spawnPacket->dimension = static_cast<int>(dimension);
+            packets.push_back(std::move(spawnPacket));
+        }
+    }
+    {
+        std::lock_guard<std::mutex> itemsLock(droppedItemsMutex_);
+        for (const auto& entry : droppedItems_) {
+            if (entry.dimension != dimension) continue;
+            const auto& item = entry.item;
+            const double dx = item->getX() - px;
+            const double dz = item->getZ() - pz;
+            if (dx * dx + dz * dz > radiusSquared) continue;
+            auto spawnPacket = std::make_shared<::network::packet::s2c::play::DroppedItemSpawnS2CPacket>();
+            spawnPacket->entityId = item->getId();
+            spawnPacket->itemId = item->getItemId();
+            spawnPacket->count = item->getCount();
+            spawnPacket->x = item->getX();
+            spawnPacket->y = item->getY();
+            spawnPacket->z = item->getZ();
+            spawnPacket->dimension = static_cast<int>(dimension);
+            packets.push_back(std::move(spawnPacket));
+        }
+    }
+    if (packets.empty()) return;
+    std::lock_guard<std::mutex> sendLock(networkSendMutex_);
+    for (const auto& packet : packets) networkHandler_->sendPacket(packet);
 }
 
 void IntegratedServer::connectToNetwork(::network::InMemoryNetworkBridge& bridge) {
@@ -243,7 +696,7 @@ void IntegratedServer::handlePlayerAction(
         dropBlockLoot(targetId, packet.blockX + 0.5, packet.blockY + 0.5, packet.blockZ + 0.5);
     }
     if (serverWorld_->setBlock(packet.blockX, packet.blockY, packet.blockZ, 0)) {
-        sendBlockUpdate(packet.blockX, packet.blockY, packet.blockZ, 0);
+        sendBlockUpdate(packet.blockX, packet.blockY, packet.blockZ, 0, playerDimension_);
     }
 }
 
@@ -268,7 +721,7 @@ void IntegratedServer::handleBlockInteract(
     if (!itemObj) return;
 
     item::ItemUsageContext context;
-    context.world = serverWorld_.get();
+    context.world = serverWorld_;
     context.stack = &stack;
     context.inventory = &playerInventory_;
     context.slot = selectedSlot;
@@ -291,7 +744,7 @@ void IntegratedServer::handleBlockInteract(
     context.hitY = packet.hitY;
     context.hitZ = packet.hitZ;
     context.notifyBlockChanged = [this](int x, int y, int z, std::uint16_t state) {
-        sendBlockUpdate(x, y, z, state);
+        sendBlockUpdate(x, y, z, state, playerDimension_);
     };
     // Deferred: sendInventorySync locks inventoryMutex_, which is held
     // while item code runs — flag it and sync after releasing.
@@ -343,7 +796,7 @@ void IntegratedServer::handleInteractItem(
     if (!itemObj) return;
 
     item::ItemUsageContext context;
-    context.world = serverWorld_.get();
+    context.world = serverWorld_;
     context.stack = &stack;
     context.inventory = &playerInventory_;
     context.slot = slotIndex;
@@ -359,7 +812,7 @@ void IntegratedServer::handleInteractItem(
         context.creative = networkHandler_ && networkHandler_->gameModeId() == 1;
     }
     context.notifyBlockChanged = [this](int x, int y, int z, std::uint16_t state) {
-        sendBlockUpdate(x, y, z, state);
+        sendBlockUpdate(x, y, z, state, playerDimension_);
     };
     bool stackChanged = false;
     context.notifyStackChanged = [&stackChanged]() { stackChanged = true; };
@@ -406,7 +859,7 @@ void IntegratedServer::tickUsingItem() {
     }
 
     item::ItemUsageContext context;
-    context.world = serverWorld_.get();
+    context.world = serverWorld_;
     context.inventory = &playerInventory_;
     context.slot = slotIndex;
     {
@@ -420,7 +873,7 @@ void IntegratedServer::tickUsingItem() {
         context.creative = networkHandler_ && networkHandler_->gameModeId() == 1;
     }
     context.notifyBlockChanged = [this](int x, int y, int z, std::uint16_t state) {
-        sendBlockUpdate(x, y, z, state);
+        sendBlockUpdate(x, y, z, state, playerDimension_);
     };
     bool stackChanged = false;
     context.notifyStackChanged = [&stackChanged]() { stackChanged = true; };
@@ -458,17 +911,26 @@ void IntegratedServer::killPlayer() {
 }
 
 void IntegratedServer::respawnPlayer() {
-    // Java: ServerPlayerEntity.respawn / onDeath -> reset at world spawn with
-    // full health, food and air, then reposition the client.
+    // Java: ServerPlayerEntity.respawn / onDeath -> reset at the current
+    // dimension's spawn with full health, food and air, then reposition.
+    double respawnX = saveSpawnX_ + 0.5;
+    double respawnY = saveSpawnY_;
+    double respawnZ = saveSpawnZ_ + 0.5;
+    if (playerDimension_ == ::world::Dimension::Nether) {
+        ensureNetherSpawn();
+        respawnX = netherSpawnX_ + 0.5;
+        respawnY = netherSpawnY_;
+        respawnZ = netherSpawnZ_ + 0.5;
+    }
     {
         std::lock_guard<std::mutex> lock(playerStateMutex_);
         playerVitals_.health = playerVitals_.maxHealth;
         playerVitals_.foodLevel = 20;
         playerVitals_.saturation = 5.0f;
         playerVitals_.air = 300;
-        playerX_ = saveSpawnX_ + 0.5;
-        playerY_ = saveSpawnY_;
-        playerZ_ = saveSpawnZ_ + 0.5;
+        playerX_ = respawnX;
+        playerY_ = respawnY;
+        playerZ_ = respawnZ;
         playerYaw_ = 0.0f;
         playerPitch_ = 0.0f;
         playerOnGround_ = false;
@@ -480,9 +942,9 @@ void IntegratedServer::respawnPlayer() {
         // worlds always keep it (singleplayer default).
     }
     auto packet = std::make_shared<::network::packet::s2c::play::PlayerPositionLookS2CPacket>();
-    packet->x = saveSpawnX_ + 0.5;
-    packet->y = saveSpawnY_;
-    packet->z = saveSpawnZ_ + 0.5;
+    packet->x = respawnX;
+    packet->y = respawnY;
+    packet->z = respawnZ;
     packet->yaw = 0.0f;
     packet->pitch = 0.0f;
     packet->teleportId = nextTeleportId_++;
@@ -575,8 +1037,29 @@ void IntegratedServer::tickPlayerVitals() {
         }
     }
 
+    // Java FireBlock/LavaBlock entityInside: standing inside fire or lava
+    // deals damage (1.0 fire, 4.0 lava per half-second, approximated per 10
+    // ticks like the other hazard checks).
+    bool inFire = false, inLava = false;
+    {
+        const auto& feetDef = block::Blocks::fromRawId(serverWorld_->getBlock(
+            static_cast<int>(std::floor(px)),
+            static_cast<int>(std::floor(py)),
+            static_cast<int>(std::floor(pz))));
+        inFire = feetDef.name == "minecraft:fire";
+        inLava = feetDef.fluid && feetDef.name.find("lava") != std::string::npos;
+    }
+
     {
         std::lock_guard<std::mutex> lock(playerStateMutex_);
+        if (inFire || inLava) {
+            if (++hazardTicks_ % 10 == 0) {
+                playerVitals_.health = std::max(
+                    0.0f, playerVitals_.health - applyArmor(inLava ? 4.0f : 1.0f));
+            }
+        } else {
+            hazardTicks_ = 0;
+        }
         if (insideWall) {
             // Java deals 1.0 IN_WALL damage per tick; damage i-frames halve the
             // effective rate, approximated here as one hit every 2 ticks.
@@ -637,11 +1120,24 @@ void IntegratedServer::sendVitalsUpdate() {
 
 void IntegratedServer::sendInventorySync() {
     if (!networkHandler_) return;
+    // Every packet round-trips through the in-memory bridge synchronously
+    // (encode + decode + client dispatch on this thread), so sending all
+    // slots per change is very expensive under input spam. Diff against
+    // the last synced state and only send slots that actually changed.
     std::vector<std::pair<int, inventory::ItemStack>> slots;
     {
         std::lock_guard<std::mutex> lock(inventoryMutex_);
-        for (int i = 0; i < inventory::PlayerInventory::SLOT_COUNT; ++i)
-            slots.emplace_back(i, playerInventory_.getSlotByIndex(i));
+        if (lastSyncedSlots_.size() != inventory::PlayerInventory::SLOT_COUNT)
+            lastSyncedSlots_.assign(inventory::PlayerInventory::SLOT_COUNT, inventory::ItemStack{});
+        for (int i = 0; i < inventory::PlayerInventory::SLOT_COUNT; ++i) {
+            const auto& current = playerInventory_.getSlotByIndex(i);
+            const auto& last = lastSyncedSlots_[i];
+            if (current.item != last.item || current.count != last.count ||
+                current.damage != last.damage) {
+                lastSyncedSlots_[i] = current;
+                slots.emplace_back(i, current);
+            }
+        }
     }
     std::lock_guard<std::mutex> sendLock(networkSendMutex_);
     for (const auto& [slot, stack] : slots) {
@@ -720,20 +1216,25 @@ bool IntegratedServer::handleAnimalAttack(int entityId, float damage, float knoc
     return true;
 }
 
-void IntegratedServer::sendBlockUpdate(int x, int y, int z, std::uint16_t blockState) {
+void IntegratedServer::sendBlockUpdate(int x, int y, int z, std::uint16_t blockState,
+                                       ::world::Dimension dimension) {
     if (!networkHandler_) return;
     auto packet = std::make_shared<::network::packet::s2c::play::BlockUpdateS2CPacket>();
     packet->blockX = x;
     packet->blockY = y;
     packet->blockZ = z;
     packet->blockState = blockState;
+    packet->dimension = static_cast<int>(dimension);
     std::lock_guard<std::mutex> sendLock(networkSendMutex_);
     networkHandler_->sendPacket(packet);
 }
 
 void IntegratedServer::updatePlayerPosition(double x, double y, double z,
                                             float yaw, float pitch, bool onGround) {
-    advanceAnimalsToNow();
+    // NOTE: animalLoop already advances animals every 50ms. Running
+    // advanceAnimalsToNow here would serialize every movement packet
+    // (20+/sec while walking) behind the animal thread's AI tick on
+    // animalTickMutex_ — a major source of input-driven stalls.
     double oldY = 0.0;
     bool wasOnGround = false;
     {
@@ -825,7 +1326,8 @@ void IntegratedServer::updatePlayerPosition(double x, double y, double z,
 }
 
 void IntegratedServer::setSavedPlayer(std::string playerUuid, double x, double y, double z,
-                                      float yaw, float pitch, bool onGround) {
+                                      float yaw, float pitch, bool onGround,
+                                      ::world::Dimension dimension) {
     {
         std::lock_guard<std::mutex> lock(autosaveMutex_);
         savePlayerUuid_ = std::move(playerUuid);
@@ -838,6 +1340,14 @@ void IntegratedServer::setSavedPlayer(std::string playerUuid, double x, double y
         playerYaw_ = yaw;
         playerPitch_ = pitch;
         playerOnGround_ = onGround;
+    }
+    // Restore the dimension the player last saved in (Java player NBT
+    // Dimension tag) and stream that dimension's chunks around them.
+    if (dimension != ::world::Dimension::End) {
+        playerDimension_ = dimension;
+        serverWorld_ = worldFor(dimension);
+        chunkManager_ = chunkManagerFor(dimension);
+        requestChunksAroundPlayer(x, z, lastViewDistance_);
     }
 }
 
@@ -862,11 +1372,16 @@ void IntegratedServer::loadSavedInventory(const ::world::SavedPlayerPosition& sa
 void IntegratedServer::saveBasicData() {
     if (!saveHandler_) return;
     bool success = true;
-    if (serverWorld_) {
-        const auto dirtySnapshots = serverWorld_->createDirtySnapshots();
+    // Persist dirty chunks for every loaded dimension — each dimension has
+    // its own region directory (Java DIM-1 layout for the Nether).
+    for (const auto& [world, dimension] : {
+            std::pair<world::ServerWorld*, ::world::Dimension>{overworldWorld_.get(), ::world::Dimension::Overworld},
+            std::pair<world::ServerWorld*, ::world::Dimension>{netherWorld_.get(), ::world::Dimension::Nether}}) {
+        if (!world) continue;
+        const auto dirtySnapshots = world->createDirtySnapshots();
         for (const auto& dirty : dirtySnapshots) {
-            if (saveHandler_->saveChunks(dirty.snapshot)) {
-                serverWorld_->acknowledgeSavedChunks(dirty.chunkVersions);
+            if (saveHandler_->saveChunks(dirty.snapshot, 0, dimension)) {
+                world->acknowledgeSavedChunks(dirty.chunkVersions);
             } else {
                 success = false;
             }
@@ -882,6 +1397,7 @@ void IntegratedServer::saveBasicData() {
         player.yaw = playerYaw_;
         player.pitch = playerPitch_;
         player.onGround = playerOnGround_;
+        player.dimension = ::world::dimensionNbtId(playerDimension_);
     }
     {
         std::lock_guard<std::mutex> lock(inventoryMutex_);
@@ -908,6 +1424,10 @@ void IntegratedServer::saveBasicData() {
 }
 
 void IntegratedServer::advanceAnimalsToNow() {
+    // Passive animals only live in the Overworld; while the player is in
+    // another dimension they stay frozen (Java keeps simulating them, but
+    // they are outside the ticking area anyway).
+    if (playerDimension_ != ::world::Dimension::Overworld) return;
     std::lock_guard<std::mutex> tickLock(animalTickMutex_);
     const auto now = std::chrono::steady_clock::now();
     if (lastAnimalTickTime_ == std::chrono::steady_clock::time_point{}) {
@@ -963,7 +1483,7 @@ void IntegratedServer::advanceAnimalsToNow() {
     };
     animalContext.setBlockId = [this](int x, int y, int z, std::uint16_t blockId) -> bool {
         if (!serverWorld_ || !serverWorld_->setBlock(x, y, z, blockId)) return false;
-        sendBlockUpdate(x, y, z, blockId);
+        sendBlockUpdate(x, y, z, blockId, playerDimension_);
         return true;
     };
     animalContext.nearestPlayer = [this, playerX, playerZ]() -> std::optional<Math::Vec3d> {
@@ -1000,19 +1520,27 @@ void IntegratedServer::advanceAnimalsToNow() {
 void IntegratedServer::animalLoop() {
     while (animalThreadRunning_) {
         advanceAnimalsToNow();
-        if (serverWorld_) {
-            {
+        // Fluid/fire/block-change simulation runs for every loaded
+        // dimension (Java ticks all server worlds), each tagged with its
+        // own dimension so the client can route the updates.
+        for (const auto& [world, dimension] : {
+                std::pair<world::ServerWorld*, ::world::Dimension>{overworldWorld_.get(), ::world::Dimension::Overworld},
+                std::pair<world::ServerWorld*, ::world::Dimension>{netherWorld_.get(), ::world::Dimension::Nether}}) {
+            if (!world) continue;
+            if (world == serverWorld_) {
                 std::lock_guard<std::mutex> playerLock(playerStateMutex_);
-                serverWorld_->setFluidTickCenter(playerX_, playerZ_);
+                world->setFluidTickCenter(playerX_, playerZ_);
             }
-            serverWorld_->tickFluids();
+            world->tickFluids();
+            world->tickFires();
             // Fluid flow / reactions mutate world blocks without going
             // through the interact handlers — sync every change to the
             // client as block updates (Java sends chunk-section deltas).
-            for (const auto& change : serverWorld_->drainBlockChanges()) {
-                sendBlockUpdate(change.x, change.y, change.z, change.block);
+            for (const auto& change : world->drainBlockChanges()) {
+                sendBlockUpdate(change.x, change.y, change.z, change.block, dimension);
             }
         }
+        tickPortalTravel();
         tickUsingItem();
         tickPlayerVitals();
         tickDroppedItems();
@@ -1064,9 +1592,12 @@ void IntegratedServer::broadcastAnimalPositions() {
         despawnIds.swap(pendingEntityDespawns_);
     }
     // Dropped items reuse EntityPositionS2CPacket with ids >= kDroppedItemIdBase.
+    // Only items in the player's current dimension are broadcast.
     {
         std::lock_guard<std::mutex> itemsLock(droppedItemsMutex_);
-        for (const auto& item : droppedItems_) {
+        for (const auto& entry : droppedItems_) {
+            if (entry.dimension != playerDimension_) continue;
+            const auto& item = entry.item;
             const int itemChunkX = static_cast<int>(std::floor(item->getX() / 16.0));
             const int itemChunkZ = static_cast<int>(std::floor(item->getZ() / 16.0));
             if (std::abs(itemChunkX - playerChunkX) > broadcastChunkRadius ||
@@ -1108,7 +1639,7 @@ void IntegratedServer::dropItemStack(int itemId, int count, double x, double y, 
     item->setVelocity(toss(rng), 0.2, toss(rng));
     {
         std::lock_guard<std::mutex> lock(droppedItemsMutex_);
-        droppedItems_.push_back(item);
+        droppedItems_.push_back({item, playerDimension_});
     }
     auto packet = std::make_shared<::network::packet::s2c::play::DroppedItemSpawnS2CPacket>();
     packet->entityId = item->getId();
@@ -1117,6 +1648,7 @@ void IntegratedServer::dropItemStack(int itemId, int count, double x, double y, 
     packet->x = item->getX();
     packet->y = item->getY();
     packet->z = item->getZ();
+    packet->dimension = static_cast<int>(playerDimension_);
     std::lock_guard<std::mutex> sendLock(networkSendMutex_);
     networkHandler_->sendPacket(packet);
 }
@@ -1187,13 +1719,16 @@ bool IntegratedServer::tryPickupDroppedItem(entity::ItemEntity& item) {
 }
 
 void IntegratedServer::tickDroppedItems() {
-    if (!serverWorld_) return;
     std::vector<int> despawnIds;
     bool inventoryChanged = false;
     {
         std::lock_guard<std::mutex> lock(droppedItemsMutex_);
         for (auto it = droppedItems_.begin(); it != droppedItems_.end();) {
-            entity::ItemEntity& item = **it;
+            entity::ItemEntity& item = *it->item;
+            // Java: item entities only interact with players in their own
+            // dimension; others keep simulating in their home world.
+            world::ServerWorld* itemWorld = worldFor(it->dimension);
+            const bool playerHere = it->dimension == playerDimension_;
             item.setItemAge(item.getItemAge() + 1);
             // Java: ItemEntity discards after 6000 ticks (5 minutes).
             if (item.getItemAge() > 6000) {
@@ -1202,7 +1737,7 @@ void IntegratedServer::tickDroppedItems() {
                 continue;
             }
             const int countBefore = item.getCount();
-            if (tryPickupDroppedItem(item)) {
+            if (playerHere && tryPickupDroppedItem(item)) {
                 despawnIds.push_back(item.getId());
                 it = droppedItems_.erase(it);
                 inventoryChanged = true;
@@ -1216,8 +1751,8 @@ void IntegratedServer::tickDroppedItems() {
             }
 
             // Java ItemEntity.tick: gravity/drag/axis-separated collision.
-            item.tickWithCollision([this](const Math::Box& box) {
-                return serverWorld_->collides(box);
+            item.tickWithCollision([itemWorld](const Math::Box& box) {
+                return itemWorld && itemWorld->collides(box);
             });
             ++it;
         }
@@ -1235,6 +1770,7 @@ void IntegratedServer::tickDroppedItems() {
 
 void IntegratedServer::requestChunksAroundPlayer(double x, double z, int viewDistance) {
     if (!chunkManager_) return;
+    lastViewDistance_ = viewDistance;
 
     // Calculate player chunk position
     int playerChunkX = static_cast<int>(std::floor(x / 16.0));

@@ -4,6 +4,7 @@
 #include "network/InMemoryNetworkBridge.h"
 #include "network/PacketRegistry.h"
 #include "server/IntegratedServer.h"
+#include "world/Dimension.h"
 
 namespace client {
 
@@ -26,13 +27,14 @@ void IntegratedGameSession::start(
     int worldSpawnX, int worldSpawnY, int worldSpawnZ,
     double playerX, double playerY, double playerZ,
     float playerYaw, float playerPitch,
-    const ::world::SavedPlayerPosition* savedPlayer) {
+    const ::world::SavedPlayerPosition* savedPlayer,
+    ::world::Dimension dimension) {
     ::network::initializePacketRegistry();
     state_->server->initialize(worldSeed, std::move(biomeLookup));
     state_->server->configureAutosave(std::move(saveHandler), playerUuid,
         std::move(gameMode), std::move(levelName), worldSpawnX, worldSpawnY, worldSpawnZ);
     state_->server->setSavedPlayer(playerUuid, playerX, playerY, playerZ,
-                                   playerYaw, playerPitch, true);
+                                   playerYaw, playerPitch, true, dimension);
     if (savedPlayer) state_->server->loadSavedInventory(*savedPlayer);
     state_->client->connectToNetwork(*state_->bridge);
     state_->server->connectToNetwork(*state_->bridge);

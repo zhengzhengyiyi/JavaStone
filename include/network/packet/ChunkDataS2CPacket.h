@@ -24,6 +24,9 @@ public:
 
     // Direct block access for simplified C++ implementation
     std::vector<std::uint16_t> blocks;
+    // world::Dimension ordinal (0=overworld, 1=nether) — lets the client
+    // drop stale chunks generated for the previous dimension.
+    std::uint8_t dimension = 0;
 
     void read(PacketByteBuf& buf) override;
     void write(PacketByteBuf& buf) const override;
