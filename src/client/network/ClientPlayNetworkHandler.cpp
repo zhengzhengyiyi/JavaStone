@@ -5,6 +5,7 @@
 #include "network/packet/EntityDespawnS2CPacket.h"
 #include "network/packet/ContainerSlotUpdateS2CPacket.h"
 #include "network/packet/DroppedItemSpawnS2CPacket.h"
+#include "network/packet/DimensionChangeS2CPacket.h"
 #include "inventory/PlayerInventory.h"
 #include "util/Logger.h"
 
@@ -55,6 +56,8 @@ void ClientPlayNetworkHandler::handlePacket(const ::network::Packet& packet) {
         onHealthUpdate(*healthUpdate);
     } else if (auto itemSpawn = dynamic_cast<const ::network::packet::s2c::play::DroppedItemSpawnS2CPacket*>(&packet)) {
         onDroppedItemSpawn(*itemSpawn);
+    } else if (auto dimensionChange = dynamic_cast<const ::network::packet::s2c::play::DimensionChangeS2CPacket*>(&packet)) {
+        if (dimensionChangeCallback_) dimensionChangeCallback_(*dimensionChange);
     } else if (auto keepAlive = dynamic_cast<const ::network::packet::s2c::play::KeepAliveS2CPacket*>(&packet)) {
         // Keep-alives are handled at the connection level; ignore here.
         (void)keepAlive;
@@ -72,7 +75,8 @@ void ClientPlayNetworkHandler::onGameJoin(const ::network::packet::s2c::play::Ga
 void ClientPlayNetworkHandler::onChunkData(const ::network::packet::s2c::play::ChunkDataS2CPacket& packet) {
     // Forward chunk data to UI callback
     if (chunkDataCallback_) {
-        chunkDataCallback_(packet.chunkX, packet.chunkZ, packet.blocks, packet.biomes);
+        chunkDataCallback_(packet.chunkX, packet.chunkZ, packet.blocks, packet.biomes,
+                           static_cast<int>(packet.dimension));
     }
 }
 
@@ -148,7 +152,7 @@ void ClientPlayNetworkHandler::setChatMessageCallback(std::function<void(const s
     chatMessageCallback_ = std::move(callback);
 }
 
-void ClientPlayNetworkHandler::setChunkDataCallback(std::function<void(int, int, const std::vector<std::uint16_t>&, const std::vector<std::uint8_t>&)> callback) {
+void ClientPlayNetworkHandler::setChunkDataCallback(std::function<void(int, int, const std::vector<std::uint16_t>&, const std::vector<std::uint8_t>&, int)> callback) {
     chunkDataCallback_ = std::move(callback);
 }
 
@@ -199,6 +203,11 @@ void ClientPlayNetworkHandler::setInventorySlotUpdateCallback(
 void ClientPlayNetworkHandler::setHealthUpdateCallback(
     std::function<void(float, int, float, int)> callback) {
     healthUpdateCallback_ = std::move(callback);
+}
+
+void ClientPlayNetworkHandler::setDimensionChangeCallback(
+    std::function<void(const ::network::packet::s2c::play::DimensionChangeS2CPacket&)> callback) {
+    dimensionChangeCallback_ = std::move(callback);
 }
 
 } // namespace client::network

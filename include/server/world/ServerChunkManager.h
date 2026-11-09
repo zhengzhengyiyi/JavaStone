@@ -27,6 +27,10 @@ public:
         int chunkX;
         int chunkZ;
         int priority; // Lower = higher priority (center chunks first)
+        // Warmup requests only populate the world cache — no chunk packet
+        // is sent (used to pre-generate a portal destination before the
+        // player arrives, so travel doesn't stall on generation).
+        bool warmup = false;
     };
 
     // Callback receives the chunk data plus whether the chunk was already
@@ -39,6 +43,15 @@ public:
     // Request chunks around player position
     void requestChunksAroundPlayer(int playerChunkX, int playerChunkZ, int viewDistance,
                                    double moveDirX, double moveDirZ);
+
+    // Forget which chunks were already sent — the client drops its world
+    // snapshot on dimension change, so everything must stream again.
+    void clearSentChunks();
+
+    // Queue background generation around a point WITHOUT marking chunks as
+    // sent or replacing the pending request queue — for pre-warming a
+    // dimension before the player travels there.
+    void requestChunksWarmup(int centerChunkX, int centerChunkZ, int radius);
 
     // Set callback for when chunk data is ready to send
     void setChunkDataCallback(ChunkDataCallback callback);
@@ -58,7 +71,7 @@ private:
     std::queue<ChunkRequest> chunkQueue_;
     std::mutex queueMutex_;
     std::atomic<bool> running_;
-    std::thread workerThread_;
+    std::vector<std::thread> workerThreads_;
 
     // Track sent chunks to avoid duplicates
     std::mutex sentChunksMutex_;

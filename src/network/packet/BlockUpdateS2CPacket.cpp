@@ -10,11 +10,13 @@ void BlockUpdateS2CPacket::read(PacketByteBuf& buf) {
     blockY = pos.getY();
     blockZ = pos.getZ();
     blockState = buf.readVarInt();
+    dimension = buf.readVarInt();
 }
 
 void BlockUpdateS2CPacket::write(PacketByteBuf& buf) const {
     buf.writeLong(Math::BlockPos::asLong(blockX, blockY, blockZ));
     buf.writeVarInt(blockState);
+    buf.writeVarInt(dimension);
 }
 
 } // namespace network::packet::s2c::play

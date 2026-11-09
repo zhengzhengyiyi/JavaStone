@@ -25,17 +25,17 @@ std::string displayNameFor(const std::string& identifier) {
 } // namespace
 
 util::Registry<EntityTypeDefinition>& EntityTypes::registry() {
-    static util::Registry<EntityTypeDefinition> reg = [] {
-        util::Registry<EntityTypeDefinition> r;
+    static util::Registry<EntityTypeDefinition> reg;
+    static std::once_flag once;
+    std::call_once(once, [&] {
         // Register in PassiveAnimalKind order so rawId == kind value.
-        r.registerObject("minecraft:cow",   {"minecraft:cow",   PassiveAnimalKind::COW,   "Cow"});
-        r.registerObject("minecraft:sheep", {"minecraft:sheep", PassiveAnimalKind::SHEEP, "Sheep"});
-        r.registerObject("minecraft:pig",   {"minecraft:pig",   PassiveAnimalKind::PIG,   "Pig"});
+        reg.registerObject("minecraft:cow",   {"minecraft:cow",   PassiveAnimalKind::COW,   "Cow"});
+        reg.registerObject("minecraft:sheep", {"minecraft:sheep", PassiveAnimalKind::SHEEP, "Sheep"});
+        reg.registerObject("minecraft:pig",   {"minecraft:pig",   PassiveAnimalKind::PIG,   "Pig"});
         // Java EntityType.ITEM — non-living dropped item entity.
-        r.registerObject("minecraft:item",  {"minecraft:item",  PassiveAnimalKind::COW,   "Item",
+        reg.registerObject("minecraft:item",  {"minecraft:item",  PassiveAnimalKind::COW,   "Item",
                                              EntityTypeDefinition::Category::Item});
-        return r;
-    }();
+    });
     return reg;
 }
 

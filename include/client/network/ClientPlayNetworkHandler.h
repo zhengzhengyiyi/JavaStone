@@ -11,6 +11,7 @@
 #include "network/packet/GameStateChangeS2CPacket.h"
 #include "network/packet/UpdateHealthS2CPacket.h"
 #include "network/packet/DroppedItemSpawnS2CPacket.h"
+#include "network/packet/DimensionChangeS2CPacket.h"
 #include "network/packet/EntityDamageS2CPacket.h"
 #include "network/packet/EntityDespawnS2CPacket.h"
 #include "inventory/ItemStack.h"
@@ -65,8 +66,9 @@ public:
     // Callback for UI to receive chat messages
     void setChatMessageCallback(std::function<void(const std::string&)> callback);
 
-    // Callback for UI to receive chunk data
-    void setChunkDataCallback(std::function<void(int, int, const std::vector<std::uint16_t>&, const std::vector<std::uint8_t>&)> callback);
+    // Callback for UI to receive chunk data (dimension is the world::Dimension
+    // ordinal carried by ChunkDataS2CPacket so stale chunks can be dropped).
+    void setChunkDataCallback(std::function<void(int, int, const std::vector<std::uint16_t>&, const std::vector<std::uint8_t>&, int dimension)> callback);
     void setPlayerPositionCallback(std::function<void(double, double, double, float, float)> callback);
 
     // Last known game-join state (seed, spawn, view distance) received from
@@ -81,11 +83,14 @@ public:
     void setInventorySlotUpdateCallback(std::function<void(int, const inventory::ItemStack&)> callback);
     void setHealthUpdateCallback(std::function<void(float, int, float, int)> callback);
     void setDroppedItemSpawnCallback(std::function<void(const ::network::packet::s2c::play::DroppedItemSpawnS2CPacket&)> callback);
+    // Fired when the server switches the player's dimension (portal travel);
+    // the client must swap its world snapshot before later packets arrive.
+    void setDimensionChangeCallback(std::function<void(const ::network::packet::s2c::play::DimensionChangeS2CPacket&)> callback);
 
 private:
     SendPacketCallback sendPacket_;
     std::function<void(const std::string&)> chatMessageCallback_;
-    std::function<void(int, int, const std::vector<std::uint16_t>&, const std::vector<std::uint8_t>&)> chunkDataCallback_;
+    std::function<void(int, int, const std::vector<std::uint16_t>&, const std::vector<std::uint8_t>&, int)> chunkDataCallback_;
     std::function<void(double, double, double, float, float)> playerPositionCallback_;
     std::function<void(const ::network::packet::s2c::play::GameJoinS2CPacket&)> gameJoinCallback_;
     std::function<void(const ::network::packet::s2c::play::BlockUpdateS2CPacket&)> blockUpdateCallback_;
@@ -97,6 +102,7 @@ private:
     std::function<void(int, const inventory::ItemStack&)> inventorySlotUpdateCallback_;
     std::function<void(float, int, float, int)> healthUpdateCallback_;
     std::function<void(const ::network::packet::s2c::play::DroppedItemSpawnS2CPacket&)> droppedItemSpawnCallback_;
+    std::function<void(const ::network::packet::s2c::play::DimensionChangeS2CPacket&)> dimensionChangeCallback_;
     bool vanillaJavaProtocol_ = false;
 };
 

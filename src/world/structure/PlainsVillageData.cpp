@@ -12,9 +12,19 @@
 #include "block/Blocks.h"
 #include "block/BlockState.h"
 
+#include <atomic>
+#include <mutex>
+
 namespace world::structure {
 
 void PlainsVillageData::initialize() {
+    // Runs once: chunk generation calls this per chunk from multiple
+    // worker threads, and REGISTRY.add mutates a shared unordered_map.
+    static std::atomic<bool> done{{false}};
+    if (done.load(std::memory_order_acquire)) return;
+    static std::mutex initMutex;
+    std::lock_guard<std::mutex> initLock(initMutex);
+    if (done.load(std::memory_order_relaxed)) return;
     // Zombie processor - adds cobwebs and removes doors/torches
     auto zombieProcessor = std::make_shared<processor::RuleStructureProcessor>(
         std::vector<std::shared_ptr<processor::StructureProcessorRule>>{
@@ -215,6 +225,7 @@ void PlainsVillageData::initialize() {
         pool::StructurePool::Projection::TERRAIN_MATCHING
     );
     pool::StructurePoolBasedGenerator::REGISTRY.add(terminatorsPool);
+    done.store(true, std::memory_order_release);
 }
 
 } // namespace world::structure

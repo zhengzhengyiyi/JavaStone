@@ -20,6 +20,13 @@ struct BlockModelElementFace {
 struct BlockModelElement {
     float x0 = 0, y0 = 0, z0 = 0, x1 = 0, y1 = 0, z1 = 0; // 0..1 block space
     std::array<std::optional<BlockModelElementFace>, 6> faces;
+    // Arbitrary axis rotation for flat-quad elements (fire's tilted flame
+    // sheets rotate ±22.5° about x/z). rotAxis: 0=x, 1=y, 2=z; -1 = none.
+    // rotOrigin is block-local in 0..1 space, rotAngleDeg in degrees.
+    int rotAxis = -1;
+    float rotAngleDeg = 0.0f;
+    float rotOrigin[3] = {0.0f, 0.0f, 0.0f};
+    bool unshaded = false; // JSON "shade": false — skip face shading
 };
 
 struct BlockModelTextures {

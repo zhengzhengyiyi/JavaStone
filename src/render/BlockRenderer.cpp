@@ -30,6 +30,7 @@
 #include <mutex>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <utility>
 
 namespace Render {
@@ -209,6 +210,120 @@ FluidAnim loadFluidAnim(TextureManager* textures,
     return anim;
 }
 
+// Asset root captured at initialize() so static mesh builders can locate
+// .mcmeta files for animated block textures (fire, nether_portal, kelp...).
+std::filesystem::path g_animAssetRoot;
+
+// Lazily-resolved animation info for non-fluid block textures, keyed by the
+// resolved "minecraft/textures/..." path. Values are heap-held so pointers
+// stay valid across unordered_map rehashes; misses are cached separately.
+std::mutex g_blockAnimMutex;
+std::unordered_map<std::string, std::unique_ptr<FluidAnim>> g_blockAnim;
+std::unordered_set<std::string> g_blockAnimMiss;
+
+bool pngHeaderSize(const std::filesystem::path& path, int& width, int& height) {
+    std::ifstream input(path, std::ios::binary);
+    if (!input) return false;
+    unsigned char header[24];
+    input.read(reinterpret_cast<char*>(header), sizeof(header));
+    if (!input || header[0] != 0x89 || header[1] != 'P' ||
+        header[2] != 'N' || header[3] != 'G') return false;
+    width = (header[16] << 24) | (header[17] << 16) | (header[18] << 8) | header[19];
+    height = (header[20] << 24) | (header[21] << 16) | (header[22] << 8) | header[23];
+    return width > 0 && height > 0;
+}
+
+// Returns animation info for a block texture, or nullptr when the texture
+// has no .mcmeta "animation" (Java only animates textures that declare it).
+// Safe to call from chunk-mesh worker threads.
+const FluidAnim* blockAnimForTexture(const std::string& path) {
+    if (path.empty() || g_animAssetRoot.empty()) return nullptr;
+    {
+        std::lock_guard<std::mutex> lock(g_blockAnimMutex);
+        if (const auto it = g_blockAnim.find(path); it != g_blockAnim.end())
+            return it->second.get();
+        if (g_blockAnimMiss.count(path) != 0) return nullptr;
+    }
+
+    const std::filesystem::path imagePath = g_animAssetRoot / path;
+    int imgW = 0, imgH = 0;
+    if (!pngHeaderSize(imagePath, imgW, imgH)) {
+        std::lock_guard<std::mutex> lock(g_blockAnimMutex);
+        g_blockAnimMiss.insert(path);
+        return nullptr;
+    }
+
+    int metaW = -1, metaH = -1, frametime = 1;
+    Texts::JsonValue::Array frameList;
+    bool animated = false;
+    const std::filesystem::path metaPath = g_animAssetRoot / (path + ".mcmeta");
+    std::ifstream metaFile(metaPath);
+    if (metaFile) {
+        std::stringstream buffer;
+        buffer << metaFile.rdbuf();
+        try {
+            const Texts::JsonValue root = Texts::JsonValue::parse(buffer.str());
+            if (root.isObject() && root.contains("animation") &&
+                root.at("animation").isObject()) {
+                animated = true;
+                const Texts::JsonValue& animation = root.at("animation");
+                if (animation.contains("frametime"))
+                    frametime = std::max(1, static_cast<int>(
+                        animation.at("frametime").asNumber()));
+                if (animation.contains("width"))
+                    metaW = static_cast<int>(animation.at("width").asNumber());
+                if (animation.contains("height"))
+                    metaH = static_cast<int>(animation.at("height").asNumber());
+                if (animation.contains("frames") &&
+                    animation.at("frames").isArray()) {
+                    for (const Texts::JsonValue& f : animation.at("frames").asArray())
+                        frameList.push_back(static_cast<int>(f.asNumber()));
+                }
+            }
+        } catch (...) {
+        }
+    }
+
+    std::lock_guard<std::mutex> lock(g_blockAnimMutex);
+    if (!animated) {
+        g_blockAnimMiss.insert(path);
+        return nullptr;
+    }
+    auto anim = std::make_unique<FluidAnim>();
+    int frameW, frameH;
+    if (metaW > 0 && metaH > 0) { frameW = metaW; frameH = metaH; }
+    else if (metaW > 0) { frameW = metaW; frameH = imgH; }
+    else if (metaH > 0) { frameW = imgW; frameH = metaH; }
+    else { frameW = frameH = std::min(imgW, imgH); }
+    if (frameW <= 0 || frameH <= 0 || imgW % frameW != 0 || imgH % frameH != 0) {
+        frameW = imgW; frameH = imgH;
+    }
+    anim->frameU = static_cast<float>(frameW) / imgW;
+    anim->frameV = static_cast<float>(frameH) / imgH;
+    anim->framesPerRow = imgW / frameW;
+    anim->frameCount = anim->framesPerRow * (imgH / frameH);
+    anim->ticksPerFrame = frametime;
+    for (const Texts::JsonValue& f : frameList)
+        anim->frameList.push_back(static_cast<int>(f.asNumber()));
+    const FluidAnim* result = anim.get();
+    g_blockAnim.emplace(path, std::move(anim));
+    return result;
+}
+
+// Scales face UVs down to a single animation frame; the per-batch uvOffset
+// uniform then selects the current frame at draw time (same scheme fluids
+// use). Without this, an animated strip texture is sampled across all of
+// its frames at once — the "sliced" fire look.
+void scaleUvsForTextureAnim(std::array<std::array<float, 2>, 4>& uvs,
+                            const std::string& texturePath) {
+    const FluidAnim* anim = blockAnimForTexture(texturePath);
+    if (!anim) return;
+    for (auto& uv : uvs) {
+        uv[0] *= anim->frameU;
+        uv[1] *= anim->frameV;
+    }
+}
+
 // Returns the resolved model entry for a raw block id. In-range base
 // blocks use g_blockModels; state variants (Blocks::stateKeyOf) resolve
 // lazily through BlockModelResolver::forBlockState.
@@ -242,10 +357,14 @@ std::unordered_map<std::string, std::uint16_t> g_texMaterialIds;
 std::unordered_map<std::uint16_t, std::uint16_t> g_texMaterialBlock;
 std::unordered_map<std::uint16_t, std::string> g_texMaterialTexture;
 std::uint16_t g_nextTexMaterial = 0x4000;
+// Mesh builds run on worker threads while the render thread reads these
+// maps every frame in textureForMaterial — all access must be serialized.
+std::mutex g_texMaterialMutex;
 
 std::uint16_t blockIdFromMaterial(std::uint16_t material) {
     if ((material & MATERIAL_FACE_BIT) != 0)
         return static_cast<std::uint16_t>((material & ~MATERIAL_FACE_BIT) / 8u);
+    std::lock_guard<std::mutex> lock(g_texMaterialMutex);
     if (const auto it = g_texMaterialBlock.find(material);
         it != g_texMaterialBlock.end())
         return it->second;
@@ -286,8 +405,14 @@ std::uint16_t fluidMaterialFor(std::uint16_t block, int face) {
 std::uint16_t materialForElementFace(std::uint16_t block, int dir,
                                      const std::string& texture,
                                      const render::BlockModelTextures* entry) {
-    if (texture.empty() || (dir < 6 && texture == entry->faces[dir]))
-        return materialFor(block, dir);
+    if (texture.empty() || (dir < 6 && texture == entry->faces[dir])) {
+        // Caller already resolved `entry` — skip materialFor's redundant
+        // modelEntryFor lookup (runs once per emitted face).
+        if (entry->uniform) return block;
+        return static_cast<std::uint16_t>(
+            MATERIAL_FACE_BIT | (block * 8u + static_cast<std::uint16_t>(dir)));
+    }
+    std::lock_guard<std::mutex> lock(g_texMaterialMutex);
     const std::string key = std::to_string(block) + "|" + std::to_string(dir) +
                             "|" + texture;
     if (const auto it = g_texMaterialIds.find(key); it != g_texMaterialIds.end())
@@ -300,9 +425,12 @@ std::uint16_t materialForElementFace(std::uint16_t block, int dir,
 }
 
 std::string textureForMaterial(std::uint16_t material) {
-    if (const auto it = g_texMaterialTexture.find(material);
-        it != g_texMaterialTexture.end())
-        return it->second;
+    {
+        std::lock_guard<std::mutex> lock(g_texMaterialMutex);
+        if (const auto it = g_texMaterialTexture.find(material);
+            it != g_texMaterialTexture.end())
+            return it->second;
+    }
     if ((material & MATERIAL_FACE_BIT) != 0) {
         const std::uint16_t raw = material & ~MATERIAL_FACE_BIT;
         const std::uint16_t block = static_cast<std::uint16_t>(raw / 8u);
@@ -596,6 +724,7 @@ BlockRenderer::~BlockRenderer() { shutdown(); }
 void BlockRenderer::initialize(const std::filesystem::path& assetRoot) {
     if (initialized_) return;
     assetRoot_ = assetRoot;
+    g_animAssetRoot = assetRoot;
     textures_ = std::make_unique<TextureManager>(assetRoot);
     program_ = std::make_unique<ShaderProgram>(BLOCK_VERTEX_SHADER, BLOCK_FRAGMENT_SHADER);
     skyProgram_ = std::make_unique<ShaderProgram>(SKY_VERTEX_SHADER, SKY_FRAGMENT_SHADER);
@@ -728,27 +857,66 @@ BlockRenderer::ChunkMeshData BlockRenderer::buildChunkMesh(
         }
         return fluidInfoCache.emplace(id, info).first->second;
     };
+    // Per-chunk lookup caches: the face loop calls these for every block and
+    // every face-neighbour (tens of thousands of times per mesh), and each
+    // uncached call takes a mutex'd global registry/model lookup. Local
+    // unordered_maps turn those into plain hash hits — the single biggest
+    // mesh-build speedup, which also shortens block-edit rebuild latency.
+    std::unordered_map<std::uint16_t, const block::BlockDefinition*> defCache;
+    auto defFor = [&](std::uint16_t id) -> const block::BlockDefinition& {
+        if (const auto it = defCache.find(id); it != defCache.end()) return *it->second;
+        const block::BlockDefinition& def = block::Blocks::fromRawId(id);
+        defCache.emplace(id, &def);
+        return def;
+    };
+    std::unordered_map<std::uint16_t, bool> translucentCache;
+    auto translucent = [&](std::uint16_t m) {
+        if (const auto it = translucentCache.find(m); it != translucentCache.end())
+            return it->second;
+        const bool v = isTranslucentMaterial(m);
+        translucentCache.emplace(m, v);
+        return v;
+    };
+    std::unordered_map<std::uint16_t, const render::BlockModelTextures*> modelCache;
+    auto modelFor = [&](std::uint16_t b) -> const render::BlockModelTextures* {
+        if (const auto it = modelCache.find(b); it != modelCache.end()) return it->second;
+        const render::BlockModelTextures* e = modelEntryFor(b);
+        modelCache.emplace(b, e);
+        return e;
+    };
     auto solidAt = [&](int x, int y, int z) {
-        return block::Blocks::get(static_cast<block::BlockId>(blockAt(x, y, z))).solid;
+        return defFor(blockAt(x, y, z)).solid;
     };
     // A neighbor only occludes a face when it is an opaque full cube (like
     // Java's isOpaque). Thin/partial blocks (torches, plants, snow layers,
     // fences, stairs, ...) must not cull the faces behind them, otherwise you
-    // can see straight through terrain.
-    auto occludes = [](std::uint16_t n) {
-        if (n == 0 || isTranslucentMaterial(n)) return false;
-        if (!block::Blocks::get(static_cast<block::BlockId>(n)).solid) return false;
-        if (const render::BlockModelTextures* e = modelEntryFor(n)) {
-            if (!e->elements.empty()) {
-                for (const render::BlockModelElement& el : e->elements) {
-                    if (el.x0 > 0.001f || el.y0 > 0.001f || el.z0 > 0.001f ||
-                        el.x1 < 0.999f || el.y1 < 0.999f || el.z1 < 0.999f)
-                        return false;
+    // can see straight through terrain. Result depends only on the neighbor
+    // id, so memoize it — terrain chunks repeat the same handful of ids.
+    std::unordered_map<std::uint16_t, bool> occludeCache;
+    auto occludes = [&](std::uint16_t n) -> bool {
+        if (const auto it = occludeCache.find(n); it != occludeCache.end())
+            return it->second;
+        bool result = false;
+        if (n != 0 && !translucent(n) && defFor(n).solid) {
+            result = true;
+            if (const render::BlockModelTextures* e = modelFor(n)) {
+                if (!e->elements.empty()) {
+                    for (const render::BlockModelElement& el : e->elements) {
+                        if (el.x0 > 0.001f || el.y0 > 0.001f || el.z0 > 0.001f ||
+                            el.x1 < 0.999f || el.y1 < 0.999f || el.z1 < 0.999f) {
+                            result = false;
+                            break;
+                        }
+                    }
                 }
             }
         }
-        return true;
+        occludeCache.emplace(n, result);
+        return result;
     };
+    // Fluid faces resolve their texture path + anim frame per emitted quad;
+    // both are constant per material id within a chunk.
+    std::unordered_map<std::uint16_t, float> fluidFrameVCache;
     for (int y = 0; y < 256; ++y) {
         for (int z = 1; z <= 16; ++z) {
             for (int x = 1; x <= 16; ++x) {
@@ -756,21 +924,21 @@ BlockRenderer::ChunkMeshData BlockRenderer::buildChunkMesh(
                 if (block == 0) continue;
                 const bool isGlassPane = block == static_cast<std::uint16_t>(block::BlockId::GLASS_PANE);
                 const bool isDoor = block == static_cast<std::uint16_t>(block::BlockId::DOOR);
-                const render::BlockModelTextures* resolvedEntry = modelEntryFor(block);
+                const render::BlockModelTextures* resolvedEntry = modelFor(block);
                 const render::BlockModelTextures* modelEntry =
                     (resolvedEntry && !resolvedEntry->elements.empty())
                         ? resolvedEntry : nullptr;
                 const bool hasModelGeometry = modelEntry != nullptr;
                 // Fluids (water/lava and their level variants) have element-
                 // less models in Java and render as full translucent cubes.
-                const bool isFluidBlock = block::Blocks::fromRawId(block).fluid;
+                const bool isFluidBlock = defFor(block).fluid;
                 if (!isFluidBlock && !isGlassPane && !isDoor &&
                     !hasModelGeometry &&
-                    !block::Blocks::get(static_cast<block::BlockId>(block)).solid) {
+                    !defFor(block).solid) {
                     // Cross plants & other non-solids: the model's tintindex
                     // faces (tinted_cross etc.) ask for the biome grass tint.
-                    const std::string decorName =
-                        block::Blocks::get(static_cast<block::BlockId>(block)).name;
+                    const std::string& decorName =
+                        defFor(block).name;
                     const std::uint8_t decorBiome =
                         biomes.size() == 18 * 18 ? biomes[z * 18 + x] : 1;
                     const Vec3 decorTint =
@@ -828,7 +996,7 @@ BlockRenderer::ChunkMeshData BlockRenderer::buildChunkMesh(
                     }
                     continue;
                 }
-                const bool currentIsTranslucent = isTranslucentMaterial(block);
+                const bool currentIsTranslucent = translucent(block);
                 const std::array<std::uint16_t, 6> neighbors = {
                     blockAt(x, y + 1, z), blockAt(x, y - 1, z),
                     blockAt(x - 1, y, z), blockAt(x + 1, y, z),
@@ -845,7 +1013,7 @@ BlockRenderer::ChunkMeshData BlockRenderer::buildChunkMesh(
                 const std::array<Vec3, 6> shade = {{{1.0f,1.0f,1.0f}, {0.55f,0.55f,0.55f},
                                                      {0.78f,0.78f,0.78f}, {0.72f,0.72f,0.72f},
                                                      {0.86f,0.86f,0.86f}, {0.82f,0.82f,0.82f}}};
-                const auto blockName = block::Blocks::get(static_cast<block::BlockId>(block)).name;
+                const std::string& blockName = defFor(block).name;
                 const bool isSpruceLeaves = blockName == "minecraft:spruce_leaves";
                 const bool isBirchLeaves = blockName == "minecraft:birch_leaves";
                 const bool isBiomeTintedLeaves = blockName == "minecraft:oak_leaves" ||
@@ -875,6 +1043,110 @@ BlockRenderer::ChunkMeshData BlockRenderer::buildChunkMesh(
                             {bx + element.x0, bx + element.x1},
                             {by + element.y0, by + element.y1},
                             {bz + element.z0, bz + element.z1}};
+                        if (element.rotAxis >= 0) {
+                            // Flat quad with an arbitrary axis rotation
+                            // (fire's tilted flame sheets): emit its single
+                            // face as a rotated quad rather than box faces.
+                            const float lo[3] = {element.x0, element.y0, element.z0};
+                            const float hi[3] = {element.x1, element.y1, element.z1};
+                            int degen = -1;
+                            for (int a = 0; a < 3; ++a) {
+                                if (std::fabs(lo[a] - hi[a]) < 1e-5f) { degen = a; break; }
+                            }
+                            if (degen < 0) continue;
+                            static const int kAxisDirs[3][2] = {{2, 3}, {0, 1}, {4, 5}};
+                            int rdir = -1;
+                            for (const int d : kAxisDirs[degen]) {
+                                if (element.faces[d]) { rdir = d; break; }
+                            }
+                            if (rdir < 0) continue;
+                            const auto& rface = element.faces[rdir];
+                            if (occludes(neighbors[rdir]) ||
+                                (currentIsTranslucent && neighbors[rdir] == block)) continue;
+                            auto rcorners = elementFaceCorners(
+                                bounds[0][0], bounds[1][0], bounds[2][0],
+                                bounds[0][1], bounds[1][1], bounds[2][1], rdir);
+                            const FaceUvAxes& raxes = kFaceUvAxes[rdir];
+                            std::array<std::array<float, 2>, 4> ruvs;
+                            for (int c = 0; c < 4; ++c) {
+                                const float pv[3] = {rcorners[c][0], rcorners[c][1], rcorners[c][2]};
+                                const float tU = axisParam(pv[raxes.uAxis],
+                                                           bounds[raxes.uAxis][0],
+                                                           bounds[raxes.uAxis][1], raxes.uSign);
+                                const float tV = axisParam(pv[raxes.vAxis],
+                                                           bounds[raxes.vAxis][0],
+                                                           bounds[raxes.vAxis][1], raxes.vSign);
+                                ruvs[c] = {rface->u0 + tU * (rface->u1 - rface->u0),
+                                           rface->v0 + tV * (rface->v1 - rface->v0)};
+                            }
+                            scaleUvsForTextureAnim(ruvs, rface->texture);
+                            const Vec3 rotOrigin{bx + element.rotOrigin[0],
+                                                 by + element.rotOrigin[1],
+                                                 bz + element.rotOrigin[2]};
+                            const float rad = element.rotAngleDeg * 0.0174532925f;
+                            const float cs = std::cos(rad), sn = std::sin(rad);
+                            auto rotatePoint = [&](float px, float py, float pz,
+                                                    float& ox, float& oy, float& oz) {
+                                const float vx = px - rotOrigin[0];
+                                const float vy = py - rotOrigin[1];
+                                const float vz = pz - rotOrigin[2];
+                                if (element.rotAxis == 0) {
+                                    oy = vy * cs - vz * sn;
+                                    oz = vy * sn + vz * cs;
+                                    ox = vx;
+                                } else if (element.rotAxis == 1) {
+                                    ox = vz * sn + vx * cs;
+                                    oy = vy;
+                                    oz = vz * cs - vx * sn;
+                                } else {
+                                    ox = vx * cs - vy * sn;
+                                    oy = vx * sn + vy * cs;
+                                    oz = vz;
+                                }
+                                ox += rotOrigin[0]; oy += rotOrigin[1]; oz += rotOrigin[2];
+                            };
+                            for (auto& c : rcorners) {
+                                float ox, oy, oz;
+                                rotatePoint(c[0], c[1], c[2], ox, oy, oz);
+                                c = {ox, oy, oz};
+                            }
+                            // fire_floor0/fire_floor1 share identical geometry
+                            // (two flame frames); without the canonical-texture
+                            // nudge they z-fight into a shimmering cut-out.
+                            const bool rCanonicalTex =
+                                !rface->texture.empty() &&
+                                rface->texture == modelEntry->faces[rdir];
+                            if (!rCanonicalTex) {
+                                static const float kFaceNormal[6][3] = {
+                                    {0,1,0}, {0,-1,0}, {-1,0,0},
+                                    {1,0,0}, {0,0,-1}, {0,0,1}};
+                                float nx, ny, nz;
+                                rotatePoint(rotOrigin[0] + kFaceNormal[rdir][0],
+                                            rotOrigin[1] + kFaceNormal[rdir][1],
+                                            rotOrigin[2] + kFaceNormal[rdir][2],
+                                            nx, ny, nz);
+                                const float nd[3] = {nx - rotOrigin[0],
+                                                     ny - rotOrigin[1],
+                                                     nz - rotOrigin[2]};
+                                for (auto& c : rcorners) {
+                                    c[0] += nd[0] * 0.001f;
+                                    c[1] += nd[1] * 0.001f;
+                                    c[2] += nd[2] * 0.001f;
+                                }
+                            }
+                            Vec3 rtint = element.unshaded
+                                ? Vec3{1.0f, 1.0f, 1.0f} : shade[rdir];
+                            if (rface->tintIndex >= 0) {
+                                const Vec3 dyn = tintColorFor(
+                                    blockName, biomeId, foliageColors, grassColors);
+                                rtint = {rtint[0] * dyn[0], rtint[1] * dyn[1],
+                                         rtint[2] * dyn[2]};
+                            }
+                            appendElementQuad(materialVertices[
+                                materialForElementFace(block, rdir, rface->texture, modelEntry)],
+                                rcorners, ruvs, rtint);
+                            continue;
+                        }
                         for (int dir = 0; dir < 6; ++dir) {
                             const auto& face = element.faces[dir];
                             if (!face) continue;
@@ -896,7 +1168,8 @@ BlockRenderer::ChunkMeshData BlockRenderer::buildChunkMesh(
                             if (duplicate) continue;
                             emitted.push_back({planeAxis, quantized, dir});
 
-                            Vec3 tint = shade[dir];
+                            Vec3 tint = element.unshaded
+                                ? Vec3{1.0f, 1.0f, 1.0f} : shade[dir];
                             if (block == 4 && dir == 0) tint = {0.60f, 0.82f, 0.48f};
                             if (isWaterBlock) tint = {tint[0] * waterTint[0],
                             tint[1] * waterTint[1], tint[2] * waterTint[2]};
@@ -945,6 +1218,7 @@ BlockRenderer::ChunkMeshData BlockRenderer::buildChunkMesh(
                                 uvs[c] = {face->u0 + tU * (face->u1 - face->u0),
                                           face->v0 + tV * (face->v1 - face->v0)};
                             }
+                            scaleUvsForTextureAnim(uvs, face->texture);
                             appendElementQuad(materialVertices[
                                 materialForElementFace(block, dir, face->texture, modelEntry)],
                                 corners, uvs, tint);
@@ -1000,10 +1274,17 @@ BlockRenderer::ChunkMeshData BlockRenderer::buildChunkMesh(
                     };
                     auto emitFluid = [&](int dir, const std::array<Vec3, 4>& c) {
                         const std::uint16_t material = fluidMaterialFor(block, dir);
-                        float frameV = 1.0f;
-                        if (const auto it = g_fluidAnim.find(textureForMaterial(material));
-                            it != g_fluidAnim.end())
-                            frameV = it->second.frameV;
+                        float frameV;
+                        if (const auto cached = fluidFrameVCache.find(material);
+                            cached != fluidFrameVCache.end()) {
+                            frameV = cached->second;
+                        } else {
+                            frameV = 1.0f;
+                            if (const auto it = g_fluidAnim.find(textureForMaterial(material));
+                                it != g_fluidAnim.end())
+                                frameV = it->second.frameV;
+                            fluidFrameVCache.emplace(material, frameV);
+                        }
                         const std::array<std::array<float, 2>, 4> uvs = {{
                             {0.0f, 0.0f}, {1.0f, 0.0f},
                             {1.0f, frameV}, {0.0f, frameV}}};
@@ -1092,28 +1373,35 @@ bool BlockRenderer::isChunkLoaded(const network::WorldSnapshot& world, int chunk
 }
 
 void BlockRenderer::uploadCompletedChunkMesh() {
-    if (!pendingChunkMesh_.valid() ||
-        pendingChunkMesh_.wait_for(std::chrono::seconds(0)) != std::future_status::ready) return;
-    ChunkMeshData mesh = pendingChunkMesh_.get();
-    const std::pair<int, int> key{mesh.chunkX, mesh.chunkZ};
-    if (requestedChunkMeshes_.count(key) == 0) return;
-    ChunkGpuMesh gpuMesh;
-    if (!mesh.vertices.empty()) {
-        glGenBuffers(1, &gpuMesh.vertexBuffer);
-        glBindBuffer(GL_ARRAY_BUFFER, gpuMesh.vertexBuffer);
-        glBufferData(GL_ARRAY_BUFFER, static_cast<GLsizeiptr>(mesh.vertices.size() * sizeof(float)),
-                     mesh.vertices.data(), GL_STATIC_DRAW);
+    for (auto it = pendingChunkMeshes_.begin(); it != pendingChunkMeshes_.end();) {
+        if (it->wait_for(std::chrono::seconds(0)) != std::future_status::ready) {
+            ++it;
+            continue;
+        }
+        ChunkMeshData mesh = it->get();
+        it = pendingChunkMeshes_.erase(it);
+        const std::pair<int, int> key{mesh.chunkX, mesh.chunkZ};
+        if (requestedChunkMeshes_.count(key) == 0) continue;
+        ChunkGpuMesh gpuMesh;
+        if (!mesh.vertices.empty()) {
+            glGenBuffers(1, &gpuMesh.vertexBuffer);
+            glBindBuffer(GL_ARRAY_BUFFER, gpuMesh.vertexBuffer);
+            glBufferData(GL_ARRAY_BUFFER, static_cast<GLsizeiptr>(mesh.vertices.size() * sizeof(float)),
+                         mesh.vertices.data(), GL_STATIC_DRAW);
+        }
+        gpuMesh.batches = std::move(mesh.batches);
+        auto existing = chunkMeshes_.find(key);
+        if (existing != chunkMeshes_.end() && existing->second.vertexBuffer != 0) {
+            glDeleteBuffers(1, &existing->second.vertexBuffer);
+        }
+        chunkMeshes_[key] = std::move(gpuMesh);
     }
-    gpuMesh.batches = std::move(mesh.batches);
-    auto existing = chunkMeshes_.find(key);
-    if (existing != chunkMeshes_.end() && existing->second.vertexBuffer != 0) {
-        glDeleteBuffers(1, &existing->second.vertexBuffer);
-    }
-    chunkMeshes_[key] = std::move(gpuMesh);
 }
 
-void BlockRenderer::requestNextChunkMesh(const network::WorldSnapshot& world) {
-    if (pendingChunkMesh_.valid()) return;
+void BlockRenderer::requestNextChunkMesh(
+        std::shared_ptr<const network::WorldSnapshot> worldSnapshot) {
+    if (!worldSnapshot) return;
+    const network::WorldSnapshot& world = *worldSnapshot;
     const int columns = world.width / 16;
     const int rows = world.depth / 16;
     const int centerX = static_cast<int>(std::floor(world.width * 0.5 / 16.0));
@@ -1127,11 +1415,15 @@ void BlockRenderer::requestNextChunkMesh(const network::WorldSnapshot& world) {
                static_cast<std::int64_t>(offsetZ) * offsetZ;
     };
 
-    // Block edits jump the queue: rebuild dirtied chunks (nearest first)
-    // before any initial world-load meshes.
+    // Fill the in-flight pool: several chunk meshes build concurrently on
+    // worker threads instead of one-at-a-time, which was the main reason
+    // freshly streamed terrain took seconds to appear.
+    while (pendingChunkMeshes_.size() < kMaxPendingChunkMeshes) {
     int selectedX = 0;
     int selectedZ = 0;
     std::int64_t selectedDistance = std::numeric_limits<std::int64_t>::max();
+    // Block edits jump the queue: rebuild dirtied chunks (nearest first)
+    // before any initial world-load meshes.
     for (auto it = priorityChunkMeshes_.begin(); it != priorityChunkMeshes_.end();) {
         const std::pair<int, int> key = *it;
         if (!isChunkLoaded(world, key.first, key.second) ||
@@ -1150,7 +1442,27 @@ void BlockRenderer::requestNextChunkMesh(const network::WorldSnapshot& world) {
     if (selectedDistance != std::numeric_limits<std::int64_t>::max()) {
         priorityChunkMeshes_.erase({selectedX, selectedZ});
     } else {
-    selectedDistance = std::numeric_limits<std::int64_t>::max();
+    // Java only meshes a chunk once its edge neighbours have arrived —
+    // meshing earlier wastes a full rebuild every time an adjacent chunk
+    // lands, which dominated chunk-load time during streaming. Neighbours
+    // outside the snapshot can never load, so they count as ready; chunks
+    // whose neighbours never arrive (view-edge holes) fall back below.
+    auto neighborsReady = [&](int chunkX, int chunkZ) {
+        const int localX = chunkX - world.originX / 16;
+        const int localZ = chunkZ - world.originZ / 16;
+        static const int offsets[4][2] = {{-1, 0}, {1, 0}, {0, -1}, {0, 1}};
+        for (const auto& o : offsets) {
+            const int nx = localX + o[0];
+            const int nz = localZ + o[1];
+            if (nx < 0 || nx >= columns || nz < 0 || nz >= rows) continue;
+            if (!world.loadedChunks[static_cast<std::size_t>(nz) * columns + nx])
+                return false;
+        }
+        return true;
+    };
+    std::int64_t fallbackDistance = std::numeric_limits<std::int64_t>::max();
+    int fallbackX = 0;
+    int fallbackZ = 0;
     for (int localZ = 0; localZ < rows; ++localZ) {
         for (int localX = 0; localX < columns; ++localX) {
             const int chunkX = world.originX / 16 + localX;
@@ -1161,41 +1473,65 @@ void BlockRenderer::requestNextChunkMesh(const network::WorldSnapshot& world) {
             const int offsetZ = localZ - centerZ;
             const std::int64_t distance = static_cast<std::int64_t>(offsetX) * offsetX +
                                           static_cast<std::int64_t>(offsetZ) * offsetZ;
-            if (distance < selectedDistance) {
-                selectedDistance = distance;
-                selectedX = chunkX;
-                selectedZ = chunkZ;
+            if (neighborsReady(chunkX, chunkZ)) {
+                if (distance < selectedDistance) {
+                    selectedDistance = distance;
+                    selectedX = chunkX;
+                    selectedZ = chunkZ;
+                }
+            } else if (distance < fallbackDistance) {
+                fallbackDistance = distance;
+                fallbackX = chunkX;
+                fallbackZ = chunkZ;
             }
         }
     }
+    if (selectedDistance == std::numeric_limits<std::int64_t>::max() &&
+        fallbackDistance != std::numeric_limits<std::int64_t>::max()) {
+        selectedDistance = fallbackDistance;
+        selectedX = fallbackX;
+        selectedZ = fallbackZ;
     }
-    if (selectedDistance == std::numeric_limits<std::int64_t>::max()) return;
+    }
+    if (selectedDistance == std::numeric_limits<std::int64_t>::max()) break;
 
-    std::vector<std::uint16_t> blocks(18 * 18 * 256);
-    std::vector<std::uint8_t> biomes(18 * 18, 1);
-    const int localX = selectedX * 16 - world.originX;
-    const int localZ = selectedZ * 16 - world.originZ;
-    for (int y = 0; y < 256; ++y) {
-        for (int z = 0; z < 18; ++z) {
-            const std::size_t destination = (static_cast<std::size_t>(y) * 18 + z) * 18;
-            for (int x = 0; x < 18; ++x) {
-                blocks[destination + x] = world.getBlock(localX + x - 1, y, localZ + z - 1);
-            }
-        }
-    }
-    for (int z = 0; z < 18; ++z) {
-        for (int x = 0; x < 18; ++x) {
-            const int sampleX = localX + x - 1;
-            const int sampleZ = localZ + z - 1;
-            if (sampleX >= 0 && sampleX < world.width && sampleZ >= 0 && sampleZ < world.depth &&
-                !world.biomes.empty()) {
-                biomes[z * 18 + x] = world.biomes[static_cast<std::size_t>(sampleZ) * world.width + sampleX];
-            }
-        }
-    }
     requestedChunkMeshes_.insert({selectedX, selectedZ});
-    pendingChunkMesh_ = std::async(std::launch::async, &BlockRenderer::buildChunkMesh,
-                                   selectedX, selectedZ, std::move(blocks), std::move(biomes), foliageColors_, grassColors_);
+    // The 18x18x256 block/biome extraction (~83k lookups) runs inside the
+    // async task so the render thread only submits work, never scans.
+    pendingChunkMeshes_.push_back(std::async(std::launch::async,
+        [worldSnapshot, selectedX, selectedZ,
+         foliageColors = foliageColors_, grassColors = grassColors_]() {
+            const network::WorldSnapshot& world = *worldSnapshot;
+            std::vector<std::uint16_t> blocks(18 * 18 * 256);
+            std::vector<std::uint8_t> biomes(18 * 18, 1);
+            const int localX = selectedX * 16 - world.originX;
+            const int localZ = selectedZ * 16 - world.originZ;
+            for (int y = 0; y < 256; ++y) {
+                for (int z = 0; z < 18; ++z) {
+                    const std::size_t destination = (static_cast<std::size_t>(y) * 18 + z) * 18;
+                    for (int x = 0; x < 18; ++x) {
+                        blocks[destination + x] =
+                            world.getBlock(localX + x - 1, y, localZ + z - 1);
+                    }
+                }
+            }
+            for (int z = 0; z < 18; ++z) {
+                for (int x = 0; x < 18; ++x) {
+                    const int sampleX = localX + x - 1;
+                    const int sampleZ = localZ + z - 1;
+                    if (sampleX >= 0 && sampleX < world.width &&
+                        sampleZ >= 0 && sampleZ < world.depth &&
+                        !world.biomes.empty()) {
+                        biomes[z * 18 + x] = world.biomes[
+                            static_cast<std::size_t>(sampleZ) * world.width + sampleX];
+                    }
+                }
+            }
+            return BlockRenderer::buildChunkMesh(
+                selectedX, selectedZ, std::move(blocks), std::move(biomes),
+                foliageColors, grassColors);
+        }));
+    }
 }
 
 void BlockRenderer::render(std::shared_ptr<const network::WorldSnapshot> worldSnapshot, int width, int height,
@@ -1207,7 +1543,7 @@ void BlockRenderer::render(std::shared_ptr<const network::WorldSnapshot> worldSn
     }
     dirtyChunks_.clear();
     uploadCompletedChunkMesh();
-    requestNextChunkMesh(world);
+    requestNextChunkMesh(worldSnapshot);
 
     for (auto iterator = chunkMeshes_.begin(); iterator != chunkMeshes_.end();) {
         if (!isChunkLoaded(world, iterator->first.first, iterator->first.second)) {
@@ -1279,33 +1615,37 @@ void BlockRenderer::render(std::shared_ptr<const network::WorldSnapshot> worldSn
                     textures_->bindTexture(texture->second);
                     boundTexture = texture->second;
                 }
-                // Fluid animation strips: advance the frame like Java's
-                // Sprite.tickAnimation (frametime in 20tps ticks).
+                // Fluid + animated block textures (fire, nether_portal, ...):
+                // advance the frame like Java's Sprite.tickAnimation
+                // (frametime in 20tps ticks).
                 float uOffset = 0.0f, vOffset = 0.0f;
+                const FluidAnim* anim = nullptr;
                 if (const auto animIt = g_fluidAnim.find(texture->second);
                     animIt != g_fluidAnim.end()) {
-                    const FluidAnim& anim = animIt->second;
-                    if (anim.frameCount > 1) {
-                        const double elapsedSec =
-                            std::chrono::duration<double>(
-                                frameNow - animStart).count();
-                        const long long tick =
-                            static_cast<long long>(elapsedSec * 20.0);
-                        const long long step = anim.ticksPerFrame > 0
-                            ? tick / anim.ticksPerFrame : tick;
-                        int frameNo;
-                        if (!anim.frameList.empty()) {
-                            frameNo = anim.frameList[static_cast<std::size_t>(
-                                step % static_cast<long long>(anim.frameList.size()))];
-                        } else {
-                            frameNo = static_cast<int>(
-                                step % anim.frameCount);
-                        }
-                        const int col = frameNo % anim.framesPerRow;
-                        const int row = frameNo / anim.framesPerRow;
-                        uOffset = col * anim.frameU;
-                        vOffset = row * anim.frameV;
+                    anim = &animIt->second;
+                } else {
+                    anim = blockAnimForTexture(texture->second);
+                }
+                if (anim && anim->frameCount > 1) {
+                    const double elapsedSec =
+                        std::chrono::duration<double>(
+                            frameNow - animStart).count();
+                    const long long tick =
+                        static_cast<long long>(elapsedSec * 20.0);
+                    const long long step = anim->ticksPerFrame > 0
+                        ? tick / anim->ticksPerFrame : tick;
+                    int frameNo;
+                    if (!anim->frameList.empty()) {
+                        frameNo = anim->frameList[static_cast<std::size_t>(
+                            step % static_cast<long long>(anim->frameList.size()))];
+                    } else {
+                        frameNo = static_cast<int>(
+                            step % anim->frameCount);
                     }
+                    const int col = frameNo % anim->framesPerRow;
+                    const int row = frameNo / anim->framesPerRow;
+                    uOffset = col * anim->frameU;
+                    vOffset = row * anim->frameV;
                 }
                 if (uOffset != lastUOffset || vOffset != lastVOffset) {
                     program_->setUniform2("uvOffset", uOffset, vOffset);
@@ -1380,8 +1720,11 @@ void BlockRenderer::renderBreakingOverlay(const Camera::Matrix4& viewProjection)
 }
 
 bool BlockRenderer::isMeshPending() const {
-    return pendingChunkMesh_.valid() &&
-           pendingChunkMesh_.wait_for(std::chrono::seconds(0)) != std::future_status::ready;
+    for (const auto& future : pendingChunkMeshes_) {
+        if (future.wait_for(std::chrono::seconds(0)) != std::future_status::ready)
+            return true;
+    }
+    return false;
 }
 
 void BlockRenderer::shutdown() {
@@ -1402,6 +1745,7 @@ void BlockRenderer::shutdown() {
     requestedChunkMeshes_.clear();
     dirtyChunks_.clear();
     priorityChunkMeshes_.clear();
+    pendingChunkMeshes_.clear();
     materialTextures_.clear();
     initialized_ = false;
 }

@@ -34,6 +34,16 @@ public:
     // Like surfaceYAfterCaves but returns the topmost non-fluid block, i.e.
     // the seabed/ground under water (Java OCEAN_FLOOR_WG semantics).
     static int surfaceYAfterCavesSolid(std::int64_t worldSeed, int worldX, int worldZ);
+    // Nether terrain (simplified Java NetherChunkGenerator): netherrack
+    // highlands over a lava sea, bedrock floor/ceiling, 3-D cave carving,
+    // glowstone and nether quartz ore. Biome map is uniformly "nether".
+    static std::vector<std::uint16_t> generateNetherBlockVolume(std::int64_t worldSeed,
+                                                              int originX, int originZ,
+                                                              int width, int depth,
+                                                              int minY, int height);
+    static std::vector<std::uint8_t> generateNetherBiomeMap(std::int64_t worldSeed,
+                                                           int originX, int originZ,
+                                                           int width, int depth);
 };
 
 } // namespace world

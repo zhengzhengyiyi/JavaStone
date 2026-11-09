@@ -17,8 +17,47 @@ int floorDivChunk(int value) {
 
 }
 
-ServerWorld::ServerWorld(std::int64_t seed) : seed_(seed) {
+ServerWorld::ServerWorld(std::int64_t seed, ::world::Dimension dimension)
+    : seed_(seed), dimension_(dimension) {
     // ChunkGenerator will be implemented later
+}
+
+bool ServerWorld::isPortalBlockId(std::uint16_t blockId) {
+    return block::Blocks::fromRawId(blockId).name == "minecraft:nether_portal";
+}
+
+std::vector<std::array<int, 3>> ServerWorld::portalBlocksNear(
+        int x, int y, int z, int maxDistance) const {
+    std::vector<std::array<int, 3>> result;
+    std::lock_guard<std::mutex> lock(chunksMutex_);
+    for (const auto& pos : portalBlocks_) {
+        const int dx = pos[0] - x, dy = pos[1] - y, dz = pos[2] - z;
+        if (dx * dx + dy * dy + dz * dz <= maxDistance * maxDistance)
+            result.push_back(pos);
+    }
+    return result;
+}
+
+void ServerWorld::indexPortalBlocksInChunk(const ChunkData& chunk, int chunkX, int chunkZ) {
+    // Drop stale entries for this chunk, then record every portal cell.
+    const int x0 = chunkX * 16, z0 = chunkZ * 16;
+    for (auto it = portalBlocks_.begin(); it != portalBlocks_.end();) {
+        if (it->at(0) >= x0 && it->at(0) < x0 + 16 &&
+            it->at(2) >= z0 && it->at(2) < z0 + 16) {
+            it = portalBlocks_.erase(it);
+        } else {
+            ++it;
+        }
+    }
+    for (int y = 0; y < 256; ++y) {
+        for (int lz = 0; lz < 16; ++lz) {
+            for (int lx = 0; lx < 16; ++lx) {
+                if (isPortalBlockId(chunk.blocks[(static_cast<std::size_t>(y) * 16 + lz) * 16 + lx])) {
+                    portalBlocks_.insert({x0 + lx, y, z0 + lz});
+                }
+            }
+        }
+    }
 }
 
 bool ServerWorld::generateChunk(int chunkX, int chunkZ,
@@ -32,14 +71,19 @@ bool ServerWorld::generateChunk(int chunkX, int chunkZ,
             return true;
         }
     }
-    // Generate outside the lock: terrain generation is expensive and would
-    // otherwise stall every getBlock/collides query for its whole duration.
-    ChunkData data = makeChunkData(chunkX, chunkZ);
+    // Cache miss: prefer saved terrain over fresh generation so player
+    // edits (portal frames, placed/broken blocks) survive every access
+    // path, not just the chunk streamer.
+    bool fromDisk = false;
+    ChunkData data = loadOrGenerateChunkData(chunkX, chunkZ, fromDisk);
     std::lock_guard<std::mutex> lock(chunksMutex_);
     auto [iterator, inserted] = chunks_.try_emplace({chunkX, chunkZ}, std::move(data));
     // Fresh terrain can contain fluids (springs, carved water) — schedule
     // their ticks like setChunkData does for loaded chunks.
-    if (inserted) scheduleFluidsInChunk(iterator->second, chunkX, chunkZ);
+    if (inserted) {
+        scheduleFluidsInChunk(iterator->second, chunkX, chunkZ);
+        if (fromDisk) indexPortalBlocksInChunk(iterator->second, chunkX, chunkZ);
+    }
     blocks = iterator->second.blocks;
     biomes = iterator->second.biomes;
     return !inserted;
@@ -86,7 +130,11 @@ bool ServerWorld::setBlockRaw(int x, int y, int z, std::uint16_t blockId) {
             // No change -> report false so fluid spread doesn't retrigger
             // neighbor notifications (and reschedule) every tick forever.
             if (currentBlock == blockId) return false;
+            if (isPortalBlockId(currentBlock))
+                portalBlocks_.erase({x, y, z});
             currentBlock = blockId;
+            if (isPortalBlockId(blockId))
+                portalBlocks_.insert({x, y, z});
             dirtyChunks_[{chunkX, chunkZ}] = ++chunkRevision_;
             {
                 std::lock_guard<std::mutex> changeLock(blockChangeMutex_);
@@ -101,7 +149,11 @@ bool ServerWorld::setBlockRaw(int x, int y, int z, std::uint16_t blockId) {
     if (!chunk) return false;
     std::uint16_t& currentBlock = chunk->blocks[index];
     if (currentBlock == blockId) return false;
+    if (isPortalBlockId(currentBlock))
+        portalBlocks_.erase({x, y, z});
     currentBlock = blockId;
+    if (isPortalBlockId(blockId))
+        portalBlocks_.insert({x, y, z});
     dirtyChunks_[{chunkX, chunkZ}] = ++chunkRevision_;
     {
         std::lock_guard<std::mutex> changeLock(blockChangeMutex_);
@@ -128,6 +180,7 @@ void ServerWorld::setChunkData(int chunkX, int chunkZ, std::vector<std::uint16_t
         chunk.blocks = std::move(blocks);
         chunk.biomes = std::move(biomes);
         dirtyChunks_.erase({chunkX, chunkZ});
+        indexPortalBlocksInChunk(chunk, chunkX, chunkZ);
         scheduleFluidsInChunk(chunk, chunkX, chunkZ);
     }
 }
@@ -314,11 +367,32 @@ ServerWorld::ChunkData* ServerWorld::findChunkLocked(int chunkX, int chunkZ) {
 
 ServerWorld::ChunkData ServerWorld::makeChunkData(int chunkX, int chunkZ) const {
     ChunkData data;
-    data.blocks = ::world::ChunkSerializer::generateBlockVolume(
-        seed_, chunkX * 16, chunkZ * 16, 16, 16, 0, 256);
-    data.biomes = ::world::ChunkSerializer::generateBiomeMap(
-        seed_, chunkX * 16, chunkZ * 16, 16, 16);
+    if (dimension_ == ::world::Dimension::Nether) {
+        data.blocks = ::world::ChunkSerializer::generateNetherBlockVolume(
+            seed_, chunkX * 16, chunkZ * 16, 16, 16, 0, 256);
+        data.biomes = ::world::ChunkSerializer::generateNetherBiomeMap(
+            seed_, chunkX * 16, chunkZ * 16, 16, 16);
+    } else {
+        data.blocks = ::world::ChunkSerializer::generateBlockVolume(
+            seed_, chunkX * 16, chunkZ * 16, 16, 16, 0, 256);
+        data.biomes = ::world::ChunkSerializer::generateBiomeMap(
+            seed_, chunkX * 16, chunkZ * 16, 16, 16);
+    }
     return data;
+}
+
+ServerWorld::ChunkData ServerWorld::loadOrGenerateChunkData(
+        int chunkX, int chunkZ, bool& fromDisk) {
+    ChunkData data;
+    if (diskChunkLoader_ &&
+        diskChunkLoader_(chunkX, chunkZ, data.blocks, data.biomes) &&
+        data.blocks.size() == 16u * 16u * 256u &&
+        data.biomes.size() == 16u * 16u) {
+        fromDisk = true;
+        return data;
+    }
+    fromDisk = false;
+    return makeChunkData(chunkX, chunkZ);
 }
 
 void ServerWorld::ensureChunk(int chunkX, int chunkZ) {
@@ -326,10 +400,19 @@ void ServerWorld::ensureChunk(int chunkX, int chunkZ) {
         std::lock_guard<std::mutex> lock(chunksMutex_);
         if (chunks_.find({chunkX, chunkZ}) != chunks_.end()) return;
     }
-    ChunkData data = makeChunkData(chunkX, chunkZ);
+    // Runs on the dedicated server thread (or animal/autosave threads for
+    // AI/fluid queries) — never the render thread, since C2S packets are
+    // dispatched asynchronously by InMemoryNetworkBridge. Like Java's
+    // ServerWorld, a cache miss lazily loads saved terrain or generates
+    // it; the stall lands on the server tick, not on FPS.
+    bool fromDisk = false;
+    ChunkData data = loadOrGenerateChunkData(chunkX, chunkZ, fromDisk);
     std::lock_guard<std::mutex> lock(chunksMutex_);
     auto [iterator, inserted] = chunks_.try_emplace({chunkX, chunkZ}, std::move(data));
-    if (inserted) scheduleFluidsInChunk(iterator->second, chunkX, chunkZ);
+    if (inserted) {
+        scheduleFluidsInChunk(iterator->second, chunkX, chunkZ);
+        if (fromDisk) indexPortalBlocksInChunk(iterator->second, chunkX, chunkZ);
+    }
 }
 
 // ============================================================
@@ -828,6 +911,37 @@ void ServerWorld::tickFluids() {
     // notifyFluidNeighbors -> scheduleFluidTick which takes the same lock.
     for (const auto& pos : work)
         onFluidScheduledTick(pos.x, pos.y, pos.z);
+}
+
+void ServerWorld::igniteFire(int x, int y, int z, int ticksLeft) {
+    std::lock_guard<std::mutex> lock(fireMutex_);
+    for (auto& fire : fires_) {
+        if (fire.x == x && fire.y == y && fire.z == z) {
+            fire.ticksLeft = std::max(fire.ticksLeft, ticksLeft);
+            return;
+        }
+    }
+    fires_.push_back({x, y, z, ticksLeft});
+}
+
+void ServerWorld::tickFires() {
+    std::vector<FirePos> expired;
+    {
+        std::lock_guard<std::mutex> lock(fireMutex_);
+        for (auto it = fires_.begin(); it != fires_.end();) {
+            if (--it->ticksLeft <= 0) {
+                expired.push_back(*it);
+                it = fires_.erase(it);
+            } else {
+                ++it;
+            }
+        }
+    }
+    for (const auto& pos : expired) {
+        const std::uint16_t current = getBlock(pos.x, pos.y, pos.z);
+        if (block::Blocks::fromRawId(current).name == "minecraft:fire")
+            setBlock(pos.x, pos.y, pos.z, 0);
+    }
 }
 
 void ServerWorld::onFluidScheduledTick(int x, int y, int z) {

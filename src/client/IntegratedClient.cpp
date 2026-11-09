@@ -51,8 +51,13 @@ void IntegratedClient::setChatMessageCallback(std::function<void(const std::stri
     networkHandler_->setChatMessageCallback(std::move(callback));
 }
 
-void IntegratedClient::setChunkDataCallback(std::function<void(int, int, const std::vector<std::uint16_t>&, const std::vector<std::uint8_t>&)> callback) {
+void IntegratedClient::setChunkDataCallback(std::function<void(int, int, const std::vector<std::uint16_t>&, const std::vector<std::uint8_t>&, int)> callback) {
     networkHandler_->setChunkDataCallback(std::move(callback));
+}
+
+void IntegratedClient::setDimensionChangeCallback(
+    std::function<void(const ::network::packet::s2c::play::DimensionChangeS2CPacket&)> callback) {
+    networkHandler_->setDimensionChangeCallback(std::move(callback));
 }
 
 void IntegratedClient::sendPlayerMovement(double x, double y, double z, float yaw, float pitch, bool onGround,

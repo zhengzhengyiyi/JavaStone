@@ -32,6 +32,7 @@
 #include "network/packet/PlayerInteractEntityC2SPacket.h"
 #include "network/packet/EntityDamageS2CPacket.h"
 #include "network/packet/DroppedItemSpawnS2CPacket.h"
+#include "network/packet/DimensionChangeS2CPacket.h"
 #include "network/packet/EntityDespawnS2CPacket.h"
 
 namespace network {
@@ -132,6 +133,13 @@ void initializePacketRegistry() {
     registry.registerPacket(NetworkState::PLAY, NetworkSide::CLIENTBOUND, 0x49,
         []() -> std::unique_ptr<Packet> {
             return std::make_unique<packet::s2c::play::DroppedItemSpawnS2CPacket>();
+        });
+
+    // Private C++ extension: dimension change (portal travel). Mirrors the
+    // dimension field of Java's PlayerRespawnS2CPacket.
+    registry.registerPacket(NetworkState::PLAY, NetworkSide::CLIENTBOUND, 0x80,
+        []() -> std::unique_ptr<Packet> {
+            return std::make_unique<packet::s2c::play::DimensionChangeS2CPacket>();
         });
 
     // PLAY state - SERVERBOUND

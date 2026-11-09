@@ -185,6 +185,10 @@ public:
                 std::int32_t value = 0;
                 if (!readInt(value)) return false;
                 position.selectedSlot = value;
+            } else if (type == 3 && name == "Dimension") {
+                std::int32_t value = 0;
+                if (!readInt(value)) return false;
+                position.dimension = value;
             } else if (type == 9 && name == "Inventory") {
                 if (!readInventory(position.inventory)) return false;
             } else if (!skipPayload(type)) {
@@ -707,7 +711,7 @@ void writePlayerNbt(NbtWriter& writer, const std::string& playerUuid,
     writer.tag(1, "OnGround");
     writer.byte(position.onGround ? 1 : 0);
     writer.tag(3, "Dimension");
-    writer.intValue(0);
+    writer.intValue(position.dimension);
     writer.tag(1, "Invulnerable");
     writer.byte(0);
     writer.tag(3, "PortalCooldown");
@@ -928,11 +932,22 @@ bool WorldSaveHandler::saveWorld(std::int64_t worldSeed, const std::string& game
     return true;
 }
 
-bool WorldSaveHandler::saveChunks(const network::WorldSnapshot& snapshot, std::int64_t lastUpdate) {
+std::filesystem::path WorldSaveHandler::dimensionDirectory(
+        const std::string& worldDir, ::world::Dimension dimension) {
+    switch (dimension) {
+        case ::world::Dimension::Nether: return std::filesystem::path(worldDir) / "DIM-1";
+        case ::world::Dimension::End:   return std::filesystem::path(worldDir) / "DIM1";
+        default:                        return std::filesystem::path(worldDir);
+    }
+}
+
+bool WorldSaveHandler::saveChunks(const network::WorldSnapshot& snapshot, std::int64_t lastUpdate,
+                                  ::world::Dimension dimension) {
     std::lock_guard<std::mutex> lock(ioMutex_);
     if (!snapshot.isValid() || snapshot.minY != 0 || snapshot.height < 256) return false;
 
-    const std::filesystem::path regionDirectory = std::filesystem::path(worldName_) / "region";
+    const std::filesystem::path regionDirectory =
+        dimensionDirectory(worldName_, dimension) / "region";
     std::error_code error;
     std::filesystem::create_directories(regionDirectory, error);
     if (error) return false;
@@ -985,16 +1000,18 @@ bool WorldSaveHandler::saveChunks(const network::WorldSnapshot& snapshot, std::i
         const std::filesystem::path path = regionDirectory /
             ("r." + std::to_string(regionX) + "." + std::to_string(regionZ) + ".mca");
         if (!writeRegion(path, entry.second, timestamp)) return false;
-        regionCache_.erase({regionX, regionZ});
+        regionCache_.erase({::world::dimensionName(dimension), regionX, regionZ});
     }
     return true;
 }
 
 std::vector<std::uint8_t> WorldSaveHandler::emptyRegionBytes_;
 
-const std::vector<std::uint8_t>& WorldSaveHandler::regionBytes(int regionX, int regionZ) const {
-    const auto key = std::make_pair(regionX, regionZ);
-    const std::filesystem::path path = std::filesystem::path(worldName_) / "region" /
+const std::vector<std::uint8_t>& WorldSaveHandler::regionBytes(
+        int regionX, int regionZ, ::world::Dimension dimension) const {
+    const auto key = std::make_tuple(::world::dimensionName(dimension), regionX, regionZ);
+    const std::filesystem::path path =
+        dimensionDirectory(worldName_, dimension) / "region" /
         ("r." + std::to_string(regionX) + "." + std::to_string(regionZ) + ".mca");
     std::error_code error;
     const auto writeTime = std::filesystem::last_write_time(path, error);
@@ -1019,29 +1036,33 @@ const std::vector<std::uint8_t>& WorldSaveHandler::regionBytes(int regionX, int 
     return entry.second;
 }
 
-bool WorldSaveHandler::loadChunk(network::WorldSnapshot& snapshot, int chunkX, int chunkZ) const {
+bool WorldSaveHandler::loadChunk(network::WorldSnapshot& snapshot, int chunkX, int chunkZ,
+                                 ::world::Dimension dimension) const {
     std::lock_guard<std::mutex> lock(ioMutex_);
     const int regionX = floorDiv(chunkX, 32);
     const int regionZ = floorDiv(chunkZ, 32);
     const std::size_t localIndex = static_cast<std::size_t>(chunkX - regionX * 32) +
                                    static_cast<std::size_t>(chunkZ - regionZ * 32) * 32;
     std::vector<std::uint8_t> nbt;
-    return readChunkNbt(regionBytes(regionX, regionZ), localIndex, nbt) &&
+    return readChunkNbt(regionBytes(regionX, regionZ, dimension), localIndex, nbt) &&
            ChunkSerializer::deserialize(nbt, chunkX, chunkZ, snapshot);
 }
 
-bool WorldSaveHandler::loadOrGenerateChunks(network::WorldSnapshot& snapshot, std::int64_t worldSeed) {
+bool WorldSaveHandler::loadOrGenerateChunks(network::WorldSnapshot& snapshot, std::int64_t worldSeed,
+                                            ::world::Dimension dimension) {
     const int centerChunkX = floorDiv(snapshot.originX + snapshot.width / 2, 16);
     const int centerChunkZ = floorDiv(snapshot.originZ + snapshot.depth / 2, 16);
     const int radius = std::max(snapshot.width, snapshot.depth) / 32;
-    return loadOrGenerateChunks(snapshot, worldSeed, centerChunkX, centerChunkZ, radius, false);
+    return loadOrGenerateChunks(snapshot, worldSeed, centerChunkX, centerChunkZ, radius, false,
+                                {}, dimension);
 }
 
 bool WorldSaveHandler::loadOrGenerateChunks(network::WorldSnapshot& snapshot, std::int64_t worldSeed,
                                              int centerChunkX, int centerChunkZ, int radius,
                                              bool circular,
                                              const std::function<void(int, int, std::vector<std::uint16_t>,
-                                                                      std::vector<std::uint8_t>)>& onChunkLoaded) {
+                                                                      std::vector<std::uint8_t>)>& onChunkLoaded,
+                                             ::world::Dimension dimension) {
     if (!snapshot.isValid() || snapshot.minY != 0 || snapshot.height < 256 ||
         snapshot.originX % 16 != 0 || snapshot.originZ % 16 != 0 ||
         snapshot.width % 16 != 0 || snapshot.depth % 16 != 0 || radius < 0) return false;
@@ -1075,7 +1096,7 @@ bool WorldSaveHandler::loadOrGenerateChunks(network::WorldSnapshot& snapshot, st
                 static_cast<std::size_t>(offsetZ / 16) * (snapshot.width / 16);
             std::vector<std::uint16_t> chunkBlocks;
             std::vector<std::uint8_t> chunkBiomes;
-            if (loadChunk(snapshot, chunkX, chunkZ)) {
+            if (loadChunk(snapshot, chunkX, chunkZ, dimension)) {
                 chunkBlocks.resize(16 * 16 * 256);
                 for (int y = 0; y < 256; ++y) {
                     for (int z = 0; z < 16; ++z) {
@@ -1095,10 +1116,17 @@ bool WorldSaveHandler::loadOrGenerateChunks(network::WorldSnapshot& snapshot, st
                     }
                 }
             } else {
-                chunkBlocks = ChunkSerializer::generateBlockVolume(
-                    worldSeed, chunkX * 16, chunkZ * 16, 16, 16, 0, 256);
-                chunkBiomes = ChunkSerializer::generateBiomeMap(
-                    worldSeed, chunkX * 16, chunkZ * 16, 16, 16);
+                if (dimension == ::world::Dimension::Nether) {
+                    chunkBlocks = ChunkSerializer::generateNetherBlockVolume(
+                        worldSeed, chunkX * 16, chunkZ * 16, 16, 16, 0, 256);
+                    chunkBiomes = ChunkSerializer::generateNetherBiomeMap(
+                        worldSeed, chunkX * 16, chunkZ * 16, 16, 16);
+                } else {
+                    chunkBlocks = ChunkSerializer::generateBlockVolume(
+                        worldSeed, chunkX * 16, chunkZ * 16, 16, 16, 0, 256);
+                    chunkBiomes = ChunkSerializer::generateBiomeMap(
+                        worldSeed, chunkX * 16, chunkZ * 16, 16, 16);
+                }
                 for (int z = 0; z < 16; ++z) {
                     for (int x = 0; x < 16; ++x) {
                         if (!snapshot.biomes.empty()) {
@@ -1124,7 +1152,7 @@ bool WorldSaveHandler::loadOrGenerateChunks(network::WorldSnapshot& snapshot, st
                 onChunkLoaded(chunkX, chunkZ, std::move(chunkBlocks), std::move(chunkBiomes));
             }
     }
-    return saveChunks(snapshot);
+    return saveChunks(snapshot, 0, dimension);
 }
 
 // Session lock methods

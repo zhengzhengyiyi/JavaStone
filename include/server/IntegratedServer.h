@@ -5,14 +5,17 @@
 #include "server/world/ServerChunkManager.h"
 #include "network/InMemoryNetworkBridge.h"
 #include "network/Packet.h"
+#include "world/Dimension.h"
 #include "world/gen/BiomeRegistry.h"
 #include "inventory/PlayerInventory.h"
 #include "entity/PassiveAnimalEntity.h"
 #include "entity/ItemEntity.h"
 #include "item/Item.h"
 
+#include <array>
 #include <atomic>
 #include <memory>
+#include <optional>
 #include <chrono>
 #include <condition_variable>
 #include <functional>
@@ -60,10 +63,14 @@ public:
     // when a dedicated-server client finishes login. Autosave then persists
     // their position to playerdata like singleplayer does.
     void setSavedPlayer(std::string playerUuid, double x, double y, double z,
-                        float yaw = 0.0f, float pitch = 0.0f, bool onGround = false);
+                        float yaw = 0.0f, float pitch = 0.0f, bool onGround = false,
+                        ::world::Dimension dimension = ::world::Dimension::Overworld);
 
     // Restore a saved player inventory (from playerdata) before the client joins.
     void loadSavedInventory(const ::world::SavedPlayerPosition& saved);
+
+    // Dimension the player currently occupies (portal travel target).
+    ::world::Dimension playerDimension() const { return playerDimension_; }
 
     // Request chunks around player position (now async via ServerChunkManager)
     void requestChunksAroundPlayer(double x, double z, int viewDistance);
@@ -93,7 +100,8 @@ private:
     void sendInventorySync();
     bool handleAnimalAttack(int entityId, float damage, float knockbackX, float knockbackZ,
                             bool critical, bool strong, bool sprintKnockback);
-    void sendBlockUpdate(int x, int y, int z, std::uint16_t blockState);
+    void sendBlockUpdate(int x, int y, int z, std::uint16_t blockState,
+                         ::world::Dimension dimension);
     // Java: LivingEntity.applyArmorToDamage — shared by vitals/fall damage.
     float reduceDamageByArmor(float damage);
     // Java: loot drops spawn ItemEntity objects (entity::ItemEntity,
@@ -104,10 +112,60 @@ private:
     void dropEntityLoot(const std::string& entityName, double x, double y, double z);
     void tickDroppedItems();
     bool tryPickupDroppedItem(entity::ItemEntity& item);
+    // Dimension system (Java ServerWorld per dimension + portal travel):
+    // each dimension owns a ServerWorld + ServerChunkManager; the player
+    // switches between them when standing inside a lit nether portal.
+    world::ServerWorld* worldFor(::world::Dimension dimension);
+    void configureChunkManager(world::ServerWorld* world,
+                               world::ServerChunkManager* manager,
+                               ::world::Dimension dimension);
+    // Disk-load hook for ServerWorld::setDiskChunkLoader — reads one saved
+    // chunk's blocks/biomes through the save handler's region cache.
+    bool loadChunkFromDisk(int chunkX, int chunkZ,
+                           std::vector<std::uint16_t>& blocks,
+                           std::vector<std::uint8_t>& biomes,
+                           ::world::Dimension dimension);
+    world::ServerWorld* ensureWorld(::world::Dimension dimension);
+    world::ServerChunkManager* chunkManagerFor(::world::Dimension dimension);
+    void setActiveDimension(::world::Dimension dimension);
+    void tickPortalTravel();
+    void beginPortalTravel();
+    void travelThroughPortal();
+    // Java PortalForcer: find a lit portal near the target position, or
+    // build a new obsidian frame portal when none exists.
+    std::optional<std::array<int, 3>> findPortalNear(world::ServerWorld& world,
+                                                     double x, double y, double z) const;
+    std::optional<std::array<int, 3>> createPortal(world::ServerWorld& world,
+                                                   double x, double y, double z);
+    // Nether respawn point: safe surface column near the origin, computed
+    // lazily like Java's per-dimension spawn search.
+    void ensureNetherSpawn();
+    // Re-send entity spawn packets for the dimension the player just
+    // entered (client cleared its entity lists on the dimension swap).
+    void resendEntitiesForDimension(::world::Dimension dimension);
 
     std::shared_ptr<network::ServerPlayNetworkHandler> networkHandler_;
-    std::unique_ptr<world::ServerWorld> serverWorld_;
-    std::unique_ptr<world::ServerChunkManager> chunkManager_;
+    // serverWorld_/chunkManager_ alias the ACTIVE dimension's world/manager;
+    // the owning unique_ptrs live in the per-dimension slots below.
+    std::unique_ptr<world::ServerWorld> overworldWorld_;
+    std::unique_ptr<world::ServerWorld> netherWorld_;
+    std::unique_ptr<world::ServerChunkManager> overworldChunkManager_;
+    std::unique_ptr<world::ServerChunkManager> netherChunkManager_;
+    world::ServerWorld* serverWorld_ = nullptr;
+    world::ServerChunkManager* chunkManager_ = nullptr;
+    ::world::Dimension playerDimension_ = ::world::Dimension::Overworld;
+    int portalCooldownTicks_ = 0;
+    bool portalStanding_ = false;
+    // Ticks remaining before a triggered portal crossing executes; gives the
+    // destination dimension's chunk workers time to generate around the
+    // arrival point so travelThroughPortal doesn't generate synchronously.
+    int portalTravelDelayTicks_ = 0;
+    int lastViewDistance_ = 8;
+    // Cached safe spawn inside the Nether (computed on first use).
+    bool netherSpawnComputed_ = false;
+    int netherSpawnX_ = 0;
+    int netherSpawnY_ = -1;
+    int netherSpawnZ_ = 0;
     std::int64_t worldSeed_ = 0;
     double playerX_ = 0.0;
     double playerY_ = 0.0;
@@ -133,15 +191,26 @@ private:
     double prevPlayerY_ = 0.0;
     // Dropped item entities (loot). Entity ids start at kDroppedItemIdBase so
     // they never collide with animal ids; positions ride EntityPositionS2CPacket.
+    // Each entry remembers its dimension so items freeze/simulate in the
+    // world they were dropped in, like Java's per-dimension entities.
+    struct DroppedItemEntry {
+        std::shared_ptr<entity::ItemEntity> item;
+        ::world::Dimension dimension = ::world::Dimension::Overworld;
+    };
     static constexpr int kDroppedItemIdBase = 1000000;
     int nextDroppedItemId_ = kDroppedItemIdBase;
-    std::vector<std::shared_ptr<entity::ItemEntity>> droppedItems_;
+    std::vector<DroppedItemEntry> droppedItems_;
     std::mutex droppedItemsMutex_;
     // Last vitals pushed to the client; tickPlayerVitals only re-sends on change.
     item::PlayerVitals lastSentVitals_;
     bool vitalsSyncInit_ = false;
     int suffocateTicks_ = 0;
+    int hazardTicks_ = 0;
     std::mutex inventoryMutex_;
+    // Last inventory state pushed to the client; sendInventorySync diffs
+    // against this so a stack change sends one slot packet instead of all
+    // PlayerInventory::SLOT_COUNT. Guarded by inventoryMutex_.
+    std::vector<inventory::ItemStack> lastSyncedSlots_;
     std::mutex playerStateMutex_;
     std::mutex animalTickMutex_;
     std::chrono::steady_clock::time_point lastAnimalTickTime_{};
@@ -163,6 +232,10 @@ private:
     int saveSpawnY_ = 64;
     int saveSpawnZ_ = 0;
     std::mutex autosaveMutex_;
+    // Guards lazy per-dimension world creation — ensureWorld runs on both
+    // the server tick thread (portal travel) and the client thread
+    // (portal-ignition pre-warm via the in-memory bridge).
+    std::mutex worldsMutex_;
     std::condition_variable autosaveCondition_;
     bool autosaveRunning_ = false;
     std::thread autosaveThread_;

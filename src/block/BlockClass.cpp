@@ -118,6 +118,13 @@ const auto kRailProps = [] {
     return p;
 }();
 
+const auto kFireProps = [] {
+    std::vector<std::pair<std::string, std::vector<std::string>>> p;
+    for (const char* d : {"north", "east", "south", "west", "up"})
+        p.emplace_back(d, kBooleans);
+    return p;
+}();
+
 bool nameEndsWith(const std::string& name, const char* suffix) {
     const std::size_t n = std::strlen(suffix);
     return name.size() >= n && name.compare(name.size() - n, n, suffix) == 0;
@@ -272,6 +279,14 @@ BlockTraits TallPlantBlock::traits() const { return nonSolid(); }
 BlockTraits DecorBlock::traits() const { return nonSolid(); }
 BlockTraits TorchBlock::traits() const { return nonSolid(); }
 
+const std::vector<std::pair<std::string, std::vector<std::string>>>&
+FireBlock::properties() const { return kFireProps; }
+BlockTraits FireBlock::traits() const { return nonSolid(); }
+
+const std::vector<std::pair<std::string, std::vector<std::string>>>&
+PortalBlock::properties() const { return kPillarProps; }
+BlockTraits PortalBlock::traits() const { return nonSolid(); }
+
 BlockTraits FluidBlock::traits() const {
     BlockTraits t = nonSolid();
     t.fluid = true;
@@ -297,6 +312,8 @@ const BlockClass& pick(const std::string& shortName) {
     static const SnowLayerBlock kSnow;
     static const FluidBlock kFluid;
     static const RailBlock kRail;
+    static const FireBlock kFire;
+    static const PortalBlock kPortal;
     static const CrossPlantBlock kCrossPlant;
     static const TallPlantBlock kTallPlant;
     static const DecorBlock kDecor;
@@ -313,6 +330,10 @@ const BlockClass& pick(const std::string& shortName) {
         shortName == "flowing_water" || shortName == "flowing_lava" ||
         shortName == "bubble_column")
         return kFluid;
+    if (shortName == "fire") return kFire;
+    if (shortName == "nether_portal" || shortName == "end_portal" ||
+        shortName == "end_gateway")
+        return kPortal;
     if (nameEndsWith(shortName, "_stairs") || shortName == "stairs")
         return kStairs;
     if (nameEndsWith(shortName, "_slab")) return kSlab;
@@ -416,6 +437,7 @@ bool isMovementAllowingName(const std::string& n) {
     if (n == "air" || n == "cave_air" || n == "void_air" ||
         n == "water" || n == "flowing_water" || n == "lava" ||
         n == "flowing_lava" || n == "bubble_column" ||
+        n == "fire" ||
         n == "nether_portal" || n == "end_portal" || n == "end_gateway" ||
         n == "structure_void")
         return true;

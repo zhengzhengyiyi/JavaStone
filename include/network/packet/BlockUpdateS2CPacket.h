@@ -17,6 +17,9 @@ public:
     int blockY = 0;
     int blockZ = 0;
     int blockState = 0; // Block state ID
+    // world::Dimension ordinal — stale updates from the previous dimension
+    // are dropped client-side.
+    int dimension = 0;
 
     int getId() const override { return 0x0B; }
     void read(PacketByteBuf& buf) override;

@@ -202,6 +202,24 @@ public:
     BlockTraits traits() const override;
 };
 
+// Java: FireBlock — the six neighbour-connection booleans used by the
+// multipart fire blockstate (floor/side/up model selection).
+class FireBlock : public BlockClass {
+public:
+    const std::vector<std::pair<std::string, std::vector<std::string>>>&
+    properties() const override;
+    BlockTraits traits() const override;
+};
+
+// Java: NetherPortalBlock / EndPortalBlock — axis=x|z picks the
+// rotated portal texture, non-solid and non-occluding.
+class PortalBlock : public BlockClass {
+public:
+    const std::vector<std::pair<std::string, std::vector<std::string>>>&
+    properties() const override;
+    BlockTraits traits() const override;
+};
+
 // ---- Factory ----------------------------------------------------------
 
 // Returns the BlockClass for a namespaced block name
