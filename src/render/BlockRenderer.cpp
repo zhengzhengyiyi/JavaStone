@@ -5,6 +5,7 @@
 #include "render/Camera.h"
 #include "render/ShaderProgram.h"
 #include "render/TextureManager.h"
+#include "util/text/JsonValue.h"
 #include "world/gen/BiomeRegistry.h"
 
 #if defined(__APPLE__)
@@ -18,10 +19,15 @@
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cmath>
 #include <cstdint>
+#include <cstdlib>
+#include <fstream>
 #include <limits>
+#include <sstream>
 #include <map>
+#include <mutex>
 #include <string>
 #include <unordered_map>
 #include <utility>
@@ -34,11 +40,12 @@ layout (location = 0) in vec3 position;
 layout (location = 1) in vec2 textureCoordinate;
 layout (location = 2) in vec3 blockTint;
 uniform mat4 viewProjection;
+uniform vec2 uvOffset;
 out vec2 uv;
 out vec3 tint;
 void main() {
     gl_Position = viewProjection * vec4(position, 1.0);
-    uv = textureCoordinate;
+    uv = textureCoordinate + uvOffset;
     tint = blockTint;
 }
 )glsl";
@@ -125,39 +132,211 @@ bool isChunkVisible(const Camera::Matrix4& matrix, int chunkX, int chunkZ) {
 // the block model JSONs; plain values below it are raw block ids.
 constexpr std::uint16_t MATERIAL_FACE_BIT = 0x8000u;
 std::vector<render::BlockModelTextures> g_blockModels;
+// Lazily-resolved models for state-variant block ids (registered after
+// initialize() by world generation / template placement).
+std::unordered_map<std::uint16_t, render::BlockModelTextures> g_variantModels;
+std::mutex g_variantModelsMutex;
+// Animation-strip info for fluid textures, keyed by texture path. Frame
+// geometry follows Java's Sprite.getDimensions: frame size defaults to
+// min(imageW, imageH) unless the .mcmeta overrides it; frames are laid out
+// row-major across the strip.
+struct FluidAnim {
+    float frameU = 1.0f;
+    float frameV = 1.0f;
+    int framesPerRow = 1;
+    int frameCount = 1;
+    int ticksPerFrame = 1;  // .mcmeta frametime, in 20tps ticks (default 1)
+    std::vector<int> frameList;  // explicit frames sequence, empty = linear
+};
+std::unordered_map<std::string, FluidAnim> g_fluidAnim;
+
+// Builds strip-frame info for a fluid texture: frame size follows Java's
+// Sprite.getDimensions (explicit .mcmeta width/height, else min(w,h)
+// square), and timing/sequence come from the .mcmeta "animation" object.
+FluidAnim loadFluidAnim(TextureManager* textures,
+                        const std::filesystem::path& assetRoot,
+                        const std::string& path) {
+    FluidAnim anim;
+    const TextureManager::Texture* tex = textures->getTexture(path);
+    if (!tex || tex->getWidth() <= 0 || tex->getHeight() <= 0) return anim;
+    const int imgW = tex->getWidth();
+    const int imgH = tex->getHeight();
+
+    int metaW = -1, metaH = -1, frametime = 1;
+    Texts::JsonValue::Array frameList;
+    const std::filesystem::path metaPath = assetRoot / (path + ".mcmeta");
+    std::ifstream metaFile(metaPath);
+    if (metaFile) {
+        std::stringstream buffer;
+        buffer << metaFile.rdbuf();
+        try {
+            const Texts::JsonValue root = Texts::JsonValue::parse(buffer.str());
+            if (root.isObject() && root.contains("animation") &&
+                root.at("animation").isObject()) {
+                const Texts::JsonValue& animation = root.at("animation");
+                if (animation.contains("frametime"))
+                    frametime = std::max(1, static_cast<int>(
+                        animation.at("frametime").asNumber()));
+                if (animation.contains("width"))
+                    metaW = static_cast<int>(animation.at("width").asNumber());
+                if (animation.contains("height"))
+                    metaH = static_cast<int>(animation.at("height").asNumber());
+                if (animation.contains("frames") &&
+                    animation.at("frames").isArray()) {
+                    for (const Texts::JsonValue& f : animation.at("frames").asArray())
+                        frameList.push_back(static_cast<int>(f.asNumber()));
+                }
+            }
+        } catch (...) {
+        }
+    }
+
+    int frameW, frameH;
+    if (metaW > 0 && metaH > 0) { frameW = metaW; frameH = metaH; }
+    else if (metaW > 0) { frameW = metaW; frameH = imgH; }
+    else if (metaH > 0) { frameW = imgW; frameH = metaH; }
+    else { frameW = frameH = std::min(imgW, imgH); }
+    if (frameW <= 0 || frameH <= 0 || imgW % frameW != 0 || imgH % frameH != 0) {
+        frameW = imgW; frameH = imgH;
+    }
+    anim.frameU = static_cast<float>(frameW) / imgW;
+    anim.frameV = static_cast<float>(frameH) / imgH;
+    anim.framesPerRow = imgW / frameW;
+    anim.frameCount = anim.framesPerRow * (imgH / frameH);
+    anim.ticksPerFrame = frametime;
+    for (const Texts::JsonValue& f : frameList) anim.frameList.push_back(
+        static_cast<int>(f.asNumber()));
+    return anim;
+}
+
+// Returns the resolved model entry for a raw block id. In-range base
+// blocks use g_blockModels; state variants (Blocks::stateKeyOf) resolve
+// lazily through BlockModelResolver::forBlockState.
+const render::BlockModelTextures* modelEntryFor(std::uint16_t block) {
+    // Fast path: resolved base-block model — no locking, same cost as the
+    // old direct g_blockModels[] lookup (called millions of times per mesh).
+    if (block < g_blockModels.size() && g_blockModels[block].resolved)
+        return &g_blockModels[block];
+    std::lock_guard<std::mutex> lock(g_variantModelsMutex);
+    if (const auto it = g_variantModels.find(block); it != g_variantModels.end())
+        return it->second.resolved ? &it->second : nullptr;
+    const std::string stateKey =
+        block::Blocks::stateKeyOf(static_cast<block::BlockId>(block));
+    if (stateKey.empty()) {
+        g_variantModels.emplace(block, render::BlockModelTextures{});
+        return nullptr;
+    }
+    const std::string name = block::Blocks::getName(static_cast<block::BlockId>(block));
+    auto& entry = g_variantModels[block];
+    entry = render::BlockModelResolver::forBlockState(name, stateKey);
+    if (!entry.resolved) entry = render::BlockModelResolver::forBlock(name);
+    return entry.resolved ? &entry : nullptr;
+}
+
+// Texture-keyed materials for model faces whose texture differs from the
+// canonical per-direction entry->faces[dir] — e.g. grass_block's tinted
+// grass_block_side_overlay element, which must bind a different sprite than
+// the dirt side it is coplanar with. Ids live below MATERIAL_FACE_BIT so
+// blockIdFromMaterial can still recover the source block for translucency.
+std::unordered_map<std::string, std::uint16_t> g_texMaterialIds;
+std::unordered_map<std::uint16_t, std::uint16_t> g_texMaterialBlock;
+std::unordered_map<std::uint16_t, std::string> g_texMaterialTexture;
+std::uint16_t g_nextTexMaterial = 0x4000;
 
 std::uint16_t blockIdFromMaterial(std::uint16_t material) {
-    return (material & MATERIAL_FACE_BIT) != 0
-               ? static_cast<std::uint16_t>((material & ~MATERIAL_FACE_BIT) / 8u)
-               : material;
+    if ((material & MATERIAL_FACE_BIT) != 0)
+        return static_cast<std::uint16_t>((material & ~MATERIAL_FACE_BIT) / 8u);
+    if (const auto it = g_texMaterialBlock.find(material);
+        it != g_texMaterialBlock.end())
+        return it->second;
+    return material;
 }
 
 std::uint16_t materialFor(std::uint16_t block, int face) {
-    if (block < g_blockModels.size()) {
-        const render::BlockModelTextures& entry = g_blockModels[block];
-        if (entry.resolved) {
-            if (entry.uniform) return block;
-            return static_cast<std::uint16_t>(
-                MATERIAL_FACE_BIT | (block * 8u + static_cast<std::uint16_t>(face)));
-        }
+    if (const render::BlockModelTextures* entry = modelEntryFor(block)) {
+        if (entry->uniform) return block;
+        return static_cast<std::uint16_t>(
+            MATERIAL_FACE_BIT | (block * 8u + static_cast<std::uint16_t>(face)));
     }
     return block;
 }
 
+// Java FluidRenderer sprite selection: sprites[0]=still, sprites[1]=flow.
+// Side faces always use the flow sprite; the bottom always uses still; the
+// top uses still only for the sourceless (no-flow) case, i.e. the base id.
+// Face indices match the mesh face order: 0 up, 1 down, 2-5 sides.
+std::string fluidTexturePath(std::uint16_t block, int face) {
+    const std::string& name =
+        block::Blocks::get(static_cast<block::BlockId>(block)).name;
+    const bool lava = name.find("lava") != std::string::npos;
+    const bool stillBlock = block::Blocks::stateKeyOf(
+        static_cast<block::BlockId>(block)).empty();
+    const bool useStill = face == 1 || (face == 0 && stillBlock);
+    return "minecraft/textures/block/" + std::string(lava ? "lava_" : "water_") +
+           (useStill ? "still" : "flow") + ".png";
+}
+
+// Fluids always emit face-encoded materials so each face can bind its own
+// still/flow texture (Java renders sprites[0]/sprites[1] per face).
+std::uint16_t fluidMaterialFor(std::uint16_t block, int face) {
+    return static_cast<std::uint16_t>(
+        MATERIAL_FACE_BIT | (block * 8u + static_cast<std::uint16_t>(face)));
+}
+
+std::uint16_t materialForElementFace(std::uint16_t block, int dir,
+                                     const std::string& texture,
+                                     const render::BlockModelTextures* entry) {
+    if (texture.empty() || (dir < 6 && texture == entry->faces[dir]))
+        return materialFor(block, dir);
+    const std::string key = std::to_string(block) + "|" + std::to_string(dir) +
+                            "|" + texture;
+    if (const auto it = g_texMaterialIds.find(key); it != g_texMaterialIds.end())
+        return it->second;
+    const std::uint16_t id = g_nextTexMaterial++;
+    g_texMaterialIds.emplace(key, id);
+    g_texMaterialBlock[id] = block;
+    g_texMaterialTexture[id] = texture;
+    return id;
+}
+
 std::string textureForMaterial(std::uint16_t material) {
+    if (const auto it = g_texMaterialTexture.find(material);
+        it != g_texMaterialTexture.end())
+        return it->second;
     if ((material & MATERIAL_FACE_BIT) != 0) {
         const std::uint16_t raw = material & ~MATERIAL_FACE_BIT;
         const std::uint16_t block = static_cast<std::uint16_t>(raw / 8u);
         const int face = raw % 8u;
-        if (block < g_blockModels.size() && g_blockModels[block].resolved &&
-            face < 6 && !g_blockModels[block].faces[face].empty()) {
-            return g_blockModels[block].faces[face];
+        if (const render::BlockModelTextures* entry = modelEntryFor(block)) {
+            if (face < 6 && !entry->faces[face].empty()) {
+                return entry->faces[face];
+            }
         }
+        // Fluids have no model faces; pick still/flow per Java's
+        // FluidRenderer sprite rule (see fluidTexturePath).
+        if (block::Blocks::get(static_cast<block::BlockId>(block)).fluid)
+            return fluidTexturePath(block, face);
         return "minecraft/textures/block/stone.png";
     }
-    if (material < g_blockModels.size() && g_blockModels[material].resolved &&
-        !g_blockModels[material].primary.empty()) {
-        return g_blockModels[material].primary;
+    // Fluids pick their texture by state like Java's FluidRenderer
+    // (sprites[0]=still, sprites[1]=flow): the base id is the still
+    // source; level/falling variants get the flowing texture.
+    {
+        const block::BlockDefinition& def =
+            block::Blocks::fromRawId(material);
+        if (def.fluid) {
+            const bool still = block::Blocks::stateKeyOf(
+                static_cast<block::BlockId>(material)).empty();
+            const std::string suffix = still ? "still" : "flow";
+            if (def.name.find("lava") != std::string::npos)
+                return "minecraft/textures/block/lava_" + suffix + ".png";
+            return "minecraft/textures/block/water_" + suffix + ".png";
+        }
+    }
+    if (const render::BlockModelTextures* entry = modelEntryFor(material)) {
+        if (!entry->primary.empty()) {
+            return entry->primary;
+        }
     }
     if (material == static_cast<std::uint16_t>(block::BlockId::WATER)) {
         return "minecraft/textures/block/water_still.png";
@@ -202,16 +381,21 @@ std::string textureForMaterial(std::uint16_t material) {
 
 bool isTranslucentMaterial(std::uint16_t material) {
     const std::uint16_t block = blockIdFromMaterial(material);
-    if (block == static_cast<std::uint16_t>(block::BlockId::WATER) ||
-        block == static_cast<std::uint16_t>(block::BlockId::GLASS_PANE)) return true;
+    if (block == static_cast<std::uint16_t>(block::BlockId::GLASS_PANE)) return true;
     const std::string& name = block::Blocks::get(static_cast<block::BlockId>(block)).name;
-    return name.find("glass") != std::string::npos || name == "minecraft:ice";
+    // Water level variants share the "minecraft:water" name; lava stays
+    // opaque like Java (it is not a translucent fluid).
+    return name.find("glass") != std::string::npos || name == "minecraft:ice" ||
+           name == "minecraft:water" || name == "minecraft:flowing_water";
 }
 
 float opacityForMaterial(std::uint16_t material) {
     const std::string& name =
         block::Blocks::get(static_cast<block::BlockId>(blockIdFromMaterial(material))).name;
-    if (name == "minecraft:water") return 0.42f;
+    // Java FluidRenderer emits alpha=1.0 for water — the fluid renders in the
+    // translucent layer but is effectively opaque. Only truly see-through
+    // blocks (glass, ice) get reduced opacity.
+    if (name == "minecraft:water") return 1.0f;
     if (name == "minecraft:ice") return 0.62f;
     return 0.48f;
 }
@@ -293,7 +477,7 @@ bool isCrossPlantName(const std::string& name) {
         "sugar_cane", "bamboo", "vine", "roots", "sprouts", "blossom",
         "dripleaf", "pitcher", "torchflower", "dandelion", "poppy",
         "orchid", "allium", "azure_bluet", "tulip", "oxeye_daisy",
-        "cornflower", "wither_rose"
+        "cornflower", "wither_rose", "cobweb"
     };
     for (const char* token : tokens) {
         if (name.find(token) != std::string::npos) return true;
@@ -313,11 +497,11 @@ bool isFlatDecorName(const std::string& name) {
 // decorative geometry instead of a full cube: crossed quads for plants,
 // a thin plate for flat blocks, and a small centered box otherwise.
 void appendNonSolidBlock(std::map<std::uint16_t, std::vector<float>>& materialVertices,
-                         std::uint16_t block, int chunkX, int chunkZ, int x, int y, int z) {
+                         std::uint16_t block, int chunkX, int chunkZ, int x, int y, int z,
+                         const Vec3& tint) {
     const std::string fullName = block::Blocks::get(static_cast<block::BlockId>(block)).name;
     const std::string name = fullName.substr(fullName.find(':') + 1);
     auto& vertices = materialVertices[block];
-    const Vec3 tint{1.0f, 1.0f, 1.0f};
     const float minX = static_cast<float>(chunkX * 16 + x - 1);
     const float minY = static_cast<float>(y);
     const float minZ = static_cast<float>(chunkZ * 16 + z - 1);
@@ -355,6 +539,55 @@ std::array<float, 3> colorComponents(std::uint32_t color) {
             static_cast<float>(color & 0xff) * scale};
 }
 
+// Java's BiomeColors.getGrassColor/getFoliageColor: sample the 256x256
+// colormap at ((1-temp)*255, (1-rainfall*temp)*255) per biome.
+void loadColormap(const std::filesystem::path& path,
+                  std::array<std::uint32_t, 256>& out) {
+    out.fill(0xFFFFFFu);
+    png_image image{};
+    image.version = PNG_IMAGE_VERSION;
+    if (!png_image_begin_read_from_file(&image, path.string().c_str())) return;
+    image.format = PNG_FORMAT_RGBA;
+    std::vector<png_byte> pixels(PNG_IMAGE_SIZE(image));
+    if (image.width == 256 && image.height == 256 &&
+        png_image_finish_read(&image, nullptr, pixels.data(), 0, nullptr)) {
+        for (const world::gen::BiomeDefinition& biome : world::gen::BiomeRegistry::all()) {
+            const double temperature = std::clamp(static_cast<double>(biome.temperature), 0.0, 1.0);
+            const double downfall = std::clamp(static_cast<double>(biome.rainfall), 0.0, 1.0);
+            const int x = static_cast<int>((1.0 - temperature) * 255.0);
+            const int y = static_cast<int>((1.0 - downfall * temperature) * 255.0);
+            out[biome.id] = colorFromImage(image, pixels, x, y);
+        }
+    }
+    png_image_free(&image);
+}
+
+// Port of Java's BlockColors.create() registrations: which dynamic color a
+// tintindexed face gets. Returns white when the block has no provider
+// (Java returns -1 -> face renders untinted).
+Vec3 tintColorFor(const std::string& name, std::uint8_t biomeId,
+                  const std::array<std::uint32_t, 256>& foliageColors,
+                  const std::array<std::uint32_t, 256>& grassColors) {
+    const std::string shortName = name.substr(name.find(':') + 1);
+    if (shortName == "spruce_leaves") return colorComponents(0x619961);
+    if (shortName == "birch_leaves") return colorComponents(8431445);
+    if (shortName == "vine" || shortName == "oak_leaves" ||
+        shortName == "jungle_leaves" || shortName == "acacia_leaves" ||
+        shortName == "dark_oak_leaves")
+        return colorComponents(foliageColors[biomeId]);
+    if (shortName == "grass_block" || shortName == "fern" ||
+        shortName == "grass" || shortName == "potted_fern" ||
+        shortName == "tall_grass" || shortName == "large_fern" ||
+        shortName == "sugar_cane")
+        return colorComponents(grassColors[biomeId]);
+    if (shortName == "lily_pad") return colorComponents(2129968);
+    if (shortName == "attached_melon_stem" || shortName == "attached_pumpkin_stem")
+        return colorComponents(14731036);
+    if (shortName == "melon_stem" || shortName == "pumpkin_stem")
+        return colorComponents(0x00FF00); // StemBlock.AGE=0 default
+    return {1.0f, 1.0f, 1.0f};
+}
+
 }
 
 BlockRenderer::BlockRenderer() = default;
@@ -367,24 +600,9 @@ void BlockRenderer::initialize(const std::filesystem::path& assetRoot) {
     program_ = std::make_unique<ShaderProgram>(BLOCK_VERTEX_SHADER, BLOCK_FRAGMENT_SHADER);
     skyProgram_ = std::make_unique<ShaderProgram>(SKY_VERTEX_SHADER, SKY_FRAGMENT_SHADER);
     foliageColors_.fill(4764952);
-    const std::filesystem::path foliagePath = assetRoot_ / "minecraft/textures/colormap/foliage.png";
-    png_image foliageImage{};
-    foliageImage.version = PNG_IMAGE_VERSION;
-    if (png_image_begin_read_from_file(&foliageImage, foliagePath.string().c_str())) {
-        foliageImage.format = PNG_FORMAT_RGBA;
-        std::vector<png_byte> pixels(PNG_IMAGE_SIZE(foliageImage));
-        if (foliageImage.width == 256 && foliageImage.height == 256 &&
-            png_image_finish_read(&foliageImage, nullptr, pixels.data(), 0, nullptr)) {
-            for (const world::gen::BiomeDefinition& biome : world::gen::BiomeRegistry::all()) {
-                const double temperature = std::clamp(static_cast<double>(biome.temperature), 0.0, 1.0);
-                const double downfall = std::clamp(static_cast<double>(biome.rainfall), 0.0, 1.0);
-                const int x = static_cast<int>((1.0 - temperature) * 255.0);
-                const int y = static_cast<int>((1.0 - downfall * temperature) * 255.0);
-                foliageColors_[biome.id] = colorFromImage(foliageImage, pixels, x, y);
-            }
-        }
-        png_image_free(&foliageImage);
-    }
+    grassColors_.fill(0x91BD59u);
+    loadColormap(assetRoot_ / "minecraft/textures/colormap/foliage.png", foliageColors_);
+    loadColormap(assetRoot_ / "minecraft/textures/colormap/grass.png", grassColors_);
     glGenVertexArrays(1, &vertexArray_);
     glBindVertexArray(vertexArray_);
     glBindVertexArray(0);
@@ -415,11 +633,26 @@ void BlockRenderer::initialize(const std::filesystem::path& assetRoot) {
             g_blockModels[raw] = render::BlockModelResolver::forBlock(definition.name);
         }
     }
+    // Fluid textures are animation strips; record frame geometry and
+    // timing (from the sibling .mcmeta, like Java's Sprite animation).
+    g_fluidAnim.clear();
+    for (const block::BlockDefinition& definition : block::Blocks::all()) {
+        if (!definition.fluid) continue;
+        const bool lava = definition.name.find("lava") != std::string::npos;
+        const std::string base = lava ? "lava" : "water";
+        for (const char* suffix : {"still", "flow"}) {
+            const std::string path = "minecraft/textures/block/" + base + "_" +
+                                     suffix + ".png";
+            if (!textures_->getTexture(path)) textures_->loadTexture(path);
+            g_fluidAnim[path] = loadFluidAnim(textures_.get(), assetRoot_, path);
+        }
+    }
     initialized_ = true;
 }
 
 void BlockRenderer::markChunkDirty(int chunkX, int chunkZ) {
     dirtyChunks_.insert({chunkX, chunkZ});
+    priorityChunkMeshes_.insert({chunkX, chunkZ});
 }
 
 void BlockRenderer::setBreakingOverlay(int x, int y, int z, int stage) {
@@ -431,12 +664,13 @@ void BlockRenderer::setBreakingOverlay(int x, int y, int z, int stage) {
 
 BlockRenderer::ChunkMeshData BlockRenderer::buildChunkMesh(
     int chunkX, int chunkZ, std::vector<std::uint16_t> blocks,
-    std::vector<std::uint8_t> biomes, std::array<std::uint32_t, 256> foliageColors) {
+    std::vector<std::uint8_t> biomes, std::array<std::uint32_t, 256> foliageColors,
+    std::array<std::uint32_t, 256> grassColors) {
     ChunkMeshData mesh;
     mesh.chunkX = chunkX;
     mesh.chunkZ = chunkZ;
     std::map<std::uint16_t, std::vector<float>> materialVertices;
-    auto pos = [chunkX, chunkZ](int x, int y, int z) -> Vec3 {
+    auto pos = [chunkX, chunkZ](int x, float y, int z) -> Vec3 {
         return {static_cast<float>(chunkX * 16 + x), static_cast<float>(y),
             static_cast<float>(chunkZ * 16 + z)};
     };
@@ -445,6 +679,58 @@ BlockRenderer::ChunkMeshData BlockRenderer::buildChunkMesh(
         if (x < 0 || x >= 18 || y < 0 || y >= 256 || z < 0 || z >= 18) return 0;
         return blocks[(static_cast<std::size_t>(y) * 18 + z) * 18 + x];
     };
+    // ---- Fluid state decoding (Java FluidState.getLevel/getHeight) ----
+    // Fluid level variants are block-state ids whose props live in
+    // Blocks::stateKeyOf ("falling=false;level=7"). The base id is the
+    // still source. kind: 1=water, 2=lava (matchesType groups still and
+    // flowing variants of the same fluid together, like Java).
+    struct FluidRenderInfo {
+        int kind = 0;
+        int level = 8;   // Java getLevel(): still 8, flowing 1..8, falling 9
+        bool falling = false;
+    };
+    std::unordered_map<std::uint16_t, FluidRenderInfo> fluidInfoCache;
+    auto fluidInfoFor = [&](std::uint16_t id) -> const FluidRenderInfo& {
+        if (const auto it = fluidInfoCache.find(id); it != fluidInfoCache.end())
+            return it->second;
+        FluidRenderInfo info;
+        const block::BlockDefinition& def = block::Blocks::fromRawId(id);
+        if (def.fluid) {
+            const std::string& n = def.name;
+            info.kind = n.find("lava") != std::string::npos ? 2
+                      : n.find("water") != std::string::npos ? 1 : 0;
+            if (info.kind != 0) {
+                const std::string key = block::Blocks::stateKeyOf(
+                    static_cast<block::BlockId>(id));
+                if (key.find("falling=true") != std::string::npos)
+                    info.falling = true;
+                if (const auto p = key.find("level=");
+                    p != std::string::npos)
+                    info.level = std::atoi(key.c_str() + p + 6);
+                if (info.falling) info.level = 9;
+            }
+        } else {
+            // Java Waterloggable.getFluidState: blocks containing water
+            // (sea_pickle waterlogged=true, and the always-submerged
+            // seagrass/kelp family — fluidCanEnter excludes them) report a
+            // water fluid state, so adjacent fluid faces are culled like
+            // same-fluid neighbours instead of leaving a visible wall.
+            const std::string& n = def.name;
+            const std::string key = block::Blocks::stateKeyOf(
+                static_cast<block::BlockId>(id));
+            if (key.find("waterlogged=true") != std::string::npos ||
+                n.find("seagrass") != std::string::npos ||
+                (n.find("kelp") != std::string::npos &&
+                 n.find("dried_kelp") == std::string::npos)) {
+                info.kind = 1;
+                info.level = 8;
+            }
+        }
+        return fluidInfoCache.emplace(id, info).first->second;
+    };
+    auto solidAt = [&](int x, int y, int z) {
+        return block::Blocks::get(static_cast<block::BlockId>(blockAt(x, y, z))).solid;
+    };
     // A neighbor only occludes a face when it is an opaque full cube (like
     // Java's isOpaque). Thin/partial blocks (torches, plants, snow layers,
     // fences, stairs, ...) must not cull the faces behind them, otherwise you
@@ -452,10 +738,9 @@ BlockRenderer::ChunkMeshData BlockRenderer::buildChunkMesh(
     auto occludes = [](std::uint16_t n) {
         if (n == 0 || isTranslucentMaterial(n)) return false;
         if (!block::Blocks::get(static_cast<block::BlockId>(n)).solid) return false;
-        if (n < g_blockModels.size()) {
-            const render::BlockModelTextures& e = g_blockModels[n];
-            if (e.resolved && !e.elements.empty()) {
-                for (const render::BlockModelElement& el : e.elements) {
+        if (const render::BlockModelTextures* e = modelEntryFor(n)) {
+            if (!e->elements.empty()) {
+                for (const render::BlockModelElement& el : e->elements) {
                     if (el.x0 > 0.001f || el.y0 > 0.001f || el.z0 > 0.001f ||
                         el.x1 < 0.999f || el.y1 < 0.999f || el.z1 < 0.999f)
                         return false;
@@ -471,16 +756,30 @@ BlockRenderer::ChunkMeshData BlockRenderer::buildChunkMesh(
                 if (block == 0) continue;
                 const bool isGlassPane = block == static_cast<std::uint16_t>(block::BlockId::GLASS_PANE);
                 const bool isDoor = block == static_cast<std::uint16_t>(block::BlockId::DOOR);
-                const render::BlockModelTextures* modelEntry = nullptr;
-                if (block < g_blockModels.size()) {
-                    const render::BlockModelTextures& entry = g_blockModels[block];
-                    if (entry.resolved && !entry.elements.empty()) modelEntry = &entry;
-                }
+                const render::BlockModelTextures* resolvedEntry = modelEntryFor(block);
+                const render::BlockModelTextures* modelEntry =
+                    (resolvedEntry && !resolvedEntry->elements.empty())
+                        ? resolvedEntry : nullptr;
                 const bool hasModelGeometry = modelEntry != nullptr;
-                if (block != static_cast<std::uint16_t>(block::BlockId::WATER) && !isGlassPane && !isDoor &&
+                // Fluids (water/lava and their level variants) have element-
+                // less models in Java and render as full translucent cubes.
+                const bool isFluidBlock = block::Blocks::fromRawId(block).fluid;
+                if (!isFluidBlock && !isGlassPane && !isDoor &&
                     !hasModelGeometry &&
                     !block::Blocks::get(static_cast<block::BlockId>(block)).solid) {
-                    appendNonSolidBlock(materialVertices, block, chunkX, chunkZ, x, y, z);
+                    // Cross plants & other non-solids: the model's tintindex
+                    // faces (tinted_cross etc.) ask for the biome grass tint.
+                    const std::string decorName =
+                        block::Blocks::get(static_cast<block::BlockId>(block)).name;
+                    const std::uint8_t decorBiome =
+                        biomes.size() == 18 * 18 ? biomes[z * 18 + x] : 1;
+                    const Vec3 decorTint =
+                        (resolvedEntry && resolvedEntry->hasTint)
+                            ? tintColorFor(decorName, decorBiome,
+                                           foliageColors, grassColors)
+                            : Vec3{1.0f, 1.0f, 1.0f};
+                    appendNonSolidBlock(materialVertices, block, chunkX, chunkZ,
+                                        x, y, z, decorTint);
                     continue;
                 }
 
@@ -556,13 +855,20 @@ BlockRenderer::ChunkMeshData BlockRenderer::buildChunkMesh(
                 const Vec3 foliageTint = isSpruceLeaves ? colorComponents(0x619961) :
                     isBirchLeaves ? colorComponents(8431445) :
                     colorComponents(foliageColors[biomeId]);
+                // Java tints the grayscale water texture with the biome's
+                // water color (Biome.getWaterColor); all water level
+                // variants share the "minecraft:water" name.
+                const bool isWaterBlock = blockName == "minecraft:water" ||
+                                          blockName == "minecraft:flowing_water";
+                const Vec3 waterTint = isWaterBlock
+                    ? colorComponents(::world::gen::BiomeRegistry::waterColorFor(biomeId))
+                    : Vec3{1.0f, 1.0f, 1.0f};
                 if (modelEntry) {
                     // Render the block's model elements (slabs, stairs, fences,
                     // panes, ...) instead of a plain cube, like Java's baked model.
                     const float bx = static_cast<float>(chunkX * 16 + x - 1);
                     const float by = static_cast<float>(y);
                     const float bz = static_cast<float>(chunkZ * 16 + z - 1);
-                    const float blockOrigin[3] = {bx, by, bz};
                     std::vector<EmittedPlane> emitted;
                     for (const render::BlockModelElement& element : modelEntry->elements) {
                         const float bounds[3][2] = {
@@ -592,32 +898,152 @@ BlockRenderer::ChunkMeshData BlockRenderer::buildChunkMesh(
 
                             Vec3 tint = shade[dir];
                             if (block == 4 && dir == 0) tint = {0.60f, 0.82f, 0.48f};
-                            if (block == 5) tint = {0.66f, 0.82f, 1.0f};
-                            if (isSpruceLeaves || isBirchLeaves || isBiomeTintedLeaves) {
-                                tint = {tint[0] * foliageTint[0], tint[1] * foliageTint[1],
-                                        tint[2] * foliageTint[2]};
+                            if (isWaterBlock) tint = {tint[0] * waterTint[0],
+                            tint[1] * waterTint[1], tint[2] * waterTint[2]};
+                            // JSON "tintindex" marks faces needing the dynamic
+                            // biome color (Java BlockColors provider lookup).
+                            if (face->tintIndex >= 0) {
+                                const Vec3 dyn = tintColorFor(
+                                    blockName, biomeId, foliageColors, grassColors);
+                                tint = {tint[0] * dyn[0], tint[1] * dyn[1],
+                                        tint[2] * dyn[2]};
                             }
-                            const auto corners = elementFaceCorners(
+                            auto corners = elementFaceCorners(
                                 bounds[0][0], bounds[1][0], bounds[2][0],
                                 bounds[0][1], bounds[1][1], bounds[2][1], dir);
+                            // Faces using a non-canonical texture (e.g. the
+                            // grass side_overlay element) are coplanar with
+                            // the base face; nudge them outward so they win
+                            // the depth tie regardless of batch order.
+                            const bool canonicalTex =
+                                dir < 6 && !face->texture.empty() &&
+                                face->texture == modelEntry->faces[dir];
+                            if (!canonicalTex) {
+                                static const float kFaceNormal[6][3] = {
+                                    {0,1,0}, {0,-1,0}, {-1,0,0},
+                                    {1,0,0}, {0,0,-1}, {0,0,1}};
+                                for (auto& c : corners) {
+                                    c[0] += kFaceNormal[dir][0] * 0.001f;
+                                    c[1] += kFaceNormal[dir][1] * 0.001f;
+                                    c[2] += kFaceNormal[dir][2] * 0.001f;
+                                }
+                            }
                             const FaceUvAxes& axes = kFaceUvAxes[dir];
-                            // Java's FaceBakery maps UVs in block space: a
-                            // vertex at block coord c samples texel c*16 of the
-                            // face's uv rect, so partial elements keep their
-                            // correct texel region instead of stretching.
+                            // Java's FaceBakery maps the face's uv rect across
+                            // the element's own bounds on the two varying axes,
+                            // so thin elements (torch sticks, panes) still show
+                            // the full texture region instead of a strip.
                             std::array<std::array<float, 2>, 4> uvs;
                             for (int c = 0; c < 4; ++c) {
                                 const float pv[3] = {corners[c][0], corners[c][1], corners[c][2]};
-                                const float tU = axisParam(pv[axes.uAxis] - blockOrigin[axes.uAxis],
-                                                           0.0f, 1.0f, axes.uSign);
-                                const float tV = axisParam(pv[axes.vAxis] - blockOrigin[axes.vAxis],
-                                                           0.0f, 1.0f, axes.vSign);
+                                const float tU = axisParam(pv[axes.uAxis],
+                                                           bounds[axes.uAxis][0],
+                                                           bounds[axes.uAxis][1], axes.uSign);
+                                const float tV = axisParam(pv[axes.vAxis],
+                                                           bounds[axes.vAxis][0],
+                                                           bounds[axes.vAxis][1], axes.vSign);
                                 uvs[c] = {face->u0 + tU * (face->u1 - face->u0),
                                           face->v0 + tV * (face->v1 - face->v0)};
                             }
-                            appendElementQuad(materialVertices[materialFor(block, dir)],
-                                              corners, uvs, tint);
+                            appendElementQuad(materialVertices[
+                                materialForElementFace(block, dir, face->texture, modelEntry)],
+                                corners, uvs, tint);
                         }
+                    }
+                } else if (isFluidBlock && fluidInfoFor(block).kind != 0) {
+                    // Java FluidRenderer.tesselate: the top surface height is
+                    // averaged over the four columns touching each corner
+                    // (getNorthWestCornerFluidHeight), side faces run from the
+                    // cell bottom up to those corner heights, and faces are
+                    // culled against same-fluid neighbours and opaque blocks.
+                    const int fluidKind = fluidInfoFor(block).kind;
+                    auto sameFluidAt = [&](int x2, int y2, int z2) {
+                        return fluidInfoFor(blockAt(x2, y2, z2)).kind == fluidKind;
+                    };
+                    auto cornerHeight = [&](int cx, int cz) -> float {
+                        float f = 0.0f;
+                        int i = 0;
+                        for (int j = 0; j < 4; ++j) {
+                            const int sx = cx - (j & 1);
+                            const int sz = cz - ((j >> 1) & 1);
+                            if (sameFluidAt(sx, y + 1, sz)) return 1.0f;
+                            const FluidRenderInfo& fi = fluidInfoFor(blockAt(sx, y, sz));
+                            if (fi.kind == fluidKind) {
+                                const float h = fi.falling ? 1.0f : fi.level / 9.0f;
+                                if (h >= 0.8f) { f += h * 10.0f; i += 10; }
+                                else { f += h; ++i; }
+                            } else if (!solidAt(sx, y, sz)) {
+                                ++i;
+                            }
+                        }
+                        return i != 0 ? f / static_cast<float>(i) : 0.0f;
+                    };
+                    // Corner heights: h00=(minX,minZ) h01=(minX,maxZ)
+                    //                  h11=(maxX,maxZ) h10=(maxX,minZ)
+                    const float h00 = cornerHeight(x, z);
+                    const float h01 = cornerHeight(x, z + 1);
+                    const float h11 = cornerHeight(x + 1, z + 1);
+                    const float h10 = cornerHeight(x + 1, z);
+                    const float top = static_cast<float>(y);
+                    const float eps = 0.001f;
+                    auto fluidTint = [&](int dir) {
+                        // Java FluidRenderer brightness: top 1.0, bottom 0.5,
+                        // east/west sides 0.6, north/south sides 0.8
+                        // (face order: 0 up, 1 down, 2 west, 3 east, 4 north, 5 south).
+                        static const float kFluidShade[6] =
+                            {1.0f, 0.5f, 0.6f, 0.6f, 0.8f, 0.8f};
+                        const float s = kFluidShade[dir];
+                        Vec3 tint{s, s, s};
+                        if (isWaterBlock) tint = {tint[0] * waterTint[0],
+                            tint[1] * waterTint[1], tint[2] * waterTint[2]};
+                        return tint;
+                    };
+                    auto emitFluid = [&](int dir, const std::array<Vec3, 4>& c) {
+                        const std::uint16_t material = fluidMaterialFor(block, dir);
+                        float frameV = 1.0f;
+                        if (const auto it = g_fluidAnim.find(textureForMaterial(material));
+                            it != g_fluidAnim.end())
+                            frameV = it->second.frameV;
+                        const std::array<std::array<float, 2>, 4> uvs = {{
+                            {0.0f, 0.0f}, {1.0f, 0.0f},
+                            {1.0f, frameV}, {0.0f, frameV}}};
+                        appendElementQuad(materialVertices[material], c, uvs,
+                                          fluidTint(dir));
+                    };
+                    // Top face — only when no same fluid sits above and the
+                    // block above does not occlude it (Java method_3344).
+                    if (!sameFluidAt(x, y + 1, z) && !occludes(neighbors[0])) {
+                        emitFluid(0, {pos(x-1, top+h00-eps, z-1),
+                                      pos(x-1, top+h01-eps, z),
+                                      pos(x,   top+h11-eps, z),
+                                      pos(x,   top+h10-eps, z-1)});
+                    }
+                    // Bottom face — visible from below when the cell under is
+                    // not the same fluid and does not occlude the underside.
+                    if (!sameFluidAt(x, y - 1, z) && !occludes(neighbors[1])) {
+                        emitFluid(1, faces[1]);
+                    }
+                    // Side faces — skip same-fluid neighbours and opaque
+                    // blocks; the top edge follows the two corner heights.
+                    if (!sameFluidAt(x - 1, y, z) && !occludes(neighbors[2])) {
+                        emitFluid(2, {pos(x-1, top, z-1), pos(x-1, top, z),
+                                      pos(x-1, top+h01, z),
+                                      pos(x-1, top+h00, z-1)});
+                    }
+                    if (!sameFluidAt(x + 1, y, z) && !occludes(neighbors[3])) {
+                        emitFluid(3, {pos(x, top, z), pos(x, top, z-1),
+                                      pos(x, top+h10, z-1),
+                                      pos(x, top+h11, z)});
+                    }
+                    if (!sameFluidAt(x, y, z - 1) && !occludes(neighbors[4])) {
+                        emitFluid(4, {pos(x, top, z-1), pos(x-1, top, z-1),
+                                      pos(x-1, top+h00, z-1),
+                                      pos(x, top+h10, z-1)});
+                    }
+                    if (!sameFluidAt(x, y, z + 1) && !occludes(neighbors[5])) {
+                        emitFluid(5, {pos(x-1, top, z), pos(x, top, z),
+                                      pos(x, top+h11, z),
+                                      pos(x-1, top+h01, z)});
                     }
                 } else {
                     for (int face = 0; face < 6; ++face) {
@@ -625,10 +1051,16 @@ BlockRenderer::ChunkMeshData BlockRenderer::buildChunkMesh(
                             (currentIsTranslucent && neighbors[face] == block)) continue;
                         Vec3 tint = shade[face];
                         if (block == 4 && face == 0) tint = {0.60f, 0.82f, 0.48f};
-                        if (block == 5) tint = {0.66f, 0.82f, 1.0f};
+                        if (isWaterBlock) tint = {tint[0] * waterTint[0],
+                            tint[1] * waterTint[1], tint[2] * waterTint[2]};
                         if (isSpruceLeaves || isBirchLeaves || isBiomeTintedLeaves) {
                             tint = {tint[0] * foliageTint[0], tint[1] * foliageTint[1],
                                     tint[2] * foliageTint[2]};
+                        } else if (resolvedEntry && resolvedEntry->hasTint) {
+                            const Vec3 dyn = tintColorFor(
+                                blockName, biomeId, foliageColors, grassColors);
+                            tint = {tint[0] * dyn[0], tint[1] * dyn[1],
+                                    tint[2] * dyn[2]};
                         }
                         appendQuad(materialVertices[materialFor(block, face)], faces[face], tint);
                     }
@@ -682,13 +1114,43 @@ void BlockRenderer::uploadCompletedChunkMesh() {
 
 void BlockRenderer::requestNextChunkMesh(const network::WorldSnapshot& world) {
     if (pendingChunkMesh_.valid()) return;
-    int selectedX = 0;
-    int selectedZ = 0;
-    std::int64_t selectedDistance = std::numeric_limits<std::int64_t>::max();
     const int columns = world.width / 16;
     const int rows = world.depth / 16;
     const int centerX = static_cast<int>(std::floor(world.width * 0.5 / 16.0));
     const int centerZ = static_cast<int>(std::floor(world.depth * 0.5 / 16.0));
+    auto chunkDistance = [&](int chunkX, int chunkZ) {
+        const int localX = chunkX - world.originX / 16;
+        const int localZ = chunkZ - world.originZ / 16;
+        const int offsetX = localX - centerX;
+        const int offsetZ = localZ - centerZ;
+        return static_cast<std::int64_t>(offsetX) * offsetX +
+               static_cast<std::int64_t>(offsetZ) * offsetZ;
+    };
+
+    // Block edits jump the queue: rebuild dirtied chunks (nearest first)
+    // before any initial world-load meshes.
+    int selectedX = 0;
+    int selectedZ = 0;
+    std::int64_t selectedDistance = std::numeric_limits<std::int64_t>::max();
+    for (auto it = priorityChunkMeshes_.begin(); it != priorityChunkMeshes_.end();) {
+        const std::pair<int, int> key = *it;
+        if (!isChunkLoaded(world, key.first, key.second) ||
+            requestedChunkMeshes_.count(key) != 0) {
+            it = priorityChunkMeshes_.erase(it);
+            continue;
+        }
+        const std::int64_t distance = chunkDistance(key.first, key.second);
+        if (distance < selectedDistance) {
+            selectedDistance = distance;
+            selectedX = key.first;
+            selectedZ = key.second;
+        }
+        ++it;
+    }
+    if (selectedDistance != std::numeric_limits<std::int64_t>::max()) {
+        priorityChunkMeshes_.erase({selectedX, selectedZ});
+    } else {
+    selectedDistance = std::numeric_limits<std::int64_t>::max();
     for (int localZ = 0; localZ < rows; ++localZ) {
         for (int localX = 0; localX < columns; ++localX) {
             const int chunkX = world.originX / 16 + localX;
@@ -705,6 +1167,7 @@ void BlockRenderer::requestNextChunkMesh(const network::WorldSnapshot& world) {
                 selectedZ = chunkZ;
             }
         }
+    }
     }
     if (selectedDistance == std::numeric_limits<std::int64_t>::max()) return;
 
@@ -732,7 +1195,7 @@ void BlockRenderer::requestNextChunkMesh(const network::WorldSnapshot& world) {
     }
     requestedChunkMeshes_.insert({selectedX, selectedZ});
     pendingChunkMesh_ = std::async(std::launch::async, &BlockRenderer::buildChunkMesh,
-                                   selectedX, selectedZ, std::move(blocks), std::move(biomes), foliageColors_);
+                                   selectedX, selectedZ, std::move(blocks), std::move(biomes), foliageColors_, grassColors_);
 }
 
 void BlockRenderer::render(std::shared_ptr<const network::WorldSnapshot> worldSnapshot, int width, int height,
@@ -775,6 +1238,10 @@ void BlockRenderer::render(std::shared_ptr<const network::WorldSnapshot> worldSn
     glActiveTexture(GL_TEXTURE0);
     constexpr GLsizei stride = static_cast<GLsizei>(8 * sizeof(float));
     std::string boundTexture;
+    float lastUOffset = -1.0f, lastVOffset = -1.0f;
+    static const std::chrono::steady_clock::time_point animStart =
+        std::chrono::steady_clock::now();
+    const auto frameNow = std::chrono::steady_clock::now();
     for (int transparentPass = 0; transparentPass < 2; ++transparentPass) {
         const bool drawTransparent = transparentPass != 0;
         if (drawTransparent) {
@@ -811,6 +1278,39 @@ void BlockRenderer::render(std::shared_ptr<const network::WorldSnapshot> worldSn
                 if (boundTexture != texture->second) {
                     textures_->bindTexture(texture->second);
                     boundTexture = texture->second;
+                }
+                // Fluid animation strips: advance the frame like Java's
+                // Sprite.tickAnimation (frametime in 20tps ticks).
+                float uOffset = 0.0f, vOffset = 0.0f;
+                if (const auto animIt = g_fluidAnim.find(texture->second);
+                    animIt != g_fluidAnim.end()) {
+                    const FluidAnim& anim = animIt->second;
+                    if (anim.frameCount > 1) {
+                        const double elapsedSec =
+                            std::chrono::duration<double>(
+                                frameNow - animStart).count();
+                        const long long tick =
+                            static_cast<long long>(elapsedSec * 20.0);
+                        const long long step = anim.ticksPerFrame > 0
+                            ? tick / anim.ticksPerFrame : tick;
+                        int frameNo;
+                        if (!anim.frameList.empty()) {
+                            frameNo = anim.frameList[static_cast<std::size_t>(
+                                step % static_cast<long long>(anim.frameList.size()))];
+                        } else {
+                            frameNo = static_cast<int>(
+                                step % anim.frameCount);
+                        }
+                        const int col = frameNo % anim.framesPerRow;
+                        const int row = frameNo / anim.framesPerRow;
+                        uOffset = col * anim.frameU;
+                        vOffset = row * anim.frameV;
+                    }
+                }
+                if (uOffset != lastUOffset || vOffset != lastVOffset) {
+                    program_->setUniform2("uvOffset", uOffset, vOffset);
+                    lastUOffset = uOffset;
+                    lastVOffset = vOffset;
                 }
                 program_->setUniform("materialOpacity",
                                      drawTransparent ? opacityForMaterial(batch.material) : 1.0f);
@@ -851,6 +1351,7 @@ void BlockRenderer::renderBreakingOverlay(const Camera::Matrix4& viewProjection)
     program_->use();
     program_->setUniform("blockTexture", 0);
     program_->setUniform("materialOpacity", 1.0f);
+    program_->setUniform2("uvOffset", 0.0f, 0.0f);
     program_->setUniformMatrix4("viewProjection", viewProjection.data());
     glBindVertexArray(breakingVertexArray_);
     glBindBuffer(GL_ARRAY_BUFFER, breakingVertexBuffer_);
@@ -900,6 +1401,7 @@ void BlockRenderer::shutdown() {
     chunkMeshes_.clear();
     requestedChunkMeshes_.clear();
     dirtyChunks_.clear();
+    priorityChunkMeshes_.clear();
     materialTextures_.clear();
     initialized_ = false;
 }

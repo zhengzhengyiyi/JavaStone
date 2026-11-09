@@ -1,6 +1,7 @@
 #pragma once
 
 #include "block/Blocks.h"
+#include "util/Registry.h"
 
 #include <cstdint>
 #include <filesystem>
@@ -8,6 +9,8 @@
 #include <string>
 #include <string_view>
 #include <vector>
+
+namespace item { class Item; }
 
 namespace inventory {
 
@@ -33,8 +36,16 @@ struct ItemDefinition {
  */
 class ItemRegistry {
 public:
-    static const std::vector<ItemDefinition>& all();
+    // The item registry — Java's Registries.ITEM. Seeded from the static
+    // item table; registerItem() is the Registry.register equivalent and
+    // returns the stored definition.
+    static util::Registry<ItemDefinition>& registry();
+    static ItemDefinition& registerItem(ItemDefinition def);
+    static std::vector<ItemDefinition> all();
     static const ItemDefinition* byId(int id);
+    // The item behaviour object for an id (Java: ItemStack.getItem()).
+    // Lazily built via item::Item::forDefinition; never null for valid ids.
+    static item::Item* itemForId(int id);
     static const ItemDefinition* byIdentifier(std::string_view identifier);
     // Accepts "minecraft:dirt", "dirt", or a decimal item id (for /give parsing).
     static const ItemDefinition* byNameOrId(std::string_view name);

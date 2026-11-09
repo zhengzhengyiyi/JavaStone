@@ -4,7 +4,10 @@
 #include <cstddef>
 #include <filesystem>
 #include <string>
+#include <unordered_map>
 #include <vector>
+
+#include "util/Registry.h"
 
 namespace block {
 
@@ -210,17 +213,30 @@ public:
     static std::shared_ptr<class Block> SANDSTONE_STAIRS;
     static std::shared_ptr<class Block> SANDSTONE_SLAB;
 
+    // The block registry — Java's Registries.BLOCK. Seeded with the fixed
+    // BlockId table, then extended by initialize() (asset blockstates) and
+    // registerVariant()/stateId() (runtime state variants).
+    static util::Registry<BlockDefinition>& registry();
     // Loads every blockstate asset as a runtime block definition. The first 19
     // IDs stay fixed for world-generation compatibility; remaining names are
     // assigned in sorted resource-name order.
     static void initialize(const std::filesystem::path& blockstatesDirectory);
     static void initializeBlocks();
-    static const std::vector<BlockDefinition>& all();
+    static std::vector<BlockDefinition> all();
     // Registers an additional runtime block-state variant (e.g. water flow
     // levels). The variant shares `name` with its base block so name-based
     // lookups (models, collision, translucency) treat it identically; only
     // the raw id differs. Returns the new BlockId.
     static BlockId registerVariant(const std::string& name, bool solid, bool fluid);
+    // Returns the block id for a block + state property set (Java-style
+    // block states). Single-state blocks and empty property sets return
+    // the base block id. Stateful results are registered as runtime
+    // variants sharing the base block's name/flags.
+    static BlockId stateId(const std::string& name,
+                           const std::unordered_map<std::string, std::string>& props);
+    // Canonical state key ("k=v;k=v") for a state-variant id, "" for
+    // base blocks / unknown ids.
+    static std::string stateKeyOf(BlockId id);
     static std::size_t count();
     static bool contains(const std::string& name);
     static BlockId getId(const std::string& name);

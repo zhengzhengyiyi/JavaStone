@@ -8,6 +8,8 @@
 #include "world/gen/BiomeRegistry.h"
 #include "inventory/PlayerInventory.h"
 #include "entity/PassiveAnimalEntity.h"
+#include "entity/ItemEntity.h"
+#include "item/Item.h"
 
 #include <atomic>
 #include <memory>
@@ -18,6 +20,7 @@
 #include <mutex>
 #include <thread>
 #include <unordered_map>
+#include <vector>
 
 namespace world { class WorldSaveHandler; struct SavedPlayerPosition; }
 namespace server {
@@ -74,9 +77,33 @@ private:
     void handlePlayerAction(const ::network::packet::c2s::play::PlayerActionC2SPacket& packet);
     void handleBlockInteract(const ::network::packet::c2s::play::PlayerInteractBlockC2CPacket& packet,
                              int selectedSlot);
+    void handleInteractItem(const ::network::packet::c2s::play::PlayerInteractItemC2SPacket& packet);
+    // Java: item use-in-progress (eating/drinking). finishUsing fires when
+    // the use timer reaches the item's maxUseTime.
+    void tickUsingItem();
+    void stopUsingItem();
+    // Java: /kill -> entity.kill() -> health 0 -> client death screen ->
+    // PERFORM_RESPAWN -> respawnPlayer().
+    void killPlayer();
+    void respawnPlayer();
+    // Java LivingEntity.baseTick: drowning air supply + suffocation damage.
+    void tickPlayerVitals();
+    void syncVitalsIfChanged();
+    void sendVitalsUpdate();
+    void sendInventorySync();
     bool handleAnimalAttack(int entityId, float damage, float knockbackX, float knockbackZ,
                             bool critical, bool strong, bool sprintKnockback);
     void sendBlockUpdate(int x, int y, int z, std::uint16_t blockState);
+    // Java: LivingEntity.applyArmorToDamage — shared by vitals/fall damage.
+    float reduceDamageByArmor(float damage);
+    // Java: loot drops spawn ItemEntity objects (entity::ItemEntity,
+    // registered as "minecraft:item") that fall, sit on the ground, and are
+    // picked up by players walking over them.
+    void dropItemStack(int itemId, int count, double x, double y, double z);
+    void dropBlockLoot(std::uint16_t blockState, double x, double y, double z);
+    void dropEntityLoot(const std::string& entityName, double x, double y, double z);
+    void tickDroppedItems();
+    bool tryPickupDroppedItem(entity::ItemEntity& item);
 
     std::shared_ptr<network::ServerPlayNetworkHandler> networkHandler_;
     std::unique_ptr<world::ServerWorld> serverWorld_;
@@ -92,6 +119,28 @@ private:
     double prevPlayerZ_ = 0.0;
     std::function<const ::world::gen::BiomeDefinition&(int, int)> biomeLookup_;
     inventory::PlayerInventory playerInventory_;
+    // Java: LivingEntity food stats — health/food/saturation synced via
+    // HealthUpdateS2CPacket. Guarded by playerStateMutex_.
+    item::PlayerVitals playerVitals_;
+    // Item currently being "used" (eat/drink timer), like Java's
+    // itemUseTimeLeft / activeItemStack.
+    int usingItemId_ = 0;
+    int usingItemSlot_ = -1;
+    int usingItemTicksLeft_ = 0;
+    // Java Entity.fallDistance: accumulated fall distance since last ground
+    // contact; landing beyond 3 blocks deals fall damage.
+    double fallDistance_ = 0.0;
+    double prevPlayerY_ = 0.0;
+    // Dropped item entities (loot). Entity ids start at kDroppedItemIdBase so
+    // they never collide with animal ids; positions ride EntityPositionS2CPacket.
+    static constexpr int kDroppedItemIdBase = 1000000;
+    int nextDroppedItemId_ = kDroppedItemIdBase;
+    std::vector<std::shared_ptr<entity::ItemEntity>> droppedItems_;
+    std::mutex droppedItemsMutex_;
+    // Last vitals pushed to the client; tickPlayerVitals only re-sends on change.
+    item::PlayerVitals lastSentVitals_;
+    bool vitalsSyncInit_ = false;
+    int suffocateTicks_ = 0;
     std::mutex inventoryMutex_;
     std::mutex playerStateMutex_;
     std::mutex animalTickMutex_;

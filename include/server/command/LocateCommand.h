@@ -30,6 +30,9 @@ struct CommandSource {
     // Teleports the executing player (server -> client position correction).
     // Null on the client suggestion path.
     std::function<void(double x, double y, double z, float yaw, float pitch)> teleportPlayer;
+    // Kills the executing player (server -> vitals + respawn). Null on the
+    // client suggestion path.
+    std::function<void()> killPlayer;
 };
 
 struct CommandResult {

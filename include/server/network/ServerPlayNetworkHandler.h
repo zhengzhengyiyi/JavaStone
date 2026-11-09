@@ -7,6 +7,7 @@
 #include "network/packet/RequestChunksC2SPacket.h"
 #include "network/packet/PlayerActionC2SPacket.h"
 #include "network/packet/PlayerInteractBlockC2CPacket.h"
+#include "network/packet/PlayerInteractItemC2SPacket.h"
 #include "network/packet/UpdateSelectedSlotC2SPacket.h"
 #include "network/packet/ClientCommandC2SPacket.h"
 #include "network/packet/PlayerInteractEntityC2SPacket.h"
@@ -36,9 +37,11 @@ public:
     using ChunkRequestCallback = std::function<void(double, double, int)>;
     using PlayerActionCallback = std::function<void(const ::network::packet::c2s::play::PlayerActionC2SPacket&)>;
     using BlockInteractCallback = std::function<void(const ::network::packet::c2s::play::PlayerInteractBlockC2CPacket&, int)>;
+    using ItemUseCallback = std::function<void(const ::network::packet::c2s::play::PlayerInteractItemC2SPacket&)>;
     using SelectedSlotCallback = std::function<void(int)>;
     using InventorySlotCallback = std::function<void(int, const inventory::ItemStack&)>;
     using EntityAttackCallback = std::function<bool(int, float, float, float, bool, bool, bool)>;
+    using RespawnCallback = std::function<void()>;
 
     explicit ServerPlayNetworkHandler(SendPacketCallback sendPacket);
 
@@ -53,6 +56,7 @@ public:
     void onRequestChunks(const ::network::packet::c2s::play::RequestChunksC2SPacket& packet) override;
     void onPlayerAction(const ::network::packet::c2s::play::PlayerActionC2SPacket& packet) override;
     void onPlayerInteractBlock(const ::network::packet::c2s::play::PlayerInteractBlockC2CPacket& packet) override;
+    void onPlayerInteractItem(const ::network::packet::c2s::play::PlayerInteractItemC2SPacket& packet);
     void onUpdateSelectedSlot(const ::network::packet::c2s::play::UpdateSelectedSlotC2SPacket& packet) override;
     void onClientCommand(const ::network::packet::c2s::play::ClientCommandC2SPacket& packet) override;
     void onPlayerInteractEntity(const ::network::packet::c2s::play::PlayerInteractEntityC2SPacket& packet) override;
@@ -73,9 +77,11 @@ public:
     void setChunkRequestCallback(ChunkRequestCallback callback);
     void setPlayerActionCallback(PlayerActionCallback callback);
     void setBlockInteractCallback(BlockInteractCallback callback);
+    void setItemUseCallback(ItemUseCallback callback);
     void setSelectedSlotCallback(SelectedSlotCallback callback);
     void setInventorySlotCallback(InventorySlotCallback callback);
     void setEntityAttackCallback(EntityAttackCallback callback);
+    void setRespawnCallback(RespawnCallback callback);
 
 private:
     SendPacketCallback sendPacket_;
@@ -86,9 +92,11 @@ private:
     ChunkRequestCallback chunkRequestCallback_;
     PlayerActionCallback playerActionCallback_;
     BlockInteractCallback blockInteractCallback_;
+    ItemUseCallback itemUseCallback_;
     SelectedSlotCallback selectedSlotCallback_;
     InventorySlotCallback inventorySlotCallback_;
     EntityAttackCallback entityAttackCallback_;
+    RespawnCallback respawnCallback_;
     double playerX_ = 0.0;
     double playerY_ = 0.0;
     double playerZ_ = 0.0;

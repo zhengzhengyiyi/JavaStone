@@ -1,4 +1,6 @@
 #include "client/gui/screen/ingame/AbstractInventoryScreen.h"
+#include "inventory/ItemRegistry.h"
+#include "item/Item.h"
 
 #include <algorithm>
 #include <cmath>
@@ -9,6 +11,14 @@ namespace Client::Gui::Screens::InGame {
 namespace {
 
 constexpr int SLOT_PITCH = 18; // container pixels, like Minecraft's 18px slots
+
+// Java ArmorItem.getSlotType: which armor slot (0-3) an item equips into.
+int armorSlotForItem(int itemId) {
+    if (const item::Item* itemObj = inventory::ItemRegistry::itemForId(itemId)) {
+        return itemObj->getArmorSlot();
+    }
+    return -1;
+}
 
 } // namespace
 
@@ -101,7 +111,32 @@ void AbstractInventoryScreen::activateSlot(int viewIndex, int button) {
     const inventory::ItemStack current = inventory_->getSlotByIndex(idx);
     const bool rightClick = button == 1;
 
+    // Java: armor slots only accept the matching armor piece.
+    const int armorIdx = idx - inventory::PlayerInventory::ARMOR_BASE;
+    const bool isArmorSlot = armorIdx >= 0 &&
+        armorIdx < inventory::PlayerInventory::ARMOR_SIZE;
+    if (isArmorSlot && !cursorStack_.isEmpty() &&
+        armorSlotForItem(cursorStack_.item) != armorIdx) {
+        return;
+    }
+
     if (!rightClick) {
+        // Java: clicking an armor item in the inventory equips it, swapping
+        // with whatever is already worn in that slot.
+        if (cursorStack_.isEmpty() && !current.isEmpty() && !isArmorSlot) {
+            const int equipSlot = armorSlotForItem(current.item);
+            if (equipSlot >= 0) {
+                const int armorIndex =
+                    inventory::PlayerInventory::ARMOR_BASE + equipSlot;
+                const inventory::ItemStack worn =
+                    inventory_->getSlotByIndex(armorIndex);
+                inventory_->setSlotByIndex(armorIndex, current);
+                inventory_->setSlotByIndex(idx, worn);
+                syncSlot(idx);
+                syncSlot(armorIndex);
+                return;
+            }
+        }
         if (cursorStack_.isEmpty()) {
             if (!current.isEmpty()) {
                 cursorStack_ = current;
@@ -270,13 +305,15 @@ void AbstractInventoryScreen::render(const DrawContext& context, double mouseX, 
 
     // Hover tooltip.
     if (hovered >= 0 && !hoveredStack.isEmpty() && context.fill && context.text) {
+        constexpr int tooltipScale = 2;
         const std::string label = itemName(hoveredStack.item) +
             (hoveredStack.count > 1 ? " x" + std::to_string(hoveredStack.count) : "");
-        const int tw = context.textWidth ? context.textWidth(label, 1) : static_cast<int>(label.size()) * 6;
-        const int tx = static_cast<int>(mouseX) + 12;
-        const int ty = static_cast<int>(mouseY) - 12;
-        context.fill(tx - 2, ty - 2, tw + 4, 14, 0xFF000000u);
-        context.text(label, tx, ty, 0xFFFFFFFFu, false, 1);
+        const int tw = context.textWidth ? context.textWidth(label, tooltipScale)
+                                         : static_cast<int>(label.size()) * 6 * tooltipScale;
+        const int tx = static_cast<int>(mouseX) + 16;
+        const int ty = static_cast<int>(mouseY) - 10;
+        context.fill(tx - 3, ty - 3, tw + 6, 22, 0xFF000000u);
+        context.text(label, tx, ty, 0xFFFFFFFFu, false, tooltipScale);
     }
 }
 

@@ -1,87 +1,29 @@
 #pragma once
 
-#include "world/structure/StructurePiece.h"
-#include "world/structure/StructurePieceType.h"
-#include "util/math/BlockPos.h"
-#include "util/math/Box.h"
-#include "util/Identifier.h"
-
-#include <vector>
-#include <memory>
-#include <random>
+#include "world/structure/StructureContext.h"
 
 namespace world::structure {
 
-class StructureManager;
-class IWorld;
-class MineshaftFeature;
-
+/**
+ * MineshaftGenerator — faithful port of Java's
+ * net.minecraft.structure.MineshaftGenerator (1.14 reference in
+ * minecraftsource) plus the MineshaftFeature start logic.
+ *
+ * Java generates a MineshaftRoom root piece per qualifying chunk
+ * (ChunkRandom.setStructureSeed + biome probability 0.004), then grows
+ * MineshaftCorridor / MineshaftCrossing / MineshaftStairs children
+ * recursively (depth <= 8, 80-block reach). Each piece stamps terrain
+ * through StructurePiece helpers (fillWithOutline, random thresholds,
+ * under-sea-level checks).
+ *
+ * Like the other generators here, every snapshot re-derives the same
+ * starts deterministically and stamps only pieces overlapping its own
+ * volume; piece reads outside the volume behave like Java's per-chunk
+ * clip (air).
+ */
 class MineshaftGenerator {
 public:
-    enum class Type {
-        NORMAL,
-        MESAL
-    };
-
-    class MineshaftPart : public StructurePiece {
-    protected:
-        MineshaftGenerator::Type mineshaftType;
-
-    public:
-        MineshaftPart(std::shared_ptr<StructurePieceType> type, int i, MineshaftGenerator::Type type2);
-        MineshaftPart(std::shared_ptr<StructurePieceType> type, std::shared_ptr<CompoundTag> tag);
-    };
-
-    class MineshaftCorridor : public MineshaftPart {
-    public:
-        MineshaftCorridor(int i, std::mt19937* random, const Math::BlockBox& blockBox,
-                         std::shared_ptr<Math::Direction> direction, MineshaftGenerator::Type type);
-        MineshaftCorridor(StructureManager* structureManager, std::shared_ptr<CompoundTag> compoundTag);
-        bool generate(IWorld* var1, std::mt19937* var2, const Math::BlockBox& var3, const ChunkPos& var4) override;
-        void toNbt(std::shared_ptr<CompoundTag> var1) override;
-        void method_14918(std::shared_ptr<StructurePiece> structurePiece,
-                         std::vector<std::shared_ptr<StructurePiece>>& list, std::mt19937* random) override;
-        static Math::BlockBox method_14714(const std::vector<std::shared_ptr<StructurePiece>>& list,
-                                          std::mt19937* random, int i, int j, int k,
-                                          std::shared_ptr<Math::Direction> direction);
-    };
-
-    class MineshaftCrossing : public MineshaftPart {
-    public:
-        MineshaftCrossing(int i, const Math::BlockBox& blockBox, std::shared_ptr<Math::Direction> direction,
-                         MineshaftGenerator::Type type);
-        MineshaftCrossing(StructureManager* structureManager, std::shared_ptr<CompoundTag> compoundTag);
-        bool generate(IWorld* var1, std::mt19937* var2, const Math::BlockBox& var3, const ChunkPos& var4) override;
-        void toNbt(std::shared_ptr<CompoundTag> var1) override;
-        void method_14918(std::shared_ptr<StructurePiece> structurePiece,
-                         std::vector<std::shared_ptr<StructurePiece>>& list, std::mt19937* random) override;
-        static Math::BlockBox method_14717(const std::vector<std::shared_ptr<StructurePiece>>& list,
-                                          std::mt19937* random, int i, int j, int k,
-                                          std::shared_ptr<Math::Direction> direction);
-    };
-
-    class MineshaftStairs : public MineshaftPart {
-    public:
-        MineshaftStairs(int i, const Math::BlockBox& blockBox, std::shared_ptr<Math::Direction> direction,
-                      MineshaftGenerator::Type type);
-        MineshaftStairs(StructureManager* structureManager, std::shared_ptr<CompoundTag> compoundTag);
-        bool generate(IWorld* var1, std::mt19937* var2, const Math::BlockBox& var3, const ChunkPos& var4) override;
-        void toNbt(std::shared_ptr<CompoundTag> var1) override;
-        static Math::BlockBox method_14720(const std::vector<std::shared_ptr<StructurePiece>>& list,
-                                          std::mt19937* random, int i, int j, int k,
-                                          std::shared_ptr<Math::Direction> direction);
-    };
-
-    class MineshaftRoom : public MineshaftPart {
-    public:
-        MineshaftRoom(int i, std::mt19937* random, const Math::BlockBox& blockBox,
-                     std::shared_ptr<Math::Direction> direction, MineshaftGenerator::Type type);
-        MineshaftRoom(StructureManager* structureManager, std::shared_ptr<CompoundTag> compoundTag);
-        bool generate(IWorld* var1, std::mt19937* var2, const Math::BlockBox& var3, const ChunkPos& var4) override;
-        void toNbt(std::shared_ptr<CompoundTag> var1) override;
-        void method_14918(std::shared_ptr<StructurePiece> structurePiece,
-                         std::vector<std::shared_ptr<StructurePiece>>& list, std::mt19937* random) override;
-    };
+    static void generate(StructureContext& context);
 };
 
 } // namespace world::structure

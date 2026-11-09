@@ -1,6 +1,9 @@
 #include "client/gui/hud/InGameHud.h"
 #include "block/Blocks.h"
 #include "inventory/ItemRegistry.h"
+#include "item/Item.h"
+
+#include <cmath>
 
 namespace Client::Gui::Hud {
 
@@ -8,9 +11,20 @@ InGameHud::InGameHud(std::shared_ptr<inventory::PlayerInventory> playerInventory
     : playerInventory_(playerInventory) {
 }
 
+void InGameHud::setVitals(float health, int food, float saturation, int air) {
+    health_ = health;
+    food_ = food;
+    saturation_ = saturation;
+    air_ = air;
+}
+
 void InGameHud::render(const DrawContext& context, int screenWidth, int screenHeight) {
     // Render hotbar
     renderHotbar(context, screenWidth, screenHeight);
+    // Java InGameHud.renderStatusBars — survival/adventure only.
+    if (statusBarsVisible_) {
+        renderStatusBars(context, screenWidth, screenHeight);
+    }
 }
 
 void InGameHud::tick() {
@@ -71,6 +85,94 @@ void InGameHud::renderHotbar(const DrawContext& context, int screenWidth, int sc
             }
         }
     }
+}
+
+void InGameHud::renderStatusBars(const DrawContext& context, int screenWidth, int screenHeight) {
+    // Port of Java InGameHud.renderStatusBars (health + food rows).
+    // widgets.png sprites (256x256): heart bg (16,0), full (52,0), half (61,0);
+    // food bg (16,27), full (52,27), half (61,27). Icons are 9x9 spaced 8px.
+    // HUD is rendered at 3x the Java scale: 27px icons, 24px spacing.
+    if (!context.image) return;
+
+    constexpr const char* kIcons = "minecraft/textures/gui/icons.png";
+    const int icon = 27;   // 9 * 3
+    const int step = 24;   // 8 * 3
+    const int rowY = screenHeight - 117; // Java o = scaledHeight - 39, at 3x
+
+    // Java: i = MathHelper.ceil(playerEntity.getHealth())
+    int health = static_cast<int>(std::ceil(health_));
+    health = health < 0 ? 0 : (health > 20 ? 20 : health);
+    const int food = food_ < 0 ? 0 : (food_ > 20 ? 20 : food_);
+
+    // Hearts: left group starting at scaledWidth/2 - 91 (Java m), 3x.
+    const int heartX0 = screenWidth / 2 - 273;
+    for (int i = 0; i < 10; ++i) {
+        const int x = heartX0 + i * step;
+        context.image(kIcons, x, rowY, icon, icon, 16, 0, 9, 9, 256, 256, 0xffffffffu);
+        if (i * 2 + 1 < health) {
+            context.image(kIcons, x, rowY, icon, icon, 52, 0, 9, 9, 256, 256, 0xffffffffu);
+        }
+        if (i * 2 + 1 == health) {
+            context.image(kIcons, x, rowY, icon, icon, 61, 0, 9, 9, 256, 256, 0xffffffffu);
+        }
+    }
+
+    // Food: right group, right-aligned like Java (ad = n - z*8 - 9).
+    const int foodRight = screenWidth / 2 + 273;
+    for (int i = 0; i < 10; ++i) {
+        const int x = foodRight - icon - i * step;
+        context.image(kIcons, x, rowY, icon, icon, 16, 27, 9, 9, 256, 256, 0xffffffffu);
+        if (i * 2 + 1 < food) {
+            context.image(kIcons, x, rowY, icon, icon, 52, 27, 9, 9, 256, 256, 0xffffffffu);
+        }
+        if (i * 2 + 1 == food) {
+            context.image(kIcons, x, rowY, icon, icon, 61, 27, 9, 9, 256, 256, 0xffffffffu);
+        }
+    }
+
+    // Java armor row: shares the bubble row (one above hearts/food) on the
+    // left group; icons.png sprites bg (16,9), half (25,9), full (34,9).
+    int armor = 0;
+    if (playerInventory_) {
+        for (int i = 0; i < inventory::PlayerInventory::ARMOR_SIZE; ++i) {
+            const inventory::ItemStack& stack = playerInventory_->getSlotByIndex(
+                inventory::PlayerInventory::ARMOR_BASE + i);
+            if (stack.isEmpty()) continue;
+            if (const item::Item* itemObj =
+                    inventory::ItemRegistry::itemForId(stack.item)) {
+                armor += itemObj->getArmorPoints();
+            }
+        }
+    }
+    if (armor > 0) {
+        const int armorY = rowY - 30;
+        for (int i = 0; i < 10; ++i) {
+            const int x = heartX0 + i * step;
+            context.image(kIcons, x, armorY, icon, icon, 16, 9, 9, 9, 256, 256, 0xffffffffu);
+            if (i * 2 + 1 < armor) {
+                context.image(kIcons, x, armorY, icon, icon, 34, 9, 9, 9, 256, 256, 0xffffffffu);
+            }
+            if (i * 2 + 1 == armor) {
+                context.image(kIcons, x, armorY, icon, icon, 25, 9, 9, 9, 256, 256, 0xffffffffu);
+            }
+        }
+    }
+
+    // Java air bubbles: one row above the status bars, right-aligned at n.
+    // Drawn while submerged or while air regenerates (air < maxAir).
+    // ac = ceil((air-2)*10/maxAir) full bubbles, ad = remainder half bubbles.
+    if (air_ < 300) {
+        const int bubbleY = rowY - 30; // Java t = o - 10, one row up at 3x
+        const int full = static_cast<int>(std::ceil((air_ - 2) * 10.0 / 300.0));
+        const int total = static_cast<int>(std::ceil(air_ * 10.0 / 300.0));
+        const int half = total - full;
+        for (int i = 0; i < full + half; ++i) {
+            const int x = foodRight - icon - i * step;
+            const int u = i < full ? 16 : 25;
+            context.image(kIcons, x, bubbleY, icon, icon, u, 18, 9, 9, 256, 256, 0xffffffffu);
+        }
+    }
+    (void)saturation_;
 }
 
 } // namespace Client::Gui::Hud

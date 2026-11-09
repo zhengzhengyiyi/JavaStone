@@ -28,6 +28,8 @@ public:
     static const BiomeDefinition& selectOverworld(double temperatureNoise, double rainfallNoise,
                                                   double continentalNoise, double elevationNoise,
                                                   std::uint32_t variant);
+    // Java Biome.getWaterColor() — biome-tinted water surface color.
+    static std::uint32_t waterColorFor(std::uint8_t id);
 };
 
 }

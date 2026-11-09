@@ -1,0 +1,138 @@
+#pragma once
+
+#include "util/UseAction.h"
+
+#include <cstdint>
+#include <functional>
+#include <memory>
+#include <optional>
+
+namespace inventory {
+class ItemStack;
+class PlayerInventory;
+struct ItemDefinition;
+}
+
+namespace server::world {
+class ServerWorld;
+}
+
+namespace item {
+
+// Java: ActionResult — PASS lets other hands/logic try, FAIL stops,
+// SUCCESS consumed the interaction.
+enum class ActionResult {
+    PASS,
+    FAIL,
+    SUCCESS
+};
+
+// Java: FoodComponent (net.minecraft.item.FoodComponent).
+struct FoodComponent {
+    int hunger = 0;
+    float saturationModifier = 0.0f;
+    bool meat = false;
+    bool alwaysEdible = false;
+    bool snack = false;
+};
+
+// Player vitals the item may read/modify, like LivingEntity's food stats.
+struct PlayerVitals {
+    float health = 20.0f;
+    float maxHealth = 20.0f;
+    int foodLevel = 20;
+    float saturation = 5.0f;
+    // Java Entity.air / getMaxAir (player max air = 300 ticks).
+    int air = 300;
+
+    bool canConsume(bool alwaysEdible) const {
+        return alwaysEdible || foodLevel < 20;
+    }
+};
+
+// Java: ItemUsageContext — everything an item needs to act on the world.
+// For useOnBlock the blockX/Y/Z/face/hit* fields carry the clicked block;
+// for use() they are unused and the item raycasts from the player's eyes.
+struct ItemUsageContext {
+    server::world::ServerWorld* world = nullptr;
+    inventory::ItemStack* stack = nullptr;          // held stack, mutable
+    inventory::PlayerInventory* inventory = nullptr; // for bucket swaps
+    int slot = -1;                                   // hotbar slot index
+    int hand = 0;
+
+    double playerX = 0.0;
+    double playerY = 0.0;
+    double playerZ = 0.0;
+    float yaw = 0.0f;
+    float pitch = 0.0f;
+    bool creative = false;
+
+    int blockX = 0;
+    int blockY = 0;
+    int blockZ = 0;
+    int face = 0;
+    float hitX = 0.5f;
+    float hitY = 0.5f;
+    float hitZ = 0.5f;
+
+    PlayerVitals* vitals = nullptr;
+    // Sends a block update to the client (IntegratedServer::sendBlockUpdate).
+    std::function<void(int, int, int, std::uint16_t)> notifyBlockChanged;
+    // Sends the updated held stack to the client (slot sync packet).
+    std::function<void()> notifyStackChanged;
+};
+
+/**
+ * Item is the base class for every item, like Java's net.minecraft.item.Item.
+ * Behaviour lives in subclasses (BlockItem, BucketItem, FoodItem, ...);
+ * ItemRegistry::itemForId() returns the instance for an item id.
+ */
+class Item {
+public:
+    explicit Item(int id) : id_(id) {}
+    virtual ~Item() = default;
+
+    int getId() const { return id_; }
+    virtual int getMaxCount() const;
+    virtual util::UseAction getUseAction() const { return util::UseAction::NONE; }
+    // Java: Item.getMaxUseTime — ticks the item may be "used" before
+    // finishUsing fires (32 for food). 0 = instant.
+    virtual int getMaxUseTime() const { return 0; }
+
+    virtual bool isFood() const { return food_.has_value(); }
+    virtual const FoodComponent* getFoodComponent() const {
+        return food_ ? &*food_ : nullptr;
+    }
+    void setFoodComponent(FoodComponent food) { food_ = std::move(food); }
+
+    // Java: Item.useOnBlock — right-click on a block.
+    virtual ActionResult useOnBlock(ItemUsageContext& /*context*/) {
+        return ActionResult::PASS;
+    }
+
+    // Java: Item.use — right-click in air / after useOnBlock PASSes.
+    // Default implements the food "start eating" behaviour.
+    virtual ActionResult use(ItemUsageContext& context);
+
+    // Java: Item.finishUsing — called when maxUseTime elapses.
+    // Default consumes one item and applies the food component.
+    virtual void finishUsing(ItemUsageContext& context);
+
+    // Java ArmorItem: which armor slot this equips into (-1 = not armor),
+    // plus protection points and toughness for damage reduction.
+    virtual int getArmorSlot() const { return -1; }
+    virtual int getArmorPoints() const { return 0; }
+    virtual float getArmorToughness() const { return 0.0f; }
+
+    // Java's Items.register analogue: builds the right subclass for a
+    // registry definition (block -> BlockItem, bucket -> BucketItem,
+    // food table -> FoodItem, otherwise plain Item).
+    static std::unique_ptr<Item> forDefinition(
+        const inventory::ItemDefinition& def);
+
+protected:
+    int id_ = 0;
+    std::optional<FoodComponent> food_;
+};
+
+} // namespace item

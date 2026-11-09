@@ -1,7 +1,9 @@
 #include "server/world/ServerWorld.h"
+#include "block/BlockClass.h"
 #include "block/Blocks.h"
 #include "world/ChunkSerializer.h"
 
+#include <algorithm>
 #include <cmath>
 #include <queue>
 #include <unordered_set>
@@ -35,6 +37,9 @@ bool ServerWorld::generateChunk(int chunkX, int chunkZ,
     ChunkData data = makeChunkData(chunkX, chunkZ);
     std::lock_guard<std::mutex> lock(chunksMutex_);
     auto [iterator, inserted] = chunks_.try_emplace({chunkX, chunkZ}, std::move(data));
+    // Fresh terrain can contain fluids (springs, carved water) — schedule
+    // their ticks like setChunkData does for loaded chunks.
+    if (inserted) scheduleFluidsInChunk(iterator->second, chunkX, chunkZ);
     blocks = iterator->second.blocks;
     biomes = iterator->second.biomes;
     return !inserted;
@@ -63,7 +68,7 @@ std::uint16_t ServerWorld::getBlock(int x, int y, int z) {
 
 bool ServerWorld::setBlock(int x, int y, int z, std::uint16_t blockId) {
     const bool changed = setBlockRaw(x, y, z, blockId);
-    if (changed) updateWaterAround(x, y, z);
+    if (changed) notifyFluidNeighbors(x, y, z);
     return changed;
 }
 
@@ -78,9 +83,15 @@ bool ServerWorld::setBlockRaw(int x, int y, int z, std::uint16_t blockId) {
         std::lock_guard<std::mutex> lock(chunksMutex_);
         if (ChunkData* chunk = findChunkLocked(chunkX, chunkZ)) {
             std::uint16_t& currentBlock = chunk->blocks[index];
-            if (currentBlock == blockId) return true;
+            // No change -> report false so fluid spread doesn't retrigger
+            // neighbor notifications (and reschedule) every tick forever.
+            if (currentBlock == blockId) return false;
             currentBlock = blockId;
             dirtyChunks_[{chunkX, chunkZ}] = ++chunkRevision_;
+            {
+                std::lock_guard<std::mutex> changeLock(blockChangeMutex_);
+                pendingBlockChanges_.push_back({x, y, z, blockId});
+            }
             return true;
         }
     }
@@ -89,20 +100,36 @@ bool ServerWorld::setBlockRaw(int x, int y, int z, std::uint16_t blockId) {
     ChunkData* chunk = findChunkLocked(chunkX, chunkZ);
     if (!chunk) return false;
     std::uint16_t& currentBlock = chunk->blocks[index];
-    if (currentBlock == blockId) return true;
+    if (currentBlock == blockId) return false;
     currentBlock = blockId;
     dirtyChunks_[{chunkX, chunkZ}] = ++chunkRevision_;
+    {
+        std::lock_guard<std::mutex> changeLock(blockChangeMutex_);
+        pendingBlockChanges_.push_back({x, y, z, blockId});
+    }
     return true;
+}
+
+std::vector<ServerWorld::BlockChange> ServerWorld::drainBlockChanges() {
+    std::vector<BlockChange> changes;
+    {
+        std::lock_guard<std::mutex> lock(blockChangeMutex_);
+        changes.swap(pendingBlockChanges_);
+    }
+    return changes;
 }
 
 void ServerWorld::setChunkData(int chunkX, int chunkZ, std::vector<std::uint16_t> blocks,
                                std::vector<std::uint8_t> biomes) {
     if (blocks.size() != 16u * 16u * 256u || biomes.size() != 16u * 16u) return;
-    std::lock_guard<std::mutex> lock(chunksMutex_);
-    ChunkData& chunk = chunks_[{chunkX, chunkZ}];
-    chunk.blocks = std::move(blocks);
-    chunk.biomes = std::move(biomes);
-    dirtyChunks_.erase({chunkX, chunkZ});
+    {
+        std::lock_guard<std::mutex> lock(chunksMutex_);
+        ChunkData& chunk = chunks_[{chunkX, chunkZ}];
+        chunk.blocks = std::move(blocks);
+        chunk.biomes = std::move(biomes);
+        dirtyChunks_.erase({chunkX, chunkZ});
+        scheduleFluidsInChunk(chunk, chunkX, chunkZ);
+    }
 }
 
 bool ServerWorld::collides(const Math::Box& box) {
@@ -301,136 +328,642 @@ void ServerWorld::ensureChunk(int chunkX, int chunkZ) {
     }
     ChunkData data = makeChunkData(chunkX, chunkZ);
     std::lock_guard<std::mutex> lock(chunksMutex_);
-    chunks_.try_emplace({chunkX, chunkZ}, std::move(data));
+    auto [iterator, inserted] = chunks_.try_emplace({chunkX, chunkZ}, std::move(data));
+    if (inserted) scheduleFluidsInChunk(iterator->second, chunkX, chunkZ);
 }
 
 // ============================================================
-// Water flow — block-state levels like Java's water:
-//   level 0 = source, 1..7 = flowing (distance from source),
-//   level 8 = falling. Levels are stored as variant block ids that
-//   share the "minecraft:water" name, so rendering/collision treat
-//   them identically.
+// Fluid ticks — port of net.minecraft.fluid.BaseFluid /
+// WaterFluid / LavaFluid scheduled ticks plus FluidBlock's
+// lava/water reaction. Fluids are stored as block ids: water and
+// lava each have 9 variants ([0]=source, [1..7]=flow distance
+// from the source, [8]=falling) registered lazily, mirroring
+// Java's FluidState (still / flowing LEVEL / FALLING).
 // ============================================================
 namespace {
 
-std::uint16_t waterIds_[9];   // [0]=source .. [7]=flow7, [8]=falling
-bool waterIdsReady_ = false;
+constexpr int kFluidNone = 0;
+constexpr int kFluidWater = 1;
+constexpr int kFluidLava = 2;
 
-void ensureWaterIds() {
-    if (waterIdsReady_) return;
-    waterIdsReady_ = true;
-    waterIds_[0] = static_cast<std::uint16_t>(block::Blocks::getId("minecraft:water"));
-    for (int i = 1; i <= 7; ++i)
-        waterIds_[i] = static_cast<std::uint16_t>(
-            block::Blocks::registerVariant("minecraft:water", false, true));
-    waterIds_[8] = static_cast<std::uint16_t>(
-        block::Blocks::registerVariant("minecraft:water", false, true));
+// Horizontal directions used by the fluid spread code.
+constexpr int kHorizontal[4][2] = {{1, 0}, {-1, 0}, {0, 1}, {0, -1}};
+
+std::uint16_t waterIds_[9];  // [0]=source .. [7]=flow7, [8]=falling
+std::uint16_t lavaIds_[9];
+std::once_flag fluidIdsOnce_;
+
+// Fluid level variants are registered as real block states (FluidBlock's
+// level/falling properties) so chunk NBT round-trips them by name+props
+// instead of collapsing every variant to the source block.
+std::uint16_t fluidStateId(const char* name, int level, bool falling) {
+    return static_cast<std::uint16_t>(block::Blocks::stateId(name, {
+        {"level", std::to_string(level)},
+        {"falling", falling ? "true" : "false"},
+    }));
 }
 
-// Returns the water level (0..8) for a block id, or -1 if not water.
-int waterLevelOf(std::uint16_t id) {
-    ensureWaterIds();
+void ensureFluidIds() {
+    std::call_once(fluidIdsOnce_, [] {
+    // Index 0 = still source — the base registry id IS the default
+    // (still) state, like Java's default blockstate; levels 1..7 and
+    // falling are registered as block-state variants so chunk NBT
+    // round-trips them by name+props.
+    waterIds_[0] = static_cast<std::uint16_t>(
+        block::Blocks::fromName("minecraft:water").id);
+    if (waterIds_[0] == 0) waterIds_[0] = 0xFFFF;
+    for (int i = 1; i <= 7; ++i)
+        waterIds_[i] = fluidStateId("minecraft:water", 8 - i, false);
+    waterIds_[8] = fluidStateId("minecraft:water", 8, true);
+    lavaIds_[0] = static_cast<std::uint16_t>(
+        block::Blocks::fromName("minecraft:lava").id);
+    // A failed name lookup yields id 0 (air); storing it would make every
+    // air cell sample as a still source of that fluid.
+    if (lavaIds_[0] == 0) lavaIds_[0] = 0xFFFF;
+    for (int i = 1; i <= 7; ++i)
+        lavaIds_[i] = fluidStateId("minecraft:lava", 8 - i, false);
+    lavaIds_[8] = fluidStateId("minecraft:lava", 8, true);
+    });
+}
+
+// Java FluidState equivalent. `level` uses Java's semantics: still
+// fluids are level 8, flowing fluids 1..7 (higher = closer to a
+// source), falling fluids level 8 + falling flag.
+struct FluidSample {
+    int kind = kFluidNone;
+    bool still = false;
+    int level = 0;
+    bool falling = false;
+    bool operator==(const FluidSample& other) const {
+        return kind == other.kind && still == other.still &&
+               level == other.level && falling == other.falling;
+    }
+};
+
+int storedLevelOf(std::uint16_t id, int kind) {
+    ensureFluidIds();
+    const std::uint16_t* ids = kind == kFluidWater ? waterIds_ : lavaIds_;
     for (int i = 0; i <= 8; ++i)
-        if (waterIds_[i] == id) return i;
+        if (ids[i] == id) return i;
     return -1;
+}
+
+// Returns the water level index (0..8) for a block id, or -1 if not water.
+int waterLevelOf(std::uint16_t id) { return storedLevelOf(id, kFluidWater); }
+int lavaLevelOf(std::uint16_t id) { return storedLevelOf(id, kFluidLava); }
+
+// Stored index -> FluidSample. Index 0 = source(still), 1..7 = flowing
+// at the given distance from the source, 8 = falling.
+FluidSample sampleFluid(std::uint16_t id) {
+    if (const int l = waterLevelOf(id); l >= 0) {
+        if (l == 0) return {kFluidWater, true, 8, false};
+        if (l == 8) return {kFluidWater, false, 8, true};
+        return {kFluidWater, false, 8 - l, false};
+    }
+    if (const int l = lavaLevelOf(id); l >= 0) {
+        if (l == 0) return {kFluidLava, true, 8, false};
+        if (l == 8) return {kFluidLava, false, 8, true};
+        return {kFluidLava, false, 8 - l, false};
+    }
+    return {};
+}
+
+// FluidSample -> stored block id (the inverse of sampleFluid).
+std::uint16_t blockForFluid(const FluidSample& s) {
+    if (s.kind == kFluidNone) return 0;
+    ensureFluidIds();
+    const std::uint16_t* ids = s.kind == kFluidWater ? waterIds_ : lavaIds_;
+    int index = s.still ? 0 : (s.falling ? 8 : 8 - s.level);
+    index = std::clamp(index, 0, 8);
+    return ids[index];
+}
+
+FluidSample sampleFluidAt(server::world::ServerWorld& w, int x, int y, int z) {
+    return sampleFluid(w.getBlock(x, y, z));
+}
+
+// Per-kind constants from WaterFluid/LavaFluid (overworld dimension).
+struct FluidParams {
+    bool infinite;      // WaterFluid.isInfinite
+    int decrease;       // getLevelDecreasePerBlock
+    int maxSpread;      // method_15733 — max horizontal spread distance
+    int tickRate;       // getTickRate (game ticks)
+};
+const FluidParams& paramsFor(int kind) {
+    static const FluidParams kWater{true, 1, 4, 5};
+    static const FluidParams kLava{false, 2, 2, 30};
+    return kind == kFluidWater ? kWater : kLava;
+}
+
+std::string fluidBlockName(std::uint16_t id) {
+    return block::Blocks::fromRawId(id).name;
+}
+
+// receivesFlow approximation: Java compares collision shapes across the
+// shared face; a full opaque cube blocks flow while anything else
+// (air, plants, torches, other fluids) lets it through.
+bool receivesFlowTo(server::world::ServerWorld& w, int x, int y, int z) {
+    return !block::Blocks::fromRawId(w.getBlock(x, y, z)).solid;
+}
+
+// BaseFluid.canFill — the target cell's block may be replaced by fluid.
+bool fluidCanEnterAt(server::world::ServerWorld& w, int x, int y, int z) {
+    const std::uint16_t id = w.getBlock(x, y, z);
+    if (id == 0) return true;  // Material.AIR allows movement
+    return block::fluidCanEnter(fluidBlockName(id));
+}
+bool fluidCanEnterAtId(std::uint16_t id) {
+    if (id == 0) return true;
+    return block::fluidCanEnter(fluidBlockName(id));
+}
+
+// FluidState.getHeight — 1.0 when the same fluid sits above, else
+// level/9 (BaseFluid.method_20784).
+float fluidHeight(server::world::ServerWorld& w, int x, int y, int z,
+                  const FluidSample& s) {
+    if (sampleFluidAt(w, x, y + 1, z).kind == s.kind) return 1.0f;
+    return static_cast<float>(s.level) / 9.0f;
+}
+
+// Fluid.canBeReplacedWith — may `target`'s fluid be displaced by `newKind`
+// flowing in through `downward`?
+bool canBeReplacedWith(server::world::ServerWorld& w, int x, int y, int z,
+                       const FluidSample& target, bool downward, int newKind) {
+    if (target.kind == kFluidNone) return true;                  // EmptyFluid
+    if (target.kind == kFluidWater)
+        return downward && newKind != kFluidWater;               // WaterFluid
+    if (target.kind == kFluidLava)
+        return fluidHeight(w, x, y, z, target) >= 0.44444445f &&
+               newKind == kFluidWater;                           // LavaFluid
+    return false;
+}
+
+// BaseFluid.getUpdatedState — the fluid state this kind would have at
+// (x,y,z) given its neighbours.
+FluidSample getUpdatedFluidState(server::world::ServerWorld& w, int x, int y,
+                                 int z, int kind) {
+    const FluidParams& p = paramsFor(kind);
+    int maxLevel = 0;
+    int stillCount = 0;
+    for (const auto& d : kHorizontal) {
+        const int nx = x + d[0], nz = z + d[1];
+        const FluidSample ns = sampleFluidAt(w, nx, y, nz);
+        if (ns.kind != kind) continue;
+        if (!receivesFlowTo(w, nx, y, nz)) continue;
+        if (ns.still) ++stillCount;
+        maxLevel = std::max(maxLevel, ns.level);
+    }
+    // Infinite fluids (water) reform a source when fed by >= 2 adjacent
+    // sources and backed by a solid block or another source below.
+    if (p.infinite && stillCount >= 2) {
+        const std::uint16_t belowId = w.getBlock(x, y - 1, z);
+        const FluidSample below = sampleFluid(belowId);
+        if (block::materialIsSolid(fluidBlockName(belowId)) ||
+            (below.kind == kind && below.still))
+            return {kind, true, 8, false};
+    }
+    // Fluid of the same kind directly above -> falling state.
+    const FluidSample above = sampleFluidAt(w, x, y + 1, z);
+    if (above.kind == kind && receivesFlowTo(w, x, y + 1, z))
+        return {kind, false, 8, true};
+    const int k = maxLevel - p.decrease;
+    if (k <= 0) return {};
+    return {kind, false, k, false};
+}
+
+// method_15736 — can the fluid at (x,y,z) drain down into the cell below?
+bool canDrainDown(server::world::ServerWorld& w, int x, int y, int z, int kind) {
+    if (!receivesFlowTo(w, x, y - 1, z)) return false;
+    if (sampleFluidAt(w, x, y - 1, z).kind == kind) return true;
+    return fluidCanEnterAt(w, x, y - 1, z);
+}
+
+// canFlowThrough — a horizontal neighbour cell the spread may enter.
+bool canFlowThrough(server::world::ServerWorld& w, int x, int y, int z, int kind) {
+    const FluidSample target = sampleFluidAt(w, x, y, z);
+    if (target.kind == kind && target.still) return false;  // isMatchingAndStill
+    if (!receivesFlowTo(w, x, y, z)) return false;
+    return fluidCanEnterAt(w, x, y, z);
+}
+
+// BaseFluid.method_15742 — BFS "spread cost" from (x,y,z): the minimum
+// horizontal distance before the flow can drain downward, capped by the
+// fluid's maxSpread. `excludeDir` prevents immediate backtracking.
+int spreadCost(server::world::ServerWorld& w, int x, int y, int z,
+               int excludeDir, int depth, int kind) {
+    const FluidParams& p = paramsFor(kind);
+    int best = 1000;
+    for (int dir = 0; dir < 4; ++dir) {
+        if (dir == excludeDir) continue;
+        const int nx = x + kHorizontal[dir][0];
+        const int nz = z + kHorizontal[dir][1];
+        if (!canFlowThrough(w, nx, y, nz, kind)) continue;
+        if (canDrainDown(w, nx, y, nz, kind)) return depth;
+        if (depth >= p.maxSpread) continue;
+        const int cost = spreadCost(w, nx, y, nz, dir ^ 1, depth + 1, kind);
+        if (cost < best) best = cost;
+    }
+    return best;
+}
+
+struct SpreadEntry {
+    int dir;
+    FluidSample state;
+};
+
+// BaseFluid.getSpread — for each horizontal direction compute the fluid
+// state the neighbour would take and keep only directions with the
+// minimum spread cost.
+std::vector<SpreadEntry> getSpread(server::world::ServerWorld& w, int x, int y,
+                                   int z, int kind) {
+    int bestCost = 1000;
+    std::vector<SpreadEntry> out;
+    for (int dir = 0; dir < 4; ++dir) {
+        const int nx = x + kHorizontal[dir][0];
+        const int nz = z + kHorizontal[dir][1];
+        const FluidSample nActual = sampleFluidAt(w, nx, y, nz);
+        const FluidSample nUpdated = getUpdatedFluidState(w, nx, y, nz, kind);
+        // canFlowThrough for the spread target.
+        if (nActual.kind == kind && nActual.still) continue;
+        if (!receivesFlowTo(w, nx, y, nz)) continue;
+        if (!fluidCanEnterAt(w, nx, y, nz)) continue;
+        const int cost = canDrainDown(w, nx, y, nz, kind)
+            ? 0 : spreadCost(w, nx, y, nz, dir ^ 1, 1, kind);
+        if (cost < bestCost) {
+            out.clear();
+            bestCost = cost;
+        }
+        if (cost <= bestCost) out.push_back({dir, nUpdated});
+    }
+    return out;
+}
+
+// BaseFluid.canFlow — may `kind` flow into the target cell?
+bool canFlow(server::world::ServerWorld& w, int tx, int ty, int tz,
+             std::uint16_t targetId, const FluidSample& targetFluid,
+             int newKind, bool downward) {
+    if (!canBeReplacedWith(w, tx, ty, tz, targetFluid, downward, newKind))
+        return false;
+    if (!receivesFlowTo(w, tx, ty, tz)) return false;
+    return fluidCanEnterAtId(targetId);
+}
+
+// BaseFluid.flow — write the fluid state into the target cell, with
+// LavaFluid's override: lava flowing down into a water block creates
+// stone instead of displacing the water.
+void fluidFlowInto(server::world::ServerWorld& w, int x, int y, int z,
+                   bool downward, const FluidSample& s) {
+    if (s.kind == kFluidLava && downward &&
+        sampleFluidAt(w, x, y, z).kind == kFluidWater) {
+        w.setBlock(x, y, z, static_cast<std::uint16_t>(block::BlockId::STONE));
+        return;
+    }
+    w.setBlock(x, y, z, blockForFluid(s));
+}
+
+// BaseFluid.method_15740 — count horizontal neighbours that are still
+// sources of the same fluid.
+int countStillNeighbors(server::world::ServerWorld& w, int x, int y, int z,
+                        int kind) {
+    int count = 0;
+    for (const auto& d : kHorizontal) {
+        const FluidSample ns = sampleFluidAt(w, x + d[0], y, z + d[1]);
+        if (ns.kind == kind && ns.still) ++count;
+    }
+    return count;
+}
+
+// BaseFluid.method_15744 — spread horizontally at level-1 (or level 7
+// when falling) into every minimal-cost direction.
+void fluidSpreadHorizontal(server::world::ServerWorld& w, int x, int y, int z,
+                           const FluidSample& state) {
+    const FluidParams& p = paramsFor(state.kind);
+    int level = state.level - p.decrease;
+    if (state.falling) level = 7;
+    if (level <= 0) return;
+    for (const auto& entry : getSpread(w, x, y, z, state.kind)) {
+        const int nx = x + kHorizontal[entry.dir][0];
+        const int nz = z + kHorizontal[entry.dir][1];
+        const std::uint16_t targetId = w.getBlock(nx, y, nz);
+        const FluidSample target = sampleFluid(targetId);
+        if (!canFlow(w, nx, y, nz, targetId, target, entry.state.kind, false))
+            continue;
+        fluidFlowInto(w, nx, y, nz, false, entry.state);
+    }
+}
+
+// BaseFluid.tryFlow — attempt downward flow first; if the cell cannot
+// drain downward (or is a source / cannot fall), spread horizontally.
+void fluidTryFlow(server::world::ServerWorld& w, int x, int y, int z,
+                  const FluidSample& state) {
+    if (state.kind == kFluidNone) return;
+    const int kind = state.kind;
+    const FluidSample belowComputed =
+        getUpdatedFluidState(w, x, y - 1, z, kind);
+    const std::uint16_t belowId = w.getBlock(x, y - 1, z);
+    const FluidSample belowActual = sampleFluid(belowId);
+    if (canFlow(w, x, y - 1, z, belowId, belowActual, belowComputed.kind, true)) {
+        fluidFlowInto(w, x, y - 1, z, true, belowComputed);
+        if (countStillNeighbors(w, x, y, z, kind) >= 3)
+            fluidSpreadHorizontal(w, x, y, z, state);
+    } else if (state.still || !canDrainDown(w, x, y, z, kind)) {
+        fluidSpreadHorizontal(w, x, y, z, state);
+    }
+}
+
+// FluidBlock.receiveNeighborFluids — a lava block with water in any
+// non-down neighbour becomes obsidian (still) or cobblestone (flowing
+// lava at height >= 0.444). Returns true when it reacted.
+bool lavaWaterReaction(server::world::ServerWorld& w, int x, int y, int z,
+                       const FluidSample& lava) {
+    bool found = false;
+    for (int dy = -1; dy <= 1 && !found; ++dy)
+        for (int dx = -1; dx <= 1 && !found; ++dx)
+            for (int dz = -1; dz <= 1 && !found; ++dz) {
+                if ((dx == 0 && dy == 0 && dz == 0) ||
+                    (dx == 0 && dz == 0 && dy == -1))
+                    continue;
+                if (sampleFluidAt(w, x + dx, y + dy, z + dz).kind == kFluidWater)
+                    found = true;
+            }
+    if (!found) return false;
+    if (lava.still) {
+        w.setBlock(x, y, z,
+            static_cast<std::uint16_t>(
+                block::Blocks::fromName("minecraft:obsidian").id));
+        return true;
+    }
+    if (fluidHeight(w, x, y, z, lava) >= 0.44444445f) {
+        w.setBlock(x, y, z,
+            static_cast<std::uint16_t>(block::BlockId::COBBLESTONE));
+        return true;
+    }
+    return false;
 }
 
 } // namespace
 
-void ServerWorld::updateWaterAround(int x, int y, int z) {
-    ensureWaterIds();
-    // Fast path: nothing water-related nearby.
-    bool nearWater = waterLevelOf(getBlock(x, y, z)) >= 0;
-    if (!nearWater) {
-        for (int dy = -1; dy <= 1 && !nearWater; ++dy)
-            for (int dz = -1; dz <= 1 && !nearWater; ++dz)
-                for (int dx = -1; dx <= 1; ++dx)
-                    if (waterLevelOf(getBlock(x + dx, y + dy, z + dz)) >= 0) {
-                        nearWater = true;
-                        break;
-                    }
-    }
-    if (!nearWater) return;
+void ServerWorld::scheduleFluidTick(int x, int y, int z, int delayTicks) {
+    ensureFluidIds();
+    const FluidPos pos{x, y, z};
+    std::lock_guard<std::mutex> lock(fluidMutex_);
+    const int due = static_cast<int>(fluidTickCounter_ + delayTicks);
+    const auto it = fluidTickDue_.find(pos);
+    if (it != fluidTickDue_.end() && it->second <= due) return;
+    fluidTickDue_[pos] = due;
+    fluidTickQueue_.push({due, pos});
+}
 
-    auto canReplace = [this](int bx, int by, int bz) {
-        if (by < 0 || by >= 256) return false;
-        const std::uint16_t id = getBlock(bx, by, bz);
-        return id == 0 || (!block::Blocks::fromRawId(id).solid && waterLevelOf(id) < 0);
-    };
-    auto isWater = [this](int bx, int by, int bz) {
-        return by >= 0 && by < 256 && waterLevelOf(getBlock(bx, by, bz)) >= 0;
-    };
+std::optional<ServerWorld::RaycastHit> ServerWorld::raycastBlock(
+    double x, double y, double z, float yaw, float pitch, double maxDistance,
+    bool sourceFluidsOnly) {
+    if (maxDistance < 0.0) return std::nullopt;
+    const double yawRad = yaw * (3.14159265358979323846 / 180.0);
+    const double pitchRad = pitch * (3.14159265358979323846 / 180.0);
+    double dirX = -std::sin(yawRad) * std::cos(pitchRad);
+    double dirY = -std::sin(pitchRad);
+    double dirZ = std::cos(yawRad) * std::cos(pitchRad);
+    const double length = std::sqrt(dirX * dirX + dirY * dirY + dirZ * dirZ);
+    if (length == 0.0) return std::nullopt;
+    dirX /= length;
+    dirY /= length;
+    dirZ /= length;
 
-    struct Node { int x, y, z; };
-    std::queue<Node> queue;
-    std::unordered_set<std::uint64_t> visited;
-    auto push = [&](int bx, int by, int bz) {
-        const std::uint64_t key = (static_cast<std::uint64_t>(static_cast<std::uint32_t>(bx)) << 32)
-            ^ (static_cast<std::uint64_t>(static_cast<std::uint32_t>(bz)) << 16)
-            ^ static_cast<std::uint32_t>(by);
-        if (visited.insert(key).second) queue.push({bx, by, bz});
-    };
-    // Seed with every water cell in the 3x3x3 neighbourhood of the edit.
-    for (int dy = -1; dy <= 1; ++dy)
-        for (int dz = -1; dz <= 1; ++dz)
-            for (int dx = -1; dx <= 1; ++dx)
-                if (isWater(x + dx, y + dy, z + dz)) push(x + dx, y + dy, z + dz);
+    int blockX = static_cast<int>(std::floor(x));
+    int blockY = static_cast<int>(std::floor(y));
+    int blockZ = static_cast<int>(std::floor(z));
+    const int stepX = (dirX > 0.0) - (dirX < 0.0);
+    const int stepY = (dirY > 0.0) - (dirY < 0.0);
+    const int stepZ = (dirZ > 0.0) - (dirZ < 0.0);
+    const double deltaX = stepX == 0 ? INFINITY : std::abs(1.0 / dirX);
+    const double deltaY = stepY == 0 ? INFINITY : std::abs(1.0 / dirY);
+    const double deltaZ = stepZ == 0 ? INFINITY : std::abs(1.0 / dirZ);
+    double nextX = stepX > 0 ? (blockX + 1.0 - x) * deltaX :
+                   stepX < 0 ? (x - blockX) * deltaX : INFINITY;
+    double nextY = stepY > 0 ? (blockY + 1.0 - y) * deltaY :
+                   stepY < 0 ? (y - blockY) * deltaY : INFINITY;
+    double nextZ = stepZ > 0 ? (blockZ + 1.0 - z) * deltaZ :
+                   stepZ < 0 ? (z - blockZ) * deltaZ : INFINITY;
 
-    // Pass 1 — spread: each water cell feeds replaceable neighbours.
-    int processed = 0;
-    while (!queue.empty() && processed++ < 4096) {
-        const Node c = queue.front();
-        queue.pop();
-        const int lvl = waterLevelOf(getBlock(c.x, c.y, c.z));
-        if (lvl < 0) continue;
-        static const int dirs[4][2] = {{1,0},{-1,0},{0,1},{0,-1}};
-        for (const auto& d : dirs) {
-            const int nx = c.x + d[0], ny = c.y, nz = c.z + d[1];
-            if (!canReplace(nx, ny, nz)) continue;
-            int nl = lvl >= 8 ? 8 : std::min(7, lvl + 1);
-            // Water falling onto air becomes falling water (level 8).
-            if (canReplace(nx, ny - 1, nz) && nl < 8) nl = 8;
-            const std::uint16_t cur = getBlock(nx, ny, nz);
-            if (waterLevelOf(cur) != nl) {
-                setBlockRaw(nx, ny, nz, waterIds_[nl]);
-                push(nx, ny, nz);
+    double distance = 0.0;
+    int enteredSide = 0; // Math::Direction ordinal
+    ensureFluidIds();
+    while (distance <= maxDistance) {
+        const std::uint16_t id = getBlock(blockX, blockY, blockZ);
+        bool hittable = id != 0;
+        if (hittable) {
+            const FluidSample fluid = sampleFluid(id);
+            if (fluid.kind != kFluidNone) {
+                // NONE: fluids are never hit. SOURCE_ONLY: only still
+                // fluid blocks count (bucket pickup), flowing is skipped.
+                hittable = sourceFluidsOnly && fluid.still;
             }
         }
-        // Flow downward into air below.
-        if (canReplace(c.x, c.y - 1, c.z)) {
-            const int nl = lvl == 0 ? 8 : std::min(8, lvl + 1);
-            setBlockRaw(c.x, c.y - 1, c.z, waterIds_[nl]);
-            push(c.x, c.y - 1, c.z);
+        if (hittable) return RaycastHit{blockX, blockY, blockZ, enteredSide};
+
+        if (nextX <= nextY && nextX <= nextZ) {
+            distance = nextX;
+            if (distance > maxDistance) break;
+            blockX += stepX;
+            nextX += deltaX;
+            enteredSide = stepX > 0 ? 4 : 5; // WEST : EAST
+        } else if (nextY <= nextZ) {
+            distance = nextY;
+            if (distance > maxDistance) break;
+            blockY += stepY;
+            nextY += deltaY;
+            enteredSide = stepY > 0 ? 0 : 1; // DOWN : UP
+        } else {
+            distance = nextZ;
+            if (distance > maxDistance) break;
+            blockZ += stepZ;
+            nextZ += deltaZ;
+            enteredSide = stepZ > 0 ? 2 : 3; // NORTH : SOUTH
         }
     }
+    return std::nullopt;
+}
 
-    // Pass 2 — drain: water cells with no lower-level supplier and no water
-    // below lose their supply and are removed (Java's fluid ticks do the
-    // same when the source is broken).
-    for (int pass = 0; pass < 8; ++pass) {
-        bool changed = false;
-        for (const auto& key : visited) {
-            const int by = static_cast<int>(key & 0xFFFFu);
-            const int bx = static_cast<int>((key >> 32) & 0xFFFFFFFFu);
-            const int bz = static_cast<int>((key >> 16) & 0xFFFFu);
-            const int lvl = waterLevelOf(getBlock(bx, by, bz));
-            if (lvl <= 0) continue; // sources never drain
-            // Keep if any neighbour has a lower level (upstream supply) or
-            // the cell below is water (falling column continues downward).
-            bool supplied = isWater(bx, by - 1, bz);
-            if (!supplied) {
-                static const int dirs[4][2] = {{1,0},{-1,0},{0,1},{0,-1}};
-                for (const auto& d : dirs) {
-                    const int nl = waterLevelOf(getBlock(bx + d[0], by, bz + d[1]));
-                    if (nl >= 0 && nl < lvl) { supplied = true; break; }
+void ServerWorld::setFluidTickCenter(double x, double z) {
+    fluidCenterX_ = x;
+    fluidCenterZ_ = z;
+}
+
+void ServerWorld::tickFluids() {
+    ensureFluidIds();
+    constexpr int maxProcessed = 512;
+    constexpr int maxPops = 4096;
+    constexpr int radiusChunks = 12;
+    const int centerCX = static_cast<int>(std::floor(fluidCenterX_ / 16.0));
+    const int centerCZ = static_cast<int>(std::floor(fluidCenterZ_ / 16.0));
+    int pops = 0;
+    std::vector<FluidPos> work;
+    std::vector<std::pair<int, FluidPos>> deferred;
+    {
+        std::lock_guard<std::mutex> lock(fluidMutex_);
+        ++fluidTickCounter_;
+        while (!fluidTickQueue_.empty() && work.size() < maxProcessed &&
+               pops++ < maxPops) {
+            const auto top = fluidTickQueue_.top();
+            fluidTickQueue_.pop();
+            const auto it = fluidTickDue_.find(top.second);
+            if (it == fluidTickDue_.end() || it->second != top.first) continue;
+            const int cx = static_cast<int>(std::floor(top.second.x / 16.0));
+            const int cz = static_cast<int>(std::floor(top.second.z / 16.0));
+            if (std::abs(cx - centerCX) > radiusChunks ||
+                std::abs(cz - centerCZ) > radiusChunks) {
+                // Requeue with a future due: re-pushing the past due would
+                // pop it again next tick and burn the pop budget forever.
+                const int retry = static_cast<int>(fluidTickCounter_) + 40;
+                fluidTickDue_[top.second] = retry;
+                deferred.push_back({retry, top.second});
+                continue;
+            }
+            fluidTickDue_.erase(it);
+            work.push_back(top.second);
+        }
+        for (const auto& entry : deferred) fluidTickQueue_.push(entry);
+    }
+    // Run ticks outside fluidMutex_: handlers call setBlock ->
+    // notifyFluidNeighbors -> scheduleFluidTick which takes the same lock.
+    for (const auto& pos : work)
+        onFluidScheduledTick(pos.x, pos.y, pos.z);
+}
+
+void ServerWorld::onFluidScheduledTick(int x, int y, int z) {
+    FluidSample state = sampleFluidAt(*this, x, y, z);
+    if (state.kind == kFluidNone) return;
+    if (!state.still) {
+        // BaseFluid.onScheduledTick — recompute the state; drain to air
+        // when the supply is gone, update + reschedule when it changed.
+        const FluidSample updated =
+            getUpdatedFluidState(*this, x, y, z, state.kind);
+        if (updated.kind == kFluidNone) {
+            setBlock(x, y, z, 0);
+            return;
+        }
+        if (!(updated == state)) {
+            setBlock(x, y, z, blockForFluid(updated));
+            // LavaFluid.getNextTickDelay — ticks 4x slower while the
+            // level is still rising (75% of the time).
+            int delay = paramsFor(state.kind).tickRate;
+            if (state.kind == kFluidLava && updated.level > state.level &&
+                (fluidRng_() & 3) != 0)
+                delay *= 4;
+            scheduleFluidTick(x, y, z, delay);
+            state = updated;
+        }
+    }
+    fluidTryFlow(*this, x, y, z, state);
+}
+
+void ServerWorld::notifyFluidNeighbors(int x, int y, int z) {
+    ensureFluidIds();
+    // Java queues neighbor updates instead of recursing. Fluid reactions
+    // (lavaWaterReaction) call setBlock -> notifyFluidNeighbors again, so
+    // process notifications through an explicit worklist: a large
+    // lava/water boundary would otherwise recurse once per converted
+    // cell and overflow the stack.
+    {
+        std::lock_guard<std::mutex> lock(fluidNotifyMutex_);
+        fluidNotifyQueue_.push_back({x, y, z});
+        if (fluidNotifyActive_) return;
+        fluidNotifyActive_ = true;
+    }
+    for (;;) {
+        std::array<int, 3> pos;
+        {
+            std::lock_guard<std::mutex> lock(fluidNotifyMutex_);
+            if (fluidNotifyQueue_.empty()) {
+                fluidNotifyActive_ = false;
+                return;
+            }
+            pos = fluidNotifyQueue_.front();
+            fluidNotifyQueue_.pop_front();
+        }
+        x = pos[0];
+        y = pos[1];
+        z = pos[2];
+        // The edited cell itself plus its six neighbours: schedule ticks
+        // for every fluid found (Java's FluidBlock.onBlockAdded /
+        // neighborUpdate) and run the lava/water reaction on lava cells.
+        for (int i = -1; i < 7; ++i) {
+            int nx = x, ny = y, nz = z;
+            if (i >= 0) {
+                static const int kDirs[6][3] = {
+                    {1, 0, 0}, {-1, 0, 0}, {0, 1, 0},
+                    {0, -1, 0}, {0, 0, 1}, {0, 0, -1}};
+                nx += kDirs[i][0];
+                ny += kDirs[i][1];
+                nz += kDirs[i][2];
+            }
+            const FluidSample s = sampleFluidAt(*this, nx, ny, nz);
+            if (s.kind == kFluidNone) continue;
+            if (s.kind == kFluidLava && lavaWaterReaction(*this, nx, ny, nz, s))
+                continue;
+            scheduleFluidTick(nx, ny, nz, paramsFor(s.kind).tickRate);
+        }
+    }
+}
+
+void ServerWorld::scheduleFluidsInChunk(const ChunkData& chunk, int chunkX,
+                                        int chunkZ) {
+    // Java persists scheduled fluid ticks in chunk NBT; we reschedule
+    // lazily on load so saved flowing water/lava re-settles (and level
+    // variants flattened on save collapse back to the correct states).
+    // Caller must hold chunksMutex_.
+    //
+    // Only fluids that can actually change get a tick: a cell needs one
+    // when a flow-direction neighbour (below + 4 horizontal — fluids
+    // never flow up) is in a not-yet-loaded chunk, or is a cell this
+    // fluid could flow into — i.e. enterable and not already the same
+    // fluid kind. The cell above is ignored: it is air for nearly every
+    // surface fluid and would defeat the filter; same-kind-above only
+    // affects the falling flag, which neighbor notifications re-check.
+    // Ocean/river interiors (every neighbour the same fluid or solid)
+    // stay out of the queue entirely; without this a single ocean chunk
+    // schedules tens of thousands of inert ticks and starves the
+    // 512-per-tick budget so nothing ever flows.
+    constexpr std::uint16_t kUnknownChunk = 0xFFFFu;
+    constexpr int kFlowDirs[5][3] = {
+        {0, -1, 0}, {1, 0, 0}, {-1, 0, 0}, {0, 0, 1}, {0, 0, -1}};
+    auto floorDiv = [](int v, int d) {
+        int q = v / d;
+        if (v % d < 0) --q;
+        return q;
+    };
+    auto blockAtWorld = [&](int wx, int wy, int wz) -> std::uint16_t {
+        if (wy < 0 || wy >= 256) return 0;
+        const int ncx = floorDiv(wx, 16), ncz = floorDiv(wz, 16);
+        const ChunkData* src = &chunk;
+        if (ncx != chunkX || ncz != chunkZ) {
+            const auto it = chunks_.find({ncx, ncz});
+            if (it == chunks_.end()) return kUnknownChunk;
+            src = &it->second;
+        }
+        const int lx = wx - ncx * 16, lz = wz - ncz * 16;
+        return src->blocks[(static_cast<std::size_t>(wy) * 16 + lz) * 16 + lx];
+    };
+    for (int y = 0; y < 256; ++y) {
+        for (int z = 0; z < 16; ++z) {
+            for (int x = 0; x < 16; ++x) {
+                const std::uint16_t id =
+                    chunk.blocks[(static_cast<std::size_t>(y) * 16 + z) * 16 + x];
+                const FluidSample s = sampleFluid(id);
+                if (s.kind == kFluidNone) continue;
+                const int wx = chunkX * 16 + x, wz = chunkZ * 16 + z;
+                bool needsTick = false;
+                for (const auto& d : kFlowDirs) {
+                    const std::uint16_t n =
+                        blockAtWorld(wx + d[0], y + d[1], wz + d[2]);
+                    if (n == kUnknownChunk) { needsTick = true; break; }
+                    if (sampleFluid(n).kind == s.kind) continue;
+                    if (fluidCanEnterAtId(n)) { needsTick = true; break; }
                 }
-            }
-            if (!supplied) {
-                setBlockRaw(bx, by, bz, 0);
-                changed = true;
+                if (needsTick)
+                    scheduleFluidTick(wx, y, wz, paramsFor(s.kind).tickRate);
             }
         }
-        if (!changed) break;
     }
 }
 

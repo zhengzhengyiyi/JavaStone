@@ -57,7 +57,8 @@ private:
     static ChunkMeshData buildChunkMesh(int chunkX, int chunkZ,
                                         std::vector<std::uint16_t> blocks,
                                         std::vector<std::uint8_t> biomes,
-                                        std::array<std::uint32_t, 256> foliageColors);
+                                        std::array<std::uint32_t, 256> foliageColors,
+                                        std::array<std::uint32_t, 256> grassColors);
     void requestNextChunkMesh(const network::WorldSnapshot& world);
     void uploadCompletedChunkMesh();
     void renderBreakingOverlay(const Camera::Matrix4& viewProjection);
@@ -77,8 +78,12 @@ private:
     std::map<std::pair<int, int>, ChunkGpuMesh> chunkMeshes_;
     std::set<std::pair<int, int>> requestedChunkMeshes_;
     std::set<std::pair<int, int>> dirtyChunks_;
+    // Chunks dirtied by block edits; rebuilt ahead of initial-load meshes
+    // so player edits appear immediately instead of queueing for seconds.
+    std::set<std::pair<int, int>> priorityChunkMeshes_;
     std::unordered_map<std::uint16_t, std::string> materialTextures_;
     std::array<std::uint32_t, 256> foliageColors_{};
+    std::array<std::uint32_t, 256> grassColors_{};
     std::future<ChunkMeshData> pendingChunkMesh_;
     bool initialized_ = false;
 };

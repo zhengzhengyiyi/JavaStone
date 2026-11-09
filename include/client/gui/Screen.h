@@ -9,6 +9,10 @@ namespace Client::Gui {
 
 struct DrawContext {
     std::function<void(int, int, int, int, unsigned int)> fill;
+    // Scissor-test rect in GUI pixels (top-left origin); resetClip() disables.
+    // Used to clip list widgets to their bounds like Java's enableScissor.
+    std::function<void(int, int, int, int)> clip;
+    std::function<void()> resetClip;
     std::function<void(const std::string&, int, int, unsigned int, bool, int)> text;
     std::function<void(const std::string&, int, int, unsigned int, int, int, int, int, int)> clippedText;
     std::function<int(const std::string&, int)> textWidth;
@@ -134,6 +138,7 @@ public:
     const std::string& getText() const;
     void setText(std::string text);
     const std::string& getLabel() const;
+    void setTextScale(int scale);
 
 private:
     std::string label_;
@@ -141,6 +146,7 @@ private:
     ChangeAction onChange_;
     int cursorPosition_ = 0;
     int scrollOffset_ = 0;
+    int textScale_ = 2;
 };
 
 class KeyBindWidget final : public Widget {

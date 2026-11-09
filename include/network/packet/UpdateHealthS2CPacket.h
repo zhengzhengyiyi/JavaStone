@@ -15,6 +15,7 @@ public:
     float health = 20.0f;
     int food = 20;
     float saturation = 5.0f;
+    int air = 300;
 
     int getId() const override { return 0x48; }
     void read(PacketByteBuf& buf) override;

@@ -248,9 +248,10 @@ void TextFieldWidget::render(const DrawContext& context, double mouseX, double m
     const bool hovered = isMouseOver(mouseX, mouseY) || focused_;
     const unsigned int background = !active_ ? 0xff555555u : focused_ ? 0xff808080u : hovered ? 0xff777777u : 0xff333333u;
     if (context.fill) context.fill(x_, y_, width_, height_, background);
-    
+
     if (context.text) {
-        const int textY = y_ + (height_ - 8 * 2) / 2;
+        const int scale = std::max(textScale_, 1);
+        const int textY = y_ + (height_ - 8 * scale) / 2;
         
         // Render label above the text field
         if (!label_.empty()) {
@@ -259,10 +260,10 @@ void TextFieldWidget::render(const DrawContext& context, double mouseX, double m
         
         // Render text
         const int availableWidth = width_ - 8;
-        const int measuredWidth = context.textWidth ? context.textWidth(text_, 2) : static_cast<int>(text_.size()) * 8 * 2;
-        
+        const int measuredWidth = context.textWidth ? context.textWidth(text_, scale) : static_cast<int>(text_.size()) * 8 * scale;
+
         // Calculate scroll offset
-        int cursorX = context.textWidth ? context.textWidth(text_.substr(0, cursorPosition_), 2) : cursorPosition_ * 8 * 2;
+        int cursorX = context.textWidth ? context.textWidth(text_.substr(0, cursorPosition_), scale) : cursorPosition_ * 8 * scale;
         if (cursorX > availableWidth) {
             scrollOffset_ = cursorX - availableWidth;
         } else if (cursorX < scrollOffset_) {
@@ -271,16 +272,16 @@ void TextFieldWidget::render(const DrawContext& context, double mouseX, double m
         
         // Render visible portion of text
         if (context.clippedText) {
-            context.clippedText(text_, x_ + 4, textY, active_ ? 0xffffffffu : 0xffaaaaaau, 2,
+            context.clippedText(text_, x_ + 4, textY, active_ ? 0xffffffffu : 0xffaaaaaau, scale,
                                x_ + 4, y_, availableWidth, height_);
         } else {
-            context.text(text_, x_ + 4, textY, active_ ? 0xffffffffu : 0xffaaaaaau, false, 2);
+            context.text(text_, x_ + 4, textY, active_ ? 0xffffffffu : 0xffaaaaaau, false, scale);
         }
-        
+
         // Render cursor if focused
         if (focused_ && context.fill) {
             const int cursorScreenX = x_ + 4 + cursorX - scrollOffset_;
-            context.fill(cursorScreenX, textY + 2, 1, 14, 0xffffffffu);
+            context.fill(cursorScreenX, textY + 2, 1, 6 * scale + 2, 0xffffffffu);
         }
     }
 }
@@ -364,6 +365,7 @@ void TextFieldWidget::setText(std::string text) {
     if (onChange_) onChange_(text_);
 }
 const std::string& TextFieldWidget::getLabel() const { return label_; }
+void TextFieldWidget::setTextScale(int scale) { textScale_ = std::max(scale, 1); }
 
 // KeyBindWidget implementation
 KeyBindWidget::KeyBindWidget(int x, int y, int width, int height, std::string label, int key, BindAction onBind)

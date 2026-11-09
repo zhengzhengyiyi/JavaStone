@@ -259,6 +259,24 @@ std::uint8_t biomeRawId(std::int32_t registryId) {
     return 1;
 }
 
+// "k=v;k=v" (Blocks::stateKeyOf form) -> property map for NBT Properties.
+std::unordered_map<std::string, std::string>
+propsFromStateKey(const std::string& key) {
+    std::unordered_map<std::string, std::string> props;
+    std::size_t start = 0;
+    while (start <= key.size()) {
+        const std::size_t sep = key.find(';', start);
+        const std::string token = key.substr(
+            start, sep == std::string::npos ? std::string::npos : sep - start);
+        const std::size_t eq = token.find('=');
+        if (eq != std::string::npos)
+            props[token.substr(0, eq)] = token.substr(eq + 1);
+        if (sep == std::string::npos) break;
+        start = sep + 1;
+    }
+    return props;
+}
+
 std::vector<std::uint64_t> packPaletteIndices(const std::array<std::uint16_t, 4096>& indices,
                                                std::size_t paletteSize) {
     const int bits = std::max(4, static_cast<int>(std::ceil(std::log2(static_cast<double>(paletteSize)))));
@@ -302,6 +320,16 @@ bool writeSection(NbtWriter& list, const network::WorldSnapshot& snapshot,
     list.intValue(static_cast<std::uint32_t>(palette.size()));
     for (std::uint16_t id : palette) {
         list.stringTag("Name", block::Blocks::getName(static_cast<block::BlockId>(id)));
+        // Java chunk palettes carry block-state Properties; write them for
+        // state variants so stairs/logs/doors/etc. survive a reload.
+        const std::string stateKey =
+            block::Blocks::stateKeyOf(static_cast<block::BlockId>(id));
+        if (!stateKey.empty()) {
+            list.header(10, "Properties");
+            for (const auto& [k, v] : propsFromStateKey(stateKey))
+                list.stringTag(k, v);
+            list.endCompound();
+        }
         list.endCompound();
     }
 
@@ -417,7 +445,17 @@ bool ChunkSerializer::deserialize(const std::vector<std::uint8_t>& bytes,
             palette.reserve(paletteTag->list.size());
             for (const NbtTag& paletteEntry : paletteTag->list) {
                 const NbtTag* name = findTag(paletteEntry, "Name", 8);
-                palette.push_back(name ? static_cast<std::uint16_t>(block::Blocks::fromName(name->string).id) : 0);
+                if (!name) {
+                    palette.push_back(0);
+                    continue;
+                }
+                std::unordered_map<std::string, std::string> props;
+                if (const NbtTag* propsTag = findTag(paletteEntry, "Properties", 10)) {
+                    for (const auto& [k, v] : propsTag->compound)
+                        if (v.type == 8) props[k] = v.string;
+                }
+                palette.push_back(static_cast<std::uint16_t>(
+                    block::Blocks::stateId(name->string, props)));
             }
             if (palette.size() == 1) {
                 std::fill_n(chunkBlocks.begin() + sectionY * 4096, 4096, palette.front());

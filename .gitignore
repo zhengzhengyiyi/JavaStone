@@ -11,6 +11,6 @@ lib/
 .DS_Store
 minecraftsource/
 assets/
-minecraft/
+/minecraft/
 /data/
 /assets/

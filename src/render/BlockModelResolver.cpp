@@ -6,6 +6,7 @@
 #include <cmath>
 #include <fstream>
 #include <initializer_list>
+#include <map>
 #include <mutex>
 #include <sstream>
 
@@ -16,6 +17,8 @@ constexpr std::size_t kMaxParentDepth = 16;
 
 std::filesystem::path g_assetRoot;
 std::unordered_map<std::string, BlockModelTextures> g_cache;
+// "name|k=v;k=v" -> resolved state-variant model
+std::unordered_map<std::string, BlockModelTextures> g_stateCache;
 std::recursive_mutex g_mutex;
 
 // Direction order matches BlockRenderer's neighbor/face arrays:
@@ -32,6 +35,7 @@ int directionIndex(const std::string& name) {
 struct ModelElementFace {
     std::string texRef;
     float u0 = 0, v0 = 0, u1 = 16, v1 = 16; // texels, as authored
+    int tintIndex = -1;                  // JSON "tintindex"; -1 = untinted
 };
 
 struct ModelElementData {
@@ -52,6 +56,7 @@ struct ModelData {
     std::unordered_map<std::string, std::string> textures;   // var name -> texture ref
     std::unordered_map<std::string, std::string> faceRefs;   // direction -> "#var"/literal
     std::vector<ModelElementData> elements;                  // nearest ancestor's elements
+    bool hasTint = false;                                    // any face declared tintindex
 };
 
 std::unordered_map<std::string, ModelData> g_modelCache;
@@ -106,6 +111,7 @@ ModelData resolveModel(const std::string& relPath, std::size_t depth) {
     data.textures = parentData.textures;
     data.faceRefs = parentData.faceRefs;
     data.elements = parentData.elements;
+    data.hasTint = parentData.hasTint;
 
     // Textures always merge; the child's entries win over the parent's.
     if (model.contains("textures") && model.at("textures").isObject()) {
@@ -120,6 +126,7 @@ ModelData resolveModel(const std::string& relPath, std::size_t depth) {
         !model.at("elements").asArray().empty()) {
         data.faceRefs.clear();
         data.elements.clear();
+        data.hasTint = false; // own elements replace the parent's entirely
         for (const auto& element : model.at("elements").asArray()) {
             if (!element.isObject()) continue;
             ModelElementData parsed;
@@ -172,6 +179,11 @@ ModelData resolveModel(const std::string& relPath, std::size_t depth) {
                         for (int i = 0; i < 4 && i < static_cast<int>(uv.size()); ++i) {
                             if (uv[i].isNumber()) *coords[i] = static_cast<float>(uv[i].asNumber());
                         }
+                    }
+                    if (face.contains("tintindex") && face.at("tintindex").isNumber()) {
+                        elementFace.tintIndex =
+                            static_cast<int>(face.at("tintindex").asNumber());
+                        data.hasTint = true;
                     }
                     if (!elementFace.texRef.empty()) parsed.faces[dir] = elementFace;
                     // faceRefs keeps the first texture reference per direction
@@ -275,7 +287,8 @@ bool whenClauseSatisfied(const Texts::JsonValue& when) {
 struct ModelApply {
     std::string ref;
     int quarterTurnsY = 0;   // apply-level "y" rotation, quarter turns about center
-    bool unsupported = false; // apply-level x/z rotation we cannot represent
+    int quarterTurnsX = 0;   // apply-level "x" rotation (only 180 is supported)
+    bool unsupported = false; // rotations we cannot represent
 };
 
 std::string applyModelRef(const Texts::JsonValue& apply) {
@@ -300,14 +313,44 @@ ModelApply applyModel(const Texts::JsonValue& apply) {
             result.quarterTurnsY =
                 static_cast<int>(std::lround(apply.at("y").asNumber() / 90.0)) & 3;
         }
-        for (const char* axis : {"x", "z"}) {
-            if (apply.contains(axis) && apply.at(axis).isNumber() &&
-                std::fabs(apply.at(axis).asNumber()) > 1e-6) {
+        if (apply.contains("x") && apply.at("x").isNumber()) {
+            const double angle = apply.at("x").asNumber();
+            const double turnsExact = angle / 90.0;
+            const int turns = static_cast<int>(std::lround(turnsExact)) & 3;
+            // 180° about x is an exact y/z flip (top-half stairs/slabs);
+            // 90°/270° would need face+UV remapping we don't support.
+            if (turns == 2 && std::fabs(turnsExact - 2.0) < 1e-6)
+                result.quarterTurnsX = 2;
+            else if (std::fabs(angle) > 1e-6)
                 result.unsupported = true;
-            }
+        }
+        if (apply.contains("z") && apply.at("z").isNumber() &&
+            std::fabs(apply.at("z").asNumber()) > 1e-6) {
+            result.unsupported = true;
         }
     }
     return result;
+}
+
+// A "variants" value may be a model string, an apply object carrying
+// x/y/z rotation, or a list of applies — like Java's variant -> models.
+std::vector<ModelApply> appliesFromVariantValue(const Texts::JsonValue& variant) {
+    std::vector<ModelApply> out;
+    if (variant.isArray()) {
+        for (const auto& item : variant.asArray()) {
+            if (item.isString()) {
+                out.push_back(ModelApply{item.asString(), 0, 0, false});
+                continue;
+            }
+            ModelApply a = applyModel(item);
+            if (!a.ref.empty()) out.push_back(a);
+        }
+        return out;
+    }
+    if (variant.isString()) return {ModelApply{variant.asString(), 0, 0, false}};
+    ModelApply a = applyModel(variant);
+    if (!a.ref.empty()) out.push_back(a);
+    return out;
 }
 
 // Returns every model a blockstate can bake: one for "variants" blocks, all
@@ -321,17 +364,16 @@ std::vector<ModelApply> modelAppliesFromBlockstate(const Texts::JsonValue& block
         // states (lit=true, ...) and with "bottom" (bottom slabs/stairs).
         const auto emptyIt = variants.find("");
         if (emptyIt != variants.end()) {
-            const std::string ref = modelRefFromVariant(emptyIt->second);
-            if (ref.empty()) return {};
-            return {ModelApply{ref, 0}};
+            auto applies = appliesFromVariantValue(emptyIt->second);
+            if (!applies.empty()) return applies;
         }
         // Snow layers have no sensible default: pick a mid-height layer so
         // village roofs don't render as a 2px film or a full cube.
         if (shortName == "snow") {
             const auto midIt = variants.find("layers=4");
             if (midIt != variants.end()) {
-                const std::string ref = modelRefFromVariant(midIt->second);
-                if (!ref.empty()) return {ModelApply{ref, 0}};
+                auto applies = appliesFromVariantValue(midIt->second);
+                if (!applies.empty()) return applies;
             }
         }
         const Texts::JsonValue* best = nullptr;
@@ -343,9 +385,8 @@ std::vector<ModelApply> modelAppliesFromBlockstate(const Texts::JsonValue& block
         }
         if (!best && !variants.empty()) best = &variants.begin()->second;
         if (bottom) best = bottom;
-        const std::string ref = best ? modelRefFromVariant(*best) : std::string();
-        if (ref.empty()) return {};
-        return {ModelApply{ref, 0}};
+        if (best) return appliesFromVariantValue(*best);
+        return {};
     }
     if (blockstate.contains("multipart") && blockstate.at("multipart").isArray()) {
         std::vector<ModelApply> applies;
@@ -366,6 +407,101 @@ std::vector<ModelApply> modelAppliesFromBlockstate(const Texts::JsonValue& block
                     break;
                 }
             }
+        }
+        return applies;
+    }
+    return {};
+}
+
+// ============================================================
+// State-aware resolution (Java block states)
+// ============================================================
+
+// Canonicalizes a blockstate variant key ("facing=east,half=bottom")
+// into the same "k=v;k=v" sorted form BlockClass::stateKey produces.
+std::string canonicalVariantKey(const std::string& variantKey) {
+    if (variantKey.empty()) return {};
+    std::map<std::string, std::string> props;
+    std::size_t start = 0;
+    while (start <= variantKey.size()) {
+        const std::size_t comma = variantKey.find(',', start);
+        const std::string token = variantKey.substr(
+            start, comma == std::string::npos ? std::string::npos : comma - start);
+        const std::size_t eq = token.find('=');
+        if (eq != std::string::npos)
+            props[token.substr(0, eq)] = token.substr(eq + 1);
+        if (comma == std::string::npos) break;
+        start = comma + 1;
+    }
+    std::string key;
+    for (const auto& [k, v] : props) {
+        if (!key.empty()) key += ';';
+        key += k;
+        key += '=';
+        key += v;
+    }
+    return key;
+}
+
+// Inverse of canonicalVariantKey: "k=v;k=v" -> property map.
+std::unordered_map<std::string, std::string>
+statePropsFromKey(const std::string& canonicalKey) {
+    std::unordered_map<std::string, std::string> props;
+    std::size_t start = 0;
+    while (start <= canonicalKey.size()) {
+        const std::size_t sep = canonicalKey.find(';', start);
+        const std::string token = canonicalKey.substr(
+            start, sep == std::string::npos ? std::string::npos : sep - start);
+        const std::size_t eq = token.find('=');
+        if (eq != std::string::npos)
+            props[token.substr(0, eq)] = token.substr(eq + 1);
+        if (sep == std::string::npos) break;
+        start = sep + 1;
+    }
+    return props;
+}
+
+// Multipart "when" evaluated against an actual state property map
+// (all conditions must hold, like Java's AndClause).
+bool whenSatisfiedByState(const Texts::JsonValue& when,
+                          const std::unordered_map<std::string, std::string>& props) {
+    if (!when.isObject()) return true;
+    for (const auto& [key, value] : when.asObject()) {
+        std::string expected;
+        if (value.isBool()) expected = value.asBool() ? "true" : "false";
+        else if (value.isString()) expected = value.asString();
+        else return false;
+        const auto it = props.find(key);
+        if (it == props.end() || it->second != expected) return false;
+    }
+    return true;
+}
+
+// State-aware variant of modelAppliesFromBlockstate: picks the exact
+// "variants" entry matching the canonical state key, or evaluates
+// "multipart" when-clauses against the state's properties.
+std::vector<ModelApply>
+modelAppliesFromBlockstateState(const Texts::JsonValue& blockstate,
+                                const std::string& canonicalKey) {
+    if (!blockstate.isObject()) return {};
+    if (blockstate.contains("variants") && blockstate.at("variants").isObject()) {
+        const auto& variants = blockstate.at("variants").asObject();
+        for (const auto& [key, value] : variants) {
+            if (canonicalVariantKey(key) != canonicalKey) continue;
+            return appliesFromVariantValue(value);
+        }
+        return {};
+    }
+    if (blockstate.contains("multipart") && blockstate.at("multipart").isArray()) {
+        const auto props = statePropsFromKey(canonicalKey);
+        std::vector<ModelApply> applies;
+        for (const auto& part : blockstate.at("multipart").asArray()) {
+            if (!part.isObject() || !part.contains("apply")) continue;
+            const ModelApply apply = applyModel(part.at("apply"));
+            if (apply.ref.empty()) continue;
+            const bool hasWhen = part.contains("when");
+            if (!hasWhen || whenSatisfiedByState(part.at("when"), props))
+                applies.push_back(apply);
         }
         return applies;
     }
@@ -406,14 +542,54 @@ void applyYawRotation(ModelElementData& element) {
                    element.origin[0], element.origin[2], element.quarterTurns);
 }
 
-BlockModelTextures resolveBlock(const std::string& namespacedName) {
+// 180° rotation about the x axis (apply-level "x": 180 — top-half
+// stairs/slabs): flips y and z bounds, swaps up<->down and
+// north<->south faces, and rotates every face's UVs by 180°.
+void rotateElementX180(ModelElementData& e) {
+    for (int axis = 1; axis < 3; ++axis) {
+        const float lo = e.from[axis], hi = e.to[axis];
+        e.from[axis] = 16.0f - hi;
+        e.to[axis] = 16.0f - lo;
+    }
+    std::array<std::optional<ModelElementFace>, 6> old;
+    for (int i = 0; i < 6; ++i) old[i] = e.faces[i];
+    auto flipUV = [](ModelElementFace& f) {
+        const float u0 = f.u0, v0 = f.v0;
+        f.u0 = 16.0f - f.u1; f.u1 = 16.0f - u0;
+        f.v0 = 16.0f - f.v1; f.v1 = 16.0f - v0;
+    };
+    auto put = [&](int dst, int src) {
+        if (!old[src]) return;
+        ModelElementFace f = *old[src];
+        flipUV(f);
+        e.faces[dst] = f;
+    };
+    for (int i = 0; i < 6; ++i) e.faces[i].reset();
+    put(1, 0); // up -> down
+    put(0, 1); // down -> up
+    put(4, 5); // south -> north
+    put(5, 4); // north -> south
+    put(2, 2); // west stays (rotated in-plane)
+    put(3, 3); // east stays
+}
+
+BlockModelTextures resolveBlock(const std::string& namespacedName,
+                                const std::string& stateKey = {}) {
     BlockModelTextures result;
     const std::string shortName = namespacedName.substr(namespacedName.find(':') + 1);
 
     const auto blockstate = parseJsonFile(
         g_assetRoot / "minecraft" / "blockstates" / (shortName + ".json"));
-    const std::vector<ModelApply> applies =
-        modelAppliesFromBlockstate(blockstate, shortName);
+    std::vector<ModelApply> applies;
+    if (!stateKey.empty()) {
+        applies = modelAppliesFromBlockstateState(blockstate, stateKey);
+        // Unknown/incomplete state -> fall back to the default variant so
+        // the block still renders something sensible.
+        if (applies.empty())
+            applies = modelAppliesFromBlockstate(blockstate, shortName);
+    } else {
+        applies = modelAppliesFromBlockstate(blockstate, shortName);
+    }
     if (applies.empty()) return result;
 
     // Multipart blocks bake several models at once; merge their texture
@@ -424,11 +600,13 @@ BlockModelTextures resolveBlock(const std::string& namespacedName) {
         ModelData part = resolveModel(modelPathForRef(apply.ref), 0);
         for (auto& element : part.elements) {
             if (apply.unsupported) element.unsupportedRotation = true;
+            if (apply.quarterTurnsX == 2) rotateElementX180(element);
             rotateXZBounds(element.from[0], element.to[0], element.from[2], element.to[2],
                            8.0f, 8.0f, apply.quarterTurnsY);
         }
         for (const auto& [key, value] : part.textures) data.textures.emplace(key, value);
         for (const auto& [key, value] : part.faceRefs) data.faceRefs.emplace(key, value);
+        data.hasTint = data.hasTint || part.hasTint;
         data.elements.insert(data.elements.end(), part.elements.begin(), part.elements.end());
     }
     if (data.textures.empty() && data.faceRefs.empty() && data.elements.empty()) return result;
@@ -448,6 +626,7 @@ BlockModelTextures resolveBlock(const std::string& namespacedName) {
         if (path.empty() || (!first.empty() && path != first)) allSame = false;
         if (first.empty()) first = path;
     }
+    result.hasTint = data.hasTint;
     result.primary = primaryTextureFor(data);
     if (result.primary.empty()) result.primary = first;
     result.uniform = allSame && !first.empty();
@@ -485,6 +664,7 @@ BlockModelTextures resolveBlock(const std::string& namespacedName) {
             face.v0 = sourceFace->v0 / 16.0f;
             face.u1 = sourceFace->u1 / 16.0f;
             face.v1 = sourceFace->v1 / 16.0f;
+            face.tintIndex = sourceFace->tintIndex;
             element.faces[dir] = face;
             hasFace = true;
         }
@@ -500,6 +680,7 @@ void BlockModelResolver::initialize(const std::filesystem::path& assetRoot) {
     if (g_assetRoot == assetRoot) return;
     g_assetRoot = assetRoot;
     g_cache.clear();
+    g_stateCache.clear();
     g_modelCache.clear();
 }
 
@@ -509,6 +690,18 @@ const BlockModelTextures& BlockModelResolver::forBlock(const std::string& namesp
     BlockModelTextures entry;
     if (!g_assetRoot.empty()) entry = resolveBlock(namespacedName);
     return g_cache.emplace(namespacedName, std::move(entry)).first->second;
+}
+
+const BlockModelTextures& BlockModelResolver::forBlockState(
+    const std::string& namespacedName, const std::string& canonicalStateKey) {
+    std::lock_guard<std::recursive_mutex> lock(g_mutex);
+    if (canonicalStateKey.empty()) return forBlock(namespacedName);
+    const std::string cacheKey = namespacedName + "|" + canonicalStateKey;
+    if (const auto it = g_stateCache.find(cacheKey); it != g_stateCache.end())
+        return it->second;
+    BlockModelTextures entry;
+    if (!g_assetRoot.empty()) entry = resolveBlock(namespacedName, canonicalStateKey);
+    return g_stateCache.emplace(cacheKey, std::move(entry)).first->second;
 }
 
 } // namespace render

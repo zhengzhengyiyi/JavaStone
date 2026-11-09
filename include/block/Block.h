@@ -95,6 +95,12 @@ public:
         Settings& hasDynamicBounds();
         Settings& dropsNothing();
         Settings& dropsLike(Block* source);
+        // Attribute setters mirroring Java's registration-time flags.
+        Settings& identifier(const std::string& id);
+        Settings& opaqueCube(bool opaque);
+        Settings& fluid(bool isFluid);
+        Settings& naturalStone();
+        Settings& naturalDirt();
 
     private:
         friend class Block;
@@ -111,6 +117,11 @@ public:
         float slipperiness_;
         Identifier* dropTableId_;
         bool dynamicBounds_;
+        std::string identifier_;
+        bool opaqueCube_;
+        bool fluid_;
+        bool naturalStone_;
+        bool naturalDirt_;
     };
 
     /**
@@ -153,6 +164,16 @@ public:
 
     // Core methods (implemented)
     virtual float getHardness(); // Simplified - no parameters for now
+    // Attribute accessors — the values Java stores on the Block instance
+    // via AbstractBlock.Settings at registration time.
+    const std::string& getIdentifier() const { return identifier_; }
+    bool isOpaqueCube() const { return opaqueCube_; }
+    bool isFluid() const { return fluid_; }
+    bool isNaturalStone() const { return naturalStone_; }
+    bool isNaturalDirt() const { return naturalDirt_; }
+    // Resolves (and caches) the attribute-carrying Block for a namespaced
+    // name — the analogue of looking the block up in Java's block registry.
+    static std::shared_ptr<Block> forName(const std::string& namespacedName);
     virtual bool hasRandomTicks();
     virtual bool hasBlockEntity();
     virtual float getBlastResistance();
@@ -272,6 +293,11 @@ protected:
     Identifier* dropTableId_;
     std::string translationKey_;
     Item* cachedItem_;
+    std::string identifier_;
+    bool opaqueCube_ = true;
+    bool fluid_ = false;
+    bool naturalStone_ = false;
+    bool naturalDirt_ = false;
 };
 
 } // namespace block

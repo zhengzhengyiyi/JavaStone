@@ -24,7 +24,11 @@ public:
         : item(item), count(count), damage(damage) {}
 
     bool isEmpty() const { return count <= 0; }
-    int getMaxCount() const { return 64; } // Default max stack size
+    int getMaxCount() const {
+        if (const ItemDefinition* def = ItemRegistry::byId(item))
+            return def->maxCount;
+        return 64;
+    }
 };
 
 // Defined in ItemRegistry.cpp; resolves through the item registry table.

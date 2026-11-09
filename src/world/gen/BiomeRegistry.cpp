@@ -97,6 +97,19 @@ const std::vector<BiomeDefinition>& BiomeRegistry::all() { return BIOMES; }
 
 const BiomeDefinition& BiomeRegistry::fromRawId(std::uint8_t id) { return biomeOrPlains(id); }
 
+std::uint32_t BiomeRegistry::waterColorFor(std::uint8_t id) {
+    // Values ported from the Java biome classes' waterColor settings.
+    switch (id) {
+        case 6:  case 134: return 6388580;  // swamp, swamp_hills (0x617B64)
+        case 10: case 11: case 50: return 3750089;  // frozen ocean/river
+        case 26: case 30: case 31:
+        case 46: case 49: case 158: return 4020182; // cold variants
+        case 44: case 47: return 4445678;  // warm ocean
+        case 45: case 48: return 4566514;  // lukewarm ocean
+        default: return 4159204;           // 0x3F76E4 — Java default
+    }
+}
+
 const BiomeDefinition& BiomeRegistry::fromName(const std::string& name) {
     const std::string normalized = name.rfind("minecraft:", 0) == 0 ? name.substr(10) : name;
     const auto found = std::find_if(BIOMES.begin(), BIOMES.end(), [&](const BiomeDefinition& biome) {

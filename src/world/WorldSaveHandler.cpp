@@ -194,6 +194,36 @@ public:
         return hasPosition;
     }
 
+    // Locates the payload byte range [begin, end) of a string entry inside a
+    // named root-level compound (e.g. "Data" -> "LevelName" in level.dat).
+    bool findNamedStringPayload(const std::string& compound, const std::string& entry,
+                                std::size_t& begin, std::size_t& end) {
+        std::uint8_t type = 0;
+        std::string rootName;
+        if (!readByte(type) || type != 10 || !readString(rootName)) return false;
+        while (readByte(type) && type != 0) {
+            std::string name;
+            if (!readString(name)) return false;
+            if (type == 10 && name == compound) {
+                while (readByte(type) && type != 0) {
+                    std::string childName;
+                    if (!readString(childName)) return false;
+                    if (type == 8 && childName == entry) {
+                        begin = offset_;
+                        std::string ignored;
+                        if (!readString(ignored)) return false;
+                        end = offset_;
+                        return true;
+                    }
+                    if (!skipPayload(type)) return false;
+                }
+                return false;
+            }
+            if (!skipPayload(type)) return false;
+        }
+        return false;
+    }
+
 private:
     bool readShort(std::int16_t& value) {
         std::uint16_t raw = 0;
@@ -271,6 +301,14 @@ private:
                 metadata.lastPlayed = static_cast<long long>(value);
             } else if (type == 8 && name == "LevelName") {
                 if (!readString(metadata.levelName)) return false;
+            } else if (type == 1 && name == "hardcore") {
+                std::uint8_t value = 0;
+                if (!readByte(value)) return false;
+                metadata.hardcore = value != 0;
+            } else if (type == 1 && name == "allowCommands") {
+                std::uint8_t value = 0;
+                if (!readByte(value)) return false;
+                metadata.allowCommands = value != 0;
             } else if (!skipPayload(type)) {
                 return false;
             }
@@ -1214,6 +1252,60 @@ bool WorldSaveHandler::readWorldMetadataFile(const std::filesystem::path& levelD
     if (!gzipDecompress(compressed, uncompressed)) return false;
     NbtReader reader(uncompressed);
     return reader.readWorldMetadata(metadata);
+}
+
+bool WorldSaveHandler::renameLevelDisplayName(const std::filesystem::path& levelDatPath,
+                                              const std::string& newName) {
+    std::ifstream input(levelDatPath, std::ios::binary);
+    if (!input) return false;
+    const std::vector<std::uint8_t> compressed((std::istreambuf_iterator<char>(input)),
+                                              std::istreambuf_iterator<char>());
+    std::vector<std::uint8_t> nbt;
+    if (!gzipDecompress(compressed, nbt)) return false;
+
+    NbtReader reader(nbt);
+    std::size_t begin = 0;
+    std::size_t end = 0;
+    if (!reader.findNamedStringPayload("Data", "LevelName", begin, end)) return false;
+    if (newName.size() > 0xFFFF) return false;
+
+    // Splice the new string payload (u16 length + utf8 bytes) over the old one.
+    std::vector<std::uint8_t> patched;
+    patched.reserve(nbt.size() + newName.size());
+    patched.insert(patched.end(), nbt.begin(), nbt.begin() + static_cast<std::ptrdiff_t>(begin));
+    patched.push_back(static_cast<std::uint8_t>(newName.size() >> 8));
+    patched.push_back(static_cast<std::uint8_t>(newName.size() & 0xFF));
+    patched.insert(patched.end(), newName.begin(), newName.end());
+    patched.insert(patched.end(), nbt.begin() + static_cast<std::ptrdiff_t>(end), nbt.end());
+
+    const std::vector<std::uint8_t> recompressed = gzipCompress(patched);
+    if (recompressed.empty()) return false;
+
+    const std::filesystem::path levelDatNew = levelDatPath.parent_path() / "level.dat_new";
+    const std::filesystem::path levelDatOld = levelDatPath.parent_path() / "level.dat_old";
+    {
+        std::ofstream output(levelDatNew, std::ios::binary | std::ios::trunc);
+        if (!output) return false;
+        output.write(reinterpret_cast<const char*>(recompressed.data()),
+                     static_cast<std::streamsize>(recompressed.size()));
+        if (!output) return false;
+    }
+    std::error_code error;
+    if (std::filesystem::exists(levelDatPath)) {
+        std::filesystem::remove(levelDatOld, error);
+        error.clear();
+        std::filesystem::rename(levelDatPath, levelDatOld, error);
+        if (error) {
+            std::filesystem::remove(levelDatNew);
+            return false;
+        }
+    }
+    std::filesystem::rename(levelDatNew, levelDatPath, error);
+    if (error) {
+        std::filesystem::remove(levelDatNew);
+        return false;
+    }
+    return true;
 }
 
 std::vector<std::string> WorldSaveHandler::getSavedPlayerIds() {

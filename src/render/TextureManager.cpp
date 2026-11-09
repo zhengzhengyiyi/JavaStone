@@ -106,6 +106,12 @@ const TextureManager::Texture& TextureManager::loadTexture(const std::string& re
         return found->second;
     }
 
+    // Absolute or on-disk paths (e.g. a world's icon.png) bypass the asset root.
+    const std::filesystem::path directPath(resourceId);
+    if (directPath.is_absolute() || std::filesystem::exists(directPath)) {
+        return loadTextureFile(directPath);
+    }
+
     const PngData image = readPng(resolvePath(resourceId));
     if (resourceId == "minecraft/textures/font/ascii.png" && image.width == 128 && image.height == 128) {
         for (std::size_t codepoint = 0; codepoint < asciiGlyphAdvances_.size(); ++codepoint) {
@@ -142,6 +148,27 @@ const TextureManager::Texture& TextureManager::loadTexture(const std::string& re
     glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, image.width, image.height, 0,
                  GL_RGBA, GL_UNSIGNED_BYTE, image.pixels.data());
     return textures_.emplace(resourceId, Texture(id, image.width, image.height, Kind::Texture2D)).first->second;
+}
+
+const TextureManager::Texture& TextureManager::loadTextureFile(const std::filesystem::path& path) {
+    const std::string key = path.string();
+    if (const auto found = textures_.find(key); found != textures_.end()) {
+        return found->second;
+    }
+
+    const PngData image = readPng(path);
+    GLuint id = 0;
+    glGenTextures(1, &id);
+    if (id == 0) throw std::runtime_error("OpenGL failed to create texture " + key);
+    glBindTexture(GL_TEXTURE_2D, id);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, image.width, image.height, 0,
+                 GL_RGBA, GL_UNSIGNED_BYTE, image.pixels.data());
+    return textures_.emplace(key, Texture(id, image.width, image.height, Kind::Texture2D)).first->second;
 }
 
 const TextureManager::Texture& TextureManager::loadCubeMap(

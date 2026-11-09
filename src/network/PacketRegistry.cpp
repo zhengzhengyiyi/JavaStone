@@ -19,6 +19,7 @@
 #include "network/packet/KeepAliveS2CPacket.h"
 #include "network/packet/KeepAliveC2SPacket.h"
 #include "network/packet/PlayerInteractBlockC2CPacket.h"
+#include "network/packet/PlayerInteractItemC2SPacket.h"
 #include "network/packet/BlockUpdateS2CPacket.h"
 #include "network/packet/PlayerActionC2SPacket.h"
 #include "network/packet/UpdateSelectedSlotC2SPacket.h"
@@ -30,6 +31,7 @@
 #include "network/packet/GameStateChangeS2CPacket.h"
 #include "network/packet/PlayerInteractEntityC2SPacket.h"
 #include "network/packet/EntityDamageS2CPacket.h"
+#include "network/packet/DroppedItemSpawnS2CPacket.h"
 #include "network/packet/EntityDespawnS2CPacket.h"
 
 namespace network {
@@ -126,6 +128,12 @@ void initializePacketRegistry() {
             return std::make_unique<packet::s2c::play::EntityDespawnS2CPacket>();
         });
 
+    // Private C++ extension: dropped item entity spawn (loot drops).
+    registry.registerPacket(NetworkState::PLAY, NetworkSide::CLIENTBOUND, 0x49,
+        []() -> std::unique_ptr<Packet> {
+            return std::make_unique<packet::s2c::play::DroppedItemSpawnS2CPacket>();
+        });
+
     // PLAY state - SERVERBOUND
     registry.registerPacket(NetworkState::PLAY, NetworkSide::SERVERBOUND, 0x03,
         []() -> std::unique_ptr<Packet> {
@@ -160,6 +168,11 @@ void initializePacketRegistry() {
     registry.registerPacket(NetworkState::PLAY, NetworkSide::SERVERBOUND, 0x2C,
         []() -> std::unique_ptr<Packet> {
             return std::make_unique<packet::c2s::play::PlayerInteractBlockC2CPacket>();
+        });
+
+    registry.registerPacket(NetworkState::PLAY, NetworkSide::SERVERBOUND, 0x2D,
+        []() -> std::unique_ptr<Packet> {
+            return std::make_unique<packet::c2s::play::PlayerInteractItemC2SPacket>();
         });
 
     registry.registerPacket(NetworkState::PLAY, NetworkSide::SERVERBOUND, 0x1A,

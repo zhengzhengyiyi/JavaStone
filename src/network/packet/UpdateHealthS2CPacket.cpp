@@ -8,6 +8,7 @@ void HealthUpdateS2CPacket::read(PacketByteBuf& buf) {
     health = buf.readFloat();
     food = buf.readVarInt();
     saturation = buf.readFloat();
+    air = buf.readVarInt();
 }
 
 void HealthUpdateS2CPacket::write(PacketByteBuf& buf) const {
@@ -15,6 +16,7 @@ void HealthUpdateS2CPacket::write(PacketByteBuf& buf) const {
     buf.writeFloat(health);
     buf.writeVarInt(food);
     buf.writeFloat(saturation);
+    buf.writeVarInt(air);
 }
 
 } // namespace network::packet::s2c::play
