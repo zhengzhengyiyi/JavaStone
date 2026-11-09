@@ -45,6 +45,50 @@ bool ClientWorld::isSolidBlock(int x, int y, int z) const {
     return block::Blocks::fromRawId(snapshot_->getBlock(localX, y, localZ)).solid;
 }
 
+bool ClientWorld::isWaterBlock(int x, int y, int z) const {
+    if (!snapshot_ || !snapshot_->isValid() || y < snapshot_->minY ||
+        y >= snapshot_->minY + snapshot_->height) {
+        return false;
+    }
+    const int localX = x - snapshot_->originX;
+    const int localZ = z - snapshot_->originZ;
+    if (localX < 0 || localX >= snapshot_->width || localZ < 0 ||
+        localZ >= snapshot_->depth) {
+        return false;
+    }
+    if (!snapshot_->loadedChunks.empty()) {
+        const std::size_t columns = static_cast<std::size_t>(snapshot_->width / 16);
+        const std::size_t chunkIndex =
+            static_cast<std::size_t>(localZ / 16) * columns + localX / 16;
+        if (chunkIndex >= snapshot_->loadedChunks.size() ||
+            !snapshot_->loadedChunks[chunkIndex]) {
+            return false;
+        }
+    }
+    const auto& def =
+        block::Blocks::fromRawId(snapshot_->getBlock(localX, y, localZ));
+    return def.fluid && def.name == "minecraft:water";
+}
+
+bool ClientWorld::isWaterAt(double x, double y, double z) const {
+    return isWaterBlock(static_cast<int>(std::floor(x)),
+                        static_cast<int>(std::floor(y)),
+                        static_cast<int>(std::floor(z)));
+}
+
+// Java Entity.isTouchingWater: true when the entity's body intersects a
+// water block. Sampled at feet, waist and head height like a bounding-box
+// fluid check.
+bool ClientWorld::isTouchingWater(const Math::Box& box) const {
+    const int cx = static_cast<int>(std::floor((box.x1 + box.x2) * 0.5));
+    const int cz = static_cast<int>(std::floor((box.z1 + box.z2) * 0.5));
+    for (const double dy : {0.1, 0.9, 1.4}) {
+        if (isWaterBlock(cx, static_cast<int>(std::floor(box.y1 + dy)), cz))
+            return true;
+    }
+    return false;
+}
+
 bool ClientWorld::collides(const Math::Box& box) const {
     const int minX = static_cast<int>(std::floor(box.x1 + COLLISION_EPSILON));
     const int minY = static_cast<int>(std::floor(box.y1 + COLLISION_EPSILON));

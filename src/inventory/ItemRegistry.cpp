@@ -1,5 +1,6 @@
 #include "inventory/ItemRegistry.h"
 
+#include "item/Item.h"
 #include "render/BlockModelResolver.h"
 #include "util/text/JsonValue.h"
 
@@ -8,9 +9,11 @@
 #include <cctype>
 #include <filesystem>
 #include <fstream>
+#include <mutex>
 #include <optional>
 #include <sstream>
 #include <unordered_map>
+#include <utility>
 
 namespace inventory {
 namespace {
@@ -340,6 +343,7 @@ const std::vector<ItemDefinition> ITEMS = {
     flatItem(279, "water_bucket",      "water_bucket",     "brewing", 16),
     flatItem(280, "milk_bucket",       "milk_bucket",      "brewing", 16),
     flatItem(281, "bowl",              "bowl",             "misc", 16),
+    flatItem(350, "bucket",            "bucket",           "misc", 16),
 
     // ---- Transportation ----
     flatItem(282, "oak_boat",          "oak_boat",         "transport"),
@@ -426,14 +430,38 @@ const std::vector<ItemDefinition> ITEMS = {
 // ItemGroups; ids are not stable across versions (singleplayer only).
 
 const ItemDefinition* findById(int id) {
-    const auto it = std::find_if(ITEMS.begin(), ITEMS.end(),
-                                 [id](const ItemDefinition& def) { return def.id == id; });
-    return it == ITEMS.end() ? nullptr : &*it;
+    return ItemRegistry::registry().value(id);
 }
 
 } // namespace
 
-const std::vector<ItemDefinition>& ItemRegistry::all() { return ITEMS; }
+util::Registry<ItemDefinition>& ItemRegistry::registry() {
+    static util::Registry<ItemDefinition> reg = [] {
+        util::Registry<ItemDefinition> r;
+        for (const ItemDefinition& def : ITEMS)
+            r.registerObject(def.identifier, def, def.id);
+        return r;
+    }();
+    return reg;
+}
+
+ItemDefinition& ItemRegistry::registerItem(ItemDefinition def) {
+    int rawId = def.id;
+    if (rawId <= 0) {
+        rawId = 1;
+        for (const auto& entry : registry().entries())
+            rawId = std::max(rawId, entry.rawId + 1);
+    }
+    def.id = rawId;
+    return registry().registerObject(def.identifier, std::move(def), rawId);
+}
+
+std::vector<ItemDefinition> ItemRegistry::all() {
+    std::vector<ItemDefinition> out;
+    out.reserve(registry().size());
+    for (const auto& entry : registry().entries()) out.push_back(entry.value);
+    return out;
+}
 
 const ItemDefinition* ItemRegistry::byId(int id) { return findById(id); }
 
@@ -441,9 +469,7 @@ const ItemDefinition* ItemRegistry::byIdentifier(std::string_view identifier) {
     std::string needle(identifier);
     constexpr std::string_view prefix = "minecraft:";
     if (needle.rfind(prefix, 0) != 0) needle = std::string(prefix) + needle;
-    const auto it = std::find_if(ITEMS.begin(), ITEMS.end(),
-                                 [&](const ItemDefinition& def) { return def.identifier == needle; });
-    return it == ITEMS.end() ? nullptr : &*it;
+    return registry().value(needle);
 }
 
 const ItemDefinition* ItemRegistry::byNameOrId(std::string_view name) {
@@ -462,8 +488,8 @@ std::string ItemRegistry::displayNameForId(int id) {
 
 std::vector<std::string> ItemRegistry::identifiers() {
     std::vector<std::string> result;
-    result.reserve(ITEMS.size());
-    for (const auto& def : ITEMS) result.push_back(def.identifier);
+    result.reserve(registry().size());
+    for (const auto& entry : registry().entries()) result.push_back(entry.identifier);
     return result;
 }
 
@@ -471,6 +497,27 @@ std::optional<std::uint16_t> blockIdForItem(int itemId) {
     const ItemDefinition* def = findById(itemId);
     if (!def || !def->block || !block::Blocks::contains(*def->block)) return std::nullopt;
     return static_cast<std::uint16_t>(block::Blocks::getId(*def->block));
+}
+
+item::Item* ItemRegistry::itemForId(int itemId) {
+    // Lazily instantiate behaviour objects, like Java's Item registry
+    // holding Item instances directly.
+    static std::unordered_map<int, std::unique_ptr<item::Item>> items;
+    static std::mutex itemsMutex;
+    {
+        std::lock_guard<std::mutex> lock(itemsMutex);
+        if (auto it = items.find(itemId); it != items.end()) return it->second.get();
+    }
+    const ItemDefinition* def = findById(itemId);
+    if (!def) return nullptr;
+    auto created = item::Item::forDefinition(*def);
+    item::Item* raw = created.get();
+    {
+        std::lock_guard<std::mutex> lock(itemsMutex);
+        auto [it, inserted] = items.emplace(itemId, std::move(created));
+        if (!inserted) raw = it->second.get();
+    }
+    return raw;
 }
 
 namespace {

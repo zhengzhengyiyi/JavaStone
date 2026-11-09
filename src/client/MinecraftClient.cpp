@@ -18,6 +18,7 @@
 #include "util/Random.h"
 #include "util/text/TranslationStorage.h"
 #include "world/ChunkDistance.h"
+#include "world/LootTables.h"
 #include "world/WorldSaveHandler.h"
 #include "world/gen/BiomeRegistry.h"
 #include "world/ChunkSerializer.h"
@@ -29,6 +30,7 @@
 #include <iostream>
 #include <thread>
 #include <utility>
+#include <vector>
 
 #if defined(__APPLE__)
 #include <mach/mach.h>
@@ -70,6 +72,89 @@ std::uint64_t residentMemoryBytes() {
 	return 0;
 }
 
+struct SafeSpawnPoint {
+    int x = 0;
+    int y = 0;
+    int z = 0;
+    bool found = false;
+};
+
+// Port of Java ServerWorld.init() + OverworldDimension.getTopSpawningBlockPosition:
+// scan columns in expanding rings around the origin for dry land whose surface
+// is natural ground, with two passable blocks above for the player's body.
+SafeSpawnPoint findSafeSpawnPoint(const network::WorldSnapshot& snapshot) {
+    SafeSpawnPoint result;
+    if (!snapshot.isValid()) return result;
+
+    const int minY = snapshot.minY;
+    const int topY = snapshot.minY + snapshot.height;
+    const auto defAt = [&](int worldX, int y, int worldZ) -> const block::BlockDefinition& {
+        return block::Blocks::fromRawId(
+            snapshot.getBlock(worldX - snapshot.originX, y, worldZ - snapshot.originZ));
+    };
+    const auto passableAt = [&](int worldX, int y, int worldZ) {
+        const auto& def = defAt(worldX, y, worldZ);
+        return !def.solid && !def.fluid;
+    };
+    const auto groundLike = [](const block::BlockDefinition& def) {
+        if (def.naturalDirt || def.naturalStone) return true;
+        return def.name.find("sand") != std::string::npos ||
+               def.name.find("gravel") != std::string::npos ||
+               def.name.find("snow") != std::string::npos;
+    };
+    // Returns the feet Y (surface block Y + 1) or -1.
+    const auto columnSpawnY = [&](int worldX, int worldZ, bool requireGroundLike) -> int {
+        int topSolid = -1;
+        for (int y = topY - 1; y >= minY; --y) {
+            const auto& def = defAt(worldX, y, worldZ);
+            if (def.solid && !def.fluid) { topSolid = y; break; }
+        }
+        if (topSolid < 0) return -1;
+        // Java rejects columns where WORLD_SURFACE is above OCEAN_FLOOR,
+        // i.e. fluid sitting on top of the ground (ocean, river, pool).
+        for (int y = topSolid + 1; y < topY; ++y) {
+            if (defAt(worldX, y, worldZ).fluid) return -1;
+        }
+        for (int y = topSolid; y > minY; --y) {
+            const auto& def = defAt(worldX, y, worldZ);
+            if (!def.solid || def.fluid) continue;
+            if (requireGroundLike && !groundLike(def)) continue;
+            if (!passableAt(worldX, y + 1, worldZ) || !passableAt(worldX, y + 2, worldZ)) continue;
+            return y + 1;
+        }
+        return -1;
+    };
+
+    const int minWX = snapshot.originX;
+    const int maxWX = snapshot.originX + snapshot.width - 1;
+    const int minWZ = snapshot.originZ;
+    const int maxWZ = snapshot.originZ + snapshot.depth - 1;
+    const auto clampX = [&](int v) { return std::max(minWX, std::min(maxWX, v)); };
+    const auto clampZ = [&](int v) { return std::max(minWZ, std::min(maxWZ, v)); };
+
+    // Java spirals up to 1024 chunk offsets within +/-16 of the spawn chunk;
+    // our initial snapshot only covers a few chunks, so ring-search the area.
+    for (int pass = 0; pass < 2 && !result.found; ++pass) {
+        const bool requireGroundLike = pass == 0;
+        for (int ring = 0; ring <= 15 && !result.found; ++ring) {
+            for (int dx = -ring; dx <= ring && !result.found; ++dx) {
+                for (int dz = -ring; dz <= ring && !result.found; ++dz) {
+                    if (std::max(std::abs(dx), std::abs(dz)) != ring) continue;
+                    const int wx = clampX(dx);
+                    const int wz = clampZ(dz);
+                    const int feetY = columnSpawnY(wx, wz, requireGroundLike);
+                    if (feetY < 0) continue;
+                    result.x = wx;
+                    result.y = feetY;
+                    result.z = wz;
+                    result.found = true;
+                }
+            }
+        }
+    }
+    return result;
+}
+
 }
 
 MinecraftClient::MinecraftClient(MainArguments arguments) 
@@ -106,6 +191,7 @@ void MinecraftClient::run() {
 	// are registered and ChunkSerializer can look them up by name.
 	block::Blocks::initialize(assetRoot / "minecraft" / "blockstates");
 	inventory::ItemRegistry::initialize(assetRoot);
+	world::LootTables::initialize(assetRoot);
 	translationStorage_ = std::make_shared<Texts::TranslationStorage>();
 	translationStorage_->load(assetRoot, "en_us");
 	Texts::I18n::setStorage(translationStorage_);
@@ -501,9 +587,9 @@ void MinecraftClient::showInGameScreen(Render::Window& window,
 	const std::string playerUuid = world::resolvePlayerUuid(arguments_.username, arguments_.uuid.value_or(""));
 	// World spawn comes from level.dat metadata (or the caller's fallback);
 	// the player's entry position comes from their playerdata file.
-	const double worldSpawnX = spawnX;
-	const double worldSpawnY = spawnY;
-	const double worldSpawnZ = spawnZ;
+	double worldSpawnX = spawnX;
+	double worldSpawnY = spawnY;
+	double worldSpawnZ = spawnZ;
 	double playerX = spawnX;
 	double playerY = spawnY;
 	double playerZ = spawnZ;
@@ -539,6 +625,23 @@ void MinecraftClient::showInGameScreen(Render::Window& window,
         showTitleScreen(window);
         return;
     }
+
+	// Java ServerWorld.init(): a new world picks a safe surface spawn near the
+	// origin instead of the fixed fallback position.
+	if (!hasWorldMetadata) {
+		const SafeSpawnPoint safeSpawn = findSafeSpawnPoint(snapshot);
+		if (safeSpawn.found) {
+			spawnX = safeSpawn.x;
+			spawnY = safeSpawn.y;
+			spawnZ = safeSpawn.z;
+			worldSpawnX = spawnX;
+			worldSpawnY = spawnY;
+			worldSpawnZ = spawnZ;
+			playerX = spawnX + 0.5;
+			playerY = spawnY;
+			playerZ = spawnZ + 0.5;
+		}
+	}
 
 	if (hasWorldMetadata || !std::filesystem::exists(worldDir / "level.dat")) {
 		saveHandler->saveWorld(worldSeed, selectedGameMode, levelName,
@@ -593,7 +696,11 @@ void MinecraftClient::showInGameScreen(Render::Window& window,
         /* openScreen */    [this](std::shared_ptr<Gui::Screen> screen) {
             openScreen(screen);
         },
-        hasSavedPosition ? &savedPosition : nullptr
+        hasSavedPosition ? &savedPosition : nullptr,
+        // Java GameRenderer.updateWorldIcon writes <level>/icon.png for the
+        // world-select thumbnail; multiplayer sessions leave this empty.
+        worldDir / "icon.png",
+        hasWorldMetadata && savedWorld.hardcore
     );
     activeInGameScreen_ = inGameScreen;
     openScreen(inGameScreen);

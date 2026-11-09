@@ -1,6 +1,7 @@
 #include "world/structure/StructureTemplate.h"
 
 #include "block/Blocks.h"
+#include "block/BlockClass.h"
 #include "world/ChunkSerializer.h"
 
 #include <zlib.h>
@@ -169,13 +170,42 @@ std::vector<std::int32_t> intList(const NbtValue* v) {
     return out;
 }
 
-std::uint16_t paletteBlockId(const std::string& name) {
+std::uint16_t paletteBlockId(const std::string& name,
+                             const block::Properties& props) {
     if (name.empty() || name == "minecraft:air" || name == "minecraft:cave_air" ||
         name == "minecraft:void_air" || name == "minecraft:structure_void" ||
         name == "minecraft:jigsaw" || name == "minecraft:structure_block")
         return 0;
     if (!block::Blocks::contains(name)) return 0;
-    return static_cast<std::uint16_t>(block::Blocks::fromName(name).id);
+    return static_cast<std::uint16_t>(
+        block::Blocks::stateId(name, props));
+}
+
+// Reads a palette entry's "Properties" compound (string -> string).
+block::Properties paletteProperties(const NbtValue& entry) {
+    block::Properties props;
+    const NbtValue* p = entry.find("Properties");
+    if (!p || p->type != 10) return props;
+    for (const auto& [k, v] : p->compound)
+        if (v.type == 8) props[k] = v.str;
+    return props;
+}
+
+// "k=v;k=v" (Blocks::stateKeyOf form) -> property map.
+block::Properties propsFromStateKey(const std::string& key) {
+    block::Properties props;
+    std::size_t start = 0;
+    while (start <= key.size()) {
+        const std::size_t sep = key.find(';', start);
+        const std::string token = key.substr(
+            start, sep == std::string::npos ? std::string::npos : sep - start);
+        const std::size_t eq = token.find('=');
+        if (eq != std::string::npos)
+            props[token.substr(0, eq)] = token.substr(eq + 1);
+        if (sep == std::string::npos) break;
+        start = sep + 1;
+    }
+    return props;
 }
 
 } // namespace
@@ -215,7 +245,7 @@ std::shared_ptr<StructureTemplate> StructureTemplate::load(const std::filesystem
             if (entry.type != 10) continue;
             const NbtValue* nameV = entry.find("Name");
             if (!nameV || nameV->type != 8) continue;
-            out.push_back(paletteBlockId(nameV->str));
+            out.push_back(paletteBlockId(nameV->str, paletteProperties(entry)));
         }
     };
     if (const NbtValue* p = root.find("palette")) {
@@ -282,8 +312,23 @@ void StructureTemplate::place(StructureContext& context,
 
     for (const auto& e : entries) {
         if (e.state >= pal.size()) continue;
-        const std::uint16_t id = pal[e.state];
+        std::uint16_t id = pal[e.state];
         if (id == 0) continue;
+
+        // Java rotates BlockStates with the piece: recover the palette
+        // entry's properties, rotate them, and resolve the rotated state.
+        if (rot != 0) {
+            const std::string key =
+                block::Blocks::stateKeyOf(static_cast<block::BlockId>(id));
+            if (!key.empty()) {
+                const std::string name =
+                    block::Blocks::getName(static_cast<block::BlockId>(id));
+                block::Properties props = propsFromStateKey(key);
+                const block::BlockClass* cls = block::blockClassFor(name);
+                if (cls) props = cls->rotate(props, rot);
+                id = static_cast<std::uint16_t>(block::Blocks::stateId(name, props));
+            }
+        }
 
         const double rx = e.x - cx;
         const double rz = e.z - cz;

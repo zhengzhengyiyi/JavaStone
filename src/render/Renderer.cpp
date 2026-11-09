@@ -227,6 +227,16 @@ Client::Gui::DrawContext Renderer::createDrawContext() {
         glViewport(previousViewport[0], previousViewport[1],
                    previousViewport[2], previousViewport[3]);
     };
+    context.clip = [this](int x, int y, int width, int height) {
+        flushGui();
+        if (guiHeight_ <= 0) return;
+        glEnable(GL_SCISSOR_TEST);
+        glScissor(x, guiHeight_ - y - height, width, height);
+    };
+    context.resetClip = [this] {
+        flushGui();
+        glDisable(GL_SCISSOR_TEST);
+    };
     context.panorama = [this] { renderPanorama(); };
     return context;
 }

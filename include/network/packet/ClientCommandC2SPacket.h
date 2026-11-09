@@ -17,7 +17,8 @@ public:
         START_RIDING_JUMP,
         STOP_RIDING_JUMP,
         OPEN_INVENTORY,
-        START_FALL_FLYING
+        START_FALL_FLYING,
+        PERFORM_RESPAWN
     };
 
     std::int32_t entityId = 1;

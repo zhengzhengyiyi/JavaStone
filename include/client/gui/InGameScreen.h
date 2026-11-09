@@ -5,6 +5,7 @@
 #include "client/ClientPlayerEntity.h"
 #include "client/ClientWorld.h"
 #include "entity/PassiveAnimalEntity.h"
+#include "entity/ItemEntity.h"
 #include "client/GameOptions.h"
 #include "network/Packets.h"
 #include "network/packet/PlayerActionC2SPacket.h"
@@ -16,6 +17,7 @@
 #include <atomic>
 #include <chrono>
 #include <deque>
+#include <filesystem>
 #include <functional>
 #include <future>
 #include <memory>
@@ -58,7 +60,9 @@ public:
                  double mouseSensitivity, bool invertYMouse,
                  ReturnToTitleCallback returnToTitle,
                  OpenScreenCallback openScreen,
-                 const ::world::SavedPlayerPosition* savedPlayer = nullptr);
+                 const ::world::SavedPlayerPosition* savedPlayer = nullptr,
+                 std::filesystem::path worldIconPath = {},
+                 bool hardcore = false);
 
     void init(int width, int height) override;
     void removed() override;
@@ -74,6 +78,9 @@ public:
 
     // Called by MinecraftClient::render() so terrain stays visible behind the pause menu.
     void renderWorld();
+    // Port of Java GameRenderer.updateWorldIcon: once terrain is rendered and
+    // no icon.png exists yet, capture the framebuffer as the world's icon.
+    void updateWorldIcon();
 
 private:
     struct LoadedChunk {
@@ -133,12 +140,28 @@ private:
             int slot = 0;
             inventory::ItemStack stack;
         };
+        struct DroppedItemSpawnUpdate {
+            int entityId = 0;
+            int itemId = 0;
+            int count = 1;
+            double x = 0.0;
+            double y = 0.0;
+            double z = 0.0;
+        };
+        struct VitalsUpdate {
+            float health = 20.0f;
+            int food = 20;
+            float saturation = 5.0f;
+            int air = 300;
+        };
         std::deque<BlockUpdate> blockUpdates;
         std::deque<EntityDamageUpdate> entityDamageUpdates;
         std::deque<EntityPositionUpdate> entityPositionUpdates;
         std::deque<EntitySpawnUpdate> entitySpawnUpdates;
         std::deque<int> entityDespawnIds;
         std::deque<InventorySlotUpdate> inventorySlotUpdates;
+        std::deque<DroppedItemSpawnUpdate> droppedItemSpawns;
+        std::optional<VitalsUpdate> vitals;
         std::optional<PlayerPositionUpdate> playerPosition;
         std::optional<int> gameModeId;
     };
@@ -150,14 +173,20 @@ private:
 
     void openPauseMenu();
     void openInventoryScreen();
+    void openDeathScreen();
     void maybeRechunk();
     void prepareSnapshot(int centerChunkX, int centerChunkZ, int radius);
     void startChunkLoad(int centerChunkX, int centerChunkZ, int radius);
     void applyLoadedChunks();
     void applyBlockUpdates();
+    // Client-side prediction: apply a block change to the local snapshot
+    // immediately (like Java's client world) instead of waiting for the
+    // server's BlockUpdateS2CPacket round trip.
+    void predictBlock(int x, int y, int z, std::uint16_t state);
     void applyChatMessages();
     void applyPlayerPositionUpdate();
     void applyGameModeUpdate();
+    void applyVitalsUpdate();
     void spawnPassiveAnimals();
     void spawnPassiveAnimalsForChunk(int chunkX, int chunkZ, const std::vector<std::uint16_t>& blocks);
     void applyEntityDamageUpdates();
@@ -165,6 +194,8 @@ private:
     void applyEntitySpawnUpdates();
     void applyEntityDespawnUpdates();
     void applyInventorySlotUpdates();
+    void applyDroppedItemSpawnUpdates();
+    bool isPlayerDead() const;
     void unloadChunksOutsideViewDistance();
     void openChatScreen(bool commandMode);
     void markBlockAndAdjacentChunksDirty(int worldX, int worldZ);
@@ -208,6 +239,9 @@ private:
     bool invertYMouse_ = false;
 
     std::int64_t worldSeed_ = 0;
+    std::filesystem::path worldIconPath_;
+    bool worldIconPresent_ = false;
+    std::chrono::steady_clock::time_point lastWorldIconUpdate_{};
     int clientViewDistance_ = 12;
     bool viewDistanceChanged_ = false;
     int pendingSnapshotViewDistance_ = 0;
@@ -256,6 +290,14 @@ private:
     int snapshotCentreZ_ = 0;
     // Monotonically increasing revision so BlockRenderer always detects a new snapshot
     std::uint64_t nextRevision_ = 1;
+
+    // Dropped item entities (loot) synced from the server.
+    std::vector<std::shared_ptr<entity::ItemEntity>> droppedItems_;
+    // Server-authoritative health; <=0 shows the Java-style death screen.
+    float playerHealth_ = 20.0f;
+    bool deathScreenWasOpen_ = false;
+    bool deathScreenOpened_ = false;
+    bool hardcore_ = false;
 
     // Inventory and HUD
     std::shared_ptr<inventory::PlayerInventory> playerInventory_;

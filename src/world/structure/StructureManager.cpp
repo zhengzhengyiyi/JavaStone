@@ -11,6 +11,7 @@
 #include "world/structure/FossilGenerator.h"
 #include "world/structure/UnderwaterRuinGenerator.h"
 #include "world/structure/PillagerOutpostGenerator.h"
+#include "world/structure/MineshaftGenerator.h"
 #include "world/structure/StructureFeature.h"
 #include "world/gen/ChunkRandom.h"
 #include "nbt/NbtIo.h"
@@ -42,6 +43,7 @@ void StructureManager::generateStructures(StructureContext& context) {
     FossilGenerator::generate(context);
     UnderwaterRuinGenerator::generate(context);
     PillagerOutpostGenerator::generate(context);
+    MineshaftGenerator::generate(context);
 }
 
 std::shared_ptr<Structure> StructureManager::getStructureOrBlank(const std::string& id) {

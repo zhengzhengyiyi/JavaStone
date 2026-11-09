@@ -4,6 +4,7 @@
 #include "network/packet/SpawnEntityS2CPacket.h"
 #include "network/packet/EntityDespawnS2CPacket.h"
 #include "network/packet/ContainerSlotUpdateS2CPacket.h"
+#include "network/packet/DroppedItemSpawnS2CPacket.h"
 #include "inventory/PlayerInventory.h"
 #include "util/Logger.h"
 
@@ -50,6 +51,10 @@ void ClientPlayNetworkHandler::handlePacket(const ::network::Packet& packet) {
             inventorySlotUpdateCallback_) {
             inventorySlotUpdateCallback_(slotUpdate->slot, slotUpdate->stack);
         }
+    } else if (auto healthUpdate = dynamic_cast<const ::network::packet::s2c::play::HealthUpdateS2CPacket*>(&packet)) {
+        onHealthUpdate(*healthUpdate);
+    } else if (auto itemSpawn = dynamic_cast<const ::network::packet::s2c::play::DroppedItemSpawnS2CPacket*>(&packet)) {
+        onDroppedItemSpawn(*itemSpawn);
     } else if (auto keepAlive = dynamic_cast<const ::network::packet::s2c::play::KeepAliveS2CPacket*>(&packet)) {
         // Keep-alives are handled at the connection level; ignore here.
         (void)keepAlive;
@@ -122,6 +127,23 @@ void ClientPlayNetworkHandler::onEntityDespawn(
     if (entityDespawnCallback_) entityDespawnCallback_(packet);
 }
 
+void ClientPlayNetworkHandler::onHealthUpdate(
+    const ::network::packet::s2c::play::HealthUpdateS2CPacket& packet) {
+    if (healthUpdateCallback_) {
+        healthUpdateCallback_(packet.health, packet.food, packet.saturation, packet.air);
+    }
+}
+
+void ClientPlayNetworkHandler::onDroppedItemSpawn(
+    const ::network::packet::s2c::play::DroppedItemSpawnS2CPacket& packet) {
+    if (droppedItemSpawnCallback_) droppedItemSpawnCallback_(packet);
+}
+
+void ClientPlayNetworkHandler::setDroppedItemSpawnCallback(
+    std::function<void(const ::network::packet::s2c::play::DroppedItemSpawnS2CPacket&)> callback) {
+    droppedItemSpawnCallback_ = std::move(callback);
+}
+
 void ClientPlayNetworkHandler::setChatMessageCallback(std::function<void(const std::string&)> callback) {
     chatMessageCallback_ = std::move(callback);
 }
@@ -172,6 +194,11 @@ void ClientPlayNetworkHandler::setEntityDespawnCallback(
 void ClientPlayNetworkHandler::setInventorySlotUpdateCallback(
     std::function<void(int, const inventory::ItemStack&)> callback) {
     inventorySlotUpdateCallback_ = std::move(callback);
+}
+
+void ClientPlayNetworkHandler::setHealthUpdateCallback(
+    std::function<void(float, int, float, int)> callback) {
+    healthUpdateCallback_ = std::move(callback);
 }
 
 } // namespace client::network

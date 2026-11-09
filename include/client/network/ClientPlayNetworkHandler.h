@@ -9,6 +9,8 @@
 #include "network/packet/PlayerPositionLookS2CPacket.h"
 #include "network/packet/BlockUpdateS2CPacket.h"
 #include "network/packet/GameStateChangeS2CPacket.h"
+#include "network/packet/UpdateHealthS2CPacket.h"
+#include "network/packet/DroppedItemSpawnS2CPacket.h"
 #include "network/packet/EntityDamageS2CPacket.h"
 #include "network/packet/EntityDespawnS2CPacket.h"
 #include "inventory/ItemStack.h"
@@ -57,6 +59,8 @@ public:
     void onEntityPosition(const ::network::packet::s2c::play::EntityPositionS2CPacket& packet);
     void onEntitySpawn(const ::network::packet::s2c::play::EntitySpawnS2CPacket& packet);
     void onEntityDespawn(const ::network::packet::s2c::play::EntityDespawnS2CPacket& packet);
+    void onHealthUpdate(const ::network::packet::s2c::play::HealthUpdateS2CPacket& packet);
+    void onDroppedItemSpawn(const ::network::packet::s2c::play::DroppedItemSpawnS2CPacket& packet);
 
     // Callback for UI to receive chat messages
     void setChatMessageCallback(std::function<void(const std::string&)> callback);
@@ -75,6 +79,8 @@ public:
     void setEntitySpawnCallback(std::function<void(const ::network::packet::s2c::play::EntitySpawnS2CPacket&)> callback);
     void setEntityDespawnCallback(std::function<void(const ::network::packet::s2c::play::EntityDespawnS2CPacket&)> callback);
     void setInventorySlotUpdateCallback(std::function<void(int, const inventory::ItemStack&)> callback);
+    void setHealthUpdateCallback(std::function<void(float, int, float, int)> callback);
+    void setDroppedItemSpawnCallback(std::function<void(const ::network::packet::s2c::play::DroppedItemSpawnS2CPacket&)> callback);
 
 private:
     SendPacketCallback sendPacket_;
@@ -89,6 +95,8 @@ private:
     std::function<void(const ::network::packet::s2c::play::EntitySpawnS2CPacket&)> entitySpawnCallback_;
     std::function<void(const ::network::packet::s2c::play::EntityDespawnS2CPacket&)> entityDespawnCallback_;
     std::function<void(int, const inventory::ItemStack&)> inventorySlotUpdateCallback_;
+    std::function<void(float, int, float, int)> healthUpdateCallback_;
+    std::function<void(const ::network::packet::s2c::play::DroppedItemSpawnS2CPacket&)> droppedItemSpawnCallback_;
     bool vanillaJavaProtocol_ = false;
 };
 

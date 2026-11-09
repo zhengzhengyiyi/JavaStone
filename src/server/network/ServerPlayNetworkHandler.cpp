@@ -26,6 +26,8 @@ void ServerPlayNetworkHandler::handlePacket(const ::network::Packet& packet) {
         onPlayerAction(*action);
     } else if (auto interact = dynamic_cast<const ::network::packet::c2s::play::PlayerInteractBlockC2CPacket*>(&packet)) {
         onPlayerInteractBlock(*interact);
+    } else if (auto interactItem = dynamic_cast<const ::network::packet::c2s::play::PlayerInteractItemC2SPacket*>(&packet)) {
+        onPlayerInteractItem(*interactItem);
     } else if (auto selectedSlot = dynamic_cast<const ::network::packet::c2s::play::UpdateSelectedSlotC2SPacket*>(&packet)) {
         onUpdateSelectedSlot(*selectedSlot);
     } else if (auto slotUpdate = dynamic_cast<const ::network::packet::c2s::play::SetInventorySlotC2SPacket*>(&packet)) {
@@ -128,6 +130,8 @@ void ServerPlayNetworkHandler::onPlayerAction(
     } else if (packet.action == Action::STOP_DESTROY_BLOCK && breakingPos_ == pos) {
         breakingPos_.reset();
         if (playerActionCallback_) playerActionCallback_(packet);
+    } else if (packet.action == Action::RELEASE_USE_ITEM) {
+        if (playerActionCallback_) playerActionCallback_(packet);
     }
 }
 
@@ -188,6 +192,9 @@ void ServerPlayNetworkHandler::onClientCommand(
     else if (packet.mode == Mode::STOP_SNEAKING) sneaking_ = false;
     else if (packet.mode == Mode::START_SPRINTING) sprinting_ = true;
     else if (packet.mode == Mode::STOP_SPRINTING) sprinting_ = false;
+    else if (packet.mode == Mode::PERFORM_RESPAWN && respawnCallback_) {
+        respawnCallback_();
+    }
 }
 
 void ServerPlayNetworkHandler::onPlayerInteractEntity(
@@ -260,8 +267,19 @@ void ServerPlayNetworkHandler::setPlayerActionCallback(PlayerActionCallback call
     playerActionCallback_ = std::move(callback);
 }
 
+void ServerPlayNetworkHandler::onPlayerInteractItem(
+    const ::network::packet::c2s::play::PlayerInteractItemC2SPacket& packet) {
+    if (!hasPlayerPosition_ || gameModeId_ == 2 || gameModeId_ == 3 ||
+        packet.hand < 0 || packet.hand > 1) return;
+    if (itemUseCallback_) itemUseCallback_(packet);
+}
+
 void ServerPlayNetworkHandler::setBlockInteractCallback(BlockInteractCallback callback) {
     blockInteractCallback_ = std::move(callback);
+}
+
+void ServerPlayNetworkHandler::setItemUseCallback(ItemUseCallback callback) {
+    itemUseCallback_ = std::move(callback);
 }
 
 void ServerPlayNetworkHandler::setSelectedSlotCallback(SelectedSlotCallback callback) {
@@ -274,6 +292,10 @@ void ServerPlayNetworkHandler::setInventorySlotCallback(InventorySlotCallback ca
 
 void ServerPlayNetworkHandler::setEntityAttackCallback(EntityAttackCallback callback) {
     entityAttackCallback_ = std::move(callback);
+}
+
+void ServerPlayNetworkHandler::setRespawnCallback(RespawnCallback callback) {
+    respawnCallback_ = std::move(callback);
 }
 
 } // namespace server::network

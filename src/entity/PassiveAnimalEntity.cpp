@@ -1,6 +1,7 @@
 #include "entity/PassiveAnimalEntity.h"
 
 #include "block/Blocks.h"
+#include "entity/EntityType.h"
 #include "entity/ai/goal/EatGrassGoal.h"
 #include "entity/ai/goal/EscapeDangerGoal.h"
 #include "entity/ai/goal/LookAroundGoal.h"
@@ -56,8 +57,11 @@ std::vector<PassiveAnimalSpawn> generatePassiveAnimalSpawns(
         idHash ^= idHash >> 16;
         idHash *= 0x7feb352d;
         idHash ^= idHash >> 15;
-        const auto kind = static_cast<PassiveAnimalKind>(random() % 3);
         const std::int32_t entityId = 1000000000 + static_cast<std::int32_t>(idHash & 0x3fffffff);
+        const auto& typeEntries = EntityTypes::registry().entries();
+        const auto kind = typeEntries.empty()
+            ? PassiveAnimalKind::COW
+            : typeEntries[random() % typeEntries.size()].value.kind;
         spawns.push_back({entityId, kind, worldX + 0.5, static_cast<double>(localY), worldZ + 0.5});
     }
     return spawns;

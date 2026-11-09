@@ -1,4 +1,6 @@
 #include "server/IntegratedServer.h"
+#include "entity/EntityType.h"
+#include "item/Item.h"
 #include "util/Logger.h"
 #include "server/command/LocateCommand.h"
 #include "network/PacketByteBuf.h"
@@ -10,6 +12,10 @@
 #include "network/packet/SpawnEntityS2CPacket.h"
 #include "network/packet/TeleportEntityS2CPacket.h"
 #include "network/packet/PlayerPositionLookS2CPacket.h"
+#include "network/packet/PlayerInteractItemC2SPacket.h"
+#include "network/packet/UpdateHealthS2CPacket.h"
+#include "network/packet/DroppedItemSpawnS2CPacket.h"
+#include "world/LootTables.h"
 #include "server/command/GameRule.h"
 #include "block/Blocks.h"
 #include "util/math/BlockPos.h"
@@ -17,8 +23,12 @@
 #include "inventory/ItemRegistry.h"
 
 #include <algorithm>
+#include <cmath>
+#include <random>
 #include <chrono>
 #include <iostream>
+#include <utility>
+#include <vector>
 
 using namespace ::network::packet::s2c::play;
 
@@ -98,7 +108,7 @@ void IntegratedServer::initialize(std::int64_t worldSeed,
             spawnPacket->x = spawn.x;
             spawnPacket->y = spawn.y;
             spawnPacket->z = spawn.z;
-            spawnPacket->entityData = static_cast<int>(spawn.kind);
+            spawnPacket->entityData = entity::EntityTypes::idForKind(spawn.kind);
             {
                 std::lock_guard<std::mutex> sendLock(networkSendMutex_);
                 networkHandler_->sendPacket(spawnPacket);
@@ -192,6 +202,9 @@ void IntegratedServer::configureHandlerCallbacks() {
     networkHandler_->setBlockInteractCallback([this](const auto& packet, int selectedSlot) {
         handleBlockInteract(packet, selectedSlot);
     });
+    networkHandler_->setItemUseCallback([this](const auto& packet) {
+        handleInteractItem(packet);
+    });
     networkHandler_->setSelectedSlotCallback([this](int selectedSlot) {
         std::lock_guard<std::mutex> lock(inventoryMutex_);
         playerInventory_.setSelectedSlot(selectedSlot);
@@ -206,13 +219,29 @@ void IntegratedServer::configureHandlerCallbacks() {
         return handleAnimalAttack(entityId, damage, knockbackX, knockbackZ,
                                   critical, strong, sprintKnockback);
     });
+    networkHandler_->setRespawnCallback([this]() {
+        respawnPlayer();
+    });
 }
 
 void IntegratedServer::handlePlayerAction(
     const ::network::packet::c2s::play::PlayerActionC2SPacket& packet) {
     using Action = ::network::packet::c2s::play::PlayerActionC2SPacket::Action;
-    if (!serverWorld_ || packet.action != Action::STOP_DESTROY_BLOCK ||
-        serverWorld_->getBlock(packet.blockX, packet.blockY, packet.blockZ) == 0) return;
+    if (packet.action == Action::RELEASE_USE_ITEM) {
+        // Java: releasing the use button stops eating/drinking early.
+        stopUsingItem();
+        return;
+    }
+    if (!serverWorld_ || packet.action != Action::STOP_DESTROY_BLOCK) return;
+    const std::uint16_t targetId =
+        serverWorld_->getBlock(packet.blockX, packet.blockY, packet.blockZ);
+    // Fluids have no collision shape — they can't be mined (Java).
+    if (targetId == 0 || block::Blocks::fromRawId(targetId).fluid) return;
+    // Java: breaking a block rolls its loot table and spawns item entities.
+    // Creative/spectator players don't collect drops.
+    if (saveGameMode_ != "creative" && saveGameMode_ != "spectator") {
+        dropBlockLoot(targetId, packet.blockX + 0.5, packet.blockY + 0.5, packet.blockZ + 0.5);
+    }
     if (serverWorld_->setBlock(packet.blockX, packet.blockY, packet.blockZ, 0)) {
         sendBlockUpdate(packet.blockX, packet.blockY, packet.blockZ, 0);
     }
@@ -221,7 +250,12 @@ void IntegratedServer::handlePlayerAction(
 void IntegratedServer::handleBlockInteract(
     const ::network::packet::c2s::play::PlayerInteractBlockC2CPacket& packet,
     int selectedSlot) {
-    if (!serverWorld_ || selectedSlot < 0 || selectedSlot >= inventory::PlayerInventory::HOTBAR_SIZE) return;
+    if (!serverWorld_ || selectedSlot < 0 || selectedSlot >= inventory::PlayerInventory::HOTBAR_SIZE)
+        return;
+
+    // Java: ServerPlayerInteractionManager.interactBlock — the held item's
+    // useOnBlock runs first; PASS falls through to use() like the client's
+    // doItemUse does for interactItem.
     inventory::ItemStack stack;
     {
         std::lock_guard<std::mutex> lock(inventoryMutex_);
@@ -229,27 +263,393 @@ void IntegratedServer::handleBlockInteract(
         stack = playerInventory_.getMainHandStack();
     }
     if (stack.isEmpty()) return;
-    const auto placeBlockId = inventory::blockIdForItem(stack.item);
-    if (!placeBlockId) return;
 
-    const Math::BlockPos target(packet.blockX, packet.blockY, packet.blockZ);
-    const Math::BlockPos placePos = target.offset(static_cast<Math::Direction>(packet.face));
-    if (serverWorld_->getBlock(placePos.getX(), placePos.getY(), placePos.getZ()) != 0) return;
-    if (!serverWorld_->setBlock(placePos.getX(), placePos.getY(), placePos.getZ(),
-                                *placeBlockId)) return;
+    item::Item* itemObj = inventory::ItemRegistry::itemForId(stack.item);
+    if (!itemObj) return;
 
-    sendBlockUpdate(placePos.getX(), placePos.getY(), placePos.getZ(), *placeBlockId);
-    // Creative mode does not consume blocks, like Java.
-    if (networkHandler_ && networkHandler_->gameModeId() == 1) return;
-    inventory::ItemStack remaining = stack;
-    if (remaining.count > 1) {
-        --remaining.count;
-    } else {
-        remaining = inventory::ItemStack();
+    item::ItemUsageContext context;
+    context.world = serverWorld_.get();
+    context.stack = &stack;
+    context.inventory = &playerInventory_;
+    context.slot = selectedSlot;
+    context.hand = packet.hand;
+    {
+        std::lock_guard<std::mutex> lock(playerStateMutex_);
+        context.playerX = playerX_;
+        context.playerY = playerY_;
+        context.playerZ = playerZ_;
+        context.yaw = playerYaw_;
+        context.pitch = playerPitch_;
+        context.vitals = &playerVitals_;
+        context.creative = networkHandler_ && networkHandler_->gameModeId() == 1;
+    }
+    context.blockX = packet.blockX;
+    context.blockY = packet.blockY;
+    context.blockZ = packet.blockZ;
+    context.face = packet.face;
+    context.hitX = packet.hitX;
+    context.hitY = packet.hitY;
+    context.hitZ = packet.hitZ;
+    context.notifyBlockChanged = [this](int x, int y, int z, std::uint16_t state) {
+        sendBlockUpdate(x, y, z, state);
+    };
+    // Deferred: sendInventorySync locks inventoryMutex_, which is held
+    // while item code runs — flag it and sync after releasing.
+    bool stackChanged = false;
+    context.notifyStackChanged = [&stackChanged]() { stackChanged = true; };
+
+    // Hold the inventory lock for the whole interaction: item code may
+    // mutate other slots (bucket swaps) through context.inventory.
+    item::ActionResult result;
+    {
+        std::lock_guard<std::mutex> lock(inventoryMutex_);
+        result = itemObj->useOnBlock(context);
+        if (result == item::ActionResult::PASS)
+            result = itemObj->use(context);
+        playerInventory_.setStack(selectedSlot, stack);
+    }
+    if (stackChanged) sendInventorySync();
+    if (result == item::ActionResult::SUCCESS) {
+        // Items with a use timer (food/drink) start "using"; the finish
+        // fires from tickUsingItem after maxUseTime ticks.
+        if (itemObj->getMaxUseTime() > 0) {
+            std::lock_guard<std::mutex> lock(playerStateMutex_);
+            usingItemId_ = stack.item;
+            usingItemSlot_ = selectedSlot;
+            usingItemTicksLeft_ = itemObj->getMaxUseTime();
+        }
+        sendVitalsUpdate();
+    }
+}
+
+void IntegratedServer::handleInteractItem(
+    const ::network::packet::c2s::play::PlayerInteractItemC2SPacket& packet) {
+    if (!serverWorld_ || packet.hand < 0 || packet.hand > 1) return;
+
+    // Java's doItemUse sends one packet per hand; the packet's hand field
+    // selects main (selected hotbar slot) or off hand.
+    const int hand = packet.hand;
+    inventory::ItemStack stack;
+    int slotIndex;
+    {
+        std::lock_guard<std::mutex> lock(inventoryMutex_);
+        slotIndex = hand == 0 ? playerInventory_.getSelectedSlot()
+                              : inventory::PlayerInventory::OFFHAND_INDEX;
+        stack = playerInventory_.getSlotByIndex(slotIndex);
+    }
+    if (stack.isEmpty()) return;
+
+    item::Item* itemObj = inventory::ItemRegistry::itemForId(stack.item);
+    if (!itemObj) return;
+
+    item::ItemUsageContext context;
+    context.world = serverWorld_.get();
+    context.stack = &stack;
+    context.inventory = &playerInventory_;
+    context.slot = slotIndex;
+    context.hand = hand;
+    {
+        std::lock_guard<std::mutex> lock(playerStateMutex_);
+        context.playerX = playerX_;
+        context.playerY = playerY_;
+        context.playerZ = playerZ_;
+        context.yaw = playerYaw_;
+        context.pitch = playerPitch_;
+        context.vitals = &playerVitals_;
+        context.creative = networkHandler_ && networkHandler_->gameModeId() == 1;
+    }
+    context.notifyBlockChanged = [this](int x, int y, int z, std::uint16_t state) {
+        sendBlockUpdate(x, y, z, state);
+    };
+    bool stackChanged = false;
+    context.notifyStackChanged = [&stackChanged]() { stackChanged = true; };
+
+    item::ActionResult result;
+    {
+        std::lock_guard<std::mutex> lock(inventoryMutex_);
+        result = itemObj->use(context);
+        playerInventory_.setSlotByIndex(slotIndex, stack);
+    }
+    if (stackChanged) sendInventorySync();
+    if (result == item::ActionResult::SUCCESS) {
+        if (itemObj->getMaxUseTime() > 0) {
+            std::lock_guard<std::mutex> lock(playerStateMutex_);
+            usingItemId_ = stack.item;
+            usingItemSlot_ = slotIndex;
+            usingItemTicksLeft_ = itemObj->getMaxUseTime();
+        }
+        sendVitalsUpdate();
+    }
+}
+
+void IntegratedServer::tickUsingItem() {
+    int itemId = 0;
+    int slotIndex = -1;
+    int ticksLeft = 0;
+    {
+        std::lock_guard<std::mutex> lock(playerStateMutex_);
+        if (usingItemTicksLeft_ <= 0) return;
+        --usingItemTicksLeft_;
+        ticksLeft = usingItemTicksLeft_;
+        itemId = usingItemId_;
+        slotIndex = usingItemSlot_;
+    }
+    if (ticksLeft > 0) return;
+
+    // Timer elapsed — Java's finishUsing: consume the item and apply
+    // its effect (food restores hunger/saturation).
+    {
+        std::lock_guard<std::mutex> lock(playerStateMutex_);
+        usingItemId_ = 0;
+        usingItemSlot_ = -1;
+        usingItemTicksLeft_ = 0;
+    }
+
+    item::ItemUsageContext context;
+    context.world = serverWorld_.get();
+    context.inventory = &playerInventory_;
+    context.slot = slotIndex;
+    {
+        std::lock_guard<std::mutex> lock(playerStateMutex_);
+        context.playerX = playerX_;
+        context.playerY = playerY_;
+        context.playerZ = playerZ_;
+        context.yaw = playerYaw_;
+        context.pitch = playerPitch_;
+        context.vitals = &playerVitals_;
+        context.creative = networkHandler_ && networkHandler_->gameModeId() == 1;
+    }
+    context.notifyBlockChanged = [this](int x, int y, int z, std::uint16_t state) {
+        sendBlockUpdate(x, y, z, state);
+    };
+    bool stackChanged = false;
+    context.notifyStackChanged = [&stackChanged]() { stackChanged = true; };
+
+    {
+        std::lock_guard<std::mutex> invLock(inventoryMutex_);
+        inventory::ItemStack stack = playerInventory_.getSlotByIndex(slotIndex);
+        if (stack.item != itemId) return; // switched items mid-use
+        item::Item* itemObj = inventory::ItemRegistry::itemForId(itemId);
+        if (!itemObj) return;
+        context.stack = &stack;
+        itemObj->finishUsing(context);
+        playerInventory_.setSlotByIndex(slotIndex, stack);
+    }
+    sendVitalsUpdate();
+    if (stackChanged) sendInventorySync();
+}
+
+void IntegratedServer::stopUsingItem() {
+    std::lock_guard<std::mutex> lock(playerStateMutex_);
+    usingItemId_ = 0;
+    usingItemSlot_ = -1;
+    usingItemTicksLeft_ = 0;
+}
+
+void IntegratedServer::killPlayer() {
+    // Java: entity.kill() -> health 0 -> dead. The client shows the death
+    // screen and sends PERFORM_RESPAWN when the player clicks Respawn.
+    {
+        std::lock_guard<std::mutex> lock(playerStateMutex_);
+        playerVitals_.health = 0.0f;
+        fallDistance_ = 0.0;
+    }
+    sendVitalsUpdate();
+}
+
+void IntegratedServer::respawnPlayer() {
+    // Java: ServerPlayerEntity.respawn / onDeath -> reset at world spawn with
+    // full health, food and air, then reposition the client.
+    {
+        std::lock_guard<std::mutex> lock(playerStateMutex_);
+        playerVitals_.health = playerVitals_.maxHealth;
+        playerVitals_.foodLevel = 20;
+        playerVitals_.saturation = 5.0f;
+        playerVitals_.air = 300;
+        playerX_ = saveSpawnX_ + 0.5;
+        playerY_ = saveSpawnY_;
+        playerZ_ = saveSpawnZ_ + 0.5;
+        playerYaw_ = 0.0f;
+        playerPitch_ = 0.0f;
+        playerOnGround_ = false;
+        fallDistance_ = 0.0;
     }
     {
         std::lock_guard<std::mutex> lock(inventoryMutex_);
-        playerInventory_.setStack(selectedSlot, remaining);
+        // Java drops inventory on death only when keepInventory is off; our
+        // worlds always keep it (singleplayer default).
+    }
+    auto packet = std::make_shared<::network::packet::s2c::play::PlayerPositionLookS2CPacket>();
+    packet->x = saveSpawnX_ + 0.5;
+    packet->y = saveSpawnY_;
+    packet->z = saveSpawnZ_ + 0.5;
+    packet->yaw = 0.0f;
+    packet->pitch = 0.0f;
+    packet->teleportId = nextTeleportId_++;
+    {
+        std::lock_guard<std::mutex> sendLock(networkSendMutex_);
+        if (networkHandler_) networkHandler_->sendPacket(packet);
+    }
+    sendVitalsUpdate();
+}
+
+float IntegratedServer::reduceDamageByArmor(float damage) {
+    // Java LivingEntity.applyArmorToDamage / getDamageAgainst.
+    int armorPoints = 0;
+    float armorToughness = 0.0f;
+    {
+        std::lock_guard<std::mutex> invLock(inventoryMutex_);
+        for (const inventory::ItemStack& stack : playerInventory_.armor) {
+            if (stack.isEmpty()) continue;
+            if (const item::Item* itemObj =
+                    inventory::ItemRegistry::itemForId(stack.item)) {
+                armorPoints += itemObj->getArmorPoints();
+                armorToughness += itemObj->getArmorToughness();
+            }
+        }
+    }
+    const float armor = std::min(20.0f, static_cast<float>(armorPoints));
+    const float reduction = std::min(
+        20.0f, std::max(armor / 5.0f,
+                        armor - damage / (2.0f + armorToughness / 4.0f)));
+    return damage * (1.0f - reduction / 25.0f);
+}
+
+void IntegratedServer::tickPlayerVitals() {
+    // Java: creative/spectator players are invulnerable (abilities.invulnerable).
+    if (saveGameMode_ == "creative" || saveGameMode_ == "spectator") return;
+    if (!serverWorld_) return;
+    {
+        std::lock_guard<std::mutex> lock(playerStateMutex_);
+        if (playerVitals_.health <= 0.0f) return; // Java: dead entities don't tick vitals
+    }
+
+    const auto applyArmor = [this](float damage) { return reduceDamageByArmor(damage); };
+
+    double px = 0.0, py = 0.0, pz = 0.0;
+    {
+        std::lock_guard<std::mutex> lock(playerStateMutex_);
+        px = playerX_;
+        py = playerY_;
+        pz = playerZ_;
+    }
+    constexpr double kEyeHeight = 1.62;   // player standing eye height
+    constexpr double kWidth = 0.6;
+
+    // Java Entity.isInsideWall: 8 samples around the eye; suffocate when a
+    // solid non-fluid block occupies any of them.
+    bool insideWall = false;
+    for (int i = 0; i < 8 && !insideWall; ++i) {
+        const int j = static_cast<int>(std::floor(
+            py + static_cast<double>((i & 1) - 0.5) * 0.1 + kEyeHeight));
+        const int k = static_cast<int>(std::floor(
+            px + static_cast<double>(((i >> 1) & 1) - 0.5) * kWidth * 0.8));
+        const int l = static_cast<int>(std::floor(
+            pz + static_cast<double>(((i >> 2) & 1) - 0.5) * kWidth * 0.8));
+        const std::uint16_t id = serverWorld_->getBlock(k, j, l);
+        const block::BlockDefinition& def = block::Blocks::fromRawId(id);
+        if (def.solid && !def.fluid) insideWall = true;
+    }
+
+    // Java Entity.isSubmergedIn(WATER): the eye block is water and the eye
+    // sits below the fluid surface height (+0.111 epsilon).
+    bool submerged = false;
+    {
+        const double eyeY = py + kEyeHeight;
+        const int ex = static_cast<int>(std::floor(px));
+        const int ey = static_cast<int>(std::floor(eyeY));
+        const int ez = static_cast<int>(std::floor(pz));
+        const std::uint16_t id = serverWorld_->getBlock(ex, ey, ez);
+        const block::BlockDefinition& def = block::Blocks::fromRawId(id);
+        if (def.fluid && def.name.find("water") != std::string::npos) {
+            float height = 1.0f;
+            const std::string key = block::Blocks::stateKeyOf(
+                static_cast<block::BlockId>(id));
+            if (key.find("falling=true") != std::string::npos) {
+                height = 1.0f;
+            } else if (const auto p = key.find("level="); p != std::string::npos) {
+                height = std::min(1.0f,
+                    std::atoi(key.c_str() + p + 6) / 9.0f);
+            }
+            submerged = eyeY < static_cast<double>(ey) + height + 0.111;
+        }
+    }
+
+    {
+        std::lock_guard<std::mutex> lock(playerStateMutex_);
+        if (insideWall) {
+            // Java deals 1.0 IN_WALL damage per tick; damage i-frames halve the
+            // effective rate, approximated here as one hit every 2 ticks.
+            if (++suffocateTicks_ % 2 == 0) {
+                playerVitals_.health = std::max(
+                    0.0f, playerVitals_.health - applyArmor(1.0f));
+            }
+        } else {
+            suffocateTicks_ = 0;
+        }
+
+        if (submerged) {
+            // Java LivingEntity: air-1/tick; at -20 reset to 0 and take 2 drown.
+            if (--playerVitals_.air == -20) {
+                playerVitals_.air = 0;
+                playerVitals_.health = std::max(
+                    0.0f, playerVitals_.health - applyArmor(2.0f));
+            }
+        } else if (playerVitals_.air < 300) {
+            // Java getNextAirOnLand: +4/tick up to maxAir.
+            playerVitals_.air = std::min(300, playerVitals_.air + 4);
+        }
+    }
+    syncVitalsIfChanged();
+}
+
+void IntegratedServer::syncVitalsIfChanged() {
+    item::PlayerVitals vitals;
+    {
+        std::lock_guard<std::mutex> lock(playerStateMutex_);
+        vitals = playerVitals_;
+    }
+    if (!vitalsSyncInit_ || vitals.health != lastSentVitals_.health ||
+        vitals.foodLevel != lastSentVitals_.foodLevel ||
+        vitals.saturation != lastSentVitals_.saturation ||
+        vitals.air != lastSentVitals_.air) {
+        sendVitalsUpdate();
+    }
+}
+
+void IntegratedServer::sendVitalsUpdate() {
+    if (!networkHandler_) return;
+    item::PlayerVitals vitals;
+    {
+        std::lock_guard<std::mutex> lock(playerStateMutex_);
+        vitals = playerVitals_;
+        lastSentVitals_ = vitals;
+        vitalsSyncInit_ = true;
+    }
+    auto packet = std::make_shared<::network::packet::s2c::play::HealthUpdateS2CPacket>();
+    packet->health = vitals.health;
+    packet->food = vitals.foodLevel;
+    packet->saturation = vitals.saturation;
+    packet->air = vitals.air;
+    std::lock_guard<std::mutex> sendLock(networkSendMutex_);
+    networkHandler_->sendPacket(packet);
+}
+
+void IntegratedServer::sendInventorySync() {
+    if (!networkHandler_) return;
+    std::vector<std::pair<int, inventory::ItemStack>> slots;
+    {
+        std::lock_guard<std::mutex> lock(inventoryMutex_);
+        for (int i = 0; i < inventory::PlayerInventory::SLOT_COUNT; ++i)
+            slots.emplace_back(i, playerInventory_.getSlotByIndex(i));
+    }
+    std::lock_guard<std::mutex> sendLock(networkSendMutex_);
+    for (const auto& [slot, stack] : slots) {
+        auto packet = std::make_shared<::network::packet::s2c::play::ContainerSlotUpdateS2CPacket>();
+        packet->syncId = 0;
+        packet->slot = slot;
+        packet->stack = stack;
+        networkHandler_->sendPacket(packet);
     }
 }
 
@@ -266,6 +666,7 @@ bool IntegratedServer::handleAnimalAttack(int entityId, float damage, float knoc
         playerZ = playerZ_;
     }
     ::network::packet::s2c::play::EntityDamageS2CPacket response;
+    int deadAnimalKind = -1;
     {
         std::lock_guard<std::mutex> lock(animalsMutex_);
         const auto found = animals_.find(entityId);
@@ -297,10 +698,24 @@ bool IntegratedServer::handleAnimalAttack(int entityId, float damage, float knoc
         response.critical = critical;
         response.strong = strong;
         response.sprintKnockback = sprintKnockback;
+        deadAnimalKind = animal.isDead()
+            ? static_cast<int>(animal.getKind()) : -1;
     }
     {
         std::lock_guard<std::mutex> sendLock(networkSendMutex_);
         networkHandler_->sendPacket(std::make_shared<::network::packet::s2c::play::EntityDamageS2CPacket>(response));
+    }
+    if (response.dead && deadAnimalKind >= 0) {
+        // Java: LivingEntity.dropLoot -> entity loot table.
+        static const std::unordered_map<int, const char*> kindNames = {
+            {static_cast<int>(entity::PassiveAnimalKind::COW), "cow"},
+            {static_cast<int>(entity::PassiveAnimalKind::SHEEP), "sheep"},
+            {static_cast<int>(entity::PassiveAnimalKind::PIG), "pig"},
+        };
+        const auto nameIt = kindNames.find(deadAnimalKind);
+        if (nameIt != kindNames.end()) {
+            dropEntityLoot(nameIt->second, response.x, response.y + 0.5, response.z);
+        }
     }
     return true;
 }
@@ -319,10 +734,14 @@ void IntegratedServer::sendBlockUpdate(int x, int y, int z, std::uint16_t blockS
 void IntegratedServer::updatePlayerPosition(double x, double y, double z,
                                             float yaw, float pitch, bool onGround) {
     advanceAnimalsToNow();
+    double oldY = 0.0;
+    bool wasOnGround = false;
     {
         std::lock_guard<std::mutex> lock(playerStateMutex_);
         prevPlayerX_ = playerX_;
         prevPlayerZ_ = playerZ_;
+        oldY = playerY_;
+        wasOnGround = playerOnGround_;
         playerX_ = x;
         playerY_ = y;
         playerZ_ = z;
@@ -330,6 +749,38 @@ void IntegratedServer::updatePlayerPosition(double x, double y, double z,
         playerPitch_ = pitch;
         playerOnGround_ = onGround;
     }
+
+    // Java Entity.fall + LivingEntity.handleFallDamage: fallDistance grows
+    // while airborne and descending; landing beyond 3 blocks deals
+    // ceil(fallDistance - 3) damage (jumpBoost is always 0 for us).
+    if (!onGround) {
+        if (y < oldY) fallDistance_ += oldY - y;
+    } else if (fallDistance_ > 0.0) {
+        const double fall = fallDistance_;
+        fallDistance_ = 0.0;
+        // Java LivingEntity.causeFallDamage: no fall damage in water.
+        bool inWater = false;
+        if (serverWorld_ && saveGameMode_ != "creative" && saveGameMode_ != "spectator") {
+            const int feetY = static_cast<int>(std::floor(y));
+            const std::uint16_t feetId = serverWorld_->getBlock(
+                static_cast<int>(std::floor(x)), feetY, static_cast<int>(std::floor(z)));
+            const auto& feetDef = block::Blocks::fromRawId(feetId);
+            inWater = feetDef.fluid && feetDef.name.find("water") != std::string::npos;
+        }
+        if (!inWater && fall > 3.0 && saveGameMode_ != "creative" &&
+            saveGameMode_ != "spectator") {
+            float damage = static_cast<float>(std::ceil(fall - 3.0));
+            {
+                std::lock_guard<std::mutex> lock(playerStateMutex_);
+                if (playerVitals_.health > 0.0f) {
+                    playerVitals_.health = std::max(
+                        0.0f, playerVitals_.health - reduceDamageByArmor(damage));
+                }
+            }
+            syncVitalsIfChanged();
+        }
+    }
+    (void)wasOnGround;
 
     // Update command source
     server::command::CommandSource source;
@@ -369,6 +820,7 @@ void IntegratedServer::updatePlayerPosition(double x, double y, double z,
         std::lock_guard<std::mutex> sendLock(networkSendMutex_);
         if (networkHandler_) networkHandler_->sendPacket(packet);
     };
+    source.killPlayer = [this]() { killPlayer(); };
     networkHandler_->setCommandSource(source);
 }
 
@@ -548,6 +1000,22 @@ void IntegratedServer::advanceAnimalsToNow() {
 void IntegratedServer::animalLoop() {
     while (animalThreadRunning_) {
         advanceAnimalsToNow();
+        if (serverWorld_) {
+            {
+                std::lock_guard<std::mutex> playerLock(playerStateMutex_);
+                serverWorld_->setFluidTickCenter(playerX_, playerZ_);
+            }
+            serverWorld_->tickFluids();
+            // Fluid flow / reactions mutate world blocks without going
+            // through the interact handlers — sync every change to the
+            // client as block updates (Java sends chunk-section deltas).
+            for (const auto& change : serverWorld_->drainBlockChanges()) {
+                sendBlockUpdate(change.x, change.y, change.z, change.block);
+            }
+        }
+        tickUsingItem();
+        tickPlayerVitals();
+        tickDroppedItems();
         broadcastAnimalPositions();
         std::this_thread::sleep_for(std::chrono::milliseconds(50));
     }
@@ -595,12 +1063,169 @@ void IntegratedServer::broadcastAnimalPositions() {
         std::lock_guard<std::mutex> animalsLock(animalsMutex_);
         despawnIds.swap(pendingEntityDespawns_);
     }
+    // Dropped items reuse EntityPositionS2CPacket with ids >= kDroppedItemIdBase.
+    {
+        std::lock_guard<std::mutex> itemsLock(droppedItemsMutex_);
+        for (const auto& item : droppedItems_) {
+            const int itemChunkX = static_cast<int>(std::floor(item->getX() / 16.0));
+            const int itemChunkZ = static_cast<int>(std::floor(item->getZ() / 16.0));
+            if (std::abs(itemChunkX - playerChunkX) > broadcastChunkRadius ||
+                std::abs(itemChunkZ - playerChunkZ) > broadcastChunkRadius) continue;
+            auto packet = std::make_shared<::network::packet::s2c::play::EntityPositionS2CPacket>();
+            packet->id = item->getId();
+            packet->x = item->getX();
+            packet->y = item->getY();
+            packet->z = item->getZ();
+            packet->yaw = 0.0f;
+            packet->pitch = 0.0f;
+            packet->onGround = item->isOnGround();
+            packets.push_back(std::move(packet));
+        }
+    }
     if (packets.empty() && despawnIds.empty()) return;
     std::lock_guard<std::mutex> sendLock(networkSendMutex_);
     if (!networkHandler_) return;
     for (const auto& packet : packets) {
         networkHandler_->sendPacket(packet);
     }
+    for (const int entityId : despawnIds) {
+        auto despawn = std::make_shared<::network::packet::s2c::play::EntityDespawnS2CPacket>();
+        despawn->entityId = entityId;
+        networkHandler_->sendPacket(despawn);
+    }
+}
+
+void IntegratedServer::dropItemStack(int itemId, int count, double x, double y, double z) {
+    if (!networkHandler_ || itemId <= 0 || count <= 0) return;
+    if (!inventory::ItemRegistry::byId(itemId)) return;
+    std::mt19937 rng(std::random_device{}());
+    std::uniform_real_distribution<double> jitter(-0.25, 0.25);
+    std::uniform_real_distribution<double> toss(-0.05, 0.05);
+
+    auto item = std::make_shared<entity::ItemEntity>(
+        nextDroppedItemId_++, itemId, count,
+        x + jitter(rng), y, z + jitter(rng));
+    item->setVelocity(toss(rng), 0.2, toss(rng));
+    {
+        std::lock_guard<std::mutex> lock(droppedItemsMutex_);
+        droppedItems_.push_back(item);
+    }
+    auto packet = std::make_shared<::network::packet::s2c::play::DroppedItemSpawnS2CPacket>();
+    packet->entityId = item->getId();
+    packet->itemId = itemId;
+    packet->count = count;
+    packet->x = item->getX();
+    packet->y = item->getY();
+    packet->z = item->getZ();
+    std::lock_guard<std::mutex> sendLock(networkSendMutex_);
+    networkHandler_->sendPacket(packet);
+}
+
+void IntegratedServer::dropBlockLoot(std::uint16_t blockState, double x, double y, double z) {
+    const auto& def = block::Blocks::fromRawId(blockState);
+    if (def.name.empty() || def.name == "minecraft:air") return;
+    std::string shortName = def.name.substr(def.name.find(':') + 1);
+    auto drops = ::world::LootTables::rollForBlock(def.name);
+    if (drops.empty() && !::world::LootTables::hasTable("blocks/" + shortName)) {
+        // No loot table authored: blocks drop themselves like Java's default
+        // loot table ( LootTable.EMPTY is only for special blocks).
+        for (const auto& itemDef : inventory::ItemRegistry::all()) {
+            if (itemDef.block == def.name) {
+                drops.push_back({itemDef.id, 1});
+                break;
+            }
+        }
+    }
+    for (const auto& drop : drops) {
+        dropItemStack(drop.itemId, drop.count, x, y, z);
+    }
+}
+
+void IntegratedServer::dropEntityLoot(const std::string& entityName, double x, double y, double z) {
+    for (const auto& drop : ::world::LootTables::rollForEntity(entityName)) {
+        dropItemStack(drop.itemId, drop.count, x, y, z);
+    }
+}
+
+bool IntegratedServer::tryPickupDroppedItem(entity::ItemEntity& item) {
+    // Java ItemEntity.playerTouch: pickup when the player box overlaps the
+    // item's bounding box (~1 block reach plus item half-width).
+    double px = 0.0, py = 0.0, pz = 0.0;
+    {
+        std::lock_guard<std::mutex> lock(playerStateMutex_);
+        px = playerX_;
+        py = playerY_;
+        pz = playerZ_;
+    }
+    const double dx = item.getX() - px;
+    const double dy = (item.getY() + 0.15) - (py + 0.9); // item center vs player chest
+    const double dz = item.getZ() - pz;
+    if (dx * dx + dz * dz > 2.25 || std::abs(dy) > 2.0) return false;
+
+    std::lock_guard<std::mutex> invLock(inventoryMutex_);
+    int remaining = item.getCount();
+    // Merge into existing stacks first (Java ItemStack.combine-like behavior).
+    for (int slot = 0; slot < inventory::PlayerInventory::MAIN_SIZE && remaining > 0; ++slot) {
+        inventory::ItemStack& stack = playerInventory_.main[slot];
+        if (stack.item != item.getItemId() || stack.isEmpty()) continue;
+        const int room = stack.getMaxCount() - stack.count;
+        if (room <= 0) continue;
+        const int moved = std::min(room, remaining);
+        stack.count += moved;
+        remaining -= moved;
+    }
+    for (int slot = 0; slot < inventory::PlayerInventory::MAIN_SIZE && remaining > 0; ++slot) {
+        inventory::ItemStack& stack = playerInventory_.main[slot];
+        if (!stack.isEmpty()) continue;
+        const int moved = std::min(stack.getMaxCount(), remaining);
+        stack = inventory::ItemStack(item.getItemId(), moved);
+        remaining -= moved;
+    }
+    if (remaining == item.getCount()) return false; // inventory full / no room
+    item.setCount(remaining);
+    return remaining <= 0;
+}
+
+void IntegratedServer::tickDroppedItems() {
+    if (!serverWorld_) return;
+    std::vector<int> despawnIds;
+    bool inventoryChanged = false;
+    {
+        std::lock_guard<std::mutex> lock(droppedItemsMutex_);
+        for (auto it = droppedItems_.begin(); it != droppedItems_.end();) {
+            entity::ItemEntity& item = **it;
+            item.setItemAge(item.getItemAge() + 1);
+            // Java: ItemEntity discards after 6000 ticks (5 minutes).
+            if (item.getItemAge() > 6000) {
+                despawnIds.push_back(item.getId());
+                it = droppedItems_.erase(it);
+                continue;
+            }
+            const int countBefore = item.getCount();
+            if (tryPickupDroppedItem(item)) {
+                despawnIds.push_back(item.getId());
+                it = droppedItems_.erase(it);
+                inventoryChanged = true;
+                continue;
+            }
+            if (item.getCount() != countBefore) inventoryChanged = true;
+            if (item.getCount() <= 0) {
+                despawnIds.push_back(item.getId());
+                it = droppedItems_.erase(it);
+                continue;
+            }
+
+            // Java ItemEntity.tick: gravity/drag/axis-separated collision.
+            item.tickWithCollision([this](const Math::Box& box) {
+                return serverWorld_->collides(box);
+            });
+            ++it;
+        }
+    }
+    if (inventoryChanged) sendInventorySync();
+    if (despawnIds.empty()) return;
+    std::lock_guard<std::mutex> sendLock(networkSendMutex_);
+    if (!networkHandler_) return;
     for (const int entityId : despawnIds) {
         auto despawn = std::make_shared<::network::packet::s2c::play::EntityDespawnS2CPacket>();
         despawn->entityId = entityId;

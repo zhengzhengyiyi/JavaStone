@@ -12,6 +12,7 @@
 #endif
 
 #include <utility>
+#include <cmath>
 #include <array>
 
 namespace Render {
@@ -52,6 +53,7 @@ void WorldRenderer::initialize(const std::filesystem::path& assetRoot) {
     glBindVertexArray(0);
     playerRenderer_.initialize(assetRoot);
     passiveAnimalRenderer_.initialize(assetRoot);
+    itemEntityRenderer_.initialize(assetRoot);
     initialized_ = true;
 }
 
@@ -67,6 +69,7 @@ void WorldRenderer::render(std::shared_ptr<const network::WorldSnapshot> world,
                            float limbAngle, float limbDistance, bool renderPlayer, bool playerSneaking,
                            bool renderHand, int mainHandItem, int offHandItem, float handSwing,
                            const std::vector<std::shared_ptr<entity::PassiveAnimalEntity>>& animals,
+                           const std::vector<std::shared_ptr<entity::ItemEntity>>& droppedItems,
                            bool hasBlockTarget, int targetX, int targetY, int targetZ,
                            bool hasBreakingTarget, int breakingX, int breakingY, int breakingZ,
                            int breakingStage) {
@@ -80,6 +83,24 @@ void WorldRenderer::render(std::shared_ptr<const network::WorldSnapshot> world,
     blockRenderer_->render(world, width, height, cameraPitch, viewProjection);
     passiveAnimalRenderer_.render(viewProjection, cameraX, cameraY + cameraEyeHeight,
                                   cameraZ, animals);
+    if (!droppedItems.empty()) {
+        // Billboard basis from the same yaw/pitch convention as Camera.
+        constexpr float pi = 3.14159265358979323846f;
+        const float yaw = cameraYaw * pi / 180.0f;
+        const float pitch = cameraPitch * pi / 180.0f;
+        const float horizontalScale = std::cos(pitch);
+        const std::array<float, 3> forward = {
+            -std::sin(yaw) * horizontalScale, -std::sin(pitch),
+            std::cos(yaw) * horizontalScale};
+        const std::array<float, 3> right = {
+            -std::cos(yaw), 0.0f, -std::sin(yaw)};
+        // up = cross(right, forward)
+        const std::array<float, 3> up = {
+            right[1] * forward[2] - right[2] * forward[1],
+            right[2] * forward[0] - right[0] * forward[2],
+            right[0] * forward[1] - right[1] * forward[0]};
+        itemEntityRenderer_.render(viewProjection, right, up, droppedItems);
+    }
     if (renderPlayer) {
         glEnable(GL_DEPTH_TEST);
         glDepthFunc(GL_LEQUAL);
@@ -148,6 +169,7 @@ void WorldRenderer::render(std::shared_ptr<const network::WorldSnapshot> world,
 
 void WorldRenderer::shutdown() {
     passiveAnimalRenderer_.shutdown();
+    itemEntityRenderer_.shutdown();
     playerRenderer_.shutdown();
     if (blockRenderer_) blockRenderer_->shutdown();
     blockRenderer_.reset();

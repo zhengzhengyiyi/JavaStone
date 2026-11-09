@@ -72,6 +72,16 @@ private:
     static constexpr double kHorizontalAirDrag = 0.91;
     static constexpr double kMoveAcceleration = 0.1;
     static constexpr double kAirMoveAcceleration = 0.02;
+    // Java LivingEntity.travel water branch (isTouchingWater && !flying):
+    // acceleration coefficient g=0.02, post-move drag f = 0.9 sprint / 0.8
+    // walk on XZ and 0.8 on Y, slow sink -0.005/tick unless sprinting,
+    // and swimUpward +0.04/tick while the jump key is held.
+    static constexpr double kWaterMoveAcceleration = 0.02;
+    static constexpr double kWaterDrag = 0.8;
+    static constexpr double kWaterSprintDrag = 0.9;
+    static constexpr double kWaterVerticalDrag = 0.8;
+    static constexpr double kWaterSinkSpeed = 0.005;
+    static constexpr double kSwimUpVelocity = 0.04;
     static constexpr double kMovementPacketThresholdSquared = 9.0e-4;
     static constexpr int kPositionPacketInterval = 20;
 };

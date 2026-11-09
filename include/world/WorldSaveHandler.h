@@ -48,6 +48,8 @@ struct SavedWorldMetadata {
     int spawnZ = 0;
     std::int32_t dataVersion = -1;
     long long lastPlayed = 0;
+    bool hardcore = false;
+    bool allowCommands = false;
 };
 
 std::string resolvePlayerUuid(const std::string& username, const std::string& suppliedUuid = {});
@@ -90,6 +92,10 @@ public:
     bool loadWorldMetadata(SavedWorldMetadata& metadata) const;
     static bool readWorldMetadataFile(const std::filesystem::path& levelDatPath,
                                      SavedWorldMetadata& metadata);
+    // Mirrors LevelStorage.renameLevel(): rewrites only Data.LevelName inside
+    // level.dat, preserving every other tag (player data, last played, ...).
+    static bool renameLevelDisplayName(const std::filesystem::path& levelDatPath,
+                                       const std::string& newName);
     std::vector<std::string> getSavedPlayerIds();
 
     // Accessors

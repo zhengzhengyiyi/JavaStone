@@ -39,6 +39,19 @@ void CreateWorldScreen::setSelf(std::shared_ptr<Screen> self) {
     self_ = self;
 }
 
+void CreateWorldScreen::recreateLevel(const std::string& levelName, const std::string& seed,
+                                      const std::string& gameMode, bool cheatsEnabled) {
+    worldName_ = levelName;
+    seed_ = seed;
+    gameMode_ = gameMode;
+    cheatsEnabled_ = cheatsEnabled;
+    static const std::string modes[] = {"survival", "creative", "adventure", "spectator"};
+    gameModeIndex_ = 0;
+    for (int i = 0; i < 4; ++i) {
+        if (modes[i] == gameMode_) { gameModeIndex_ = i; break; }
+    }
+}
+
 void CreateWorldScreen::init(int width, int height) {
     Screen::init(width, height);
 }

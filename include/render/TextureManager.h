@@ -44,6 +44,9 @@ public:
     TextureManager& operator=(const TextureManager&) = delete;
 
     const Texture& loadTexture(const std::string& resourceId);
+    // Loads a PNG from an arbitrary filesystem path (e.g. a world's icon.png),
+    // cached under the path string. Used for textures outside the asset root.
+    const Texture& loadTextureFile(const std::filesystem::path& path);
     const Texture& loadCubeMap(const std::string& resourceId,
                                const std::vector<std::string>& facePaths);
     const Texture* getTexture(const std::string& resourceId) const;

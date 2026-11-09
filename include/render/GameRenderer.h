@@ -2,6 +2,7 @@
 
 #include "network/Packets.h"
 #include "entity/PassiveAnimalEntity.h"
+#include "render/ItemEntityRenderer.h"
 
 #include <filesystem>
 #include <memory>
@@ -25,12 +26,17 @@ public:
                 float limbAngle, float limbDistance, bool renderPlayer, bool playerSneaking,
                 bool renderHand, int mainHandItem, int offHandItem, float handSwing,
                 const std::vector<std::shared_ptr<entity::PassiveAnimalEntity>>& animals,
+                const std::vector<std::shared_ptr<entity::ItemEntity>>& droppedItems,
                 bool hasBlockTarget, int targetX, int targetY, int targetZ,
                 bool hasBreakingTarget, int breakingX, int breakingY, int breakingZ,
                 int breakingStage);
     void shutdown();
     // True while a background mesh build is in progress for the current snapshot
     bool isMeshPending() const;
+    // Port of Java GameRenderer.updateWorldIcon: captures the just-rendered
+    // world framebuffer, center-crops to a square, resizes to 64x64 and writes
+    // it as a PNG to iconPath (the world's icon.png). Call right after render().
+    bool captureWorldIcon(const std::filesystem::path& iconPath);
 
 private:
     std::unique_ptr<WorldRenderer> worldRenderer_;

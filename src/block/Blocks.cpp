@@ -1,11 +1,14 @@
 #include "block/Blocks.h"
 #include "block/Block.h"
+#include "block/BlockClass.h"
 #include "block/JigsawBlock.h"
 
 #include <algorithm>
 #include <array>
+#include <mutex>
 #include <stdexcept>
 #include <system_error>
+#include <unordered_map>
 
 namespace block {
 
@@ -105,7 +108,9 @@ std::shared_ptr<class Block> Blocks::SANDSTONE_SLAB;
 
 namespace {
 
-std::vector<BlockDefinition> definitions = {
+// Seed entries for the block registry — the fixed BlockId table. Runtime
+// entries (asset blockstates, state variants) are appended to registry().
+const std::vector<BlockDefinition> seedDefinitions = {
     {BlockId::AIR, "minecraft:air", false, false, false, false},
     {BlockId::BEDROCK, "minecraft:bedrock", true, false, false, false},
     {BlockId::STONE, "minecraft:stone", true, false, true, false},
@@ -202,48 +207,19 @@ std::vector<BlockDefinition> definitions = {
 };
 
 bool containsName(const std::string& name) {
-    return std::any_of(definitions.begin(), definitions.end(), [&](const BlockDefinition& block) {
-        return block.name == name;
-    });
+    return Blocks::registry().contains(name);
 }
 
-bool isNonSolidName(const std::string& name) {
-    static const std::array<const char*, 30> prefixes = {
-        "air", "cave_air", "void_air", "water", "lava", "seagrass", "tall_seagrass",
-        "kelp", "kelp_plant", "grass", "fern", "dead_bush", "dandelion", "poppy",
-        "blue_orchid", "allium", "azure_bluet", "tulip", "oxeye_daisy", "cornflower",
-        "wither_rose", "lily_of_the_valley", "sapling", "flower", "torch", "wall_torch",
-        "redstone_torch", "sunflower", "peony", "lantern"
-    };
-    for (const char* prefix : prefixes) {
-        if (name == prefix || name.rfind(std::string(prefix) + "_", 0) == 0) return true;
-    }
-    return name.find("_wall_sign") != std::string::npos || name.find("_sign") != std::string::npos ||
-           name.find("_wall_head") != std::string::npos || name.find("_wall_skull") != std::string::npos ||
-           name.find("_pane") != std::string::npos || name.find("_fence") != std::string::npos ||
-           name.find("_wall") != std::string::npos || name.find("_button") != std::string::npos ||
-           name.find("_pressure_plate") != std::string::npos || name.find("_door") != std::string::npos ||
-           name.find("_trapdoor") != std::string::npos || name.find("_rail") != std::string::npos ||
-           name.find("_carpet") != std::string::npos || name.find("_bed") != std::string::npos;
 }
 
-bool isNaturalStoneName(const std::string& name) {
-    return name == "stone" || name == "granite" || name == "diorite" || name == "andesite";
-}
-
-bool isNaturalDirtName(const std::string& name) {
-    return name == "dirt" || name == "coarse_dirt" || name == "podzol" || name == "grass_block" ||
-           name == "mycelium";
-}
-
-float slipperinessForName(const std::string& name) {
-    if (name == "ice" || name == "packed_ice" || name == "frosted_ice") return 0.98f;
-    if (name == "blue_ice") return 0.989f;
-    if (name == "slime_block") return 0.8f;
-    if (name == "honey_block") return 0.4f;
-    return 0.6f;
-}
-
+util::Registry<BlockDefinition>& Blocks::registry() {
+    static util::Registry<BlockDefinition> reg = [] {
+        util::Registry<BlockDefinition> r;
+        for (const BlockDefinition& def : seedDefinitions)
+            r.registerObject(def.name, def);
+        return r;
+    }();
+    return reg;
 }
 
 void Blocks::initializeBlocks() {
@@ -362,42 +338,90 @@ void Blocks::initialize(const std::filesystem::path& blockstatesDirectory) {
     names.erase(std::unique(names.begin(), names.end()), names.end());
 
     constexpr std::size_t maxRawId = 4095;
-    if (names.size() > maxRawId + 1 - definitions.size()) {
+    if (names.size() > maxRawId + 1 - registry().size()) {
         throw std::runtime_error("Block registry exceeds the 12-bit block ID range");
     }
 
     for (const std::string& name : names) {
         const std::string resourceName = "minecraft:" + name;
         if (containsName(resourceName)) continue;
-        const auto rawId = static_cast<std::uint16_t>(definitions.size());
-        const bool nonSolid = isNonSolidName(name);
-        const bool fluid = name == "water" || name == "lava" || name == "bubble_column";
-        definitions.push_back({static_cast<BlockId>(rawId), resourceName, !nonSolid, fluid,
-                               isNaturalStoneName(name), isNaturalDirtName(name),
-                               slipperinessForName(name)});
+        const auto rawId = static_cast<std::uint16_t>(registry().size());
+        // Physical attributes come from the block class + material traits
+        // (block::traitsFor) — the analogue of Java's block registration.
+        const block::BlockTraits traits = block::traitsFor(resourceName);
+        registry().registerObject(resourceName,
+            {static_cast<BlockId>(rawId), resourceName, traits.opaqueCube, traits.fluid,
+             traits.naturalStone, traits.naturalDirt, traits.slipperiness});
     }
 }
 
-const std::vector<BlockDefinition>& Blocks::all() {
-    return definitions;
+std::vector<BlockDefinition> Blocks::all() {
+    std::vector<BlockDefinition> out;
+    out.reserve(registry().size());
+    for (const auto& entry : registry().entries()) out.push_back(entry.value);
+    return out;
 }
 
 BlockId Blocks::registerVariant(const std::string& name, bool solid, bool fluid) {
     const std::string resourceName = name.find(':') == std::string::npos ? "minecraft:" + name : name;
-    const auto rawId = static_cast<BlockId>(definitions.size());
-    definitions.push_back({rawId, resourceName, solid, fluid, false, false, 0.6f});
+    // Variants share the base block's name, so they use the first-wins
+    // variant registration (like Java where states live inside one block).
+    const auto rawId = static_cast<BlockId>(registry().size());
+    registry().registerVariantObject(resourceName,
+        {rawId, resourceName, solid, fluid, false, false, 0.6f});
     return rawId;
 }
 
+namespace {
+
+std::mutex g_stateMutex;
+// "name|k=v;k=v" -> variant id
+std::unordered_map<std::string, BlockId> g_stateIds;
+// variant id -> canonical state key ("" entries omitted)
+std::unordered_map<std::uint16_t, std::string> g_stateKeys;
+
+} // namespace
+
+BlockId Blocks::stateId(const std::string& name,
+                        const std::unordered_map<std::string, std::string>& props) {
+    const std::string resourceName =
+        name.find(':') == std::string::npos ? "minecraft:" + name : name;
+    if (!contains(resourceName)) return BlockId::AIR;
+    const block::BlockClass* cls = block::blockClassFor(resourceName);
+    const std::string key = cls ? cls->stateKey(props) : std::string{};
+    if (key.empty()) return fromName(resourceName).id;
+
+    const std::string cacheKey = resourceName + "|" + key;
+    {
+        std::lock_guard<std::mutex> lock(g_stateMutex);
+        if (auto it = g_stateIds.find(cacheKey); it != g_stateIds.end())
+            return it->second;
+    }
+    // Register outside the lock is racy if two threads miss together;
+    // stateId is called during single-threaded chunk gen, so a second
+    // check under the lock keeps it safe anyway.
+    const BlockDefinition& base = fromName(resourceName);
+    const BlockId id = registerVariant(resourceName, base.solid, base.fluid);
+    std::lock_guard<std::mutex> lock(g_stateMutex);
+    auto [it, inserted] = g_stateIds.emplace(cacheKey, id);
+    if (!inserted) return it->second;
+    g_stateKeys[static_cast<std::uint16_t>(id)] = key;
+    return id;
+}
+
+std::string Blocks::stateKeyOf(BlockId id) {
+    std::lock_guard<std::mutex> lock(g_stateMutex);
+    const auto it = g_stateKeys.find(static_cast<std::uint16_t>(id));
+    return it == g_stateKeys.end() ? std::string{} : it->second;
+}
+
 std::size_t Blocks::count() {
-    return definitions.size();
+    return registry().size();
 }
 
 bool Blocks::contains(const std::string& name) {
     const std::string resourceName = name.find(':') == std::string::npos ? "minecraft:" + name : name;
-    return std::any_of(definitions.begin(), definitions.end(), [&](const BlockDefinition& definition) {
-        return definition.name == resourceName;
-    });
+    return registry().contains(resourceName);
 }
 
 BlockId Blocks::getId(const std::string& name) {
@@ -405,8 +429,9 @@ BlockId Blocks::getId(const std::string& name) {
 }
 
 const BlockDefinition& Blocks::get(BlockId id) {
-    const auto index = static_cast<std::size_t>(id);
-    return index < definitions.size() ? definitions[index] : definitions.front();
+    static const BlockDefinition kFallback{BlockId::AIR, "minecraft:air", false, false, false, false};
+    if (const BlockDefinition* def = registry().value(static_cast<int>(id))) return *def;
+    return kFallback;
 }
 
 const BlockDefinition& Blocks::fromRawId(std::uint16_t id) {
@@ -415,10 +440,9 @@ const BlockDefinition& Blocks::fromRawId(std::uint16_t id) {
 
 const BlockDefinition& Blocks::fromName(const std::string& name) {
     const std::string resourceName = name.find(':') == std::string::npos ? "minecraft:" + name : name;
-    const auto found = std::find_if(definitions.begin(), definitions.end(), [&](const BlockDefinition& block) {
-        return block.name == resourceName;
-    });
-    return found == definitions.end() ? definitions.front() : *found;
+    static const BlockDefinition kFallback{BlockId::AIR, "minecraft:air", false, false, false, false};
+    if (const BlockDefinition* def = registry().value(resourceName)) return *def;
+    return kFallback;
 }
 
 std::string Blocks::getName(BlockId id) {
@@ -426,20 +450,17 @@ std::string Blocks::getName(BlockId id) {
 }
 
 float Blocks::getHardness(BlockId id) {
-    const std::string& name = get(id).name;
-    if (name == "minecraft:air" || name == "minecraft:cave_air" || name == "minecraft:void_air") return 0.0f;
-    if (name == "minecraft:bedrock") return -1.0f;
-    if (name == "minecraft:stone" || name == "minecraft:granite" || name == "minecraft:diorite" ||
-        name == "minecraft:andesite" || name == "minecraft:coal_ore" || name == "minecraft:iron_ore") return 1.5f;
-    if (name == "minecraft:dirt" || name == "minecraft:coarse_dirt" || name == "minecraft:podzol" ||
-        name == "minecraft:grass_block" || name == "minecraft:sand" || name == "minecraft:gravel") return 0.6f;
-    if (name.find("_log") != std::string::npos || name.find("_planks") != std::string::npos) return 2.0f;
-    if (name.find("glass") != std::string::npos || name == "minecraft:ice") return 0.3f;
-    return get(id).solid ? 1.0f : 0.0f;
+    // Attribute lookups delegate to the Block instance — the analogue of
+    // Java's block.getHardness() reading AbstractBlock.Settings.
+    return Block::forName(get(id).name)->getHardness();
 }
 
 bool Blocks::isOpaque(BlockId id) { return get(id).solid; }
-bool Blocks::isNaturalStone(BlockId id) { return get(id).naturalStone; }
-bool Blocks::isNaturalDirt(BlockId id) { return get(id).naturalDirt; }
+bool Blocks::isNaturalStone(BlockId id) {
+    return Block::forName(get(id).name)->isNaturalStone();
+}
+bool Blocks::isNaturalDirt(BlockId id) {
+    return Block::forName(get(id).name)->isNaturalDirt();
+}
 
 }

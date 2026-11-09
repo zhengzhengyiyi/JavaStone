@@ -3,6 +3,7 @@
 #include "network/Packets.h"
 #include "render/PlayerEntityRenderer.h"
 #include "render/PassiveAnimalRenderer.h"
+#include "render/ItemEntityRenderer.h"
 #include "entity/PassiveAnimalEntity.h"
 
 #include <array>
@@ -27,6 +28,7 @@ public:
                 float limbAngle, float limbDistance, bool renderPlayer, bool playerSneaking,
                 bool renderHand, int mainHandItem, int offHandItem, float handSwing,
                 const std::vector<std::shared_ptr<entity::PassiveAnimalEntity>>& animals,
+                const std::vector<std::shared_ptr<entity::ItemEntity>>& droppedItems,
                 bool hasBlockTarget, int targetX, int targetY, int targetZ,
                 bool hasBreakingTarget, int breakingX, int breakingY, int breakingZ,
                 int breakingStage);
@@ -38,6 +40,7 @@ private:
     std::unique_ptr<class ShaderProgram> selectionProgram_;
     PlayerEntityRenderer playerRenderer_;
     PassiveAnimalRenderer passiveAnimalRenderer_;
+    ItemEntityRenderer itemEntityRenderer_;
     unsigned int selectionVertexArray_ = 0;
     unsigned int selectionVertexBuffer_ = 0;
     bool initialized_ = false;

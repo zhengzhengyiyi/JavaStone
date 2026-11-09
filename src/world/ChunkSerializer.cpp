@@ -9,11 +9,18 @@
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cmath>
+#include <cstdio>
+#include <cstdlib>
 #include <memory>
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
+
+static bool g_profileChunks = std::getenv("JAVASTONE_PROFILE_CHUNKS") != nullptr;
+static long long g_profNoiseRangeUs = 0;
+static long long g_profNoise3DUs = 0;
 
 namespace world {
 namespace {
@@ -214,13 +221,17 @@ static double sampleNoise3D(OPN& noiseA, OPN& noiseB, OPN& selector,
 static void sampleNoiseColumn(std::vector<double>& buf, int x, int z,
                                OPN& noiseA, OPN& noiseB, OPN& selector,
                                OPN& tN, OPN& rN, OPN& cN, OPN& eN, OPN& depthS) {
+    auto tnr0 = std::chrono::steady_clock::now();
     const NoiseRange nr = computeNoiseRange(tN, rN, cN, eN, depthS, x, z);
+    if (g_profileChunks) g_profNoiseRangeUs += std::chrono::duration_cast<
+        std::chrono::microseconds>(std::chrono::steady_clock::now() - tnr0).count();
     const double depth = nr.depth;
     const double scale = nr.scale;
 
     const double topFadeStart = static_cast<double>(NSY - 4);   // method_16409 = NSY-4 = 28
     const double botFadeEnd   = 0.0;                             // method_16410 = 0
 
+    auto t3d0 = std::chrono::steady_clock::now();
     for (int n = 0; n < NSY + 1; ++n) {
         double o = sampleNoise3D(noiseA, noiseB, selector, x, n, z);
         o -= computeNoiseFalloff(depth, scale, n);
@@ -235,6 +246,8 @@ static void sampleNoiseColumn(std::vector<double>& buf, int x, int z,
         }
         buf[n] = o;
     }
+    if (g_profileChunks) g_profNoise3DUs += std::chrono::duration_cast<
+        std::chrono::microseconds>(std::chrono::steady_clock::now() - t3d0).count();
 }
 
 // ============================================================
@@ -404,7 +417,8 @@ struct CarveVolume {
     }
 };
 
-// Carver.isPositionExcluded — flattens the bottom of each ellipsoid.
+// Carver.isPositionExcluded — CaveCarver flattens the bottom of each
+// ellipsoid; RavineCarver stretches horizontally per-Y and divides fy by 6.
 bool carvePositionExcluded(double fx, double fy, double fz) {
     return fy <= -0.7 || fx * fx + fy * fy + fz * fz >= 1.0;
 }
@@ -414,6 +428,9 @@ struct CaveCarver {
     int tCX, tCZ;                 // target chunk coords (carveRegion clamps here)
     std::uint16_t lava;
     std::vector<std::uint64_t> mask; // 16*16*256 bits, chunk-local
+    // RavineCarver state: per-Y horizontal stretch table + mode flag.
+    bool ravineMode = false;
+    std::array<float, 1024> stretch{};
 
     static constexpr int MASK_WORDS = (16 * 16 * 256 + 63) / 64;
 
@@ -500,11 +517,18 @@ struct CaveCarver {
                 bool touchedGrass = false;
                 for (int s = l; s > k; --s) {
                     const double h = (s - 0.5 - cy) / ySize;
-                    if (carvePositionExcluded(f, h, g)) continue;
+                    if (isExcluded(f, h, g, s)) continue;
                     carveAtPoint(p, s, r, o, q, touchedGrass);
                 }
             }
         }
+    }
+
+    // Carver.isPositionExcluded — CaveCarver flattens the bottom of each
+    // ellipsoid; RavineCarver stretches horizontally per-Y and divides fy by 6.
+    bool isExcluded(double fx, double fy, double fz, int wy) const {
+        if (!ravineMode) return carvePositionExcluded(fx, fy, fz);
+        return (fx * fx + fz * fz) * stretch[wy - 1] + fy * fy / 6.0 >= 1.0;
     }
 
     // Carver.canCarveBranch — stop tunnels that can no longer reach the target chunk.
@@ -588,20 +612,77 @@ struct CaveCarver {
             }
         }
     }
+
+    // RavineCarver.carveRavine — tall slot canyons that breach the surface.
+    void carveRavine(std::int64_t seed, double x, double y, double z,
+                     float baseWidth, float xzAngle, float yAngle,
+                     int branch, int branchCount, double heightWidthRatio) {
+        Random random(seed);
+        ravineMode = true;
+        float f = 1.0f;
+        for (int i = 0; i < 256; ++i) {
+            if (i == 0 || random.nextInt(3) == 0)
+                f = 1.0f + random.nextFloat() * random.nextFloat();
+            stretch[i] = f * f;
+        }
+        float g = 0.0f, h = 0.0f;
+        for (int j = branch; j < branchCount; ++j) {
+            double d = 1.5 + std::sin(static_cast<float>(j) * static_cast<float>(M_PI) /
+                                      static_cast<float>(branchCount)) * baseWidth;
+            double e = d * heightWidthRatio;
+            d *= random.nextFloat() * 0.25 + 0.75;
+            e *= random.nextFloat() * 0.25 + 0.75;
+            const float ck = std::cos(yAngle);
+            const float sl = std::sin(yAngle);
+            x += std::cos(xzAngle) * ck;
+            y += sl;
+            z += std::sin(xzAngle) * ck;
+            yAngle *= 0.7f;
+            yAngle += h * 0.05f;
+            xzAngle += g * 0.05f;
+            h *= 0.8f;
+            g *= 0.5f;
+            h += (random.nextFloat() - random.nextFloat()) * random.nextFloat() * 2.0f;
+            g += (random.nextFloat() - random.nextFloat()) * random.nextFloat() * 4.0f;
+            if (random.nextInt(4) == 0) continue;
+            if (!canCarveBranch(x, z, j, branchCount, baseWidth)) break;
+            carveRegion(seed, x, y, z, d, e);
+        }
+        ravineMode = false;
+    }
+
+    // RavineCarver.carve — one ravine attempt per qualifying origin chunk.
+    void carveRavineOriginChunk(int oCX, int oCZ, Random& rng) {
+        constexpr int n = (4 * 2 - 1) * 16;
+        const double sx = oCX * 16 + rng.nextInt(16);
+        const double sy = rng.nextInt(rng.nextInt(40) + 8) + 20;
+        const double sz = oCZ * 16 + rng.nextInt(16);
+        const float ang = rng.nextFloat() * static_cast<float>(M_PI * 2.0);
+        const float yang = (rng.nextFloat() - 0.5f) * 2.0f / 8.0f;
+        const float wid = (rng.nextFloat() * 2.0f + rng.nextFloat()) * 2.0f;
+        const int len = n - rng.nextInt(n / 4);
+        carveRavine(rng.nextLong(), sx, sy, sz, wid, ang, yang, 0, len, 3.0);
+    }
 };
 
 // ChunkGenerator.carve — for target chunk (tCX,tCZ), run carvers for every
-// origin chunk in the 17x17 neighborhood. Land-biome cave probability is
-// 0.14285715 (DefaultBiomeFeatures).
+// origin chunk in the 17x17 neighborhood. Java iterates the AIR-step carver
+// list per origin chunk: CAVE (index 0, p=0.14285715) then CANYON/RavineCarver
+// (index 1, p=0.02), each seeded via setStructureSeed(seed + carverIndex, x, z).
+// Land and ocean biomes share these two AIR carvers (ocean only differs for
+// cave probability 0.06666667, which we apply uniformly as before).
 void carveTargetChunk(CarveVolume& vol, int tCX, int tCZ, std::int64_t worldSeed) {
     CaveCarver carver{vol, tCX, tCZ, lavaBlockId(), {}};
     carver.mask.assign(CaveCarver::MASK_WORDS, 0);
     Random rng;
     for (int ox = tCX - 8; ox <= tCX + 8; ++ox) {
         for (int oz = tCZ - 8; oz <= tCZ + 8; ++oz) {
-            setStructureSeed(rng, worldSeed + 0 /* carver index: cave */, ox, oz);
-            if (rng.nextFloat() > 0.14285715f) continue; // shouldCarve
-            carver.carveOriginChunk(ox, oz, rng);
+            // Carver index 0: CaveCarver.
+            setStructureSeed(rng, worldSeed + 0, ox, oz);
+            if (rng.nextFloat() <= 0.14285715f) carver.carveOriginChunk(ox, oz, rng);
+            // Carver index 1: RavineCarver (CANYON).
+            setStructureSeed(rng, worldSeed + 1, ox, oz);
+            if (rng.nextFloat() <= 0.02f) carver.carveRavineOriginChunk(ox, oz, rng);
         }
     }
 }
@@ -614,8 +695,12 @@ void carveCaves(BlockVol& blocks, int originX, int originZ, int W, int D,
                     blockIdOf("minecraft:water"), blockIdOf("minecraft:sand"),
                     blockIdOf("minecraft:gravel")};
     // Carve each 16x16 chunk overlapping the volume, like Java's per-chunk pass.
-    const int cx0 = originX / 16, cx1 = (originX + W - 1) / 16;
-    const int cz0 = originZ / 16, cz1 = (originZ + D - 1) / 16;
+    auto floorDiv = [](int v, int d) {
+        const int q = v / d;
+        return (v % d != 0 && (v < 0) != (d < 0)) ? q - 1 : q;
+    };
+    const int cx0 = floorDiv(originX, 16), cx1 = floorDiv(originX + W - 1, 16);
+    const int cz0 = floorDiv(originZ, 16), cz1 = floorDiv(originZ + D - 1, 16);
     for (int cx = cx0; cx <= cx1; ++cx)
         for (int cz = cz0; cz <= cz1; ++cz) {
             carveTargetChunk(vol, cx, cz, worldSeed);
@@ -658,11 +743,15 @@ void placeTrees(BlockVol& blocks,
     // world chunk coordinates (matches Java ChunkRandom.setSeed).
     // ---------------------------------------------------------------
     constexpr int CHUNK = 16;
+    auto floorDiv = [](int v, int d) {
+        const int q = v / d;
+        return (v % d != 0 && (v < 0) != (d < 0)) ? q - 1 : q;
+    };
 
-    const int chunkX0 = originX / CHUNK;
-    const int chunkZ0 = originZ / CHUNK;
-    const int chunkX1 = (originX + W - 1) / CHUNK;
-    const int chunkZ1 = (originZ + D - 1) / CHUNK;
+    const int chunkX0 = floorDiv(originX, CHUNK);
+    const int chunkZ0 = floorDiv(originZ, CHUNK);
+    const int chunkX1 = floorDiv(originX + W - 1, CHUNK);
+    const int chunkZ1 = floorDiv(originZ + D - 1, CHUNK);
 
     for (int cx = chunkX0; cx <= chunkX1; ++cx) {
         for (int cz = chunkZ0; cz <= chunkZ1; ++cz) {
@@ -722,6 +811,690 @@ void placeTrees(BlockVol& blocks,
     }
 }
 
+// ---- Ore generation -----------------------------------------------------
+// Java-style ore features: per-chunk attempt counts, low-biased Y
+// (nextInt(nextInt(range)+1) like the carvers), and compact random-walk
+// veins that only replace stone. Seeded per fixed 16x16 chunk exactly
+// like placeTrees so results are snapshot-independent.
+struct OCfg { int count; int size; int minY; int maxY; const char* name; };
+
+const OCfg kOres[] = {
+    {20, 17,   0, 128, "minecraft:coal_ore"},
+    {20,  9,   0,  64, "minecraft:iron_ore"},
+    { 2,  9,   0,  32, "minecraft:gold_ore"},
+    { 4,  8,   0,  15, "minecraft:redstone_ore"},
+    { 1,  8,   0,  16, "minecraft:diamond_ore"},
+    { 1,  7,   0,  32, "minecraft:lapis_ore"},
+    // addMineables: dirt/gravel/granite/diorite/andesite blobs.
+    {10, 33,   0, 256, "minecraft:dirt"},
+    { 8, 33,   0, 256, "minecraft:gravel"},
+    {10, 33,   0,  80, "minecraft:granite"},
+    {10, 33,   0,  80, "minecraft:diorite"},
+    {10, 33,   0,  80, "minecraft:andesite"},
+};
+
+void placeOreVein(BlockVol& blocks, Random& rng,
+                  int cx, int cy, int cz, int size,
+                  int originX, int originZ, int W, int D, int minY, int H,
+                  std::uint16_t oreId) {
+    int wx = cx, wy = cy, wz = cz;
+    const int radius = std::max(2, size / 3);
+    const int radius2 = radius * radius;
+    for (int i = 0; i < size; ++i) {
+        // Random walk, pulled back toward the centre so the vein stays
+        // a compact blob instead of a long tunnel.
+        wx += rng.nextInt(3) - 1;
+        wy += rng.nextInt(3) - 1;
+        wz += rng.nextInt(3) - 1;
+        const int dx = wx - cx, dy = wy - cy, dz = wz - cz;
+        if (dx*dx + dy*dy + dz*dz > radius2) {
+            if (dx) wx -= (dx > 0 ? 1 : -1);
+            if (dy) wy -= (dy > 0 ? 1 : -1);
+            if (dz) wz -= (dz > 0 ? 1 : -1);
+        }
+        if (wy < minY || wy >= minY + H) continue;
+        const int lx = wx - originX;
+        const int lz = wz - originZ;
+        if (lx < 0 || lx >= W || lz < 0 || lz >= D) continue;
+        const std::size_t idx =
+            (static_cast<std::size_t>(wy - minY) * D + lz) * W + lx;
+        if (static_cast<block::BlockId>(blocks[idx]) == block::BlockId::STONE)
+            blocks[idx] = oreId;
+    }
+}
+
+void placeOres(BlockVol& blocks,
+               int originX, int originZ, int W, int D, int minY, int H,
+               std::int64_t seed) {
+    constexpr int CHUNK = 16;
+    auto floorDiv = [](int v, int d) {
+        const int q = v / d;
+        return (v % d != 0 && (v < 0) != (d < 0)) ? q - 1 : q;
+    };
+    const int chunkX0 = floorDiv(originX, CHUNK);
+    const int chunkZ0 = floorDiv(originZ, CHUNK);
+    const int chunkX1 = floorDiv(originX + W - 1, CHUNK);
+    const int chunkZ1 = floorDiv(originZ + D - 1, CHUNK);
+
+    // Resolve ore ids once.
+    std::uint16_t oreIds[sizeof(kOres) / sizeof(kOres[0])] = {};
+    for (std::size_t i = 0; i < sizeof(kOres) / sizeof(kOres[0]); ++i)
+        oreIds[i] = blockIdOf(kOres[i].name);
+
+    for (int cx = chunkX0; cx <= chunkX1; ++cx) {
+        for (int cz = chunkZ0; cz <= chunkZ1; ++cz) {
+            const int cwx = cx * CHUNK;
+            const int cwz = cz * CHUNK;
+            // Same per-chunk seed formula as placeTrees (Java ChunkRandom).
+            Random rng(seed
+                + static_cast<std::int64_t>(cx) * 341873128712LL
+                + static_cast<std::int64_t>(cz) * 132897987541LL);
+
+            for (std::size_t o = 0; o < sizeof(kOres) / sizeof(kOres[0]); ++o) {
+                const OCfg& cfg = kOres[o];
+                if (oreIds[o] == 0) continue;
+                for (int a = 0; a < cfg.count; ++a) {
+                    const int vx = cwx + rng.nextInt(CHUNK);
+                    const int vz = cwz + rng.nextInt(CHUNK);
+                    const int yr = cfg.maxY - cfg.minY;
+                    const int vy = cfg.minY +
+                        (yr > 0 ? rng.nextInt(rng.nextInt(yr) + 1) : 0);
+                    placeOreVein(blocks, rng, vx, vy, vz, cfg.size,
+                                 originX, originZ, W, D, minY, H, oreIds[o]);
+                }
+            }
+        }
+    }
+}
+
+// ---- Decoration pass -----------------------------------------------------
+// Port of Java's DefaultBiomeFeatures VEGETAL_DECORATION + SPRINGS + DISKS
+// features. Per-chunk attempt counts mirror the Java decorator configs;
+// positions are seeded per fixed 16x16 chunk like placeTrees/placeOres so
+// results are snapshot-independent. Chunk-centre biome selects the feature
+// set (same approximation placeTrees already uses).
+
+struct DecorCfg {
+    int grass = 0;          // tall_grass / fern (Feature.GRASS / TAIGA_GRASS)
+    int flowers = 0;        // Feature.DEFAULT_FLOWER / PLAIN_FLOWER
+    int forestFlowers = 0;  // Feature.GENERAL_FOREST_FLOWER (lilac/rose/peony)
+    int mushrooms = 0;      // Feature.BUSH brown mushroom
+    int redMushrooms = 0;   // Feature.BUSH red mushroom
+    int deadBush = 0;       // Feature.DEAD_BUSH
+    int waterLily = 0;      // Feature.WATERLILY (lily pad)
+    int tallGrass = 0;      // Feature.DOUBLE_PLANT tall_grass
+    int cactus = 0;         // Feature.CACTUS
+    int reed = 0;           // Feature.REED (sugar cane)
+    int seagrass = 0;       // Feature.SEAGRASS
+    int kelp = 0;           // Feature.KELP
+    int snow = 0;           // snow layer cover (snowy biomes)
+    int pumpkinChance = 0;  // 1/N per chunk -> one pumpkin (Feature.PUMPKIN)
+    int melonChance = 0;    // 1/N per chunk -> one melon (Feature.MELON)
+    bool taiga = false;     // fern-heavy grass (TAIGA_GRASS)
+    bool swampFlowers = false;
+};
+
+DecorCfg decorCfg(const std::string& n) {
+    DecorCfg c;
+    if (n == "ocean" || n == "deep_ocean" || n == "warm_ocean" ||
+        n == "lukewarm_ocean" || n == "deep_warm_ocean" ||
+        n == "deep_lukewarm_ocean") {
+        c.seagrass = 24; c.reed = 0;
+        return c;
+    }
+    if (n == "cold_ocean" || n == "deep_cold_ocean" ||
+        n == "frozen_ocean" || n == "deep_frozen_ocean") {
+        c.kelp = 10; c.seagrass = 8;
+        return c;
+    }
+    if (n == "river" || n == "frozen_river") return c;
+    if (n.find("desert") != std::string::npos) {
+        // addDesertVegetation: reed 60, pumpkin 1/32, cactus 10
+        // addDesertDeadBushes: dead bush 2
+        c.deadBush = n == "desert_lakes" ? 1 : 2;
+        c.cactus = 10; c.reed = 30; c.pumpkinChance = 32;
+        return c;
+    }
+    if (n.find("badlands") != std::string::npos) {
+        // addBadlandsVegetation: reed 13, pumpkin 1/32, cactus 5
+        // addBadlandsGrass: grass 1, dead bush 20
+        c.grass = 1; c.deadBush = 20; c.cactus = 5; c.reed = 13;
+        c.pumpkinChance = 32;
+        return c;
+    }
+    if (n.find("swamp") != std::string::npos) {
+        // addSwampFeatures + addSwampVegetation
+        c.waterLily = 4; c.grass = 5; c.flowers = 1; c.swampFlowers = true;
+        c.mushrooms = 2; c.redMushrooms = 1; c.deadBush = 1; c.reed = 20;
+        c.pumpkinChance = 32;
+        return c;
+    }
+    if (n.find("mushroom_field") != std::string::npos) {
+        // addMushroomFieldsFeatures
+        c.mushrooms = 4; c.redMushrooms = 2; c.grass = 1; c.flowers = 1;
+        return c;
+    }
+    if (n.find("jungle") != std::string::npos) {
+        // addJungleVegetation: melon 1, vines (skipped)
+        c.melonChance = 2; c.flowers = 2; c.mushrooms = 2; c.grass = 3;
+        c.reed = 4; c.pumpkinChance = 32;
+        return c;
+    }
+    if (n.find("savanna") != std::string::npos) {
+        // addSavannaGrass 20, addSavannaTallGrass 7, dead bush 1,
+        // addDefaultVegetation reed 10 pumpkin 1/32
+        if (n.find("shattered") != std::string::npos) {
+            c.grass = 5; c.deadBush = 2; c.flowers = 1;
+        } else {
+            c.grass = 20; c.tallGrass = 7; c.deadBush = 1; c.flowers = 1;
+        }
+        c.reed = 6; c.pumpkinChance = 32;
+        return c;
+    }
+    if (n.find("taiga") != std::string::npos) {
+        // addTaigaGrass / addGiantTaigaGrass: grass 1-7, dead bush 1,
+        // brown 1/4 red 1/8 mushrooms -> attempts 1
+        c.taiga = true; c.grass = n.find("giant") != std::string::npos ? 7 : 1;
+        c.mushrooms = 1; c.redMushrooms = 1; c.deadBush = 1; c.flowers = 1;
+        if (n.find("snowy") != std::string::npos) c.snow = 40;
+        return c;
+    }
+    if (n.find("snowy") != std::string::npos || n == "ice_spikes") {
+        c.snow = 40; c.mushrooms = 1;
+        return c;
+    }
+    if (n.find("flower_forest") != std::string::npos) {
+        // addForestFlowers 5 + addExtraDefaultFlowers 4 + forest grass 2
+        c.flowers = 4; c.forestFlowers = 5; c.grass = 2; c.mushrooms = 1;
+        c.reed = 4; c.pumpkinChance = 32;
+        return c;
+    }
+    if (n.find("forest") != std::string::npos || n == "wooded_hills" ||
+        n.find("birch") != std::string::npos || n == "dark_forest" ||
+        n == "dark_forest_hills") {
+        // addForestFlowers + addForestGrass + addDefaultVegetation
+        c.flowers = 4; c.forestFlowers = 5; c.grass = 2; c.mushrooms = 1;
+        c.redMushrooms = n.find("dark") != std::string::npos ? 2 : 0;
+        c.reed = 10; c.pumpkinChance = 32;
+        return c;
+    }
+    if (n.find("mountain") != std::string::npos || n == "stone_shore" ||
+        n.find("gravelly") != std::string::npos || n == "beach" ||
+        n.find("wooded_badlands") != std::string::npos) {
+        c.grass = 1; c.flowers = 1; c.mushrooms = 1; c.reed = 4;
+        c.pumpkinChance = 32;
+        if (n.find("snowy") != std::string::npos) c.snow = 40;
+        return c;
+    }
+    // Default (plains, sunflower_plains, etc.): addDefaultFlowers 2,
+    // grass 1, default mushrooms, vegetation reed 10 pumpkin 1/32.
+    c.grass = 2; c.flowers = n == "sunflower_plains" ? 6 : 2;
+    c.mushrooms = 1; c.redMushrooms = 1; c.tallGrass = 3;
+    c.reed = 10; c.pumpkinChance = 32;
+    return c;
+}
+
+// Flower pools — Java's FlowerFeature / Biome flower lists.
+const char* const kDefaultFlowers[] = {
+    "minecraft:dandelion", "minecraft:poppy", "minecraft:cornflower",
+    "minecraft:azure_bluet", "minecraft:orange_tulip", "minecraft:white_tulip",
+    "minecraft:pink_tulip", "minecraft:oxeye_daisy", "minecraft:lily_of_the_valley",
+    "minecraft:allium", "minecraft:blue_orchid"};
+const char* const kPlainsFlowers[] = {
+    "minecraft:sunflower", "minecraft:poppy", "minecraft:dandelion",
+    "minecraft:azure_bluet", "minecraft:orange_tulip", "minecraft:white_tulip",
+    "minecraft:pink_tulip", "minecraft:oxeye_daisy", "minecraft:cornflower",
+    "minecraft:lily_of_the_valley", "minecraft:allium", "minecraft:blue_orchid"};
+const char* const kTaigaFlowers[] = {
+    "minecraft:allium", "minecraft:blue_orchid", "minecraft:oxeye_daisy",
+    "minecraft:cornflower"};
+const char* const kSwampFlowers[] = {
+    "minecraft:blue_orchid", "minecraft:allium", "minecraft:oxeye_daisy"};
+const char* const kForestDouble[] = {
+    "minecraft:lilac", "minecraft:rose_bush", "minecraft:peony"};
+
+struct DecorIds {
+    std::uint16_t shortGrass, tallGrassLower, tallGrassUpper,
+        largeFernLower, largeFernUpper, fern,
+        brownMushroom, redMushroom, deadBush, lilyPad, cactus, sugarCane,
+        seagrass, kelp, kelpPlant, snow, pumpkin, melon, water, lava;
+    bool loaded = false;
+};
+DecorIds gD;
+
+void loadDecorIds() {
+    if (gD.loaded) return;
+    gD.loaded = true;
+    gD.shortGrass = blockIdOf("minecraft:grass");
+    gD.tallGrassLower = static_cast<std::uint16_t>(block::Blocks::stateId(
+        "minecraft:tall_grass", {{"half", "lower"}}));
+    gD.tallGrassUpper = static_cast<std::uint16_t>(block::Blocks::stateId(
+        "minecraft:tall_grass", {{"half", "upper"}}));
+    gD.largeFernLower = static_cast<std::uint16_t>(block::Blocks::stateId(
+        "minecraft:large_fern", {{"half", "lower"}}));
+    gD.largeFernUpper = static_cast<std::uint16_t>(block::Blocks::stateId(
+        "minecraft:large_fern", {{"half", "upper"}}));
+    gD.fern = blockIdOf("minecraft:fern");
+    gD.brownMushroom = blockIdOf("minecraft:brown_mushroom");
+    gD.redMushroom = blockIdOf("minecraft:red_mushroom");
+    gD.deadBush = blockIdOf("minecraft:dead_bush");
+    gD.lilyPad = blockIdOf("minecraft:lily_pad");
+    gD.cactus = blockIdOf("minecraft:cactus");
+    gD.sugarCane = blockIdOf("minecraft:sugar_cane");
+    gD.seagrass = blockIdOf("minecraft:seagrass");
+    gD.kelp = blockIdOf("minecraft:kelp");
+    gD.kelpPlant = blockIdOf("minecraft:kelp_plant");
+    gD.snow = blockIdOf("minecraft:snow");
+    gD.pumpkin = blockIdOf("minecraft:pumpkin");
+    gD.melon = blockIdOf("minecraft:melon");
+    gD.water = blockIdOf("minecraft:water");
+    gD.lava = lavaBlockId();
+}
+
+// Separate pools kept as static id arrays resolved lazily.
+struct FlowerPools {
+    std::array<std::uint16_t, 16> def{}, pln{}, taiga{}, swamp{};
+    bool loaded = false;
+    void load() {
+        if (loaded) return;
+        loaded = true;
+        auto fill = [](std::array<std::uint16_t,16>& dst, const char* const* src, int n) {
+            for (int i = 0; i < n; ++i) dst[i] = blockIdOf(src[i]);
+        };
+        fill(def, kDefaultFlowers, 11);
+        fill(pln, kPlainsFlowers, 12);
+        fill(taiga, kTaigaFlowers, 4);
+        fill(swamp, kSwampFlowers, 3);
+    }
+};
+FlowerPools gPools;
+
+inline std::uint16_t pickFlower(Random& rng, const std::string& biomeName) {
+    const std::array<std::uint16_t,16>* pool = &gPools.def;
+    int n = 11;
+    if (biomeName == "sunflower_plains" || biomeName == "plains") {
+        pool = &gPools.pln; n = 12;
+    } else if (biomeName.find("taiga") != std::string::npos) {
+        pool = &gPools.taiga; n = 4;
+    } else if (biomeName.find("swamp") != std::string::npos) {
+        pool = &gPools.swamp; n = 3;
+    }
+    // Try a few times to land on a nonzero id (missing blocks -> 0).
+    for (int i = 0; i < 4; ++i) {
+        const std::uint16_t id = (*pool)[rng.nextInt(n)];
+        if (id) return id;
+    }
+    return 0;
+}
+
+void placeDecorations(BlockVol& blocks,
+                      OPN& tN, OPN& rN, OPN& cN, OPN& eN,
+                      const std::vector<int>& worldSurf,
+                      const std::vector<int>& oceanFloor,
+                      int originX, int originZ, int W, int D,
+                      int minY, int H, std::int64_t seed) {
+    if (!gD.loaded) { loadDecorIds(); gPools.load(); }
+
+    constexpr int CHUNK = 16;
+    auto floorDiv = [](int v, int d) {
+        const int q = v / d;
+        return (v % d != 0 && (v < 0) != (d < 0)) ? q - 1 : q;
+    };
+    auto at = [&](int lx, int ly, int lz) -> std::uint16_t {
+        if (lx < 0 || lx >= W || lz < 0 || lz >= D ||
+            ly < minY || ly >= minY + H) return 0;
+        return blocks[(static_cast<std::size_t>(ly - minY) * D + lz) * W + lx];
+    };
+    auto set = [&](int lx, int ly, int lz, std::uint16_t id) {
+        if (lx < 0 || lx >= W || lz < 0 || lz >= D ||
+            ly < minY || ly >= minY + H) return;
+        blocks[(static_cast<std::size_t>(ly - minY) * D + lz) * W + lx] = id;
+    };
+
+    const int chunkX0 = floorDiv(originX, CHUNK);
+    const int chunkZ0 = floorDiv(originZ, CHUNK);
+    const int chunkX1 = floorDiv(originX + W - 1, CHUNK);
+    const int chunkZ1 = floorDiv(originZ + D - 1, CHUNK);
+
+    // Ground blocks vegetation may sit on (Java's canSustain checks,
+    // approximated by the surface-block families).
+    auto isGrassGround = [](std::uint16_t id) {
+        const block::BlockId b = static_cast<block::BlockId>(id);
+        return b == block::BlockId::GRASS_BLOCK || b == block::BlockId::DIRT ||
+               b == block::BlockId::PODZOL || b == block::BlockId::COARSE_DIRT ||
+               b == block::BlockId::MYCELIUM;
+    };
+    auto isSand = [](std::uint16_t id) {
+        const block::BlockId b = static_cast<block::BlockId>(id);
+        return b == block::BlockId::SAND || b == block::BlockId::RED_SAND ||
+               b == block::BlockId::SANDSTONE;
+    };
+    auto isStoneFamily = [](std::uint16_t id) {
+        const block::BlockId b = static_cast<block::BlockId>(id);
+        return b == block::BlockId::STONE || b == block::BlockId::GRANITE ||
+               b == block::BlockId::DIORITE || b == block::BlockId::ANDESITE;
+    };
+
+    for (int cx = chunkX0; cx <= chunkX1; ++cx) {
+        for (int cz = chunkZ0; cz <= chunkZ1; ++cz) {
+            const int cwx = cx * CHUNK;
+            const int cwz = cz * CHUNK;
+            // Distinct salt so decoration RNG doesn't alias tree/ore streams.
+            Random rng(seed
+                + static_cast<std::int64_t>(cx) * 341873128712LL
+                + static_cast<std::int64_t>(cz) * 132897987541LL
+                + static_cast<std::int64_t>(0x9E3779B97F4A7C15ULL));
+
+            const std::string& bname =
+                biomeAt(tN, rN, cN, eN, cwx + CHUNK / 2, cwz + CHUNK / 2).name;
+            const DecorCfg cfg = decorCfg(bname);
+
+            // -- Feature.SPRING_FEATURE (water 50, lava 20 attempts) --
+            // Java SpringFeature.generate: the cell must be air or natural
+            // stone, stone above and below, and exactly 3 stone + 1 air
+            // horizontal neighbours — the fluid fills the pocket and then
+            // flows out through the air side via the fluid tick scheduler.
+            // Y is low-biased like the Java range decorators; lava springs
+            // stay deep (y 8..64).
+            for (int s = 0; s < 70; ++s) {
+                const bool lava = s >= 50;
+                const int wx = cwx + rng.nextInt(CHUNK);
+                const int wz = cwz + rng.nextInt(CHUNK);
+                const int yr = lava ? 56 : 248;
+                const int wy = 8 + rng.nextInt(rng.nextInt(yr) + 8);
+                const int lx = wx - originX, lz = wz - originZ;
+                if (lx < 0 || lx >= W || lz < 0 || lz >= D) continue;
+                if (!isStoneFamily(at(lx, wy + 1, lz)) ||
+                    !isStoneFamily(at(lx, wy - 1, lz))) continue;
+                const std::uint16_t cur = at(lx, wy, lz);
+                if (cur != 0 && !isStoneFamily(cur)) continue;
+                int stoneSides = 0, airSides = 0;
+                static const int kSide[4][2] = {
+                    {0,-1},{0,1},{-1,0},{1,0}}; // west east north south
+                for (const auto& d : kSide) {
+                    const std::uint16_t n = at(lx + d[0], wy, lz + d[1]);
+                    if (isStoneFamily(n)) ++stoneSides;
+                    else if (n == 0) ++airSides;
+                }
+                if (stoneSides != 3 || airSides != 1) continue;
+                set(lx, wy, lz, lava ? gD.lava : gD.water);
+            }
+
+            // -- Feature.DISK (sand 3, clay 1, gravel 1 per chunk) --
+            // Only where dirt/grass meets water (beaches, shores, lake
+            // edges), like Java's disk target blocks.
+            const std::pair<std::uint16_t, int> disks[] = {
+                {blockIdOf("minecraft:sand"), 3},
+                {blockIdOf("minecraft:clay"), 1},
+                {blockIdOf("minecraft:gravel"), 1}};
+            for (const auto& [diskId, attempts] : disks) {
+                if (!diskId) continue;
+                for (int a = 0; a < attempts; ++a) {
+                    const int wx = cwx + rng.nextInt(CHUNK);
+                    const int wz = cwz + rng.nextInt(CHUNK);
+                    const int lx = wx - originX, lz = wz - originZ;
+                    if (lx < 0 || lx >= W || lz < 0 || lz >= D) continue;
+                    const int surf =
+                        Heightmap::getSurface(oceanFloor, lx, lz, W);
+                    if (surf < minY || surf + 1 >= minY + H) continue;
+                    const std::uint16_t ground = at(lx, surf, lz);
+                    if (!isGrassGround(ground)) continue;
+                    // Require water within Chebyshev 3 at surface level,
+                    // or a column below sea level (underwater shelf).
+                    bool nearWater = surf < SEA_LEVEL;
+                    for (int dx = -3; !nearWater && dx <= 3; ++dx)
+                        for (int dz = -3; !nearWater && dz <= 3; ++dz) {
+                            const int nx = lx + dx, nz = lz + dz;
+                            if (nx < 0 || nx >= W || nz < 0 || nz >= D) continue;
+                            const int ns = Heightmap::getSurface(
+                                worldSurf, nx, nz, W);
+                            for (int yy = ns - 1; yy <= ns + 1; ++yy)
+                                if (at(nx, yy, nz) == gD.water) {
+                                    nearWater = true; break;
+                                }
+                        }
+                    if (!nearWater) continue;
+                    const int radius = diskId == blockIdOf("minecraft:clay") ? 3 : 4;
+                    const int halfH = diskId == blockIdOf("minecraft:clay") ? 1 : 2;
+                    for (int dx = -radius; dx <= radius; ++dx)
+                        for (int dz = -radius; dz <= radius; ++dz)
+                            for (int dy = 0; dy <= halfH; ++dy) {
+                                if (dx*dx + dz*dz > radius*radius) continue;
+                                // Thinner disk near the rim, like Java's
+                                // flattened-ellipsoid disk shape.
+                                if (dx*dx + dz*dz + dy*dy*4 > radius*radius + halfH*halfH*4)
+                                    continue;
+                                const std::uint16_t cur =
+                                    at(lx+dx, surf-dy, lz+dz);
+                                const block::BlockId cb =
+                                    static_cast<block::BlockId>(cur);
+                                if (cb == block::BlockId::DIRT ||
+                                    cb == block::BlockId::GRASS_BLOCK ||
+                                    cb == block::BlockId::SAND ||
+                                    cb == block::BlockId::CLAY ||
+                                    cb == block::BlockId::GRAVEL ||
+                                    cb == block::BlockId::RED_SAND)
+                                    set(lx+dx, surf-dy, lz+dz, diskId);
+                            }
+                }
+            }
+
+            // -- Vegetation (VEGETAL_DECORATION) --
+            auto tryGroundPlant = [&](int attempts, int kind) {
+                // kind: 0 grass/fern, 1 flower, 2 forest double, 3 mushroom,
+                // 4 red mushroom, 5 dead bush, 6 pumpkin, 7 melon,
+                // 8 snow layer, 9 tall grass double
+                for (int a = 0; a < attempts; ++a) {
+                    const int wx = cwx + rng.nextInt(CHUNK);
+                    const int wz = cwz + rng.nextInt(CHUNK);
+                    const int lx = wx - originX, lz = wz - originZ;
+                    if (lx < 0 || lx >= W || lz < 0 || lz >= D) continue;
+                    const int surf =
+                        Heightmap::getSurface(oceanFloor, lx, lz, W);
+                    if (surf < minY || surf + 2 >= minY + H) continue;
+                    const std::uint16_t ground = at(lx, surf, lz);
+                    const std::uint16_t cell = at(lx, surf + 1, lz);
+                    if (cell != 0) continue;
+
+                    std::uint16_t id = 0;
+                    switch (kind) {
+                    case 0: // short grass / fern
+                        if (!isGrassGround(ground)) break;
+                        id = (cfg.taiga && rng.nextBoolean()) ||
+                             (!cfg.taiga && rng.nextInt(5) == 0)
+                                 ? gD.fern : gD.shortGrass;
+                        break;
+                    case 1: // flower
+                        if (!isGrassGround(ground)) break;
+                        id = pickFlower(rng, bname);
+                        break;
+                    case 2: // forest double plant (lilac/rose/peony)
+                        if (!isGrassGround(ground) || at(lx, surf+2, lz) != 0)
+                            break;
+                        {
+                            const char* dn = kForestDouble[rng.nextInt(3)];
+                            set(lx, surf + 1, lz, static_cast<std::uint16_t>(
+                                block::Blocks::stateId(dn, {{"half", "lower"}})));
+                            set(lx, surf + 2, lz, static_cast<std::uint16_t>(
+                                block::Blocks::stateId(dn, {{"half", "upper"}})));
+                        }
+                        break;
+                    case 3: // brown mushroom
+                        if (ground != static_cast<std::uint16_t>(
+                                block::BlockId::GRASS_BLOCK) &&
+                            ground != static_cast<std::uint16_t>(
+                                block::BlockId::MYCELIUM) &&
+                            ground != static_cast<std::uint16_t>(
+                                block::BlockId::PODZOL) &&
+                            ground != static_cast<std::uint16_t>(
+                                block::BlockId::DIRT)) break;
+                        id = gD.brownMushroom;
+                        break;
+                    case 4: // red mushroom
+                        if (ground != static_cast<std::uint16_t>(
+                                block::BlockId::GRASS_BLOCK) &&
+                            ground != static_cast<std::uint16_t>(
+                                block::BlockId::MYCELIUM) &&
+                            ground != static_cast<std::uint16_t>(
+                                block::BlockId::PODZOL)) break;
+                        id = gD.redMushroom;
+                        break;
+                    case 5: // dead bush — sand or terracotta-family ground
+                        if (!isSand(ground)) {
+                            const std::string& gn =
+                                block::Blocks::fromRawId(ground).name;
+                            if (gn.find("terracotta") == std::string::npos &&
+                                gn.find("red_sand") == std::string::npos)
+                                break;
+                        }
+                        id = gD.deadBush;
+                        break;
+                    case 6: // pumpkin
+                        if (!isGrassGround(ground)) break;
+                        id = gD.pumpkin;
+                        break;
+                    case 7: // melon
+                        if (!isGrassGround(ground)) break;
+                        id = gD.melon;
+                        break;
+                    case 8: // snow layer
+                        if (!isGrassGround(ground) && !isSand(ground)) break;
+                        id = gD.snow;
+                        break;
+                    case 9: // double tall grass (taiga may roll large fern)
+                        if (!isGrassGround(ground) || at(lx, surf+2, lz) != 0)
+                            break;
+                        if (cfg.taiga && rng.nextInt(3) == 0) {
+                            set(lx, surf + 1, lz, gD.largeFernLower);
+                            set(lx, surf + 2, lz, gD.largeFernUpper);
+                        } else {
+                            set(lx, surf + 1, lz, gD.tallGrassLower);
+                            set(lx, surf + 2, lz, gD.tallGrassUpper);
+                        }
+                        break;
+                    }
+                    if (id) set(lx, surf + 1, lz, id);
+                }
+            };
+
+            tryGroundPlant(cfg.grass, 0);
+            tryGroundPlant(cfg.flowers, 1);
+            tryGroundPlant(cfg.forestFlowers, 2);
+            tryGroundPlant(cfg.mushrooms, 3);
+            tryGroundPlant(cfg.redMushrooms, 4);
+            tryGroundPlant(cfg.deadBush, 5);
+            tryGroundPlant(cfg.snow, 8);
+            tryGroundPlant(cfg.tallGrass, 9);
+            if (cfg.pumpkinChance > 0 && rng.nextInt(cfg.pumpkinChance) == 0)
+                tryGroundPlant(1, 6);
+            if (cfg.melonChance > 0 && rng.nextInt(cfg.melonChance) == 0)
+                tryGroundPlant(1, 7);
+
+            // -- Feature.CACTUS (desert/badlands) --
+            for (int a = 0; a < cfg.cactus; ++a) {
+                const int wx = cwx + rng.nextInt(CHUNK);
+                const int wz = cwz + rng.nextInt(CHUNK);
+                const int lx = wx - originX, lz = wz - originZ;
+                if (lx < 0 || lx >= W || lz < 0 || lz >= D) continue;
+                const int surf = Heightmap::getSurface(oceanFloor, lx, lz, W);
+                if (surf < minY || surf + 4 >= minY + H) continue;
+                if (at(lx, surf, lz) != static_cast<std::uint16_t>(
+                        block::BlockId::SAND)) continue;
+                if (at(lx, surf + 1, lz) != 0) continue;
+                const int h = 1 + rng.nextInt(3);
+                for (int i = 0; i < h; ++i)
+                    set(lx, surf + 1 + i, lz, gD.cactus);
+            }
+
+            // -- Feature.REED (sugar cane near water) --
+            for (int a = 0; a < cfg.reed; ++a) {
+                const int wx = cwx + rng.nextInt(CHUNK);
+                const int wz = cwz + rng.nextInt(CHUNK);
+                const int lx = wx - originX, lz = wz - originZ;
+                if (lx < 0 || lx >= W || lz < 0 || lz >= D) continue;
+                const int surf = Heightmap::getSurface(oceanFloor, lx, lz, W);
+                if (surf < minY || surf + 4 >= minY + H) continue;
+                const std::uint16_t ground = at(lx, surf, lz);
+                const block::BlockId gb = static_cast<block::BlockId>(ground);
+                if (gb != block::BlockId::GRASS_BLOCK &&
+                    gb != block::BlockId::DIRT && gb != block::BlockId::SAND &&
+                    gb != block::BlockId::SANDSTONE) continue;
+                if (at(lx, surf + 1, lz) != 0) continue;
+                // ReedFeature.isWaterNearby: water within Chebyshev 2 at
+                // the placement level.
+                bool nearWater = false;
+                for (int dx = -2; !nearWater && dx <= 2; ++dx)
+                    for (int dz = -2; !nearWater && dz <= 2; ++dz) {
+                        if (dx == 0 && dz == 0) continue;
+                        if (at(lx + dx, surf + 1, lz + dz) == gD.water)
+                            nearWater = true;
+                    }
+                if (!nearWater) continue;
+                const int h = 1 + rng.nextInt(3);
+                for (int i = 0; i < h; ++i)
+                    set(lx, surf + 1 + i, lz, gD.sugarCane);
+            }
+
+            // -- Feature.WATERLILY (lily pad on swamp water) --
+            for (int a = 0; a < cfg.waterLily; ++a) {
+                const int wx = cwx + rng.nextInt(CHUNK);
+                const int wz = cwz + rng.nextInt(CHUNK);
+                const int lx = wx - originX, lz = wz - originZ;
+                if (lx < 0 || lx >= W || lz < 0 || lz >= D) continue;
+                // Topmost water cell with a solid block below.
+                const int top =
+                    Heightmap::getSurface(worldSurf, lx, lz, W);
+                for (int y = top; y > SEA_LEVEL - 8 && y > minY; --y) {
+                    if (at(lx, y, lz) != gD.water) break;
+                    if (isStoneFamily(at(lx, y - 1, lz)) ||
+                        isGrassGround(at(lx, y - 1, lz)) ||
+                        isSand(at(lx, y - 1, lz)) ||
+                        static_cast<block::BlockId>(at(lx, y-1, lz)) ==
+                            block::BlockId::CLAY ||
+                        static_cast<block::BlockId>(at(lx, y-1, lz)) ==
+                            block::BlockId::GRAVEL ||
+                        static_cast<block::BlockId>(at(lx, y-1, lz)) ==
+                            block::BlockId::DIRT) {
+                        set(lx, y, lz, gD.lilyPad);
+                        break;
+                    }
+                }
+            }
+
+            // -- Feature.SEAGRASS (ocean floors) --
+            for (int a = 0; a < cfg.seagrass; ++a) {
+                const int wx = cwx + rng.nextInt(CHUNK);
+                const int wz = cwz + rng.nextInt(CHUNK);
+                const int lx = wx - originX, lz = wz - originZ;
+                if (lx < 0 || lx >= W || lz < 0 || lz >= D) continue;
+                const int surf =
+                    Heightmap::getSurface(oceanFloor, lx, lz, W);
+                if (surf < minY || surf + 2 >= minY + H) continue;
+                if (at(lx, surf + 1, lz) == gD.water &&
+                    at(lx, surf + 2, lz) == gD.water)
+                    set(lx, surf + 1, lz, gD.seagrass);
+            }
+
+            // -- Feature.KELP (cold oceans, taller columns) --
+            for (int a = 0; a < cfg.kelp; ++a) {
+                const int wx = cwx + rng.nextInt(CHUNK);
+                const int wz = cwz + rng.nextInt(CHUNK);
+                const int lx = wx - originX, lz = wz - originZ;
+                if (lx < 0 || lx >= W || lz < 0 || lz >= D) continue;
+                const int surf =
+                    Heightmap::getSurface(oceanFloor, lx, lz, W);
+                if (surf < minY || surf + 12 >= minY + H) continue;
+                if (at(lx, surf + 1, lz) != gD.water) continue;
+                const int h = 2 + rng.nextInt(8);
+                set(lx, surf + 1, lz, gD.kelp);
+                for (int i = 1; i < h && at(lx, surf + 1 + i, lz) == gD.water;
+                     ++i)
+                    set(lx, surf + 1 + i, lz, gD.kelpPlant);
+            }
+        }
+    }
+}
+
 } // anonymous namespace
 
 // ============================================================
@@ -763,6 +1536,16 @@ std::vector<std::uint16_t> ChunkSerializer::generateBlockVolume(
     OPN& noiseA = ts.noiseA; OPN& noiseB = ts.noiseB;
     OPN& noiseC = ts.noiseC; OPN& surfDepth = ts.surfDepth;
 
+    auto profMark = [&](const char* name, auto& t0) {
+        if (!g_profileChunks) return;
+        auto now = std::chrono::steady_clock::now();
+        std::fprintf(stderr, "[chunk-prof] %-16s %8lld us\n", name,
+            (long long)std::chrono::duration_cast<std::chrono::microseconds>(now - t0).count());
+        t0 = now;
+    };
+    auto tPhase = std::chrono::steady_clock::now();
+    auto tAll = tPhase;
+
     // ---- Build noise columns ----
     // For a volume of width W × depth D, we need noise columns at
     // every HRES-block interval: (W/HRES+1) × (D/HRES+1) columns.
@@ -790,6 +1573,12 @@ std::vector<std::uint16_t> ChunkSerializer::generateBlockVolume(
                 noiseGrid[NI(cx, cz, cy)] = col[cy];
         }
     }
+
+    profMark("noise-columns", tPhase);
+    if (g_profileChunks)
+        std::fprintf(stderr, "[chunk-prof]   noiseRange=%lldus noise3D=%lldus\n",
+                     g_profNoiseRangeUs, g_profNoise3DUs);
+    g_profNoiseRangeUs = g_profNoise3DUs = 0;
 
     // ---- Trilinear interpolation → populate blocks ----
     // Java populateNoise: iterates noiseSizeX × noiseSizeZ × noiseSizeY cells,
@@ -852,8 +1641,11 @@ std::vector<std::uint16_t> ChunkSerializer::generateBlockVolume(
         }
     }
 
+    profMark("trilinear-fill", tPhase);
+
     // ---- Cave carving (before heightmaps so carved terrain is measured) ----
     carveCaves(blocks, originX, originZ, W, D, minY, H, seed);
+    profMark("cave-carving", tPhase);
 
     // ---- Heightmaps ----
     const std::vector<int> worldSurface =
@@ -900,6 +1692,8 @@ std::vector<std::uint16_t> ChunkSerializer::generateBlockVolume(
         }
     }
 
+    profMark("heightmaps+surface", tPhase);
+
     // ---- Structure starts and pieces ----
     structure::StructureContext structureContext{
         blocks, worldSurface, oceanFloor, originX, originZ, W, D, minY, H, seed,
@@ -908,12 +1702,26 @@ std::vector<std::uint16_t> ChunkSerializer::generateBlockVolume(
         }
     };
     structure::StructureManager::generateStructures(structureContext);
+    profMark("structures", tPhase);
 
     // ---- Tree pass ----
     loadTreeIds();
     if (gT.loaded)
         placeTrees(blocks, tN,rN,cN,eN, oceanFloor,
                    originX, originZ, W, D, minY, H, seed);
+
+    // ---- Ore pass (after caves so veins never spawn inside cave air) ----
+    placeOres(blocks, originX, originZ, W, D, minY, H, seed);
+    profMark("trees+ores", tPhase);
+
+    // ---- Decoration pass (Java DefaultBiomeFeatures: vegetation,
+    //      springs, disks). Runs last so plants sit on final terrain. ----
+    loadDecorIds();
+    gPools.load();
+    placeDecorations(blocks, tN, rN, cN, eN, worldSurface, oceanFloor,
+                     originX, originZ, W, D, minY, H, seed);
+    profMark("decorations", tPhase);
+    profMark("TOTAL", tAll);
 
     return blocks;
 }

@@ -5,12 +5,17 @@
 #include "util/math/Box.h"
 #include "network/Packets.h"
 
+#include <array>
+#include <deque>
 #include <map>
 #include <memory>
 #include <map>
 #include <mutex>
 #include <optional>
+#include <queue>
+#include <random>
 #include <utility>
+#include <vector>
 
 namespace server::world {
 
@@ -38,6 +43,30 @@ public:
     void setChunkData(int chunkX, int chunkZ, std::vector<std::uint16_t> blocks,
                       std::vector<std::uint8_t> biomes);
     bool collides(const Math::Box& box);
+    // Server-side block raycast from a position along yaw/pitch, like
+    // Java's RaycastContext used by item use (BucketItem). Fluids are
+    // skipped unless sourceFluidsOnly, which then hits only still
+    // (source) fluid blocks — RaycastContext.FluidHandling modes.
+    struct RaycastHit {
+        int x = 0, y = 0, z = 0;
+        int face = 0; // Math::Direction ordinal
+    };
+    std::optional<RaycastHit> raycastBlock(double x, double y, double z,
+                                           float yaw, float pitch,
+                                           double maxDistance,
+                                           bool sourceFluidsOnly);
+    // Center used to gate fluid ticking to the simulation area, like Java's
+    // ticking chunks. Updated each server tick from the player position.
+    void setFluidTickCenter(double x, double z);
+    // Advance the scheduled fluid ticks by one tick (20 TPS caller).
+    void tickFluids();
+    // One authoritative block change, drained by the server tick so fluid
+    // flow (and any other world mutation) can be synced to the client.
+    struct BlockChange {
+        int x = 0, y = 0, z = 0;
+        std::uint16_t block = 0;
+    };
+    std::vector<BlockChange> drainBlockChanges();
     std::optional<::network::WorldSnapshot> createSnapshot() const;
     std::vector<DirtyChunkSnapshot> createDirtySnapshots() const;
     void acknowledgeSavedChunks(const std::map<std::pair<int, int>, std::uint64_t>& versions);
@@ -56,9 +85,31 @@ private:
     void ensureChunk(int chunkX, int chunkZ);
     // setBlock without fluid updates (used by the water flow pass itself).
     bool setBlockRaw(int x, int y, int z, std::uint16_t blockId);
-    // Recompute water flow levels in the area around an edit, like Java's
-    // FluidScheduler ticks: sources spread to level 7, water above air falls.
-    void updateWaterAround(int x, int y, int z);
+    // Fluid tick engine — port of net.minecraft.fluid.BaseFluid /
+    // WaterFluid / LavaFluid scheduled ticks.
+    void scheduleFluidTick(int x, int y, int z, int delayTicks);
+    void onFluidScheduledTick(int x, int y, int z);
+    void notifyFluidNeighbors(int x, int y, int z);
+    // Reschedule fluid ticks for every fluid cell in a freshly loaded
+    // chunk (caller must hold chunksMutex_).
+    void scheduleFluidsInChunk(const ChunkData& chunk, int chunkX, int chunkZ);
+
+    struct FluidPos {
+        int x = 0, y = 0, z = 0;
+        bool operator==(const FluidPos& other) const {
+            return x == other.x && y == other.y && z == other.z;
+        }
+        bool operator<(const FluidPos& other) const {
+            return x != other.x ? x < other.x
+                 : y != other.y ? y < other.y : z < other.z;
+        }
+    };
+    struct FluidTickLater {
+        bool operator()(const std::pair<int, FluidPos>& a,
+                        const std::pair<int, FluidPos>& b) const {
+            return a.first != b.first ? a.first > b.first : b.second < a.second;
+        }
+    };
 
     std::int64_t seed_;
     std::unique_ptr<::world::gen::chunk::ChunkGenerator> chunkGenerator_;
@@ -66,6 +117,29 @@ private:
     std::map<std::pair<int, int>, ChunkData> chunks_;
     std::map<std::pair<int, int>, std::uint64_t> dirtyChunks_;
     std::uint64_t chunkRevision_ = 0;
+
+    // Scheduled fluid ticks: pos -> game tick when it should run.
+    std::mutex fluidMutex_;
+    std::map<FluidPos, int> fluidTickDue_;
+    std::priority_queue<std::pair<int, FluidPos>,
+                        std::vector<std::pair<int, FluidPos>>,
+                        FluidTickLater> fluidTickQueue_;
+    std::uint64_t fluidTickCounter_ = 0;
+    double fluidCenterX_ = 0.0;
+    double fluidCenterZ_ = 0.0;
+    std::mt19937 fluidRng_{std::random_device{}()};
+
+    // Block mutations awaiting client sync (fluid flow, reactions, ...).
+    std::mutex blockChangeMutex_;
+    std::vector<BlockChange> pendingBlockChanges_;
+
+    // Fluid neighbor notifications are drained through a worklist so
+    // lava/water reactions (which call setBlock -> notifyFluidNeighbors)
+    // cannot recurse without bound. fluidNotifyActive_ marks the thread
+    // currently draining; other callers just enqueue.
+    std::mutex fluidNotifyMutex_;
+    std::deque<std::array<int, 3>> fluidNotifyQueue_;
+    bool fluidNotifyActive_ = false;
 };
 
 } // namespace server::world

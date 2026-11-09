@@ -39,6 +39,13 @@ void CommandManager::init() {
         [](const std::string& command, int cursorPos, const CommandSource& source) {
             return GameruleCommand::suggest(command, cursorPos, source);
         }});
+    commands.push_back({"kill", {}, "Kills a player",
+        [](const CommandSource& source, const std::vector<std::string>& arguments) {
+            return KillCommand::execute(source, arguments);
+        },
+        [](const std::string& command, int cursorPos, const CommandSource& source) {
+            return KillCommand::suggest(command, cursorPos, source);
+        }});
     commands.push_back({"give", {}, "Gives an item to a player",
         [](const CommandSource& source, const std::vector<std::string>& arguments) {
             return GiveCommand::execute(source, arguments);

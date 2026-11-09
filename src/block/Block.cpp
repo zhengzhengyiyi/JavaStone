@@ -1,8 +1,11 @@
 #include "block/Block.h"
+#include "block/Blocks.h"
 #include "util/BlockMirror.h"
 #include "util/BlockRotation.h"
 #include "util/math/BlockPos.h"
 #include "util/math/Direction.h"
+
+#include <unordered_map>
 
 namespace block {
 
@@ -31,7 +34,12 @@ Block::Settings::Settings()
     , randomTicks_(false)
     , slipperiness_(0.6f)
     , dropTableId_(nullptr)
-    , dynamicBounds_(false) {
+    , dynamicBounds_(false)
+    , identifier_()
+    , opaqueCube_(true)
+    , fluid_(false)
+    , naturalStone_(false)
+    , naturalDirt_(false) {
 }
 
 Block::Settings Block::Settings::of() {
@@ -50,6 +58,11 @@ Block::Settings Block::Settings::copy(Block* source) {
     settings.soundGroup_ = source->soundGroup_;
     settings.slipperiness_ = source->slipperiness_;
     settings.dynamicBounds_ = source->dynamicBounds_;
+    settings.identifier_ = source->identifier_;
+    settings.opaqueCube_ = source->opaqueCube_;
+    settings.fluid_ = source->fluid_;
+    settings.naturalStone_ = source->naturalStone_;
+    settings.naturalDirt_ = source->naturalDirt_;
     return settings;
 }
 
@@ -104,6 +117,31 @@ Block::Settings& Block::Settings::dropsNothing() {
 
 Block::Settings& Block::Settings::dropsLike(Block* source) {
     // dropTableId_ = source->getDropTableId();
+    return *this;
+}
+
+Block::Settings& Block::Settings::identifier(const std::string& id) {
+    identifier_ = id;
+    return *this;
+}
+
+Block::Settings& Block::Settings::opaqueCube(bool opaque) {
+    opaqueCube_ = opaque;
+    return *this;
+}
+
+Block::Settings& Block::Settings::fluid(bool isFluid) {
+    fluid_ = isFluid;
+    return *this;
+}
+
+Block::Settings& Block::Settings::naturalStone() {
+    naturalStone_ = true;
+    return *this;
+}
+
+Block::Settings& Block::Settings::naturalDirt() {
+    naturalDirt_ = true;
     return *this;
 }
 
@@ -264,13 +302,70 @@ void Block::dropStack(World* world, Math::BlockPos* pos, ItemStack* stack) {
 }
 
 bool Block::isNaturalStone(Block* block) {
-    // return block == Blocks::STONE || block == Blocks::GRANITE || block == Blocks::DIORITE || block == Blocks::ANDESITE;
-    return false; // Placeholder
+    return block != nullptr && block->isNaturalStone();
 }
 
 bool Block::isNaturalDirt(Block* block) {
-    // return block == Blocks::DIRT || block == Blocks::COARSE_DIRT || block == Blocks::PODZOL;
-    return false; // Placeholder
+    return block != nullptr && block->isNaturalDirt();
+}
+
+namespace {
+
+// Breaking hardness by block name — the values Java bakes into each
+// block's AbstractBlock.Settings.strength() at registration. -1 means
+// "unbreakable-ish" is handled by callers; unknown names fall back to
+// solidity-based defaults like Blocks::getHardness did.
+float hardnessForName(const std::string& name) {
+    if (name == "minecraft:air" || name == "minecraft:cave_air" ||
+        name == "minecraft:void_air") return 0.0f;
+    if (name == "minecraft:bedrock") return -1.0f;
+    if (name == "minecraft:stone" || name == "minecraft:granite" ||
+        name == "minecraft:diorite" || name == "minecraft:andesite" ||
+        name == "minecraft:coal_ore" || name == "minecraft:iron_ore") return 1.5f;
+    if (name == "minecraft:dirt" || name == "minecraft:coarse_dirt" ||
+        name == "minecraft:podzol" || name == "minecraft:grass_block" ||
+        name == "minecraft:sand" || name == "minecraft:gravel") return 0.6f;
+    if (name.find("_log") != std::string::npos ||
+        name.find("_planks") != std::string::npos) return 2.0f;
+    if (name.find("glass") != std::string::npos || name == "minecraft:ice")
+        return 0.3f;
+    return -2.0f; // sentinel: caller applies the solidity default
+}
+
+std::unordered_map<std::string, std::shared_ptr<Block>>& blockCache() {
+    static std::unordered_map<std::string, std::shared_ptr<Block>> cache;
+    return cache;
+}
+
+} // namespace
+
+std::shared_ptr<Block> Block::forName(const std::string& namespacedName) {
+    const std::string normalized =
+        namespacedName.find(':') == std::string::npos
+            ? "minecraft:" + namespacedName
+            : namespacedName;
+    auto& cache = blockCache();
+    if (auto it = cache.find(normalized); it != cache.end()) return it->second;
+
+    // The registry definition is authoritative — seed entries carry
+    // explicit registration attributes and asset-loaded entries were
+    // resolved through traitsFor() at registration time.
+    const BlockDefinition& def = Blocks::fromName(normalized);
+    float hardness = hardnessForName(normalized);
+    if (hardness == -2.0f) hardness = def.solid ? 1.0f : 0.0f;
+
+    auto settings = Settings::of();
+    settings.identifier(normalized)
+        .opaqueCube(def.solid)
+        .fluid(def.fluid)
+        .slipperiness(def.slipperiness)
+        .strength(hardness);
+    if (def.naturalStone) settings.naturalStone();
+    if (def.naturalDirt) settings.naturalDirt();
+
+    auto block = std::make_shared<Block>(&settings);
+    cache.emplace(normalized, block);
+    return block;
 }
 
 // ============================================================================
@@ -291,6 +386,11 @@ Block::Block(Settings* settings) {
     this->slipperiness_ = settings->slipperiness_;
     this->dynamicBounds_ = settings->dynamicBounds_;
     this->dropTableId_ = settings->dropTableId_;
+    this->identifier_ = settings->identifier_;
+    this->opaqueCube_ = settings->opaqueCube_;
+    this->fluid_ = settings->fluid_;
+    this->naturalStone_ = settings->naturalStone_;
+    this->naturalDirt_ = settings->naturalDirt_;
     // this->stateManager_ = builder->build(/* BlockState::new */);
     // this->setDefaultState(this->stateManager_->getDefaultState());
     this->defaultState_ = nullptr; // Placeholder

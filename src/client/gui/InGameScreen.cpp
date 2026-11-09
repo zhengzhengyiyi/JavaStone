@@ -1,8 +1,12 @@
 #include "client/gui/InGameScreen.h"
+#include "entity/EntityType.h"
 #include "server/command/LocateCommand.h"
 #include "client/gui/GameMenuScreen.h"
 #include "client/gui/SettingsScreen.h"
 #include "client/gui/ChatScreen.h"
+#include "client/gui/DeathScreen.h"
+#include "client/gui/ConfirmScreen.h"
+#include "util/text/TextPackage.h"
 #include "client/gui/screen/ingame/InventoryScreen.h"
 #include "client/gui/screen/ingame/CreativeInventoryScreen.h"
 #include "client/gui/hud/InGameHud.h"
@@ -18,6 +22,7 @@
 #include "network/packet/PlayerActionC2SPacket.h"
 #include "network/packet/PlayerInteractEntityC2SPacket.h"
 #include "network/packet/PlayerInteractBlockC2CPacket.h"
+#include "network/packet/PlayerInteractItemC2SPacket.h"
 #include "network/packet/PlayerInteractEntityC2SPacket.h"
 #include "network/packet/UpdateSelectedSlotC2SPacket.h"
 #include "network/packet/SetInventorySlotC2SPacket.h"
@@ -40,11 +45,17 @@
 namespace Client::Gui {
 namespace {
 
+// Java's block reach is ~4.5; the user asked for 3.5 for all interactions.
+constexpr double kBlockReach = 3.5;
+
+std::string translated(const std::string& key) {
+    return Texts::TranslatableText(key).getString();
+}
+
 const char* animalName(entity::PassiveAnimalKind kind) {
-    switch (kind) {
-    case entity::PassiveAnimalKind::COW: return "cow";
-    case entity::PassiveAnimalKind::SHEEP: return "sheep";
-    case entity::PassiveAnimalKind::PIG: return "pig";
+    if (const auto* def = entity::EntityTypes::byKind(kind)) {
+        const std::string& id = def->identifier;
+        return id.c_str() + id.find(':') + 1;
     }
     return "animal";
 }
@@ -66,7 +77,9 @@ InGameScreen::InGameScreen(Render::Window& window,
                            double mouseSensitivity, bool invertYMouse,
                            ReturnToTitleCallback returnToTitle,
                            OpenScreenCallback openScreen,
-                           const ::world::SavedPlayerPosition* savedPlayer)
+                           const ::world::SavedPlayerPosition* savedPlayer,
+                           std::filesystem::path worldIconPath,
+                           bool hardcore)
     : Screen("in_game")
     , window_(window)
     , gameRenderer_(std::move(gameRenderer))
@@ -82,6 +95,7 @@ InGameScreen::InGameScreen(Render::Window& window,
     , spawnY_(static_cast<int>(std::floor(spawnY)))
     , spawnZ_(static_cast<int>(std::floor(spawnZ)))
     , worldSeed_(worldSeed)
+    , worldIconPath_(std::move(worldIconPath))
     , worldSpawnX_(worldSpawnX)
     , worldSpawnY_(worldSpawnY)
     , worldSpawnZ_(worldSpawnZ)
@@ -90,6 +104,7 @@ InGameScreen::InGameScreen(Render::Window& window,
     , invertYMouse_(invertYMouse)
     , returnToTitle_(std::move(returnToTitle))
     , openScreen_(std::move(openScreen))
+    , hardcore_(hardcore)
 {
     // Initialize player inventory
     playerInventory_ = std::make_shared<inventory::PlayerInventory>();
@@ -182,6 +197,17 @@ InGameScreen::InGameScreen(Render::Window& window,
             std::lock_guard<std::mutex> lock(chunkLoadQueue->mutex);
             chunkLoadQueue->inventorySlotUpdates.push_back({slot, stack});
         });
+    integratedClient_->getNetworkHandler()->setHealthUpdateCallback(
+        [chunkLoadQueue](float health, int food, float saturation, int air) {
+            std::lock_guard<std::mutex> lock(chunkLoadQueue->mutex);
+            chunkLoadQueue->vitals = {health, food, saturation, air};
+        });
+    integratedClient_->getNetworkHandler()->setDroppedItemSpawnCallback(
+        [chunkLoadQueue](const auto& packet) {
+            std::lock_guard<std::mutex> lock(chunkLoadQueue->mutex);
+            chunkLoadQueue->droppedItemSpawns.push_back(
+                {packet.entityId, packet.itemId, packet.count, packet.x, packet.y, packet.z});
+        });
 
     if (snapshot_) {
         snapshot_->revision = nextRevision_++;
@@ -247,17 +273,36 @@ void InGameScreen::tick() {
     const bool uiOpen = !window_.isCursorLocked();
     applyPlayerPositionUpdate();
     applyGameModeUpdate();
+    applyVitalsUpdate();
+    // Java DeathScreen: dead players can't move or look; the cursor unlocks
+    // so the Respawn button can be clicked, and re-locks on respawn.
+    const bool playerDead = isPlayerDead();
+    if (playerDead && window_.isCursorLocked()) {
+        window_.setCursorLocked(false);
+    } else if (!playerDead && deathScreenWasOpen_ && !window_.isCursorLocked()) {
+        window_.setCursorLocked(true);
+    }
+    deathScreenWasOpen_ = playerDead;
+    // Java opens DeathScreen once when the player dies; it stays open until
+    // respawn or quitting to the title screen.
+    if (playerDead && !deathScreenOpened_) {
+        deathScreenOpened_ = true;
+        openDeathScreen();
+    } else if (!playerDead) {
+        deathScreenOpened_ = false;
+    }
+    const bool deadOrUi = playerDead || uiOpen;
     double mouseDeltaX = 0.0;
     double mouseDeltaY = 0.0;
     window_.getMouseDelta(mouseDeltaX, mouseDeltaY);
-    if (!uiOpen) player_.look(mouseDeltaX, mouseDeltaY, mouseSensitivity_, invertYMouse_);
-    player_.setInput(!uiOpen && window_.isKeyDown(GLFW_KEY_W),
-                     !uiOpen && window_.isKeyDown(GLFW_KEY_S),
-                     !uiOpen && window_.isKeyDown(GLFW_KEY_A),
-                     !uiOpen && window_.isKeyDown(GLFW_KEY_D),
-                     !uiOpen && window_.isKeyDown(GLFW_KEY_SPACE),
-                     !uiOpen && window_.isKeyDown(GLFW_KEY_LEFT_SHIFT),
-                     !uiOpen && window_.isKeyDown(GLFW_KEY_LEFT_CONTROL));
+    if (!deadOrUi) player_.look(mouseDeltaX, mouseDeltaY, mouseSensitivity_, invertYMouse_);
+    player_.setInput(!deadOrUi && window_.isKeyDown(GLFW_KEY_W),
+                     !deadOrUi && window_.isKeyDown(GLFW_KEY_S),
+                     !deadOrUi && window_.isKeyDown(GLFW_KEY_A),
+                     !deadOrUi && window_.isKeyDown(GLFW_KEY_D),
+                     !deadOrUi && window_.isKeyDown(GLFW_KEY_SPACE),
+                     !deadOrUi && window_.isKeyDown(GLFW_KEY_LEFT_SHIFT),
+                     !deadOrUi && window_.isKeyDown(GLFW_KEY_LEFT_CONTROL));
     if (player_.isSprinting() != lastSprintCommand_) {
         auto packet = std::make_shared<network::packet::c2s::play::ClientCommandC2SPacket>();
         packet->mode = player_.isSprinting()
@@ -350,6 +395,7 @@ void InGameScreen::tick() {
     applyEntitySpawnUpdates();
     applyEntityDespawnUpdates();
     applyInventorySlotUpdates();
+    applyDroppedItemSpawnUpdates();
     applyChatMessages();
 
     // Hold-to-attack: while left click is held, repeat the attack ~6 times per
@@ -372,7 +418,7 @@ void InGameScreen::tick() {
         miningProgress_ = 0.0;
     }
     if (!uiOpen && miningHeld_ && miningPosition_) {
-        const auto hit = raycastBlock(3.0);
+        const auto hit = raycastBlock(kBlockReach);
         const bool sameTarget = hit && hit->pos.getX() == miningPosition_->getX() &&
             hit->pos.getY() == miningPosition_->getY() && hit->pos.getZ() == miningPosition_->getZ();
         if (!sameTarget) {
@@ -396,6 +442,8 @@ void InGameScreen::tick() {
             } else if (hardness == 0.0f) {
                 sendBlockAction(network::packet::c2s::play::PlayerActionC2SPacket::Action::STOP_DESTROY_BLOCK,
                                 *miningPosition_, miningSide_);
+                predictBlock(miningPosition_->getX(), miningPosition_->getY(),
+                             miningPosition_->getZ(), 0);
                 miningPosition_.reset();
                 miningProgress_ = 0.0;
             } else {
@@ -404,6 +452,8 @@ void InGameScreen::tick() {
                 if (miningProgress_ >= 1.0) {
                     sendBlockAction(network::packet::c2s::play::PlayerActionC2SPacket::Action::STOP_DESTROY_BLOCK,
                                     *miningPosition_, miningSide_);
+                    predictBlock(miningPosition_->getX(), miningPosition_->getY(),
+                                 miningPosition_->getZ(), 0);
                     miningPosition_.reset();
                     miningProgress_ = 0.0;
                 }
@@ -602,6 +652,20 @@ void InGameScreen::applyLoadedChunks() {
     }
 }
 
+void InGameScreen::predictBlock(int x, int y, int z, std::uint16_t state) {
+    if (!snapshot_) return;
+    const int localX = x - snapshot_->originX;
+    const int localZ = z - snapshot_->originZ;
+    if (localX < 0 || localX >= snapshot_->width || localZ < 0 || localZ >= snapshot_->depth ||
+        y < snapshot_->minY || y >= snapshot_->minY + snapshot_->height) return;
+    const std::size_t index = (static_cast<std::size_t>(y - snapshot_->minY) * snapshot_->depth + localZ) *
+                              snapshot_->width + localX;
+    if (snapshot_->blocks[index] == state) return;
+    snapshot_->blocks[index] = state;
+    markBlockAndAdjacentChunksDirty(x, z);
+    snapshot_->revision = nextRevision_++;
+}
+
 void InGameScreen::applyBlockUpdates() {
     if (!snapshot_) return;
     std::deque<ChunkLoadQueue::BlockUpdate> updates;
@@ -662,6 +726,21 @@ void InGameScreen::applyGameModeUpdate() {
     player_.setGameMode(*gameModeId);
 }
 
+void InGameScreen::applyVitalsUpdate() {
+    if (!inGameHud_) return;
+    // Java: status bars only in survival/adventure.
+    inGameHud_->setStatusBarsVisible(gameMode_ == "survival" || gameMode_ == "adventure");
+    std::optional<ChunkLoadQueue::VitalsUpdate> vitals;
+    {
+        std::lock_guard<std::mutex> lock(chunkLoadQueue_->mutex);
+        vitals.swap(chunkLoadQueue_->vitals);
+    }
+    if (vitals) {
+        inGameHud_->setVitals(vitals->health, vitals->food, vitals->saturation, vitals->air);
+        playerHealth_ = vitals->health;
+    }
+}
+
 void InGameScreen::applyEntityDamageUpdates() {
     std::deque<ChunkLoadQueue::EntityDamageUpdate> updates;
     {
@@ -696,6 +775,16 @@ void InGameScreen::applyEntityPositionUpdates() {
     }
     if (!updates.empty()) receivedEntityPositions_ = true;
     for (const auto& update : updates) {
+        // Dropped item entities share EntityPositionS2CPacket with ids in a
+        // separate range (server kDroppedItemIdBase = 1,000,000).
+        if (update.entityId >= 1000000) {
+            const auto item = std::find_if(droppedItems_.begin(), droppedItems_.end(),
+                [&](const auto& candidate) { return candidate && candidate->getId() == update.entityId; });
+            if (item != droppedItems_.end()) {
+                (*item)->setPosition(update.x, update.y, update.z);
+            }
+            continue;
+        }
         const auto animal = std::find_if(passiveAnimals_.begin(), passiveAnimals_.end(), [&](const auto& candidate) {
             return candidate && candidate->getId() == update.entityId;
         });
@@ -740,7 +829,7 @@ void InGameScreen::applyEntitySpawnUpdates() {
         const bool exists = std::any_of(passiveAnimals_.begin(), passiveAnimals_.end(),
             [&](const auto& animal) { return animal && animal->getId() == update.entityId; });
         if (exists) continue;
-        const auto kind = static_cast<entity::PassiveAnimalKind>(std::clamp(update.kind, 0, 2));
+        const auto kind = entity::EntityTypes::kindForId(update.kind);
         passiveAnimals_.push_back(std::make_shared<entity::PassiveAnimalEntity>(
             kind, update.entityId, update.x, update.y, update.z));
     }
@@ -767,6 +856,9 @@ void InGameScreen::applyEntityDespawnUpdates() {
             [&](const auto& animal) { return !animal || animal->getId() == id; }),
             passiveAnimals_.end());
         animalNetTargets_.erase(id);
+        droppedItems_.erase(std::remove_if(droppedItems_.begin(), droppedItems_.end(),
+            [&](const auto& item) { return !item || item->getId() == id; }),
+            droppedItems_.end());
     }
 }
 
@@ -782,6 +874,32 @@ void InGameScreen::applyInventorySlotUpdates() {
             playerInventory_->setSlotByIndex(update.slot, update.stack);
         }
     }
+}
+
+void InGameScreen::applyDroppedItemSpawnUpdates() {
+    std::deque<ChunkLoadQueue::DroppedItemSpawnUpdate> updates;
+    {
+        std::lock_guard<std::mutex> lock(chunkLoadQueue_->mutex);
+        updates.swap(chunkLoadQueue_->droppedItemSpawns);
+    }
+    for (const auto& update : updates) {
+        const auto existing = std::find_if(droppedItems_.begin(), droppedItems_.end(),
+            [&](const auto& item) { return item && item->getId() == update.entityId; });
+        if (existing != droppedItems_.end()) {
+            (*existing)->setCount(update.count);
+            (*existing)->setPosition(update.x, update.y, update.z);
+        } else {
+            auto item = std::make_shared<entity::ItemEntity>(
+                update.entityId, update.itemId, update.count,
+                update.x, update.y, update.z);
+            droppedItems_.push_back(std::move(item));
+        }
+    }
+}
+
+bool InGameScreen::isPlayerDead() const {
+    // Java DeathScreen: shown when a survival/adventure player's health hits 0.
+    return (gameMode_ == "survival" || gameMode_ == "adventure") && playerHealth_ <= 0.0f;
 }
 
 void InGameScreen::unloadChunksOutsideViewDistance() {
@@ -853,7 +971,7 @@ void InGameScreen::renderWorld() {
         double camZ = player_.getZ();
         float camYaw = player_.getYaw();
         float camPitch = player_.getPitch();
-        const auto target = raycastBlock(3.0);
+        const auto target = raycastBlock(kBlockReach);
 
         if (cameraPerspective_ != 0) {
             const double thirdPersonDistance = 4.0;
@@ -889,7 +1007,7 @@ void InGameScreen::renderWorld() {
                       swingTicks_ > 0
                           ? 1.0f - static_cast<float>(swingTicks_) / 8.0f
                           : 0.0f,
-                      passiveAnimals_,
+                      passiveAnimals_, droppedItems_,
                       target.has_value(), target ? target->pos.getX() : 0,
                       target ? target->pos.getY() : 0, target ? target->pos.getZ() : 0,
                       miningHeld_ && miningPosition_.has_value() && miningProgress_ > 0.0,
@@ -901,9 +1019,38 @@ void InGameScreen::renderWorld() {
     }
 }
 
+void InGameScreen::updateWorldIcon() {
+    // Port of Java GameRenderer.updateWorldIcon: while in a singleplayer world
+    // with no icon.png yet, capture the framebuffer once terrain is ready.
+    // Runs at most once per second like Java's lastWorldIconUpdate gate.
+    if (worldIconPath_.empty() || worldIconPresent_) return;
+    const auto now = std::chrono::steady_clock::now();
+    if (now - lastWorldIconUpdate_ < std::chrono::milliseconds(1000)) return;
+    lastWorldIconUpdate_ = now;
+
+    // Java: hasIconFile() — stop once icon.png exists (and never regenerate).
+    worldIconPresent_ = std::filesystem::is_regular_file(worldIconPath_);
+    if (worldIconPresent_) return;
+
+    if (!snapshot_) return;
+    // Java: getCompletedChunkCount() > 10 — count the snapshot's loaded chunks.
+    int loadedChunks = 0;
+    for (const std::uint8_t loaded : snapshot_->loadedChunks) {
+        if (loaded) ++loadedChunks;
+    }
+    if (loadedChunks <= 10) return;
+    // Java: isTerrainRenderComplete() — no mesh build still in flight.
+    if (gameRenderer_ && gameRenderer_->isMeshPending()) return;
+
+    if (gameRenderer_ && gameRenderer_->captureWorldIcon(worldIconPath_)) {
+        ::util::Logger::info("World", "Saved world icon to " + worldIconPath_.string());
+    }
+}
+
 void InGameScreen::render(const DrawContext& context, double /*mouseX*/, double /*mouseY*/) {
     // Render the 3-D world
     renderWorld();
+    updateWorldIcon();
 
     // --- HUD ---
     if (context.fill) {
@@ -950,9 +1097,11 @@ void InGameScreen::render(const DrawContext& context, double /*mouseX*/, double 
         if (context.fill) context.fill(2, chatY - 2, backgroundWidth, chatRowHeight, 0x66000000u);
         if (context.text) context.text(*message, 4, chatY, 0xffffffffu, false, chatFontScale);
     }
+
 }
 
 bool InGameScreen::keyPressed(int key) {
+    if (isPlayerDead()) return true; // Java DeathScreen captures all input
     if (key == GLFW_KEY_ESCAPE) {
         openPauseMenu();
         return true;
@@ -995,7 +1144,7 @@ bool InGameScreen::keyPressed(int key) {
 }
 
 bool InGameScreen::tryAttackAnimal() {
-    constexpr double attackReach = 3.0;
+    constexpr double attackReach = kBlockReach;
     const auto animalHit = raycastAnimal(attackReach);
     if (!animalHit) return false;
     const auto hit = raycastBlock(attackReach);
@@ -1029,7 +1178,7 @@ bool InGameScreen::mouseClicked(double mouseX, double mouseY, int button) {
         attackRepeatProgress_ = 0.0;
         if (tryAttackAnimal()) return true;
         if (gameMode_ == "adventure") return true;
-        const auto hit = raycastBlock(3.0);
+        const auto hit = raycastBlock(kBlockReach);
         if (hit) {
             miningHeld_ = true;
             miningPosition_ = hit->pos;
@@ -1040,6 +1189,7 @@ bool InGameScreen::mouseClicked(double mouseX, double mouseY, int button) {
             if (gameMode_ == "creative") {
                 sendBlockAction(network::packet::c2s::play::PlayerActionC2SPacket::Action::STOP_DESTROY_BLOCK,
                                 hit->pos, hit->side);
+                predictBlock(hit->pos.getX(), hit->pos.getY(), hit->pos.getZ(), 0);
                 miningHeld_ = false;
                 miningPosition_.reset();
                 miningProgress_ = 0.0;
@@ -1048,21 +1198,13 @@ bool InGameScreen::mouseClicked(double mouseX, double mouseY, int button) {
         return true;
     } else if (button == 1) {
         if (gameMode_ == "adventure") return true;
-        const auto hit = raycastBlock(3.0);
-        if (snapshot_ && hit && playerInventory_) {
-            const Math::BlockPos target = hit->pos.offset(hit->side);
-            const int localX = target.getX() - snapshot_->originX;
-            const int localZ = target.getZ() - snapshot_->originZ;
-            const bool insideSnapshot = localX >= 0 && localZ >= 0 && localX < snapshot_->width &&
-                localZ < snapshot_->depth && target.getY() >= snapshot_->minY &&
-                target.getY() < snapshot_->minY + snapshot_->height;
-            const Math::Box placementBounds(target);
-            const bool intersectsPlayer = placementBounds.intersects(player_.getBoundingBox());
+        const auto hit = raycastBlock(kBlockReach);
+        if (snapshot_ && playerInventory_) {
             const int selectedSlot = playerInventory_->getSelectedSlot();
             inventory::ItemStack stack = playerInventory_->getStack(selectedSlot);
-            const auto placeBlockId = inventory::blockIdForItem(stack.item);
-            if (insideSnapshot && !intersectsPlayer && !stack.isEmpty() && placeBlockId &&
-                snapshot_->getBlock(localX, target.getY(), localZ) == 0) {
+            if (hit && !stack.isEmpty()) {
+                // Java's interactBlock: the server runs the item's
+                // useOnBlock (and use() on PASS) authoritatively.
                 auto packet = std::make_shared<network::packet::c2s::play::PlayerInteractBlockC2CPacket>();
                 packet->blockX = hit->pos.getX();
                 packet->blockY = hit->pos.getY();
@@ -1072,17 +1214,41 @@ bool InGameScreen::mouseClicked(double mouseX, double mouseY, int button) {
                 packet->hitY = hit->hitY;
                 packet->hitZ = hit->hitZ;
                 integratedClient_->getNetworkHandler()->sendPacket(packet);
-                // Creative mode does not consume blocks, like Java.
-                if (gameMode_ != "creative") {
-                    if (stack.count > 1) {
-                        --stack.count;
-                    } else {
-                        stack = inventory::ItemStack();
-                    }
-                    playerInventory_->setStack(selectedSlot, stack);
-                }
-            }
 
+                // Client-side prediction for block placement only; item
+                // behaviour (buckets, food) is server-authoritative.
+                const Math::BlockPos target = hit->pos.offset(hit->side);
+                const int localX = target.getX() - snapshot_->originX;
+                const int localZ = target.getZ() - snapshot_->originZ;
+                const bool insideSnapshot = localX >= 0 && localZ >= 0 && localX < snapshot_->width &&
+                    localZ < snapshot_->depth && target.getY() >= snapshot_->minY &&
+                    target.getY() < snapshot_->minY + snapshot_->height;
+                const Math::Box placementBounds(target);
+                const bool intersectsPlayer = placementBounds.intersects(player_.getBoundingBox());
+                const auto placeBlockId = inventory::blockIdForItem(stack.item);
+                const std::uint16_t targetId =
+                    snapshot_->getBlock(localX, target.getY(), localZ);
+                const bool targetAir = targetId == 0 ||
+                    block::Blocks::fromRawId(targetId).fluid;
+                if (insideSnapshot && !intersectsPlayer && placeBlockId && targetAir) {
+                    predictBlock(target.getX(), target.getY(), target.getZ(), *placeBlockId);
+                    // Creative mode does not consume blocks, like Java.
+                    if (gameMode_ != "creative") {
+                        if (stack.count > 1) {
+                            --stack.count;
+                        } else {
+                            stack = inventory::ItemStack();
+                        }
+                        playerInventory_->setStack(selectedSlot, stack);
+                    }
+                }
+            } else if (!hit) {
+                // Use in air — eating, emptying buckets, etc. (Java's
+                // PlayerInteractItemC2SPacket).
+                auto packet = std::make_shared<network::packet::c2s::play::PlayerInteractItemC2SPacket>();
+                packet->hand = 0;
+                integratedClient_->getNetworkHandler()->sendPacket(packet);
+            }
         }
         return true;
     }
@@ -1096,6 +1262,12 @@ bool InGameScreen::mouseScrolled(double amount) {
 }
 
 bool InGameScreen::mouseReleased(double, double, int button) {
+    if (button == 1) {
+        // Java: releasing the use button stops item use (eating/drinking).
+        sendBlockAction(network::packet::c2s::play::PlayerActionC2SPacket::Action::RELEASE_USE_ITEM,
+                        Math::BlockPos(0, 0, 0), Math::Direction::DOWN);
+        return true;
+    }
     if (button != 0) return false;
     miningHeld_ = false;
     if (miningPosition_) {
@@ -1162,7 +1334,10 @@ std::optional<InGameScreen::BlockRaycastHit> InGameScreen::raycastBlock(double m
     while (distance <= maxDistance) {
         const int localX = blockX - snapshot_->originX;
         const int localZ = blockZ - snapshot_->originZ;
-        if (snapshot_->getBlock(localX, blockY, localZ) != 0) {
+        const std::uint16_t hitId = snapshot_->getBlock(localX, blockY, localZ);
+        // Fluids have no collision shape in Java — block picking passes
+        // through water/lava, so they can never be mined or targeted.
+        if (hitId != 0 && !block::Blocks::fromRawId(hitId).fluid) {
             const float hitX = static_cast<float>(std::clamp(startX + dirX * distance - blockX, 0.0, 1.0));
             const float hitY = static_cast<float>(std::clamp(startY + dirY * distance - blockY, 0.0, 1.0));
             const float hitZ = static_cast<float>(std::clamp(startZ + dirZ * distance - blockZ, 0.0, 1.0));
@@ -1358,6 +1533,45 @@ void InGameScreen::openInventoryScreen() {
         openScreen_(std::make_shared<Client::Gui::Screens::InGame::InventoryScreen>(
             playerInventory_, onSlotChanged, onClose));
     }
+}
+
+void InGameScreen::openDeathScreen() {
+    if (!openScreen_) return;
+    auto self = std::static_pointer_cast<InGameScreen>(shared_from_this());
+
+    // Java DeathScreen respawn button: player.requestRespawn() then back to
+    // the game (openScreen(null)).
+    auto respawn = [this, self]() {
+        auto packet = std::make_shared<network::packet::c2s::play::ClientCommandC2SPacket>();
+        packet->mode = network::packet::c2s::play::ClientCommandC2SPacket::Mode::PERFORM_RESPAWN;
+        if (integratedClient_) {
+            integratedClient_->getNetworkHandler()->sendPacket(packet);
+        }
+        openScreen_(self);
+    };
+
+    auto quitToTitle = [this]() {
+        if (returnToTitle_) returnToTitle_();
+    };
+
+    auto quit = [this, self, respawn, quitToTitle]() {
+        if (hardcore_) {
+            // Java hardcore: the second button opens the TitleScreen directly.
+            quitToTitle();
+            return;
+        }
+        // Java wraps the title-screen action in a ConfirmScreen; "no" respawns.
+        auto confirm = std::make_shared<ConfirmScreen>(
+            translated("deathScreen.quit.confirm"), "",
+            translated("deathScreen.titleScreen"), translated("deathScreen.respawn"),
+            [respawn, quitToTitle](bool confirmed) {
+                if (confirmed) quitToTitle();
+                else respawn();
+            });
+        openScreen_(confirm);
+    };
+
+    openScreen_(std::make_shared<DeathScreen>("", hardcore_, respawn, quit));
 }
 
 void InGameScreen::openPauseMenu() {

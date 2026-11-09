@@ -14,6 +14,7 @@ namespace render {
 struct BlockModelElementFace {
     std::string texture;                    // resolved "minecraft/textures/..." path
     float u0 = 0.0f, v0 = 0.0f, u1 = 1.0f, v1 = 1.0f; // normalized UV rect
+    int tintIndex = -1;                     // JSON "tintindex"; -1 = untinted
 };
 
 struct BlockModelElement {
@@ -24,6 +25,7 @@ struct BlockModelElement {
 struct BlockModelTextures {
     bool resolved = false;
     bool uniform = false;               // all six faces share one texture
+    bool hasTint = false;               // any face declared a tintindex
     std::array<std::string, 6> faces;   // "minecraft/textures/..." asset paths
     std::string primary;                // sprite/particle texture for flat icons
     std::vector<BlockModelElement> elements; // model geometry; empty -> cube fallback
@@ -42,6 +44,11 @@ public:
     // namespaced block name, e.g. "minecraft:dirt". Returns a cached,
     // possibly unresolved entry when no usable model JSON exists.
     static const BlockModelTextures& forBlock(const std::string& namespacedName);
+    // Resolves the model for a specific block state. canonicalStateKey is
+    // the "k=v;k=v" form produced by block::BlockClass::stateKey (see
+    // Blocks::stateKeyOf). Empty key behaves like forBlock.
+    static const BlockModelTextures& forBlockState(
+        const std::string& namespacedName, const std::string& canonicalStateKey);
 };
 
 } // namespace render

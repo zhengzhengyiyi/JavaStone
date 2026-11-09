@@ -14,6 +14,8 @@ public:
 
     bool doesNotCollide(const Math::Box& box) const;
     bool hasSupport(const Math::Box& box, double probeDistance = 0.05) const;
+    bool isTouchingWater(const Math::Box& box) const;
+    bool isWaterAt(double x, double y, double z) const;
     double getGroundSlipperiness(const Math::Box& box) const;
     Math::Vec3d adjustMovementForSneaking(const Math::Box& box,
                                          const Math::Vec3d& movement,
@@ -28,6 +30,7 @@ public:
 
 private:
     bool isSolidBlock(int x, int y, int z) const;
+    bool isWaterBlock(int x, int y, int z) const;
     bool collides(const Math::Box& box) const;
 
     std::shared_ptr<const ::network::WorldSnapshot> snapshot_;

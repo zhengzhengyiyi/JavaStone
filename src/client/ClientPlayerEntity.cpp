@@ -126,8 +126,14 @@ void ClientPlayerEntity::tickMovement(const ClientWorld& world) {
     // Sprint when toggled AND there's movement
     const bool isSprinting = sprintToggled_ && hasMovement && !sneakDown_;
 
+    // Java LivingEntity.travel: water gets its own movement branch — much
+    // weaker acceleration than land/air, and creative flight is exempt.
+    const bool inWater = !(creative_ && creativeFlying_) &&
+                         world.isTouchingWater(getBoundingBox());
+
     // Sprint increases movement speed by 30% (matching Java line 133)
-    const double acceleration = onGround_ ? kMoveAcceleration : kAirMoveAcceleration;
+    const double acceleration = inWater ? kWaterMoveAcceleration
+        : (onGround_ ? kMoveAcceleration : kAirMoveAcceleration);
     const double sprintMultiplier = isSprinting ? 1.3 : 1.0;
     const bool wasOnGround = onGround_;
     const double surfaceSlipperiness = world.getGroundSlipperiness(getBoundingBox());
@@ -154,22 +160,44 @@ void ClientPlayerEntity::tickMovement(const ClientWorld& world) {
     if (movement.verticalCollision) {
         velocity_.y = 0.0;
     }
-    const double friction = wasOnGround
-        ? surfaceSlipperiness * kHorizontalAirDrag
-        : kHorizontalAirDrag;
-    velocity_.x *= friction;
-    velocity_.z *= friction;
-    // Only apply gravity if not on ground (matching Java's logic at line 1674-1676)
-    if (creative_ && creativeFlying_) {
-        if (movement.verticalCollision) velocity_.y = 0.0;
-    } else if (!onGround_) {
-        velocity_.y = (velocity_.y - kGravity) * kAirDrag;
-        // Clamp velocity to prevent instant falling (terminal velocity)
-        if (velocity_.y < -3.0) {
-            velocity_.y = -3.0;
+    if (inWater) {
+        // Java updateSwimming/swimUpward: holding jump in water swims
+        // upward when not on the ground or the water is deeper than ~0.4.
+        const Math::Box bounds = getBoundingBox();
+        if (jumpDown_ &&
+            (!onGround_ || world.isWaterAt(
+                (bounds.x1 + bounds.x2) * 0.5, bounds.y1 + 0.5,
+                (bounds.z1 + bounds.z2) * 0.5))) {
+            velocity_.y += kSwimUpVelocity;
         }
+        // Java travel water branch: velocity *= (f, 0.8, f) where f is 0.9
+        // while sprinting and 0.8 otherwise; non-sprinters sink slowly.
+        // Java ClientPlayerEntity: sneaking while touching water calls
+        // method_6093 — a steady -0.04/tick descent.
+        if (sneakDown_) velocity_.y -= 0.04;
+        const double waterDrag = isSprinting ? kWaterSprintDrag : kWaterDrag;
+        velocity_.x *= waterDrag;
+        velocity_.z *= waterDrag;
+        velocity_.y *= kWaterVerticalDrag;
+        if (!isSprinting) velocity_.y -= kWaterSinkSpeed;
     } else {
-        velocity_.y = 0.0;
+        const double friction = wasOnGround
+            ? surfaceSlipperiness * kHorizontalAirDrag
+            : kHorizontalAirDrag;
+        velocity_.x *= friction;
+        velocity_.z *= friction;
+        // Only apply gravity if not on ground (matching Java's logic at line 1674-1676)
+        if (creative_ && creativeFlying_) {
+            if (movement.verticalCollision) velocity_.y = 0.0;
+        } else if (!onGround_) {
+            velocity_.y = (velocity_.y - kGravity) * kAirDrag;
+            // Clamp velocity to prevent instant falling (terminal velocity)
+            if (velocity_.y < -3.0) {
+                velocity_.y = -3.0;
+            }
+        } else {
+            velocity_.y = 0.0;
+        }
     }
 
     const double deltaX = x_ - previousX;
