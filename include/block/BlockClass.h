@@ -188,6 +188,15 @@ public:
     BlockTraits traits() const override;
 };
 
+// Java: AbstractButtonBlock — face/facing/powered drive the
+// floor vs wall-mounted model variants.
+class ButtonBlock : public BlockClass {
+public:
+    const std::vector<std::pair<std::string, std::vector<std::string>>>&
+    properties() const override;
+    BlockTraits traits() const override;
+};
+
 // Java: small decor blocks — signs, buttons, pressure plates, carpets,
 // beds, lanterns, wall heads/skulls.
 class DecorBlock : public BlockClass {
@@ -217,6 +226,16 @@ class PortalBlock : public BlockClass {
 public:
     const std::vector<std::pair<std::string, std::vector<std::string>>>&
     properties() const override;
+    BlockTraits traits() const override;
+};
+
+// Java: EndPortalFrameBlock — facing=north|south|east|west picks the
+// rotated frame, eye=true|false toggles the green eye on top.
+class EndPortalFrameBlock : public BlockClass {
+public:
+    const std::vector<std::pair<std::string, std::vector<std::string>>>&
+    properties() const override;
+    Properties rotate(const Properties& props, int quarterTurns) const override;
     BlockTraits traits() const override;
 };
 

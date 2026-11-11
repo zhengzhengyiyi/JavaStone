@@ -12,6 +12,8 @@
 #include "world/structure/UnderwaterRuinGenerator.h"
 #include "world/structure/PillagerOutpostGenerator.h"
 #include "world/structure/MineshaftGenerator.h"
+#include "world/structure/StrongholdGenerator.h"
+#include "world/structure/NetherFortressGenerator.h"
 #include "world/structure/StructureFeature.h"
 #include "world/gen/ChunkRandom.h"
 #include "nbt/NbtIo.h"
@@ -44,6 +46,7 @@ void StructureManager::generateStructures(StructureContext& context) {
     UnderwaterRuinGenerator::generate(context);
     PillagerOutpostGenerator::generate(context);
     MineshaftGenerator::generate(context);
+    StrongholdGenerator::generate(context);
 }
 
 std::shared_ptr<Structure> StructureManager::getStructureOrBlank(const std::string& id) {
@@ -177,8 +180,16 @@ std::pair<int, int> startFor(const std::string& name, std::int64_t seed, int chu
     if (name == "buried_treasure") return {chunkX, chunkZ};
     if (name == "mineshaft") return StructureFeature::getSpacedStartChunk(seed, chunkX, chunkZ, 1, 0, 0);
     if (name == "pillager_outpost") return StructureFeature::getSpacedStartChunk(seed, chunkX, chunkZ, 32, 8, 165745296);
-    if (name == "fortress") return StructureFeature::getSpacedStartChunk(seed, chunkX, chunkZ, 27, 9, 30084232);
-    if (name == "stronghold") return StructureFeature::getSpacedStartChunk(seed, chunkX, chunkZ, 0, 0, 0);
+    if (name == "fortress")
+        return NetherFortressGenerator::isFortressStartChunk(seed, chunkX, chunkZ)
+            ? std::pair<int, int>{chunkX, chunkZ}
+            : std::pair<int, int>{std::numeric_limits<int>::min(),
+                                  std::numeric_limits<int>::min()};
+    if (name == "stronghold")
+        return StrongholdGenerator::isStartChunk(seed, chunkX, chunkZ)
+            ? std::pair<int, int>{chunkX, chunkZ}
+            : std::pair<int, int>{std::numeric_limits<int>::min(),
+                                  std::numeric_limits<int>::min()};
     if (name == "ocean_ruin") return StructureFeature::getSpacedStartChunk(seed, chunkX, chunkZ, 20, 8, 14357921);
     if (name == "igloo") return StructureFeature::getSpacedStartChunk(seed, chunkX, chunkZ, 32, 8, 14357618);
     if (name == "monument") return StructureFeature::getSpacedStartChunk(seed, chunkX, chunkZ, 32, 5, 10387313);
@@ -257,7 +268,12 @@ std::optional<LocatedStructure> StructureManager::locateStructure(const std::str
                     static_cast<std::int64_t>(offsetX) * offsetX + static_cast<std::int64_t>(offsetZ) * offsetZ;
                 if (distanceSquared >= nearestDistanceSquared) continue;
                 nearestDistanceSquared = distanceSquared;
-                const int positionOffset = name == "buried_treasure" ? 9 : 0;
+                // StrongholdGenerator centres the complex 48 blocks into
+                // its start chunk — report that so /locate lands on it.
+                const int positionOffset =
+                    name == "buried_treasure" ? 9 :
+                    name == "stronghold" ? 48 :
+                    name == "fortress" ? 64 : 0;
                 nearest = LocatedStructure{name, chunkX * 16 + positionOffset,
                                            chunkZ * 16 + positionOffset,
                                            static_cast<int>(std::sqrt(static_cast<double>(distanceSquared) * 256.0))};

@@ -15,6 +15,11 @@ struct BlockModelElementFace {
     std::string texture;                    // resolved "minecraft/textures/..." path
     float u0 = 0.0f, v0 = 0.0f, u1 = 1.0f, v1 = 1.0f; // normalized UV rect
     int tintIndex = -1;                     // JSON "tintindex"; -1 = untinted
+    // JSON "cullface" as a direction index (0=up 1=down 2=west 3=east
+    // 4=north 5=south); -1 = no cullface. Like Java, a face is only
+    // neighbor-culled when it declares one — portal/fire quads have none
+    // and must render even against opaque neighbours.
+    int cullDir = -1;
 };
 
 struct BlockModelElement {

@@ -42,7 +42,8 @@ bool ClientWorld::isSolidBlock(int x, int y, int z) const {
         }
     }
 
-    return block::Blocks::fromRawId(snapshot_->getBlock(localX, y, localZ)).solid;
+    const std::uint16_t rawId = snapshot_->getBlock(localX, y, localZ);
+    return !block::Blocks::collisionShapes(rawId).empty();
 }
 
 bool ClientWorld::isWaterBlock(int x, int y, int z) const {
@@ -101,7 +102,20 @@ bool ClientWorld::collides(const Math::Box& box) const {
         for (int z = minZ; z <= maxZ; ++z) {
             for (int x = minX; x <= maxX; ++x) {
                 if (!isSolidBlock(x, y, z)) continue;
-                if (box.intersects(x, y, z, x + 1.0, y + 1.0, z + 1.0)) return true;
+                const auto& shapes = block::Blocks::collisionShapes(
+                    snapshot_->getBlock(x - snapshot_->originX,
+                                        y,
+                                        z - snapshot_->originZ));
+                if (shapes.empty()) {
+                    if (box.intersects(x, y, z, x + 1.0, y + 1.0, z + 1.0))
+                        return true;
+                    continue;
+                }
+                for (const auto& s : shapes) {
+                    if (box.intersects(x + s[0], y + s[1], z + s[2],
+                                       x + s[3], y + s[4], z + s[5]))
+                        return true;
+                }
             }
         }
     }
@@ -180,9 +194,22 @@ ClientWorld::MoveResult ClientWorld::move(const Math::Box& box, const Math::Vec3
         for (int y = minY; y <= maxY; ++y) {
             for (int z = minZ; z <= maxZ; ++z) {
                 for (int x = minX; x <= maxX; ++x) {
-                    if (!isSolidBlock(x, y, z) || !box.intersects(x, y, z, x + 1.0, y + 1.0, z + 1.0)) {
-                        continue;
+                    if (!isSolidBlock(x, y, z)) continue;
+                    const auto& shapes = block::Blocks::collisionShapes(
+                        snapshot_->getBlock(x - snapshot_->originX,
+                                            y,
+                                            z - snapshot_->originZ));
+                    bool hit = shapes.empty()
+                        ? box.intersects(x, y, z, x + 1.0, y + 1.0, z + 1.0)
+                        : false;
+                    for (const auto& s : shapes) {
+                        if (box.intersects(x + s[0], y + s[1], z + s[2],
+                                           x + s[3], y + s[4], z + s[5])) {
+                            hit = true;
+                            break;
+                        }
                     }
+                    if (!hit) continue;
                     firstSolidX = std::min(firstSolidX, x);
                     lastSolidX = std::max(lastSolidX, x);
                     firstSolidZ = std::min(firstSolidZ, z);

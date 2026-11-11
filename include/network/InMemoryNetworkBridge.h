@@ -4,6 +4,7 @@
 #include "network/PacketByteBuf.h"
 #include "network/NetworkConnection.h"
 
+#include <atomic>
 #include <condition_variable>
 #include <functional>
 #include <memory>
@@ -53,6 +54,20 @@ public:
         }
 
     ~InMemoryNetworkBridge() {
+        shutdown();
+    }
+
+    // Stop the C2S dispatch thread and drain any queued frames. Must be
+    // called while the server/client handlers are still alive — the
+    // session calls this before tearing down IntegratedServer, because
+    // member destruction order alone would let the server thread
+    // dispatch a packet into a half-destroyed IntegratedServer
+    // (observed as "mutex lock failed" aborts on world quit).
+    void shutdown() {
+        if (inboundStopped_.exchange(true)) {
+            if (serverThread_.joinable()) serverThread_.join();
+            return;
+        }
         {
             std::lock_guard<std::mutex> lock(inboundMutex_);
             stopping_ = true;
@@ -77,6 +92,7 @@ public:
     // effects (block updates, inventory syncs, chunk streams) arrive as
     // ordinary server->client packets a few ms later.
     void sendClientToServer(const Packet& packet) {
+        if (inboundStopped_.load()) return;
         std::vector<std::uint8_t> frame;
         {
             std::lock_guard<std::mutex> lock(clientEncoderMutex_);
@@ -138,6 +154,7 @@ private:
     std::condition_variable inboundCv_;
     std::queue<std::vector<std::uint8_t>> inbound_;
     bool stopping_ = false;
+    std::atomic<bool> inboundStopped_{false};
     std::thread serverThread_;
 };
 

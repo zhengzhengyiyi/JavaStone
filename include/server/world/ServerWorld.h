@@ -118,6 +118,19 @@ private:
     ChunkData loadOrGenerateChunkData(int chunkX, int chunkZ, bool& fromDisk);
     // setBlock without fluid updates (used by the water flow pass itself).
     bool setBlockRaw(int x, int y, int z, std::uint16_t blockId);
+    // Java NetherPortalBlock.getStateForNeighborUpdate: a non-portal block
+    // change next to portal cells revalidates the portal plane — if the
+    // obsidian frame is gone the whole plane pops to air.
+    void afterBlockChangePortalCheck(int x, int y, int z, std::uint16_t newBlockId);
+    struct PortalPlaneBounds { int wMin, wMax, yMin, yMax, t; };
+    // Scans the portal rectangle through (px,py,pz) on the given plane
+    // axis ('x' or 'z'). Returns false when the cell is not a portal.
+    bool portalPlaneBounds(int px, int py, int pz, char axis,
+                           PortalPlaneBounds& out);
+    // Java AreaHelper.isValid: every interior cell is still portal and the
+    // one-block border is obsidian on all four sides plus corners.
+    bool portalPlaneIntact(int px, int py, int pz, char axis);
+    void clearPortalPlane(const PortalPlaneBounds& bounds, char axis);
     // Fluid tick engine — port of net.minecraft.fluid.BaseFluid /
     // WaterFluid / LavaFluid scheduled ticks.
     void scheduleFluidTick(int x, int y, int z, int delayTicks);

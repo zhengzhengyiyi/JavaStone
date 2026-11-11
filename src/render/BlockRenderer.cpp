@@ -512,9 +512,11 @@ bool isTranslucentMaterial(std::uint16_t material) {
     if (block == static_cast<std::uint16_t>(block::BlockId::GLASS_PANE)) return true;
     const std::string& name = block::Blocks::get(static_cast<block::BlockId>(block)).name;
     // Water level variants share the "minecraft:water" name; lava stays
-    // opaque like Java (it is not a translucent fluid).
+    // opaque like Java (it is not a translucent fluid). The nether portal
+    // renders in Java's RenderLayer.TRANSLUCENT too.
     return name.find("glass") != std::string::npos || name == "minecraft:ice" ||
-           name == "minecraft:water" || name == "minecraft:flowing_water";
+           name == "minecraft:water" || name == "minecraft:flowing_water" ||
+           name == "minecraft:nether_portal" || name == "minecraft:end_portal";
 }
 
 float opacityForMaterial(std::uint16_t material) {
@@ -525,6 +527,8 @@ float opacityForMaterial(std::uint16_t material) {
     // blocks (glass, ice) get reduced opacity.
     if (name == "minecraft:water") return 1.0f;
     if (name == "minecraft:ice") return 0.62f;
+    if (name == "minecraft:nether_portal") return 0.6f;
+    if (name == "minecraft:end_portal") return 0.6f;
     return 0.48f;
 }
 
@@ -758,9 +762,15 @@ void BlockRenderer::initialize(const std::filesystem::path& assetRoot) {
     g_blockModels.assign(block::Blocks::count(), {});
     for (const block::BlockDefinition& definition : block::Blocks::all()) {
         const auto raw = static_cast<std::uint16_t>(definition.id);
-        if (raw < g_blockModels.size()) {
-            g_blockModels[raw] = render::BlockModelResolver::forBlock(definition.name);
-        }
+        if (raw >= g_blockModels.size()) continue;
+        // State-variant entries share the base block's name but carry a
+        // non-empty state key; they must resolve per-state through
+        // modelEntryFor's forBlockState path, not the default forBlock
+        // model (otherwise e.g. eye-filled portal frames render unfilled).
+        if (!block::Blocks::stateKeyOf(
+                static_cast<block::BlockId>(raw)).empty())
+            continue;
+        g_blockModels[raw] = render::BlockModelResolver::forBlock(definition.name);
     }
     // Fluid textures are animation strips; record frame geometry and
     // timing (from the sibling .mcmeta, like Java's Sprite animation).
@@ -782,6 +792,18 @@ void BlockRenderer::initialize(const std::filesystem::path& assetRoot) {
 void BlockRenderer::markChunkDirty(int chunkX, int chunkZ) {
     dirtyChunks_.insert({chunkX, chunkZ});
     priorityChunkMeshes_.insert({chunkX, chunkZ});
+}
+
+void BlockRenderer::refreshAllChunks() {
+    for (auto& [key, mesh] : chunkMeshes_) {
+        if (mesh.vertexBuffer != 0) glDeleteBuffers(1, &mesh.vertexBuffer);
+    }
+    chunkMeshes_.clear();
+    requestedChunkMeshes_.clear();
+    dirtyChunks_.clear();
+    priorityChunkMeshes_.clear();
+    // In-flight builds keep running; their results are dropped on upload
+    // because requestedChunkMeshes_ no longer contains their keys.
 }
 
 void BlockRenderer::setBreakingOverlay(int x, int y, int z, int stage) {
@@ -885,7 +907,9 @@ BlockRenderer::ChunkMeshData BlockRenderer::buildChunkMesh(
         return e;
     };
     auto solidAt = [&](int x, int y, int z) {
-        return defFor(blockAt(x, y, z)).solid;
+        const auto& d = defFor(blockAt(x, y, z));
+        return d.solid && d.name != "minecraft:cave_air" &&
+            d.name != "minecraft:void_air";
     };
     // A neighbor only occludes a face when it is an opaque full cube (like
     // Java's isOpaque). Thin/partial blocks (torches, plants, snow layers,
@@ -897,7 +921,13 @@ BlockRenderer::ChunkMeshData BlockRenderer::buildChunkMesh(
         if (const auto it = occludeCache.find(n); it != occludeCache.end())
             return it->second;
         bool result = false;
-        if (n != 0 && !translucent(n) && defFor(n).solid) {
+        const auto& ndef = defFor(n);
+        // cave_air/void_air are registered solid=1 but have no geometry —
+        // without this they'd occlude every face touching them, which is
+        // exactly what stronghold interiors (cave_air fills) exposed.
+        const bool airFamily = ndef.name == "minecraft:cave_air" ||
+            ndef.name == "minecraft:void_air";
+        if (n != 0 && !airFamily && !translucent(n) && ndef.solid) {
             result = true;
             if (const render::BlockModelTextures* e = modelFor(n)) {
                 if (!e->elements.empty()) {
@@ -922,6 +952,15 @@ BlockRenderer::ChunkMeshData BlockRenderer::buildChunkMesh(
             for (int x = 1; x <= 16; ++x) {
                 const std::uint16_t block = blockAt(x, y, z);
                 if (block == 0) continue;
+                // cave_air/void_air are air too — without this they fall
+                // into the non-solid decor path and render a box per cell,
+                // filling structure interiors with fake geometry.
+                {
+                    const std::string& airName = defFor(block).name;
+                    if (airName == "minecraft:cave_air" ||
+                        airName == "minecraft:void_air")
+                        continue;
+                }
                 const bool isGlassPane = block == static_cast<std::uint16_t>(block::BlockId::GLASS_PANE);
                 const bool isDoor = block == static_cast<std::uint16_t>(block::BlockId::DOOR);
                 const render::BlockModelTextures* resolvedEntry = modelFor(block);
@@ -1053,15 +1092,28 @@ BlockRenderer::ChunkMeshData BlockRenderer::buildChunkMesh(
                             for (int a = 0; a < 3; ++a) {
                                 if (std::fabs(lo[a] - hi[a]) < 1e-5f) { degen = a; break; }
                             }
-                            if (degen < 0) continue;
-                            static const int kAxisDirs[3][2] = {{2, 3}, {0, 1}, {4, 5}};
-                            int rdir = -1;
-                            for (const int d : kAxisDirs[degen]) {
-                                if (element.faces[d]) { rdir = d; break; }
+                            // Flat quads emit their single face; thin or
+                            // solid rotated elements (wall torches, x/z-
+                            // rotated variants) emit every present face.
+                            int rdirs[6];
+                            int nrdirs = 0;
+                            if (degen >= 0) {
+                                static const int kAxisDirs[3][2] = {{2, 3}, {0, 1}, {4, 5}};
+                                for (const int d : kAxisDirs[degen]) {
+                                    if (element.faces[d]) { rdirs[nrdirs++] = d; break; }
+                                }
+                            } else {
+                                for (int d = 0; d < 6; ++d)
+                                    if (element.faces[d]) rdirs[nrdirs++] = d;
                             }
-                            if (rdir < 0) continue;
+                            if (nrdirs == 0) continue;
+                            for (int ri = 0; ri < nrdirs; ++ri) {
+                            const int rdir = rdirs[ri];
                             const auto& rface = element.faces[rdir];
-                            if (occludes(neighbors[rdir]) ||
+                            // Java culls a quad only against the neighbour
+                            // in its cullface direction; faces without one
+                            // (portal, fire) always render.
+                            if ((rface->cullDir == rdir && occludes(neighbors[rdir])) ||
                                 (currentIsTranslucent && neighbors[rdir] == block)) continue;
                             auto rcorners = elementFaceCorners(
                                 bounds[0][0], bounds[1][0], bounds[2][0],
@@ -1145,12 +1197,16 @@ BlockRenderer::ChunkMeshData BlockRenderer::buildChunkMesh(
                             appendElementQuad(materialVertices[
                                 materialForElementFace(block, rdir, rface->texture, modelEntry)],
                                 rcorners, ruvs, rtint);
+                            }
                             continue;
                         }
                         for (int dir = 0; dir < 6; ++dir) {
                             const auto& face = element.faces[dir];
                             if (!face) continue;
-                            if (occludes(neighbors[dir]) ||
+                            // Java culls a quad only against the neighbour
+                            // in its cullface direction; faces without one
+                            // (portal, plants, ...) always render.
+                            if ((face->cullDir == dir && occludes(neighbors[dir])) ||
                                 (currentIsTranslucent && neighbors[dir] == block)) continue;
                             // Skip faces coplanar with an opposite face already
                             // emitted for this block (hidden interior walls).
@@ -1372,7 +1428,8 @@ bool BlockRenderer::isChunkLoaded(const network::WorldSnapshot& world, int chunk
     return world.loadedChunks[static_cast<std::size_t>(localChunkZ) * columns + localChunkX] != 0;
 }
 
-void BlockRenderer::uploadCompletedChunkMesh() {
+void BlockRenderer::uploadCompletedChunkMesh(
+        const std::shared_ptr<const network::WorldSnapshot>& worldSnapshot) {
     for (auto it = pendingChunkMeshes_.begin(); it != pendingChunkMeshes_.end();) {
         if (it->wait_for(std::chrono::seconds(0)) != std::future_status::ready) {
             ++it;
@@ -1382,6 +1439,14 @@ void BlockRenderer::uploadCompletedChunkMesh() {
         it = pendingChunkMeshes_.erase(it);
         const std::pair<int, int> key{mesh.chunkX, mesh.chunkZ};
         if (requestedChunkMeshes_.count(key) == 0) continue;
+        // Built against a snapshot that has since been replaced (view
+        // recenter): its block reads used the old origin, so the mesh is
+        // wrong. Drop it and un-request so it rebuilds against the current
+        // snapshot instead of leaving an invisible chunk behind.
+        if (!mesh.snapshot || mesh.snapshot != worldSnapshot) {
+            requestedChunkMeshes_.erase(key);
+            continue;
+        }
         ChunkGpuMesh gpuMesh;
         if (!mesh.vertices.empty()) {
             glGenBuffers(1, &gpuMesh.vertexBuffer);
@@ -1506,12 +1571,18 @@ void BlockRenderer::requestNextChunkMesh(
             std::vector<std::uint8_t> biomes(18 * 18, 1);
             const int localX = selectedX * 16 - world.originX;
             const int localZ = selectedZ * 16 - world.originZ;
-            for (int y = 0; y < 256; ++y) {
-                for (int z = 0; z < 18; ++z) {
-                    const std::size_t destination = (static_cast<std::size_t>(y) * 18 + z) * 18;
-                    for (int x = 0; x < 18; ++x) {
-                        blocks[destination + x] =
-                            world.getBlock(localX + x - 1, y, localZ + z - 1);
+            // The main thread mutates snapshot->blocks for block/chunk updates
+            // while this runs; snapshot the 18x18x256 volume under the lock so
+            // the mesh is built from one consistent state.
+            {
+                std::lock_guard<std::mutex> lock(*world.blocksMutex);
+                for (int y = 0; y < 256; ++y) {
+                    for (int z = 0; z < 18; ++z) {
+                        const std::size_t destination = (static_cast<std::size_t>(y) * 18 + z) * 18;
+                        for (int x = 0; x < 18; ++x) {
+                            blocks[destination + x] =
+                                world.getBlock(localX + x - 1, y, localZ + z - 1);
+                        }
                     }
                 }
             }
@@ -1527,9 +1598,11 @@ void BlockRenderer::requestNextChunkMesh(
                     }
                 }
             }
-            return BlockRenderer::buildChunkMesh(
+            auto mesh = BlockRenderer::buildChunkMesh(
                 selectedX, selectedZ, std::move(blocks), std::move(biomes),
                 foliageColors, grassColors);
+            mesh.snapshot = worldSnapshot;
+            return mesh;
         }));
     }
 }
@@ -1542,7 +1615,7 @@ void BlockRenderer::render(std::shared_ptr<const network::WorldSnapshot> worldSn
         requestedChunkMeshes_.erase(key);
     }
     dirtyChunks_.clear();
-    uploadCompletedChunkMesh();
+    uploadCompletedChunkMesh(worldSnapshot);
     requestNextChunkMesh(worldSnapshot);
 
     for (auto iterator = chunkMeshes_.begin(); iterator != chunkMeshes_.end();) {

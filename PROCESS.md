@@ -1148,6 +1148,8 @@ Structure-generation notes:
 - Buried treasure, desert pyramids, jungle temples, and swamp huts use Java-inspired biome checks and placement seeds, but their piece behavior is partial. Treasure has no chest block entity or loot table; temples and huts use simplified block layouts rather than Java's complete structure pieces.
 - `/locate` supports all 15 Java structure types (Buried_Treasure, Desert_Pyramid, Jungle_Pyramid, Swamp_Hut, Mineshaft, Pillager_Outpost, Fortress, Stronghold, Ocean_Ruin, Igloo, Monument, EndCity, Mansion, Shipwreck, Village) with Java-inspired biome checks, spacing, and chance calculations, but Java's permission checks, Brigadier registration, clickable feedback, and complete structure set remain unimplemented.
 - Other Java structures, structure starts/references, template processing, and cross-chunk piece persistence remain unimplemented.
+- StrongholdGenerator is a faithful port of Java's procedural piece graph (all 12 piece types, weighted selection, recursion caps, per-chunk BlockBox clipping, fillWithOutline interiors). It stamps per-16x16-chunk inside multi-chunk volumes so region snapshots match per-chunk generation. Stronghold blocks use Java state properties (doors half=lower/upper + powered, buttons face/facing/powered, bars/panes cardinal connections, portal frames eye+facing) and resolve vanilla blockstate/model assets; chest uses an authored model from entity/chest/normal.png regions.
+- Client chunk meshing is snapshot-consistent: builds lock WorldSnapshot::blocksMutex while extracting the 18x18x256 volume, and results built against a replaced snapshot (view recenter) are dropped and re-queued. "]" or F3+A rebuilds all chunk meshes client-side via GameRenderer/WorldRenderer/BlockRenderer::refreshAllChunks.
 
 ---
 
@@ -1221,7 +1223,7 @@ Structure-generation notes:
 | `net/minecraft/advancement/criterion/UsedTotemCriterion.java` | `-` | `-` | NOT_STARTED |
 | `net/minecraft/advancement/criterion/VillagerTradeCriterion.java` | `-` | `-` | NOT_STARTED |
 | `net/minecraft/block/AbstractBannerBlock.java` | `-` | `-` | NOT_STARTED |
-| `net/minecraft/block/AbstractButtonBlock.java` | `-` | `-` | NOT_STARTED |
+| `net/minecraft/block/AbstractButtonBlock.java` | `block/BlockClass.h` | `block/BlockClass.cpp` | PARTIAL (ButtonBlock (face/facing/powered state)) |
 | `net/minecraft/block/AbstractFurnaceBlock.java` | `-` | `-` | NOT_STARTED |
 | `net/minecraft/block/AbstractGlassBlock.java` | `-` | `-` | NOT_STARTED |
 | `net/minecraft/block/AbstractPressurePlateBlock.java` | `-` | `-` | NOT_STARTED |
@@ -1285,13 +1287,13 @@ Structure-generation notes:
 | `net/minecraft/block/DeadCoralWallFanBlock.java` | `-` | `-` | NOT_STARTED |
 | `net/minecraft/block/DetectorRailBlock.java` | `-` | `-` | NOT_STARTED |
 | `net/minecraft/block/DispenserBlock.java` | `-` | `-` | NOT_STARTED |
-| `net/minecraft/block/DoorBlock.java` | `-` | `-` | NOT_STARTED |
+| `net/minecraft/block/DoorBlock.java` | `block/BlockClass.h` | `block/BlockClass.cpp` | PARTIAL (DoorBlock (half=lower/upper, hinge, open, powered)) |
 | `net/minecraft/block/DragonEggBlock.java` | `-` | `-` | NOT_STARTED |
 | `net/minecraft/block/DropperBlock.java` | `-` | `-` | NOT_STARTED |
 | `net/minecraft/block/EnchantingTableBlock.java` | `-` | `-` | NOT_STARTED |
 | `net/minecraft/block/EndGatewayBlock.java` | `-` | `-` | NOT_STARTED |
 | `net/minecraft/block/EndPortalBlock.java` | `-` | `-` | NOT_STARTED |
-| `net/minecraft/block/EndPortalFrameBlock.java` | `-` | `-` | NOT_STARTED |
+| `net/minecraft/block/EndPortalFrameBlock.java` | `block/BlockClass.h` | `block/BlockClass.cpp` | PARTIAL (EndPortalFrameBlock (eye, facing)) |
 | `net/minecraft/block/EndRodBlock.java` | `-` | `-` | NOT_STARTED |
 | `net/minecraft/block/EnderChestBlock.java` | `-` | `-` | NOT_STARTED |
 | `net/minecraft/block/FacingBlock.java` | `-` | `-` | NOT_STARTED |
@@ -1320,7 +1322,7 @@ Structure-generation notes:
 | `net/minecraft/block/HayBlock.java` | `-` | `-` | NOT_STARTED |
 | `net/minecraft/block/HopperBlock.java` | `-` | `-` | NOT_STARTED |
 | `net/minecraft/block/HorizontalConnectingBlock.java` | `-` | `-` | NOT_STARTED |
-| `net/minecraft/block/HorizontalFacingBlock.java` | `-` | `-` | NOT_STARTED |
+| `net/minecraft/block/HorizontalFacingBlock.java` | `block/BlockClass.h` | `block/BlockClass.cpp` | PARTIAL (HorizontalBlock (facing)) |
 | `net/minecraft/block/IceBlock.java` | `-` | `-` | NOT_STARTED |
 | `net/minecraft/block/InfestedBlock.java` | `-` | `-` | NOT_STARTED |
 | `net/minecraft/block/InventoryProvider.java` | `-` | `-` | NOT_STARTED |
@@ -1348,7 +1350,7 @@ Structure-generation notes:
 | `net/minecraft/block/NoteBlock.java` | `-` | `-` | NOT_STARTED |
 | `net/minecraft/block/ObserverBlock.java` | `-` | `-` | NOT_STARTED |
 | `net/minecraft/block/OreBlock.java` | `-` | `-` | NOT_STARTED |
-| `net/minecraft/block/PaneBlock.java` | `-` | `-` | NOT_STARTED |
+| `net/minecraft/block/PaneBlock.java` | `block/BlockClass.h` | `block/BlockClass.cpp` | PARTIAL (PaneBlock (north/east/south/west/waterlogged)) |
 | `net/minecraft/block/PillarBlock.java` | `-` | `-` | NOT_STARTED |
 | `net/minecraft/block/PistonBlock.java` | `-` | `-` | NOT_STARTED |
 | `net/minecraft/block/PistonExtensionBlock.java` | `-` | `-` | NOT_STARTED |
@@ -1376,7 +1378,7 @@ Structure-generation notes:
 | `net/minecraft/block/ShulkerBoxBlock.java` | `-` | `-` | NOT_STARTED |
 | `net/minecraft/block/SignBlock.java` | `-` | `-` | NOT_STARTED |
 | `net/minecraft/block/SkullBlock.java` | `-` | `-` | NOT_STARTED |
-| `net/minecraft/block/SlabBlock.java` | `-` | `-` | NOT_STARTED |
+| `net/minecraft/block/SlabBlock.java` | `block/BlockClass.h` | `block/BlockClass.cpp` | PARTIAL (SlabBlock (half=top/bottom/double)) |
 | `net/minecraft/block/SlimeBlock.java` | `-` | `-` | NOT_STARTED |
 | `net/minecraft/block/SmithingTableBlock.java` | `-` | `-` | NOT_STARTED |
 | `net/minecraft/block/SmokerBlock.java` | `-` | `-` | NOT_STARTED |
@@ -1389,9 +1391,9 @@ Structure-generation notes:
 | `net/minecraft/block/Stainable.java` | `-` | `-` | NOT_STARTED |
 | `net/minecraft/block/StainedGlassBlock.java` | `-` | `-` | NOT_STARTED |
 | `net/minecraft/block/StainedGlassPaneBlock.java` | `-` | `-` | NOT_STARTED |
-| `net/minecraft/block/StairsBlock.java` | `-` | `-` | NOT_STARTED |
+| `net/minecraft/block/StairsBlock.java` | `block/BlockClass.h` | `block/BlockClass.cpp` | PARTIAL (StairsBlock (facing/half/shape)) |
 | `net/minecraft/block/StemBlock.java` | `-` | `-` | NOT_STARTED |
-| `net/minecraft/block/StoneButtonBlock.java` | `-` | `-` | NOT_STARTED |
+| `net/minecraft/block/StoneButtonBlock.java` | `block/BlockClass.h` | `block/BlockClass.cpp` | PARTIAL (ButtonBlock) |
 | `net/minecraft/block/StonecutterBlock.java` | `-` | `-` | NOT_STARTED |
 | `net/minecraft/block/StructureBlock.java` | `-` | `-` | NOT_STARTED |
 | `net/minecraft/block/StructureVoidBlock.java` | `-` | `-` | NOT_STARTED |
@@ -1401,7 +1403,7 @@ Structure-generation notes:
 | `net/minecraft/block/TallPlantBlock.java` | `-` | `-` | NOT_STARTED |
 | `net/minecraft/block/TallSeagrassBlock.java` | `-` | `-` | NOT_STARTED |
 | `net/minecraft/block/TntBlock.java` | `-` | `-` | NOT_STARTED |
-| `net/minecraft/block/TorchBlock.java` | `-` | `-` | NOT_STARTED |
+| `net/minecraft/block/TorchBlock.java` | `block/BlockClass.h` | `block/BlockClass.cpp` | PARTIAL (TorchBlock) |
 | `net/minecraft/block/TransparentBlock.java` | `-` | `-` | NOT_STARTED |
 | `net/minecraft/block/TrapdoorBlock.java` | `-` | `-` | NOT_STARTED |
 | `net/minecraft/block/TrappedChestBlock.java` | `-` | `-` | NOT_STARTED |
@@ -1416,14 +1418,14 @@ Structure-generation notes:
 | `net/minecraft/block/WallRedstoneTorchBlock.java` | `-` | `-` | NOT_STARTED |
 | `net/minecraft/block/WallSignBlock.java` | `-` | `-` | NOT_STARTED |
 | `net/minecraft/block/WallSkullBlock.java` | `-` | `-` | NOT_STARTED |
-| `net/minecraft/block/WallTorchBlock.java` | `-` | `-` | NOT_STARTED |
+| `net/minecraft/block/WallTorchBlock.java` | `block/BlockClass.h` | `block/BlockClass.cpp` | PARTIAL (TorchBlock wall variant) |
 | `net/minecraft/block/WallWitherSkullBlock.java` | `-` | `-` | NOT_STARTED |
 | `net/minecraft/block/Waterloggable.java` | `-` | `-` | NOT_STARTED |
 | `net/minecraft/block/WeightedPressurePlateBlock.java` | `-` | `-` | NOT_STARTED |
 | `net/minecraft/block/WetSpongeBlock.java` | `-` | `-` | NOT_STARTED |
 | `net/minecraft/block/WitherRoseBlock.java` | `-` | `-` | NOT_STARTED |
 | `net/minecraft/block/WitherSkullBlock.java` | `-` | `-` | NOT_STARTED |
-| `net/minecraft/block/WoodButtonBlock.java` | `-` | `-` | NOT_STARTED |
+| `net/minecraft/block/WoodButtonBlock.java` | `block/BlockClass.h` | `block/BlockClass.cpp` | PARTIAL (ButtonBlock) |
 | `net/minecraft/block/dispenser/BlockPlacementDispenserBehavior.java` | `-` | `-` | NOT_STARTED |
 | `net/minecraft/block/dispenser/BoatDispenserBehavior.java` | `-` | `-` | NOT_STARTED |
 | `net/minecraft/block/dispenser/DispenserBehavior.java` | `-` | `-` | NOT_STARTED |
@@ -2689,7 +2691,7 @@ Structure-generation notes:
 | `net/minecraft/structure/ShipwreckGenerator.java` | `world/structure/ShipwreckGenerator.h` | `world/structure/ShipwreckGenerator.cpp` | COMPLETE |
 | `net/minecraft/structure/SimpleStructurePiece.java` | `-` | `-` | NOT_STARTED |
 | `net/minecraft/structure/SnowyVillageData.java` | `world/structure/SnowyVillageData.h` | `world/structure/SnowyVillageData.cpp` | COMPLETE |
-| `net/minecraft/structure/StrongholdGenerator.java` | `world/structure/StrongholdGenerator.h` | `-` | PARTIAL |
+| `net/minecraft/structure/StrongholdGenerator.java` | `world/structure/StrongholdGenerator.h` | `world/structure/StrongholdGenerator.cpp` | COMPLETE |
 | `net/minecraft/structure/Structure.java` | `world/structure/Structure.h` | `world/structure/Structure.cpp` | COMPLETE |
 | `net/minecraft/structure/StructureFeatures.java` | `-` | `-` | NOT_STARTED |
 | `net/minecraft/structure/StructureManager.java` | `world/structure/StructureManager.h` | `world/structure/StructureManager.cpp` | COMPLETE |

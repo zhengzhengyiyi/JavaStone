@@ -61,6 +61,10 @@ void WorldRenderer::markChunkDirty(int chunkX, int chunkZ) {
     if (blockRenderer_) blockRenderer_->markChunkDirty(chunkX, chunkZ);
 }
 
+void WorldRenderer::refreshAllChunks() {
+    if (blockRenderer_) blockRenderer_->refreshAllChunks();
+}
+
 void WorldRenderer::render(std::shared_ptr<const network::WorldSnapshot> world,
                            int width, int height,
                            double cameraX, double cameraY, double cameraZ, double cameraEyeHeight,

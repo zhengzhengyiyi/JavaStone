@@ -1,5 +1,6 @@
 #pragma once
 
+#include <array>
 #include <cstdint>
 #include <cstddef>
 #include <filesystem>
@@ -112,7 +113,15 @@ enum class BlockId : std::uint16_t {
     NETHERRACK = 97,
     SOUL_SAND = 98,
     GLOWSTONE = 99,
-    NETHER_QUARTZ_ORE = 100
+    NETHER_QUARTZ_ORE = 100,
+    END_PORTAL = 101,
+    END_PORTAL_FRAME = 102,
+    END_STONE = 103,
+    STONE_BRICKS = 104,
+    MOSSY_STONE_BRICKS = 105,
+    CRACKED_STONE_BRICKS = 106,
+    CHISELED_STONE_BRICKS = 107,
+    NETHER_BRICK_STAIRS = 108
 };
 
 struct BlockDefinition {
@@ -245,6 +254,14 @@ public:
     // Canonical state key ("k=v;k=v") for a state-variant id, "" for
     // base blocks / unknown ids.
     static std::string stateKeyOf(BlockId id);
+    // True for door state variants whose open property is true; open
+    // doors have no collision shape (Java DoorBlock.getOutlineShape).
+    static bool isDoorOpen(std::uint16_t id);
+    // Collision sub-boxes in unit block space {x0,y0,z0,x1,y1,z1}, mirroring
+    // Java's OutlineShape/VoxelShape: stairs, slabs, fences, bars, doors and
+    // end portal frames get partial shapes; other solids return one full
+    // cube; air family, fluids, plants, open doors etc. return empty.
+    static const std::vector<std::array<float, 6>>& collisionShapes(std::uint16_t id);
     static std::size_t count();
     static bool contains(const std::string& name);
     static BlockId getId(const std::string& name);

@@ -44,6 +44,16 @@ public:
     static std::vector<std::uint8_t> generateNetherBiomeMap(std::int64_t worldSeed,
                                                            int originX, int originZ,
                                                            int width, int depth);
+    // End terrain: a large end-stone island around (100, 0) with an
+    // obsidian spawn platform, plus sparse satellite islands. Biome map
+    // is uniformly "the_end".
+    static std::vector<std::uint16_t> generateEndBlockVolume(std::int64_t worldSeed,
+                                                           int originX, int originZ,
+                                                           int width, int depth,
+                                                           int minY, int height);
+    static std::vector<std::uint8_t> generateEndBiomeMap(std::int64_t worldSeed,
+                                                       int originX, int originZ,
+                                                       int width, int depth);
 };
 
 } // namespace world

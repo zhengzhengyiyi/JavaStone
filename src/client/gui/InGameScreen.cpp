@@ -52,8 +52,8 @@ std::string translated(const std::string& key) {
     return Texts::TranslatableText(key).getString();
 }
 
-const char* animalName(entity::PassiveAnimalKind kind) {
-    if (const auto* def = entity::EntityTypes::byKind(kind)) {
+const char* animalName(const entity::PassiveAnimalEntity& animal) {
+    if (const auto* def = animal.getType()) {
         const std::string& id = def->identifier;
         return id.c_str() + id.find(':') + 1;
     }
@@ -292,6 +292,32 @@ void InGameScreen::tick() {
     applyPlayerPositionUpdate();
     applyGameModeUpdate();
     applyVitalsUpdate();
+
+    // Java ClientPlayerEntity.updateNausea: standing inside a nether portal
+    // raises the portal-overlay strength (+0.0125/tick); leaving decays it
+    // (-0.05/tick). The overlay itself is drawn in renderPortalOverlay.
+    {
+        bool insidePortal = false;
+        if (snapshot_) {
+            const int bx = static_cast<int>(std::floor(player_.getX()));
+            const int by = static_cast<int>(std::floor(player_.getY()));
+            const int bz = static_cast<int>(std::floor(player_.getZ()));
+            const auto portalAt = [&](int wx, int wy, int wz) {
+                const int lx = wx - snapshot_->originX;
+                const int lz = wz - snapshot_->originZ;
+                if (lx < 0 || lx >= snapshot_->width || lz < 0 || lz >= snapshot_->depth)
+                    return false;
+                return block::Blocks::fromRawId(
+                    snapshot_->getBlock(lx, wy, lz)).name == "minecraft:nether_portal";
+            };
+            insidePortal = portalAt(bx, by, bz) || portalAt(bx, by + 1, bz);
+        }
+        if (insidePortal) {
+            portalNausea_ = std::min(1.0f, portalNausea_ + 0.0125f);
+        } else {
+            portalNausea_ = std::max(0.0f, portalNausea_ - 0.05f);
+        }
+    }
     // Java DeathScreen: dead players can't move or look; the cursor unlocks
     // so the Respawn button can be clicked, and re-locks on respawn.
     const bool playerDead = isPlayerDead();
@@ -358,7 +384,10 @@ void InGameScreen::tick() {
             y < snapshot_->minY || y >= snapshot_->minY + snapshot_->height) return false;
         const std::size_t index = (static_cast<std::size_t>(y - snapshot_->minY) * snapshot_->depth + localZ) *
                                   snapshot_->width + localX;
-        snapshot_->blocks[index] = blockId;
+        {
+            std::lock_guard<std::mutex> lock(*snapshot_->blocksMutex);
+            snapshot_->blocks[index] = blockId;
+        }
         markBlockAndAdjacentChunksDirty(x, z);
         snapshot_->revision = nextRevision_++;
         return true;
@@ -633,12 +662,15 @@ void InGameScreen::applyLoadedChunks() {
             chunk.blocks.size() != 16 * 16 * 256) continue;
         // The server already merged disk state into the chunk data it sent;
         // reloading from disk here would only risk reverting newer edits.
-        for (int y = 0; y < 256; ++y) {
-            for (int z = 0; z < 16; ++z) {
-                const std::size_t destination =
-                    (static_cast<std::size_t>(y) * snapshot_->depth + localZ + z) * snapshot_->width + localX;
-                const std::size_t source = (static_cast<std::size_t>(y) * 16 + z) * 16;
-                std::copy_n(chunk.blocks.begin() + source, 16, snapshot_->blocks.begin() + destination);
+        {
+            std::lock_guard<std::mutex> lock(*snapshot_->blocksMutex);
+            for (int y = 0; y < 256; ++y) {
+                for (int z = 0; z < 16; ++z) {
+                    const std::size_t destination =
+                        (static_cast<std::size_t>(y) * snapshot_->depth + localZ + z) * snapshot_->width + localX;
+                    const std::size_t source = (static_cast<std::size_t>(y) * 16 + z) * 16;
+                    std::copy_n(chunk.blocks.begin() + source, 16, snapshot_->blocks.begin() + destination);
+                }
             }
         }
         if (chunk.biomes.size() == 256) {
@@ -673,7 +705,10 @@ void InGameScreen::predictBlock(int x, int y, int z, std::uint16_t state) {
     const std::size_t index = (static_cast<std::size_t>(y - snapshot_->minY) * snapshot_->depth + localZ) *
                               snapshot_->width + localX;
     if (snapshot_->blocks[index] == state) return;
-    snapshot_->blocks[index] = state;
+    {
+        std::lock_guard<std::mutex> lock(*snapshot_->blocksMutex);
+        snapshot_->blocks[index] = state;
+    }
     markBlockAndAdjacentChunksDirty(x, z);
     snapshot_->revision = nextRevision_++;
 }
@@ -695,7 +730,10 @@ void InGameScreen::applyBlockUpdates() {
         const std::size_t index = (static_cast<std::size_t>(update.y - snapshot_->minY) * snapshot_->depth + localZ) *
                                   snapshot_->width + localX;
         if (snapshot_->blocks[index] == update.state) continue;
-        snapshot_->blocks[index] = update.state;
+        {
+            std::lock_guard<std::mutex> lock(*snapshot_->blocksMutex);
+            snapshot_->blocks[index] = update.state;
+        }
         markBlockAndAdjacentChunksDirty(update.x, update.z);
         changed = true;
     }
@@ -769,9 +807,9 @@ void InGameScreen::applyEntityDamageUpdates() {
                       update.velocityX, update.velocityY, update.velocityZ);
         if (update.sprintKnockback) player_.applySuccessfulSprintAttack();
         const std::string feedback = update.dead
-            ? std::string("The ") + animalName((*animal)->getKind()) + " died."
+            ? std::string("The ") + animalName(**animal) + " died."
             : std::string(update.critical ? "Critical hit: " : update.strong ? "Strong hit: " : "Hit ") +
-                animalName((*animal)->getKind()) + " (" +
+                animalName(**animal) + " (" +
                 std::to_string(static_cast<int>(update.health)) + "/" +
                 std::to_string(static_cast<int>((*animal)->getMaxHealth())) + ")";
         chatMessages_.push_back(feedback);
@@ -846,9 +884,9 @@ void InGameScreen::applyEntitySpawnUpdates() {
         const bool exists = std::any_of(passiveAnimals_.begin(), passiveAnimals_.end(),
             [&](const auto& animal) { return animal && animal->getId() == update.entityId; });
         if (exists) continue;
-        const auto kind = entity::EntityTypes::kindForId(update.kind);
+        // entityData is the EntityTypes registry raw id — arbitrary types.
         passiveAnimals_.push_back(std::make_shared<entity::PassiveAnimalEntity>(
-            kind, update.entityId, update.x, update.y, update.z));
+            update.kind, update.entityId, update.x, update.y, update.z));
     }
     // Once the server's spawn stream is flowing, any locally-predicted animal
     // the server never confirmed is a ghost — remove it so it cannot be seen
@@ -936,8 +974,20 @@ void InGameScreen::applyDimensionChange() {
     receivedEntitySpawns_ = false;
     {
         std::lock_guard<std::mutex> lock(chunkLoadQueue_->mutex);
-        chunkLoadQueue_->chunks.clear();
-        chunkLoadQueue_->blockUpdates.clear();
+        // Chunk packets for the NEW dimension can already be queued — the
+        // server starts streaming the moment it sends this packet, and the
+        // bridge delivers them before this tick runs. Keep them (they are
+        // applied right after the snapshot is rebuilt); only drop chunks
+        // streamed for the old dimension.
+        const int newDimension = *pending;
+        auto& queuedChunks = chunkLoadQueue_->chunks;
+        queuedChunks.erase(std::remove_if(queuedChunks.begin(), queuedChunks.end(),
+            [newDimension](const LoadedChunk& chunk) { return chunk.dimension != newDimension; }),
+            queuedChunks.end());
+        auto& queuedBlockUpdates = chunkLoadQueue_->blockUpdates;
+        queuedBlockUpdates.erase(std::remove_if(queuedBlockUpdates.begin(), queuedBlockUpdates.end(),
+            [newDimension](const ChunkLoadQueue::BlockUpdate& update) { return update.dimension != newDimension; }),
+            queuedBlockUpdates.end());
         chunkLoadQueue_->entitySpawnUpdates.clear();
         chunkLoadQueue_->entityPositionUpdates.clear();
         chunkLoadQueue_->entityDamageUpdates.clear();
@@ -964,7 +1014,13 @@ void InGameScreen::applyDimensionChange() {
     snapshotCentreZ_ = centerChunkZ * 16;
     pendingCenterChunkX_ = centerChunkX;
     pendingCenterChunkZ_ = centerChunkZ;
-    expandedSnapshotPrepared_ = true;
+    // Leave expandedSnapshotPrepared_ false so maybeRechunk() builds the
+    // FULL view-distance snapshot before applyLoadedChunks accepts any
+    // chunk. Marking it prepared here used to leave a 16x16 stub in place:
+    // every streamed chunk outside the center cell was discarded by the
+    // bounds check, and since the server never resends "sent" chunks the
+    // destination dimension kept permanent holes until rejoin.
+    expandedSnapshotPrepared_ = false;
     initialMeshSubmitted_ = true;
     viewDistanceChanged_ = true;
 }
@@ -999,12 +1055,15 @@ void InGameScreen::unloadChunksOutsideViewDistance() {
             // Unload chunk if outside circular view distance
             if (!world::ChunkDistance::isWithinCircularViewDistance(dx, dz, watchDistance)) {
                 // Clear chunk data (set to air/blocks=0)
-                for (int y = 0; y < 256; ++y) {
-                    for (int z = 0; z < 16; ++z) {
-                        for (int x = 0; x < 16; ++x) {
-                            const std::size_t index = (static_cast<std::size_t>(y) * snapshot_->depth + chunkZ * 16 + z) *
-                                                     snapshot_->width + chunkX * 16 + x;
-                            snapshot_->blocks[index] = 0; // Air block
+                {
+                    std::lock_guard<std::mutex> lock(*snapshot_->blocksMutex);
+                    for (int y = 0; y < 256; ++y) {
+                        for (int z = 0; z < 16; ++z) {
+                            for (int x = 0; x < 16; ++x) {
+                                const std::size_t index = (static_cast<std::size_t>(y) * snapshot_->depth + chunkZ * 16 + z) *
+                                                         snapshot_->width + chunkX * 16 + x;
+                                snapshot_->blocks[index] = 0; // Air block
+                            }
                         }
                     }
                 }
@@ -1148,6 +1207,29 @@ void InGameScreen::render(const DrawContext& context, double /*mouseX*/, double 
         context.fill(cx - 1, cy - 5,  2, 10, 0xffffffff);
     }
 
+    // Java InGameHud.renderPortalOverlay: the portal sprite stretched over
+    // the whole screen, alpha = f^4 * 0.8 + 0.2 (f = nausea strength).
+    // The texture is a 16x512 strip — 32 frames animated at ~20 fps.
+    if (portalNausea_ > 0.0f && context.image) {
+        float f = portalNausea_;
+        float alpha;
+        if (f < 1.0f) {
+            f *= f;
+            f *= f;
+            alpha = f * 0.8f + 0.2f;
+        } else {
+            alpha = 1.0f;
+        }
+        const auto nowMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::steady_clock::now().time_since_epoch()).count();
+        const int frame = static_cast<int>(nowMs / 50) % 32;
+        const unsigned int tint =
+            (static_cast<unsigned int>(alpha * 255.0f) << 24) | 0x00ffffffu;
+        context.image("minecraft/textures/block/nether_portal.png",
+                      0, 0, width_, height_,
+                      0, frame * 16, 16, 16, 16, 512, tint);
+    }
+
     // Render hotbar and HUD
     if (inGameHud_) {
         inGameHud_->render(context, width_, height_);
@@ -1215,6 +1297,13 @@ bool InGameScreen::keyPressed(int key) {
         cameraPerspective_ = (cameraPerspective_ + 1) % 3;
         return true;
     }
+    // "]" or F3+A: rebuild every chunk mesh client-side. Useful for chasing
+    // stale/missing chunk geometry; touches no world data.
+    if (key == GLFW_KEY_RIGHT_BRACKET ||
+        (key == GLFW_KEY_A && window_.isKeyDown(GLFW_KEY_F3))) {
+        if (gameRenderer_) gameRenderer_->refreshAllChunks();
+        return true;
+    }
     // Hotbar slot selection (1-9 keys)
     if (key >= GLFW_KEY_1 && key <= GLFW_KEY_9) {
         if (gameMode_ == "spectator") return true;
@@ -1266,6 +1355,20 @@ bool InGameScreen::mouseClicked(double mouseX, double mouseY, int button) {
         if (tryAttackAnimal()) return true;
         if (gameMode_ == "adventure") return true;
         const auto hit = raycastBlock(kBlockReach);
+        if (hit && snapshot_) {
+            // Nether portal cells are unbreakable by hand (Java: they only
+            // pop when the obsidian frame breaks) — don't mine or predict.
+            const int lx = hit->pos.getX() - snapshot_->originX;
+            const int lz = hit->pos.getZ() - snapshot_->originZ;
+            if (lx >= 0 && lz >= 0 && lx < snapshot_->width && lz < snapshot_->depth &&
+                hit->pos.getY() >= snapshot_->minY &&
+                hit->pos.getY() < snapshot_->minY + snapshot_->height &&
+                block::Blocks::fromRawId(
+                    snapshot_->getBlock(lx, hit->pos.getY(), lz)).name ==
+                    "minecraft:nether_portal") {
+                return true;
+            }
+        }
         if (hit) {
             miningHeld_ = true;
             miningPosition_ = hit->pos;
@@ -1424,7 +1527,14 @@ std::optional<InGameScreen::BlockRaycastHit> InGameScreen::raycastBlock(double m
         const std::uint16_t hitId = snapshot_->getBlock(localX, blockY, localZ);
         // Fluids have no collision shape in Java — block picking passes
         // through water/lava, so they can never be mined or targeted.
-        if (hitId != 0 && !block::Blocks::fromRawId(hitId).fluid) {
+        // Air-family blocks (air/cave_air/void_air) likewise have no
+        // outline shape — stronghold interiors are cave_air, so without
+        // this check clicks land on invisible cells in front of frames.
+        const auto& hitDef = block::Blocks::fromRawId(hitId);
+        const bool airFamily = hitDef.name == "minecraft:air" ||
+            hitDef.name == "minecraft:cave_air" ||
+            hitDef.name == "minecraft:void_air";
+        if (hitId != 0 && !hitDef.fluid && !airFamily) {
             const float hitX = static_cast<float>(std::clamp(startX + dirX * distance - blockX, 0.0, 1.0));
             const float hitY = static_cast<float>(std::clamp(startY + dirY * distance - blockY, 0.0, 1.0));
             const float hitZ = static_cast<float>(std::clamp(startZ + dirZ * distance - blockZ, 0.0, 1.0));
@@ -1550,7 +1660,7 @@ void InGameScreen::spawnPassiveAnimalsForChunk(
         });
         if (exists) continue;
         auto animal = std::make_shared<entity::PassiveAnimalEntity>(
-            spawn.kind, spawn.entityId, spawn.x, spawn.y, spawn.z);
+            spawn.typeId, spawn.entityId, spawn.x, spawn.y, spawn.z);
         if (clientWorld_->doesNotCollide(animal->getBoundingBox())) passiveAnimals_.push_back(std::move(animal));
     }
     spawnedAnimalChunks_.insert({chunkX, chunkZ});

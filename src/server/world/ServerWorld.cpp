@@ -123,43 +123,156 @@ bool ServerWorld::setBlockRaw(int x, int y, int z, std::uint16_t blockId) {
     const int localX = x - chunkX * 16;
     const int localZ = z - chunkZ * 16;
     const std::size_t index = (static_cast<std::size_t>(y) * 16 + localZ) * 16 + localX;
+    // Writes the cell and records the change. Caller must hold chunksMutex_.
+    auto writeBlock = [&](ChunkData& chunk) -> bool {
+        std::uint16_t& currentBlock = chunk.blocks[index];
+        // No change -> report false so fluid spread doesn't retrigger
+        // neighbor notifications (and reschedule) every tick forever.
+        if (currentBlock == blockId) return false;
+        if (isPortalBlockId(currentBlock))
+            portalBlocks_.erase({x, y, z});
+        currentBlock = blockId;
+        if (isPortalBlockId(blockId))
+            portalBlocks_.insert({x, y, z});
+        dirtyChunks_[{chunkX, chunkZ}] = ++chunkRevision_;
+        {
+            std::lock_guard<std::mutex> changeLock(blockChangeMutex_);
+            pendingBlockChanges_.push_back({x, y, z, blockId});
+        }
+        return true;
+    };
+    bool changed = false;
+    bool chunkMissing = false;
     {
         std::lock_guard<std::mutex> lock(chunksMutex_);
         if (ChunkData* chunk = findChunkLocked(chunkX, chunkZ)) {
-            std::uint16_t& currentBlock = chunk->blocks[index];
-            // No change -> report false so fluid spread doesn't retrigger
-            // neighbor notifications (and reschedule) every tick forever.
-            if (currentBlock == blockId) return false;
-            if (isPortalBlockId(currentBlock))
-                portalBlocks_.erase({x, y, z});
-            currentBlock = blockId;
-            if (isPortalBlockId(blockId))
-                portalBlocks_.insert({x, y, z});
-            dirtyChunks_[{chunkX, chunkZ}] = ++chunkRevision_;
-            {
-                std::lock_guard<std::mutex> changeLock(blockChangeMutex_);
-                pendingBlockChanges_.push_back({x, y, z, blockId});
-            }
-            return true;
+            changed = writeBlock(*chunk);
+        } else {
+            chunkMissing = true;
         }
     }
-    ensureChunk(chunkX, chunkZ);
-    std::lock_guard<std::mutex> lock(chunksMutex_);
-    ChunkData* chunk = findChunkLocked(chunkX, chunkZ);
-    if (!chunk) return false;
-    std::uint16_t& currentBlock = chunk->blocks[index];
-    if (currentBlock == blockId) return false;
-    if (isPortalBlockId(currentBlock))
-        portalBlocks_.erase({x, y, z});
-    currentBlock = blockId;
-    if (isPortalBlockId(blockId))
-        portalBlocks_.insert({x, y, z});
-    dirtyChunks_[{chunkX, chunkZ}] = ++chunkRevision_;
-    {
-        std::lock_guard<std::mutex> changeLock(blockChangeMutex_);
-        pendingBlockChanges_.push_back({x, y, z, blockId});
+    if (chunkMissing) {
+        ensureChunk(chunkX, chunkZ);
+        std::lock_guard<std::mutex> lock(chunksMutex_);
+        if (ChunkData* chunk = findChunkLocked(chunkX, chunkZ))
+            changed = writeBlock(*chunk);
     }
+    if (changed) afterBlockChangePortalCheck(x, y, z, blockId);
+    return changed;
+}
+
+namespace {
+
+// Maps portal-plane coordinates (w = spanning axis, y = height,
+// t = thin axis) back to world coordinates for the given plane axis.
+inline void portalPlanePos(char axis, int w, int y, int t,
+                           int& x, int& yy, int& z) {
+    if (axis == 'x') { x = w; yy = y; z = t; }
+    else             { x = t; yy = y; z = w; }
+}
+
+// Bounds the structure scan like Java's NetherPortalSizer (21) with
+// headroom for hand-built larger portals.
+constexpr int kPortalScanLimit = 32;
+
+} // namespace
+
+bool ServerWorld::portalPlaneBounds(int px, int py, int pz, char axis,
+                                    PortalPlaneBounds& out) {
+    const int w0 = axis == 'x' ? px : pz;
+    const int t0 = axis == 'x' ? pz : px;
+    auto isPortalCell = [&](int w, int y, int t) {
+        int x, yy, z;
+        portalPlanePos(axis, w, y, t, x, yy, z);
+        return isPortalBlockId(getBlock(x, yy, z));
+    };
+    if (!isPortalCell(w0, py, t0)) return false;
+    out.t = t0;
+    out.wMin = out.wMax = w0;
+    out.yMin = out.yMax = py;
+    while (out.wMin - 1 >= w0 - kPortalScanLimit &&
+           isPortalCell(out.wMin - 1, py, t0)) --out.wMin;
+    while (out.wMax + 1 <= w0 + kPortalScanLimit &&
+           isPortalCell(out.wMax + 1, py, t0)) ++out.wMax;
+    while (out.yMin - 1 >= py - kPortalScanLimit &&
+           isPortalCell(w0, out.yMin - 1, t0)) --out.yMin;
+    while (out.yMax + 1 <= py + kPortalScanLimit &&
+           isPortalCell(w0, out.yMax + 1, t0)) ++out.yMax;
     return true;
+}
+
+bool ServerWorld::portalPlaneIntact(int px, int py, int pz, char axis) {
+    PortalPlaneBounds b;
+    if (!portalPlaneBounds(px, py, pz, axis, b)) return true;
+    auto cellId = [&](int w, int y, int t) {
+        int x, yy, z;
+        portalPlanePos(axis, w, y, t, x, yy, z);
+        return getBlock(x, yy, z);
+    };
+    // Every cell inside the rectangle must still be a portal block —
+    // a hole means the structure is broken (Java counts
+    // foundPortalBlocks == width * height).
+    for (int w = b.wMin; w <= b.wMax; ++w)
+        for (int y = b.yMin; y <= b.yMax; ++y)
+            if (!isPortalBlockId(cellId(w, y, b.t))) return false;
+    // The one-block border must be obsidian on all four sides and corners.
+    auto isObsidian = [&](int w, int y, int t) {
+        return block::Blocks::fromRawId(cellId(w, y, t)).name ==
+               "minecraft:obsidian";
+    };
+    for (int y = b.yMin; y <= b.yMax; ++y)
+        if (!isObsidian(b.wMin - 1, y, b.t) || !isObsidian(b.wMax + 1, y, b.t))
+            return false;
+    for (int w = b.wMin; w <= b.wMax; ++w)
+        if (!isObsidian(w, b.yMin - 1, b.t) || !isObsidian(w, b.yMax + 1, b.t))
+            return false;
+    return isObsidian(b.wMin - 1, b.yMin - 1, b.t) &&
+           isObsidian(b.wMax + 1, b.yMin - 1, b.t) &&
+           isObsidian(b.wMin - 1, b.yMax + 1, b.t) &&
+           isObsidian(b.wMax + 1, b.yMax + 1, b.t);
+}
+
+void ServerWorld::clearPortalPlane(const PortalPlaneBounds& bounds, char axis) {
+    for (int w = bounds.wMin; w <= bounds.wMax; ++w) {
+        for (int y = bounds.yMin; y <= bounds.yMax; ++y) {
+            int x, yy, z;
+            portalPlanePos(axis, w, y, bounds.t, x, yy, z);
+            if (isPortalBlockId(getBlock(x, yy, z)))
+                setBlockRaw(x, yy, z,
+                            static_cast<std::uint16_t>(block::BlockId::AIR));
+        }
+    }
+}
+
+void ServerWorld::afterBlockChangePortalCheck(int x, int y, int z,
+                                              std::uint16_t newBlockId) {
+    // Portal cells being (re)placed never trigger validation — Java only
+    // revalidates on neighbor updates from non-portal blocks.
+    if (isPortalBlockId(newBlockId)) return;
+    static const int kOffsets[6][3] = {
+        {1, 0, 0}, {-1, 0, 0}, {0, 1, 0}, {0, -1, 0}, {0, 0, 1}, {0, 0, -1}};
+    for (const auto& o : kOffsets) {
+        const int nx = x + o[0], ny = y + o[1], nz = z + o[2];
+        const std::uint16_t nid = getBlock(nx, ny, nz);
+        if (!isPortalBlockId(nid)) continue;
+        // The cell's axis prop names its plane; legacy base-id portals
+        // (no props) try both planes like Java's createAreaHelper.
+        const std::string key = block::Blocks::stateKeyOf(
+            static_cast<block::BlockId>(nid));
+        if (key == "axis=x" || key == "axis=z") {
+            const char axis = key.back();
+            if (portalPlaneIntact(nx, ny, nz, axis)) continue;
+            PortalPlaneBounds b;
+            if (portalPlaneBounds(nx, ny, nz, axis, b)) clearPortalPlane(b, axis);
+        } else {
+            const bool okX = portalPlaneIntact(nx, ny, nz, 'x');
+            const bool okZ = portalPlaneIntact(nx, ny, nz, 'z');
+            if (okX || okZ) continue;
+            PortalPlaneBounds bx, bz;
+            if (portalPlaneBounds(nx, ny, nz, 'x', bx)) clearPortalPlane(bx, 'x');
+            if (portalPlaneBounds(nx, ny, nz, 'z', bz)) clearPortalPlane(bz, 'z');
+        }
+    }
 }
 
 std::vector<ServerWorld::BlockChange> ServerWorld::drainBlockChanges() {
@@ -219,8 +332,16 @@ bool ServerWorld::collides(const Math::Box& box) {
                 if (!chunk) continue;
                 const std::uint16_t blockId =
                     chunk->blocks[(static_cast<std::size_t>(y) * 16 + localZ) * 16 + localX];
-                if (!block::Blocks::fromRawId(blockId).solid) continue;
-                if (box.intersects(x, y, z, x + 1.0, y + 1.0, z + 1.0)) return true;
+                // Java OutlineShape/VoxelShape collision: stairs, slabs,
+                // fences, bars, doors and end portal frames are partial;
+                // air family, fluids, plants and open doors have none.
+                const auto& shapes = block::Blocks::collisionShapes(blockId);
+                if (shapes.empty()) continue;
+                for (const auto& s : shapes) {
+                    if (box.intersects(x + s[0], y + s[1], z + s[2],
+                                       x + s[3], y + s[4], z + s[5]))
+                        return true;
+                }
             }
         }
     }
@@ -371,6 +492,11 @@ ServerWorld::ChunkData ServerWorld::makeChunkData(int chunkX, int chunkZ) const 
         data.blocks = ::world::ChunkSerializer::generateNetherBlockVolume(
             seed_, chunkX * 16, chunkZ * 16, 16, 16, 0, 256);
         data.biomes = ::world::ChunkSerializer::generateNetherBiomeMap(
+            seed_, chunkX * 16, chunkZ * 16, 16, 16);
+    } else if (dimension_ == ::world::Dimension::End) {
+        data.blocks = ::world::ChunkSerializer::generateEndBlockVolume(
+            seed_, chunkX * 16, chunkZ * 16, 16, 16, 0, 256);
+        data.biomes = ::world::ChunkSerializer::generateEndBiomeMap(
             seed_, chunkX * 16, chunkZ * 16, 16, 16);
     } else {
         data.blocks = ::world::ChunkSerializer::generateBlockVolume(
@@ -834,6 +960,14 @@ std::optional<ServerWorld::RaycastHit> ServerWorld::raycastBlock(
     while (distance <= maxDistance) {
         const std::uint16_t id = getBlock(blockX, blockY, blockZ);
         bool hittable = id != 0;
+        if (hittable) {
+            const auto& def = block::Blocks::fromRawId(id);
+            // Air-family blocks have no outline shape in Java — raycasts
+            // pass through them (stronghold interiors are cave_air).
+            if (def.name == "minecraft:air" || def.name == "minecraft:cave_air" ||
+                def.name == "minecraft:void_air")
+                hittable = false;
+        }
         if (hittable) {
             const FluidSample fluid = sampleFluid(id);
             if (fluid.kind != kFluidNone) {

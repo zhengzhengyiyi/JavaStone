@@ -20,8 +20,10 @@
 #include <condition_variable>
 #include <functional>
 #include <deque>
+#include <map>
 #include <mutex>
 #include <thread>
+#include <tuple>
 #include <unordered_map>
 #include <vector>
 
@@ -111,6 +113,9 @@ private:
     void dropBlockLoot(std::uint16_t blockState, double x, double y, double z);
     void dropEntityLoot(const std::string& entityName, double x, double y, double z);
     void tickDroppedItems();
+    // Java MobSpawnerBaseLogic: monster_spawner blocks near the player
+    // periodically spawn mobs (zombie pigman in the Nether, pig elsewhere).
+    void tickMobSpawners();
     bool tryPickupDroppedItem(entity::ItemEntity& item);
     // Dimension system (Java ServerWorld per dimension + portal travel):
     // each dimension owns a ServerWorld + ServerChunkManager; the player
@@ -131,6 +136,12 @@ private:
     void tickPortalTravel();
     void beginPortalTravel();
     void travelThroughPortal();
+    // End portal crossing: Overworld <-> End via the stronghold portal and
+    // the End's exit portal (creates the 3x3 end_portal + bedrock ring).
+    void travelEndPortal();
+    void ensureEndExitPortal();
+    // EyeOfEnderItem use(): locate nearest stronghold, spawn homing eye.
+    bool throwEyeOfEnder();
     // Java PortalForcer: find a lit portal near the target position, or
     // build a new obsidian frame portal when none exists.
     std::optional<std::array<int, 3>> findPortalNear(world::ServerWorld& world,
@@ -149,8 +160,10 @@ private:
     // the owning unique_ptrs live in the per-dimension slots below.
     std::unique_ptr<world::ServerWorld> overworldWorld_;
     std::unique_ptr<world::ServerWorld> netherWorld_;
+    std::unique_ptr<world::ServerWorld> endWorld_;
     std::unique_ptr<world::ServerChunkManager> overworldChunkManager_;
     std::unique_ptr<world::ServerChunkManager> netherChunkManager_;
+    std::unique_ptr<world::ServerChunkManager> endChunkManager_;
     world::ServerWorld* serverWorld_ = nullptr;
     world::ServerChunkManager* chunkManager_ = nullptr;
     ::world::Dimension playerDimension_ = ::world::Dimension::Overworld;
@@ -160,6 +173,19 @@ private:
     // destination dimension's chunk workers time to generate around the
     // arrival point so travelThroughPortal doesn't generate synchronously.
     int portalTravelDelayTicks_ = 0;
+    // Set when the player entered the portal while the travel cooldown was
+    // still running: edge-triggered travel would otherwise latch
+    // portalStanding_ and never fire once the cooldown expires, leaving the
+    // player stuck inside until they step out and back in.
+    bool portalEntryDuringCooldown_ = false;
+    // True while the portal the player is standing in is an End portal
+    // (decides which travel path tickPortalTravel takes).
+    bool portalTravelIsEnd_ = false;
+    // Overworld position to return to when leaving the End through its
+    // exit portal (Java returns you to your pre-End coords).
+    bool endReturnValid_ = false;
+    double endReturnX_ = 0.0, endReturnY_ = 0.0, endReturnZ_ = 0.0;
+    float endReturnYaw_ = 0.0f, endReturnPitch_ = 0.0f;
     int lastViewDistance_ = 8;
     // Cached safe spawn inside the Nether (computed on first use).
     bool netherSpawnComputed_ = false;
@@ -217,6 +243,9 @@ private:
     std::chrono::duration<double> animalTickRemainder_{};
     std::mutex animalsMutex_;
     std::unordered_map<int, std::shared_ptr<entity::PassiveAnimalEntity>> animals_;
+    // Per-spawner spawn delays keyed by (dimension, x, y, z); Java's
+    // MobSpawnerBaseLogic spawnDelay (200..800 ticks between activations).
+    std::map<std::tuple<int, int, int, int>, int> spawnerDelays_;
     // Entity IDs erased in advanceAnimalsToNow, flushed as despawn packets by
     // broadcastAnimalPositions. Guarded by animalsMutex_.
     std::deque<int> pendingEntityDespawns_;

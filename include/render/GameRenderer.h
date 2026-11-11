@@ -18,6 +18,7 @@ public:
 
     void initialize(const std::filesystem::path& assetRoot = "assets");
     void markChunkDirty(int chunkX, int chunkZ);
+    void refreshAllChunks();
     void render(std::shared_ptr<const network::WorldSnapshot> world, int width, int height,
                 double cameraX, double cameraY, double cameraZ, float cameraYaw, float cameraPitch,
                 float fieldOfView,

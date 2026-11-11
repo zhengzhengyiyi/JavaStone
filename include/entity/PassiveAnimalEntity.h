@@ -4,12 +4,15 @@
 #include "entity/ai/AiContext.h"
 #include "entity/ai/goal/GoalSelector.h"
 #include "util/math/Box.h"
+#include "world/Dimension.h"
 
 #include <functional>
 #include <random>
 #include <vector>
 
 namespace entity {
+
+struct EntityTypeDefinition;
 
 enum class PassiveAnimalKind {
     COW,
@@ -19,7 +22,9 @@ enum class PassiveAnimalKind {
 
 struct PassiveAnimalSpawn {
     std::int32_t entityId = 0;
-    PassiveAnimalKind kind = PassiveAnimalKind::COW;
+    // EntityTypes registry raw id — arbitrary types, not just the legacy
+    // PassiveAnimalKind enum.
+    int typeId = 0;
     double x = 0.0;
     double y = 0.0;
     double z = 0.0;
@@ -29,14 +34,28 @@ std::vector<PassiveAnimalSpawn> generatePassiveAnimalSpawns(
     std::int64_t worldSeed, int chunkX, int chunkZ,
     const std::vector<std::uint16_t>& chunkBlocks);
 
+// Nether monster spawning (Java NetherBiome MONSTER entries: zombie
+// pigman weight 100, ghast weight 50). Scans for netherrack surface
+// columns in the chunk's 16x128 block volume.
+std::vector<PassiveAnimalSpawn> generateNetherMobSpawns(
+    std::int64_t worldSeed, int chunkX, int chunkZ,
+    const std::vector<std::uint16_t>& chunkBlocks);
+
 class PassiveAnimalEntity final : public ::LivingEntity {
 public:
-    PassiveAnimalEntity(PassiveAnimalKind kind, std::int32_t id, double x, double y, double z);
+    PassiveAnimalEntity(int typeId, std::int32_t id, double x, double y, double z);
 
     void tick() override;
     void tickWithCollision(const std::function<bool(const Math::Box&)>& collides,
                            const ai::AiContext& context = {});
-    PassiveAnimalKind getKind() const { return kind_; }
+    int getTypeId() const { return typeId_; }
+    const EntityTypeDefinition* getType() const;
+    PassiveAnimalKind getKind() const;
+    bool isFlying() const;
+    // Dimension the entity lives in (server assigns at spawn; the client
+    // only ever holds entities of its current dimension).
+    ::world::Dimension getDimension() const { return dimension_; }
+    void setDimension(::world::Dimension dimension) { dimension_ = dimension; }
     Math::Box getBoundingBox() const;
     bool damage(float amount);
     void applyKnockback(double impulseX, double strength, double impulseZ);
@@ -74,7 +93,8 @@ private:
     void dropLoot();
     void initGoals();
 
-    PassiveAnimalKind kind_;
+    int typeId_ = 0;
+    ::world::Dimension dimension_ = ::world::Dimension::Overworld;
     double width_;
     double height_;
     double groundY_ = 0.0;

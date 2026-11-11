@@ -17,7 +17,13 @@ public:
 };
 
 IntegratedGameSession::IntegratedGameSession() : state_(std::make_unique<State>()) {}
-IntegratedGameSession::~IntegratedGameSession() = default;
+IntegratedGameSession::~IntegratedGameSession() {
+    // Quiesce the bridge's server-dispatch thread while client and
+    // server are both still fully alive; State's members would otherwise
+    // be destroyed server-first while a queued C2S packet could still be
+    // mid-dispatch into the dead IntegratedServer.
+    state_->bridge->shutdown();
+}
 
 void IntegratedGameSession::start(
     std::int64_t worldSeed,

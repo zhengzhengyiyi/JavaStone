@@ -146,8 +146,11 @@ bool FlintAndSteelItem::tryIgnitePortal(ItemUsageContext& context) {
                 framed = false;
             if (!framed) continue;
 
-            // Light it: fill the interior with portal blocks.
-            const std::string axis = normalAxis == 0 ? "x" : "z";
+            // Light it: fill the interior with portal blocks. Java's
+            // NetherPortalBlock.AXIS is the horizontal axis the portal
+            // plane SPANS (PortalForcer: af == 0 ? Z : X) — i.e. uAxis,
+            // not the frame normal.
+            const std::string axis = uAxis == 0 ? "x" : "z";
             const std::uint16_t portalId = static_cast<std::uint16_t>(
                 block::Blocks::stateId("minecraft:nether_portal",
                                        {{"axis", axis}}));

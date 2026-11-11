@@ -4,6 +4,8 @@
 #include "network/Packet.h"
 
 #include <cstdint>
+#include <memory>
+#include <mutex>
 #include <string>
 #include <vector>
 
@@ -17,6 +19,12 @@ struct WorldSnapshot {
     std::int32_t depth = 0;
     std::int32_t height = 0;
     std::vector<std::uint16_t> blocks;
+    // Mesh builds read `blocks` on worker threads while the client applies
+    // block/chunk updates on the main thread; guard the array so a mesh can
+    // never capture torn data (which showed up as faces missing until the
+    // chunk happened to be rebuilt). Shared so copies of the snapshot keep
+    // guarding the same underlying block data.
+    std::shared_ptr<std::mutex> blocksMutex = std::make_shared<std::mutex>();
     std::vector<std::uint8_t> biomes;
     std::vector<std::uint8_t> loadedChunks;
     std::uint64_t revision = 0;

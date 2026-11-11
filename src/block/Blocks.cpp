@@ -211,7 +211,15 @@ const std::vector<BlockDefinition> seedDefinitions = {
     {BlockId::NETHERRACK, "minecraft:netherrack", true, false, true, false},
     {BlockId::SOUL_SAND, "minecraft:soul_sand", true, false, false, false, 0.8f},
     {BlockId::GLOWSTONE, "minecraft:glowstone", true, false, true, false},
-    {BlockId::NETHER_QUARTZ_ORE, "minecraft:nether_quartz_ore", true, false, true, false}
+    {BlockId::NETHER_QUARTZ_ORE, "minecraft:nether_quartz_ore", true, false, true, false},
+    {BlockId::END_PORTAL, "minecraft:end_portal", false, false, false, false},
+    {BlockId::END_PORTAL_FRAME, "minecraft:end_portal_frame", false, false, false, false},
+    {BlockId::END_STONE, "minecraft:end_stone", true, false, true, false},
+    {BlockId::STONE_BRICKS, "minecraft:stone_bricks", true, false, true, false},
+    {BlockId::MOSSY_STONE_BRICKS, "minecraft:mossy_stone_bricks", true, false, true, false},
+    {BlockId::CRACKED_STONE_BRICKS, "minecraft:cracked_stone_bricks", true, false, true, false},
+    {BlockId::CHISELED_STONE_BRICKS, "minecraft:chiseled_stone_bricks", true, false, true, false},
+    {BlockId::NETHER_BRICK_STAIRS, "minecraft:nether_brick_stairs", false, false, true, false}
 };
 
 bool containsName(const std::string& name) {
@@ -420,6 +428,160 @@ std::string Blocks::stateKeyOf(BlockId id) {
     std::lock_guard<std::mutex> lock(g_stateMutex);
     const auto it = g_stateKeys.find(static_cast<std::uint16_t>(id));
     return it == g_stateKeys.end() ? std::string{} : it->second;
+}
+
+bool Blocks::isDoorOpen(std::uint16_t id) {
+    const auto& def = fromRawId(id);
+    if (def.name.size() < 5 ||
+        def.name.compare(def.name.size() - 5, 5, "_door") != 0)
+        return false;
+    return stateKeyOf(static_cast<BlockId>(id)).find("open=true") !=
+           std::string::npos;
+}
+
+namespace {
+
+using Shape = std::array<float, 6>;
+
+std::unordered_map<std::string, std::string> shapeProps(const std::string& key) {
+    std::unordered_map<std::string, std::string> props;
+    std::size_t pos = 0;
+    while (pos < key.size()) {
+        const auto semi = key.find(';', pos);
+        const auto eq = key.find('=', pos);
+        if (eq == std::string::npos) break;
+        props.emplace(key.substr(pos, eq - pos),
+                      key.substr(eq + 1,
+                          semi == std::string::npos ? std::string::npos : semi - eq - 1));
+        if (semi == std::string::npos) break;
+        pos = semi + 1;
+    }
+    return props;
+}
+
+bool propTrue(const std::unordered_map<std::string, std::string>& p,
+              const char* name) {
+    const auto it = p.find(name);
+    return it != p.end() && it->second == "true";
+}
+
+std::string propOf(const std::unordered_map<std::string, std::string>& p,
+                   const char* name) {
+    const auto it = p.find(name);
+    return it == p.end() ? std::string{} : it->second;
+}
+
+void stairShapes(std::vector<Shape>& out,
+                 const std::unordered_map<std::string, std::string>& p) {
+    // Java StairBlock: bottom slab + upper step on the facing half;
+    // top half mirrors vertically. shape=inner/outer approximated as
+    // straight (same as most engines without corner stair collision).
+    const std::string facing = propOf(p, "facing");
+    const bool top = propOf(p, "half") == "top";
+    const float y0 = top ? 0.5f : 0.0f, y1 = top ? 1.0f : 0.5f;
+    const float sy0 = top ? 0.0f : 0.5f, sy1 = top ? 0.5f : 1.0f;
+    out.push_back({0.0f, y0, 0.0f, 1.0f, y1, 1.0f});
+    if (facing == "north")      out.push_back({0.0f, sy0, 0.0f, 1.0f, sy1, 0.5f});
+    else if (facing == "south") out.push_back({0.0f, sy0, 0.5f, 1.0f, sy1, 1.0f});
+    else if (facing == "east")  out.push_back({0.5f, sy0, 0.0f, 1.0f, sy1, 1.0f});
+    else                        out.push_back({0.0f, sy0, 0.0f, 0.5f, sy1, 1.0f});
+}
+
+void fenceLikeShapes(std::vector<Shape>& out,
+                     const std::unordered_map<std::string, std::string>& p,
+                     float postLo, float postHi, float height) {
+    // Java FenceBlock/IronBarsBlock: centre post plus an arm to each
+    // connected side. Fence post is 4px wide and 1.5 blocks tall; bars
+    // use thin edge bars instead of wide arms.
+    const bool bars = postLo > 0.4f;
+    out.push_back({postLo, 0.0f, postLo, postHi, height, postHi});
+    const float arm = bars ? 0.1875f : 0.5f;
+    if (propTrue(p, "north"))
+        out.push_back(bars ? Shape{0.0f, 0.0f, 0.0f, 1.0f, height, arm}
+                           : Shape{0.0f, 0.0f, 0.0f, 1.0f, height, 0.5f});
+    if (propTrue(p, "south"))
+        out.push_back(bars ? Shape{0.0f, 0.0f, 1.0f - arm, 1.0f, height, 1.0f}
+                           : Shape{0.0f, 0.0f, 0.5f, 1.0f, height, 1.0f});
+    if (propTrue(p, "east"))
+        out.push_back(bars ? Shape{1.0f - arm, 0.0f, 0.0f, 1.0f, height, 1.0f}
+                           : Shape{0.5f, 0.0f, 0.0f, 1.0f, height, 1.0f});
+    if (propTrue(p, "west"))
+        out.push_back(bars ? Shape{0.0f, 0.0f, 0.0f, arm, height, 1.0f}
+                           : Shape{0.0f, 0.0f, 0.0f, 0.5f, height, 1.0f});
+}
+
+} // namespace
+
+const std::vector<std::array<float, 6>>& Blocks::collisionShapes(std::uint16_t id) {
+    static std::mutex mutex;
+    static std::unordered_map<std::uint16_t, std::vector<Shape>> cache;
+    static const std::vector<Shape> kEmpty;
+    static const std::vector<Shape> kFull = {{{0.0f, 0.0f, 0.0f, 1.0f, 1.0f, 1.0f}}};
+
+    {
+        std::lock_guard<std::mutex> lock(mutex);
+        const auto it = cache.find(id);
+        if (it != cache.end()) return it->second;
+    }
+
+    const auto& def = fromRawId(id);
+    std::vector<Shape> shapes;
+    const std::string shortName =
+        def.name.substr(def.name.find(':') + 1);
+    const bool airFamily = def.name == "minecraft:air" ||
+                           def.name == "minecraft:cave_air" ||
+                           def.name == "minecraft:void_air";
+
+    if (!airFamily && !def.fluid) {
+        const std::string stateKey =
+            stateKeyOf(static_cast<BlockId>(id));
+        const auto props = stateKey.empty()
+            ? std::unordered_map<std::string, std::string>{}
+            : shapeProps(stateKey);
+        const bool isDoor = shortName == "door" ||
+            (shortName.size() >= 5 &&
+             shortName.compare(shortName.size() - 5, 5, "_door") == 0);
+        const bool openDoor = isDoor && propOf(props, "open") == "true";
+
+        if (openDoor) {
+            // no collision
+        } else if (isDoor) {
+            // Java DoorBlock: thin panel at the edge the door faces.
+            const float t = 0.1875f;
+            const std::string f = propOf(props, "facing");
+            if (f == "north")      shapes.push_back({0, 0, 0, 1, 1, t});
+            else if (f == "south") shapes.push_back({0, 0, 1 - t, 1, 1, 1});
+            else if (f == "east")  shapes.push_back({1 - t, 0, 0, 1, 1, 1});
+            else if (f == "west")  shapes.push_back({0, 0, 0, t, 1, 1});
+            else                   shapes.push_back({0, 0, 0.4f, 1, 1, 0.6f});
+        } else if (def.name == "minecraft:iron_bars") {
+            fenceLikeShapes(shapes, props, 0.4375f, 0.5625f, 1.0f);
+        } else if (shortName.size() >= 6 &&
+                   shortName.compare(shortName.size() - 6, 6, "_fence") == 0) {
+            fenceLikeShapes(shapes, props, 0.375f, 0.625f, 1.5f);
+        } else if (shortName.size() >= 7 &&
+                   shortName.compare(shortName.size() - 7, 7, "_stairs") == 0) {
+            stairShapes(shapes, props);
+        } else if (shortName.size() >= 5 &&
+                   shortName.compare(shortName.size() - 5, 5, "_slab") == 0) {
+            const std::string type = propOf(props, "type");
+            if (type == "top")      shapes.push_back({0, 0.5f, 0, 1, 1, 1});
+            else if (type == "double") shapes.push_back({0, 0, 0, 1, 1, 1});
+            else                    shapes.push_back({0, 0, 0, 1, 0.5f, 1});
+        } else if (def.name == "minecraft:end_portal_frame") {
+            // Java: 13/16-tall slab plus the eye cube when filled.
+            shapes.push_back({0, 0, 0, 1, 0.8125f, 1});
+            if (propOf(props, "eye") == "true")
+                shapes.push_back({0.25f, 0.8125f, 0.25f, 0.75f, 1, 0.75f});
+        } else if (def.solid) {
+            shapes.push_back({0, 0, 0, 1, 1, 1});
+        }
+    }
+
+    std::lock_guard<std::mutex> lock(mutex);
+    auto [it, inserted] = cache.emplace(id, std::move(shapes));
+    if (!inserted) return it->second;
+    return it->second.empty() ? kEmpty : it->second;
 }
 
 std::size_t Blocks::count() {
