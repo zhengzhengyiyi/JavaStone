@@ -33,6 +33,10 @@ struct CommandSource {
     // Kills the executing player (server -> vitals + respawn). Null on the
     // client suggestion path.
     std::function<void()> killPlayer;
+    // Spawns an entity of the given EntityTypes raw id at a position in the
+    // player's current dimension (server -> animals_ + spawn packet). Null
+    // on the client suggestion path. Returns false when the type can't spawn.
+    std::function<bool(int typeId, double x, double y, double z)> spawnEntity;
 };
 
 struct CommandResult {

@@ -1,212 +1,31 @@
 #pragma once
 
-#include "world/structure/StructurePiece.h"
-#include "world/structure/StructurePieceType.h"
-#include "util/math/BlockPos.h"
-#include "util/math/Box.h"
-
-#include <vector>
-#include <memory>
-#include <random>
+#include <cstdint>
+#include <utility>
 
 namespace world::structure {
 
-class StructureManager;
-class IWorld;
+struct StructureContext;
 
+// Faithful port of Java's NetherFortressGenerator + NetherFortressFeature
+// placement: per 16-chunk region a seeded roll gives a 1/3 chance at a
+// fortress whose start chunk sits at region*16 + 4 + rand(8) per axis.
+// The start is a BridgeCrossing platform at y=64 that grows a weighted
+// graph of 13 piece types out to ~112 blocks, then shifts into the
+// 48..70 Y band — matching the Java reference.
 class NetherFortressGenerator {
 public:
-    class Piece : public StructurePiece {
-    public:
-        Piece(std::shared_ptr<StructurePieceType> type, int i);
-        Piece(std::shared_ptr<StructurePieceType> type, std::shared_ptr<CompoundTag> tag);
-        bool generate(IWorld* var1, std::mt19937* var2, const Math::BlockBox& var3, const ChunkPos& var4) override = 0;
-    };
+    static void generate(StructureContext& context);
 
-    class Bridge : public Piece {
-    public:
-        Bridge(int i, const Math::BlockBox& blockBox, std::shared_ptr<Math::Direction> direction);
-        Bridge(StructureManager* structureManager, std::shared_ptr<CompoundTag> compoundTag);
-        bool generate(IWorld* var1, std::mt19937* var2, const Math::BlockBox& var3, const ChunkPos& var4) override;
-        void toNbt(std::shared_ptr<CompoundTag> var1) override;
-        void method_14918(std::shared_ptr<StructurePiece> structurePiece,
-                         std::vector<std::shared_ptr<StructurePiece>>& list, std::mt19937* random) override;
-        static std::shared_ptr<Bridge> method_14798(const std::vector<std::shared_ptr<StructurePiece>>& list,
-                                                   std::mt19937* random, int i, int j, int k,
-                                                   std::shared_ptr<Math::Direction> direction, int l);
-    };
+    // Java NetherFortressFeature.shouldStartAt: true when (chunkX,chunkZ)
+    // is the fortress start chunk of its 16-chunk region.
+    static bool isFortressStartChunk(std::int64_t seed, int chunkX,
+                                     int chunkZ);
 
-    class BridgeCrossing : public Piece {
-    public:
-        BridgeCrossing(int i, const Math::BlockBox& blockBox, std::shared_ptr<Math::Direction> direction);
-        BridgeCrossing(StructureManager* structureManager, std::shared_ptr<CompoundTag> compoundTag);
-        bool generate(IWorld* var1, std::mt19937* var2, const Math::BlockBox& var3, const ChunkPos& var4) override;
-        void toNbt(std::shared_ptr<CompoundTag> var1) override;
-        void method_14918(std::shared_ptr<StructurePiece> structurePiece,
-                         std::vector<std::shared_ptr<StructurePiece>>& list, std::mt19937* random) override;
-        static std::shared_ptr<BridgeCrossing> method_14796(const std::vector<std::shared_ptr<StructurePiece>>& list,
-                                                           int i, int j, int k,
-                                                           std::shared_ptr<Math::Direction> direction, int l);
-    };
-
-    class BridgeEnd : public Piece {
-    public:
-        BridgeEnd(int i, const Math::BlockBox& blockBox, std::shared_ptr<Math::Direction> direction);
-        BridgeEnd(StructureManager* structureManager, std::shared_ptr<CompoundTag> compoundTag);
-        bool generate(IWorld* var1, std::mt19937* var2, const Math::BlockBox& var3, const ChunkPos& var4) override;
-        void toNbt(std::shared_ptr<CompoundTag> var1) override;
-    };
-
-    class BridgeStairs : public Piece {
-    public:
-        BridgeStairs(int i, const Math::BlockBox& blockBox, std::shared_ptr<Math::Direction> direction);
-        BridgeStairs(StructureManager* structureManager, std::shared_ptr<CompoundTag> compoundTag);
-        bool generate(IWorld* var1, std::mt19937* var2, const Math::BlockBox& var3, const ChunkPos& var4) override;
-        void toNbt(std::shared_ptr<CompoundTag> var1) override;
-        static std::shared_ptr<BridgeStairs> method_14818(const std::vector<std::shared_ptr<StructurePiece>>& list,
-                                                          int i, int j, int k, int l,
-                                                          std::shared_ptr<Math::Direction> direction);
-    };
-
-    class CorridorStairs : public Piece {
-    public:
-        CorridorStairs(int i, const Math::BlockBox& blockBox, std::shared_ptr<Math::Direction> direction);
-        CorridorStairs(StructureManager* structureManager, std::shared_ptr<CompoundTag> compoundTag);
-        bool generate(IWorld* var1, std::mt19937* var2, const Math::BlockBox& var3, const ChunkPos& var4) override;
-        void toNbt(std::shared_ptr<CompoundTag> var1) override;
-        void method_14918(std::shared_ptr<StructurePiece> structurePiece,
-                         std::vector<std::shared_ptr<StructurePiece>>& list, std::mt19937* random) override;
-        static std::shared_ptr<CorridorStairs> method_14799(const std::vector<std::shared_ptr<StructurePiece>>& list,
-                                                           int i, int j, int k,
-                                                           std::shared_ptr<Math::Direction> direction, int l);
-    };
-
-    class CorridorBalcony : public Piece {
-    public:
-        CorridorBalcony(int i, const Math::BlockBox& blockBox, std::shared_ptr<Math::Direction> direction);
-        CorridorBalcony(StructureManager* structureManager, std::shared_ptr<CompoundTag> compoundTag);
-        bool generate(IWorld* var1, std::mt19937* var2, const Math::BlockBox& var3, const ChunkPos& var4) override;
-        void toNbt(std::shared_ptr<CompoundTag> var1) override;
-        void method_14918(std::shared_ptr<StructurePiece> structurePiece,
-                         std::vector<std::shared_ptr<StructurePiece>>& list, std::mt19937* random) override;
-        static std::shared_ptr<CorridorBalcony> method_14800(const std::vector<std::shared_ptr<StructurePiece>>& list,
-                                                           int i, int j, int k,
-                                                           std::shared_ptr<Math::Direction> direction, int l);
-    };
-
-    class CorridorExit : public Piece {
-    public:
-        CorridorExit(int i, const Math::BlockBox& blockBox, std::shared_ptr<Math::Direction> direction);
-        CorridorExit(StructureManager* structureManager, std::shared_ptr<CompoundTag> compoundTag);
-        bool generate(IWorld* var1, std::mt19937* var2, const Math::BlockBox& var3, const ChunkPos& var4) override;
-        void toNbt(std::shared_ptr<CompoundTag> var1) override;
-        void method_14918(std::shared_ptr<StructurePiece> structurePiece,
-                         std::vector<std::shared_ptr<StructurePiece>>& list, std::mt19937* random) override;
-        static std::shared_ptr<CorridorExit> method_14801(const std::vector<std::shared_ptr<StructurePiece>>& list,
-                                                         std::mt19937* random, int i, int j, int k,
-                                                         std::shared_ptr<Math::Direction> direction, int l);
-    };
-
-    class CorridorCrossing : public Piece {
-    public:
-        CorridorCrossing(int i, const Math::BlockBox& blockBox, std::shared_ptr<Math::Direction> direction);
-        CorridorCrossing(StructureManager* structureManager, std::shared_ptr<CompoundTag> compoundTag);
-        bool generate(IWorld* var1, std::mt19937* var2, const Math::BlockBox& var3, const ChunkPos& var4) override;
-        void toNbt(std::shared_ptr<CompoundTag> var1) override;
-        void method_14918(std::shared_ptr<StructurePiece> structurePiece,
-                         std::vector<std::shared_ptr<StructurePiece>>& list, std::mt19937* random) override;
-        static std::shared_ptr<CorridorCrossing> method_14802(const std::vector<std::shared_ptr<StructurePiece>>& list,
-                                                             int i, int j, int k,
-                                                             std::shared_ptr<Math::Direction> direction, int l);
-    };
-
-    class CorridorLeftTurn : public Piece {
-    public:
-        CorridorLeftTurn(int i, const Math::BlockBox& blockBox, std::shared_ptr<Math::Direction> direction);
-        CorridorLeftTurn(StructureManager* structureManager, std::shared_ptr<CompoundTag> compoundTag);
-        bool generate(IWorld* var1, std::mt19937* var2, const Math::BlockBox& var3, const ChunkPos& var4) override;
-        void toNbt(std::shared_ptr<CompoundTag> var1) override;
-        void method_14918(std::shared_ptr<StructurePiece> structurePiece,
-                         std::vector<std::shared_ptr<StructurePiece>>& list, std::mt19937* random) override;
-        static std::shared_ptr<CorridorLeftTurn> method_14803(const std::vector<std::shared_ptr<StructurePiece>>& list,
-                                                             std::mt19937* random, int i, int j, int k,
-                                                             std::shared_ptr<Math::Direction> direction, int l);
-    };
-
-    class CorridorRightTurn : public Piece {
-    public:
-        CorridorRightTurn(int i, const Math::BlockBox& blockBox, std::shared_ptr<Math::Direction> direction);
-        CorridorRightTurn(StructureManager* structureManager, std::shared_ptr<CompoundTag> compoundTag);
-        bool generate(IWorld* var1, std::mt19937* var2, const Math::BlockBox& var3, const ChunkPos& var4) override;
-        void toNbt(std::shared_ptr<CompoundTag> var1) override;
-        void method_14918(std::shared_ptr<StructurePiece> structurePiece,
-                         std::vector<std::shared_ptr<StructurePiece>>& list, std::mt19937* random) override;
-        static std::shared_ptr<CorridorRightTurn> method_14805(const std::vector<std::shared_ptr<StructurePiece>>& list,
-                                                              std::mt19937* random, int i, int j, int k,
-                                                              std::shared_ptr<Math::Direction> direction, int l);
-    };
-
-    class SmallCorridor : public Piece {
-    public:
-        SmallCorridor(int i, const Math::BlockBox& blockBox, std::shared_ptr<Math::Direction> direction);
-        SmallCorridor(StructureManager* structureManager, std::shared_ptr<CompoundTag> compoundTag);
-        bool generate(IWorld* var1, std::mt19937* var2, const Math::BlockBox& var3, const ChunkPos& var4) override;
-        void toNbt(std::shared_ptr<CompoundTag> var1) override;
-        void method_14918(std::shared_ptr<StructurePiece> structurePiece,
-                         std::vector<std::shared_ptr<StructurePiece>>& list, std::mt19937* random) override;
-        static std::shared_ptr<SmallCorridor> method_14804(const std::vector<std::shared_ptr<StructurePiece>>& list,
-                                                          int i, int j, int k,
-                                                          std::shared_ptr<Math::Direction> direction, int l);
-    };
-
-    class CorridorNetherWartsRoom : public Piece {
-    public:
-        CorridorNetherWartsRoom(int i, const Math::BlockBox& blockBox, std::shared_ptr<Math::Direction> direction);
-        CorridorNetherWartsRoom(StructureManager* structureManager, std::shared_ptr<CompoundTag> compoundTag);
-        bool generate(IWorld* var1, std::mt19937* var2, const Math::BlockBox& var3, const ChunkPos& var4) override;
-        void toNbt(std::shared_ptr<CompoundTag> var1) override;
-        void method_14918(std::shared_ptr<StructurePiece> structurePiece,
-                         std::vector<std::shared_ptr<StructurePiece>>& list, std::mt19937* random) override;
-        static std::shared_ptr<CorridorNetherWartsRoom> method_14806(const std::vector<std::shared_ptr<StructurePiece>>& list,
-                                                                     int i, int j, int k,
-                                                                     std::shared_ptr<Math::Direction> direction, int l);
-    };
-
-    class BridgePlatform : public Piece {
-    public:
-        BridgePlatform(int i, const Math::BlockBox& blockBox, std::shared_ptr<Math::Direction> direction);
-        BridgePlatform(StructureManager* structureManager, std::shared_ptr<CompoundTag> compoundTag);
-        bool generate(IWorld* var1, std::mt19937* var2, const Math::BlockBox& var3, const ChunkPos& var4) override;
-        void toNbt(std::shared_ptr<CompoundTag> var1) override;
-        void method_14918(std::shared_ptr<StructurePiece> structurePiece,
-                         std::vector<std::shared_ptr<StructurePiece>>& list, std::mt19937* random) override;
-        static std::shared_ptr<BridgePlatform> method_14807(const std::vector<std::shared_ptr<StructurePiece>>& list,
-                                                           int i, int j, int k, int l,
-                                                           std::shared_ptr<Math::Direction> direction);
-    };
-
-    class BridgeSmallCrossing : public Piece {
-    public:
-        BridgeSmallCrossing(int i, const Math::BlockBox& blockBox, std::shared_ptr<Math::Direction> direction);
-        BridgeSmallCrossing(StructureManager* structureManager, std::shared_ptr<CompoundTag> compoundTag);
-        bool generate(IWorld* var1, std::mt19937* var2, const Math::BlockBox& var3, const ChunkPos& var4) override;
-        void toNbt(std::shared_ptr<CompoundTag> var1) override;
-        void method_14918(std::shared_ptr<StructurePiece> structurePiece,
-                         std::vector<std::shared_ptr<StructurePiece>>& list, std::mt19937* random) override;
-        static std::shared_ptr<BridgeSmallCrossing> method_14817(const std::vector<std::shared_ptr<StructurePiece>>& list,
-                                                                int i, int j, int k,
-                                                                std::shared_ptr<Math::Direction> direction, int l);
-    };
-
-    class Start : public Piece {
-    public:
-        Start(int i, const Math::BlockBox& blockBox, std::shared_ptr<Math::Direction> direction);
-        Start(StructureManager* structureManager, std::shared_ptr<CompoundTag> compoundTag);
-        bool generate(IWorld* var1, std::mt19937* var2, const Math::BlockBox& var3, const ChunkPos& var4) override;
-        void toNbt(std::shared_ptr<CompoundTag> var1) override;
-        void method_14918(std::shared_ptr<StructurePiece> structurePiece,
-                         std::vector<std::shared_ptr<StructurePiece>>& list, std::mt19937* random) override;
-    };
+    // The region's fortress start chunk regardless of which chunk is
+    // queried (INT32_MIN pair when the region has none) — for /locate.
+    static std::pair<int, int> fortressStartForRegion(std::int64_t seed,
+                                                      int chunkX, int chunkZ);
 };
 
 } // namespace world::structure

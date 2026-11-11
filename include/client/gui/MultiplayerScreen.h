@@ -37,6 +37,8 @@ public:
     void render(const DrawContext& context, double mouseX, double mouseY) override;
     void removed() override;
     bool mouseClicked(double mouseX, double mouseY, int button) override;
+    bool mouseScrolled(double amount) override;
+    bool keyPressed(int key) override;
 
     const std::vector<ServerInfo>& getServers() const;
 
@@ -44,6 +46,25 @@ protected:
     void initWidgets() override;
 
 private:
+    // The screen is laid out in Java's 854x480 GUI space and scaled to the
+    // window exactly like SingleplayerScreen: virtualContext() wraps a
+    // DrawContext so draw calls keep using virtual coordinates.
+    DrawContext virtualContext(const DrawContext& context) const;
+    int uiTextScale() const { return std::max(1, static_cast<int>(std::lround(uiScale_))); }
+
+    void serverSelected(bool active);
+    int getRowLeft() const;
+    int getRowWidth() const;
+    int getScrollbarPosition() const;
+    int getMaxScroll() const;
+    double getScrollAmount() const { return scrollAmount_; }
+    void setScrollAmount(double amount);
+    int getRowTop(int index) const;
+    int getEntryIndexAtPosition(double mouseX, double mouseY) const;
+    void ensureEntryVisible(int index);
+    void renderServerList(const DrawContext& context, double mouseX, double mouseY) const;
+    void renderServerEntry(const DrawContext& context, int index, int rowX, int rowY,
+                           double mouseX, double mouseY, bool hovered) const;
     void loadServers();
     void scanServersFile();
     void saveServers();
@@ -61,10 +82,27 @@ private:
     std::weak_ptr<Screen> self_;
     std::vector<ServerInfo> servers_;
     int selectedIndex_ = -1;
-    int scrollOffset_ = 0;
+    double scrollAmount_ = 0.0;
     std::filesystem::path serversFile_;
     bool needsReload_ = true;
     bool scanning_ = false;
+    std::shared_ptr<ButtonWidget> selectButton_;
+    std::shared_ptr<ButtonWidget> editButton_;
+    std::shared_ptr<ButtonWidget> deleteButton_;
+    float uiScale_ = 1.0f;
+    int uiWidth_ = 854;
+    int uiHeight_ = 480;
+
+    // Java MultiplayerScreen/MultiplayerServerListWidget (EntryListWidget
+    // with itemHeight 36): list top 32, bottom height-64, row width
+    // 220+85=305, scrollbar at width/2+124+30.
+    static constexpr int kGuiWidth = 854;
+    static constexpr int kGuiHeight = 480;
+    static constexpr int kListTop = 32;
+    static constexpr int kListBottomOffset = 64;
+    static constexpr int kItemHeight = 36;
+    static constexpr int kRowWidth = 305;
+    static constexpr int kScrollbarOffset = 154; // width/2 + 124 + 30
 };
 
 }

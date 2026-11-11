@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <string>
 #include <string_view>
+#include <vector>
 
 namespace entity {
 
@@ -16,12 +17,26 @@ namespace entity {
 struct EntityTypeDefinition {
     // Java EntityType categories we distinguish: living animals vs. the
     // non-living dropped-item entity (EntityType.ITEM).
-    enum class Category : std::uint8_t { Animal, Item };
+    enum class Category : std::uint8_t { Animal, Monster, Item };
+    // Which natural-spawn pool the type belongs to (Java biome spawn
+    // entries): overworld passive creatures vs. nether monsters.
+    enum class SpawnGroup : std::uint8_t { None, OverworldPassive, NetherMonster };
 
     std::string identifier;        // e.g. "minecraft:cow"
     PassiveAnimalKind kind = PassiveAnimalKind::COW;
     std::string displayName;       // e.g. "Cow"
     Category category = Category::Animal;
+    SpawnGroup spawnGroup = SpawnGroup::None;
+    // Physics/render stats — mirrors Java EntityType.Builder
+    // setDimensions()/attributes so any registered type can size itself.
+    float width = 0.6f;
+    float height = 1.95f;
+    float maxHealth = 10.0f;
+    bool fireImmune = false;
+    bool flying = false;           // no gravity; hovers at spawn height
+    // Entity model id: "" uses the built-in procedural model keyed by
+    // identifier; otherwise assets/minecraft/entities/<id>.json is loaded.
+    std::string model;
 };
 
 /**
@@ -39,6 +54,12 @@ public:
     static const EntityTypeDefinition* byKind(PassiveAnimalKind kind);
     static const EntityTypeDefinition* byId(int rawId);
     static const EntityTypeDefinition* byIdentifier(std::string_view identifier);
+    // Registry raw id for an identifier ("zombie_pigman" or
+    // "minecraft:zombie_pigman"); -1 when unknown.
+    static int idForIdentifier(std::string_view identifier);
+    // Raw ids of all types in a spawn group, in registry order (for spawn
+    // selection; resolve with byId).
+    static std::vector<int> typeIdsInSpawnGroup(EntityTypeDefinition::SpawnGroup group);
     static int idForKind(PassiveAnimalKind kind);
     static PassiveAnimalKind kindForId(int rawId);
     // Java EntityType.ITEM: the registry id for dropped item entities.

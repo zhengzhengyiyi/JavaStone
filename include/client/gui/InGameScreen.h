@@ -288,6 +288,9 @@ private:
     double miningProgress_ = 0.0;
     int swingTicks_ = 0;
     double attackRepeatProgress_ = 0.0;
+    // Java ClientPlayerEntity.nextNauseaStrength: portal overlay strength,
+    // +0.0125/tick inside a nether portal, -0.05/tick outside.
+    float portalNausea_ = 0.0f;
 
     GameOptions& gameOptions_;
 

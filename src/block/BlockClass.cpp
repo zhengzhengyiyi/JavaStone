@@ -43,6 +43,14 @@ const auto kPillarProps = [] {
     return p;
 }();
 
+// Java NetherPortalBlock.AXIS = Properties.HORIZONTAL_AXIS — x|z only,
+// never y (the portal plane is always vertical).
+const auto kPortalProps = [] {
+    std::vector<std::pair<std::string, std::vector<std::string>>> p;
+    p.emplace_back("axis", std::vector<std::string>{"x", "z"});
+    return p;
+}();
+
 const auto kHorizontalProps = [] {
     std::vector<std::pair<std::string, std::vector<std::string>>> p;
     p.emplace_back("facing", kFacings);
@@ -51,9 +59,11 @@ const auto kHorizontalProps = [] {
 
 const auto kDoorProps = [] {
     auto p = kHorizontalProps;
-    p.emplace_back("half", std::vector<std::string>{"top", "bottom"});
+    // Java DoorBlock: HALF=lower/upper, plus HINGE/OPEN/POWERED.
+    p.emplace_back("half", std::vector<std::string>{"lower", "upper"});
     p.emplace_back("hinge", std::vector<std::string>{"left", "right"});
     p.emplace_back("open", kBooleans);
+    p.emplace_back("powered", kBooleans);
     return p;
 }();
 
@@ -87,6 +97,14 @@ const auto kPaneProps = [] {
     return p;
 }();
 
+const auto kButtonProps = [] {
+    std::vector<std::pair<std::string, std::vector<std::string>>> p;
+    p.emplace_back("face", std::vector<std::string>{"floor", "wall"});
+    p.emplace_back("facing", kFacings);
+    p.emplace_back("powered", kBooleans);
+    return p;
+}();
+
 const auto kSnowProps = [] {
     std::vector<std::pair<std::string, std::vector<std::string>>> p;
     p.emplace_back("layers", rangeStrings(1, 8));
@@ -96,6 +114,13 @@ const auto kSnowProps = [] {
 const auto kTallPlantProps = [] {
     std::vector<std::pair<std::string, std::vector<std::string>>> p;
     p.emplace_back("half", std::vector<std::string>{"lower", "upper"});
+    return p;
+}();
+
+const auto kEndPortalFrameProps = [] {
+    std::vector<std::pair<std::string, std::vector<std::string>>> p;
+    p.emplace_back("eye", kBooleans);
+    p.emplace_back("facing", kFacings);
     return p;
 }();
 
@@ -190,6 +215,8 @@ PROPS_TABLE(SnowLayerBlock, kSnowProps)
 PROPS_TABLE(TallPlantBlock, kTallPlantProps)
 PROPS_TABLE(FluidBlock, kFluidProps)
 PROPS_TABLE(RailBlock, kRailProps)
+PROPS_TABLE(EndPortalFrameBlock, kEndPortalFrameProps)
+PROPS_TABLE(ButtonBlock, kButtonProps)
 
 #undef PROPS_TABLE
 
@@ -239,6 +266,11 @@ Properties StairsBlock::rotate(const Properties& props, int quarterTurns) const 
     return rotateFacing(props, quarterTurns & 3);
 }
 
+Properties EndPortalFrameBlock::rotate(const Properties& props, int quarterTurns) const {
+    Properties out = rotateFacing(props, quarterTurns & 3);
+    return out;
+}
+
 Properties PillarBlock::rotate(const Properties& props, int quarterTurns) const {
     Properties out = props;
     auto it = out.find("axis");
@@ -277,6 +309,7 @@ BlockTraits SnowLayerBlock::traits() const { return nonSolid(); }
 BlockTraits CrossPlantBlock::traits() const { return nonSolid(); }
 BlockTraits TallPlantBlock::traits() const { return nonSolid(); }
 BlockTraits DecorBlock::traits() const { return nonSolid(); }
+BlockTraits ButtonBlock::traits() const { return nonSolid(); }
 BlockTraits TorchBlock::traits() const { return nonSolid(); }
 
 const std::vector<std::pair<std::string, std::vector<std::string>>>&
@@ -284,8 +317,10 @@ FireBlock::properties() const { return kFireProps; }
 BlockTraits FireBlock::traits() const { return nonSolid(); }
 
 const std::vector<std::pair<std::string, std::vector<std::string>>>&
-PortalBlock::properties() const { return kPillarProps; }
+PortalBlock::properties() const { return kPortalProps; }
 BlockTraits PortalBlock::traits() const { return nonSolid(); }
+
+BlockTraits EndPortalFrameBlock::traits() const { return nonSolid(); }
 
 BlockTraits FluidBlock::traits() const {
     BlockTraits t = nonSolid();
@@ -314,11 +349,17 @@ const BlockClass& pick(const std::string& shortName) {
     static const RailBlock kRail;
     static const FireBlock kFire;
     static const PortalBlock kPortal;
+    static const EndPortalFrameBlock kEndPortalFrame;
     static const CrossPlantBlock kCrossPlant;
     static const TallPlantBlock kTallPlant;
     static const DecorBlock kDecor;
+    static const ButtonBlock kButton;
     static const TorchBlock kTorch;
 
+    // Air variants must never be solid/occluding — the default class would
+    // mark them opaqueCube, which made every face adjacent to cave_air
+    // (stronghold interiors) get culled as if against a full cube.
+    if (shortName == "cave_air" || shortName == "void_air") return kDecor;
     if (shortName == "snow") return kSnow;
     if (shortName == "rail" || nameEndsWith(shortName, "_rail")) return kRail;
     if (shortName == "wall_torch" || nameEndsWith(shortName, "_wall_torch"))
@@ -334,6 +375,7 @@ const BlockClass& pick(const std::string& shortName) {
     if (shortName == "nether_portal" || shortName == "end_portal" ||
         shortName == "end_gateway")
         return kPortal;
+    if (shortName == "end_portal_frame") return kEndPortalFrame;
     if (nameEndsWith(shortName, "_stairs") || shortName == "stairs")
         return kStairs;
     if (nameEndsWith(shortName, "_slab")) return kSlab;
@@ -342,7 +384,8 @@ const BlockClass& pick(const std::string& shortName) {
     if (nameEndsWith(shortName, "_fence_gate")) return kFenceGate;
     if (nameEndsWith(shortName, "_fence")) return kFence;
     if (nameEndsWith(shortName, "_wall")) return kWall;
-    if (nameEndsWith(shortName, "_pane")) return kPane;
+    if (nameEndsWith(shortName, "_pane") ||
+        nameEndsWith(shortName, "_bars")) return kPane;
     if (nameEndsWith(shortName, "_log") || nameEndsWith(shortName, "_stem") ||
         nameEndsWith(shortName, "_hyphae") || nameEndsWith(shortName, "_wood") ||
         shortName == "basalt" || shortName == "quartz_block")
@@ -374,8 +417,12 @@ const BlockClass& pick(const std::string& shortName) {
         }
     }
 
+    // Ladders carry a facing state like Java's HorizontalFacingBlock.
+    if (shortName == "ladder") return kHorizontal;
+    if (nameEndsWith(shortName, "_button")) return kButton;
+
     // Small decor blocks (Java: SignBlock, ButtonBlock, CarpetBlock, ...).
-    if (shortName == "ladder" || nameStartsWith(shortName, "lantern") ||
+    if (nameStartsWith(shortName, "lantern") ||
         nameEndsWith(shortName, "_sign") || nameEndsWith(shortName, "_wall_sign") ||
         nameEndsWith(shortName, "_button") || nameEndsWith(shortName, "_pressure_plate") ||
         nameEndsWith(shortName, "_carpet") || nameEndsWith(shortName, "_bed") ||

@@ -1,4 +1,5 @@
 #include "server/command/CommandManager.h"
+#include "server/command/SummonCommand.h"
 #include "util/Logger.h"
 
 #include <algorithm>
@@ -52,6 +53,13 @@ void CommandManager::init() {
         },
         [](const std::string& command, int cursorPos, const CommandSource& source) {
             return GiveCommand::suggest(command, cursorPos, source);
+        }});
+    commands.push_back({"summon", {}, "Summons an entity",
+        [](const CommandSource& source, const std::vector<std::string>& arguments) {
+            return SummonCommand::execute(source, arguments);
+        },
+        [](const std::string& command, int cursorPos, const CommandSource& source) {
+            return SummonCommand::suggest(command, cursorPos, source);
         }});
 }
 

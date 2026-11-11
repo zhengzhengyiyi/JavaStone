@@ -29,6 +29,10 @@ void GameRenderer::markChunkDirty(int chunkX, int chunkZ) {
     if (worldRenderer_) worldRenderer_->markChunkDirty(chunkX, chunkZ);
 }
 
+void GameRenderer::refreshAllChunks() {
+    if (worldRenderer_) worldRenderer_->refreshAllChunks();
+}
+
 void GameRenderer::render(std::shared_ptr<const network::WorldSnapshot> world, int width, int height,
                           double cameraX, double cameraY, double cameraZ, float cameraYaw, float cameraPitch,
                           float fieldOfView,

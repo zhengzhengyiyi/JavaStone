@@ -80,6 +80,9 @@ struct ItemUsageContext {
     std::function<void(int, int, int, std::uint16_t)> notifyBlockChanged;
     // Sends the updated held stack to the client (slot sync packet).
     std::function<void()> notifyStackChanged;
+    // EyeOfEnderItem: locates the nearest stronghold, spawns the homing
+    // eye entity and returns true when one was found (server-only).
+    std::function<bool()> throwEyeOfEnder;
 };
 
 /**

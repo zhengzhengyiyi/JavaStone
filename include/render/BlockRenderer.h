@@ -29,6 +29,9 @@ public:
 
     void initialize(const std::filesystem::path& assetRoot);
     void markChunkDirty(int chunkX, int chunkZ);
+    // Drops every baked chunk mesh so the next frames rebuild them all from
+    // the current snapshot — client-side only, no world data is touched.
+    void refreshAllChunks();
     void setBreakingOverlay(int x, int y, int z, int stage);
     void render(std::shared_ptr<const network::WorldSnapshot> world, int width, int height,
                 float cameraPitch, const Camera::Matrix4& viewProjection);
@@ -47,6 +50,11 @@ private:
         std::vector<Batch> batches;
         int chunkX = 0;
         int chunkZ = 0;
+        // Snapshot the mesh was built from. prepareSnapshot() replaces the
+        // client snapshot on view recenters while builds are in flight; a
+        // result built against a stale snapshot reads the wrong origin and
+        // produces empty/garbage meshes, so mismatched results are dropped.
+        std::shared_ptr<const network::WorldSnapshot> snapshot;
     };
 
     struct ChunkGpuMesh {
@@ -60,7 +68,8 @@ private:
                                         std::array<std::uint32_t, 256> foliageColors,
                                         std::array<std::uint32_t, 256> grassColors);
     void requestNextChunkMesh(std::shared_ptr<const network::WorldSnapshot> world);
-    void uploadCompletedChunkMesh();
+    void uploadCompletedChunkMesh(
+        const std::shared_ptr<const network::WorldSnapshot>& worldSnapshot);
     void renderBreakingOverlay(const Camera::Matrix4& viewProjection);
     bool isChunkLoaded(const network::WorldSnapshot& world, int chunkX, int chunkZ) const;
 

@@ -6,6 +6,7 @@
 #include <cmath>
 #include <fstream>
 #include <initializer_list>
+#include <limits>
 #include <map>
 #include <mutex>
 #include <sstream>
@@ -36,15 +37,16 @@ struct ModelElementFace {
     std::string texRef;
     float u0 = 0, v0 = 0, u1 = 16, v1 = 16; // texels, as authored
     int tintIndex = -1;                  // JSON "tintindex"; -1 = untinted
+    int cullDir = -1;                    // JSON "cullface" direction index; -1 = none
 };
 
 struct ModelElementData {
     float from[3] = {0, 0, 0};
     float to[3] = {16, 16, 16};
     std::array<std::optional<ModelElementFace>, 6> faces;
-    // Element rotation, kept only for y-axis quarter turns (fence/wall sides).
-    // Other rotations (cross quads at 45°, wall torches, ...) are flagged and
-    // the element is skipped rather than rendered with wrong geometry.
+    // Element/apply rotations: y-axis quarter turns bake into bounds;
+    // arbitrary axes are kept as rotAxis/rotAngleDeg and emitted as
+    // rotated per-face quads at render time.
     bool rotateY = false;
     int quarterTurns = 0;
     float origin[3] = {8, 8, 8};
@@ -173,9 +175,9 @@ ModelData resolveModel(const std::string& relPath, std::size_t depth) {
                     }
                 } else if (std::fabs(angle) > 1e-6) {
                     // Non-y-axis or non-quarter rotations can't be baked
-                    // into box bounds — but flat quads (one degenerate
-                    // axis, like fire's tilted flame sheets) can be emitted
-                    // with an arbitrary axis rotation at render time.
+                    // into box bounds — emit them at render time as
+                    // per-face quads rotated about the element origin
+                    // (fire sheets, wall torches, x/z-rotated variants).
                     int axis = -1;
                     if (rotation.contains("axis") && rotation.at("axis").isString()) {
                         const std::string& a = rotation.at("axis").asString();
@@ -183,10 +185,7 @@ ModelData resolveModel(const std::string& relPath, std::size_t depth) {
                         else if (a == "y") axis = 1;
                         else if (a == "z") axis = 2;
                     }
-                    int degenerate = 0;
-                    for (int i = 0; i < 3; ++i)
-                        if (std::fabs(parsed.from[i] - parsed.to[i]) < 1e-4f) ++degenerate;
-                    if (axis >= 0 && degenerate == 1) {
+                    if (axis >= 0) {
                         parsed.rotAxis = axis;
                         parsed.rotAngleDeg = static_cast<float>(angle);
                         if (rotation.contains("origin") && rotation.at("origin").isArray()) {
@@ -226,6 +225,10 @@ ModelData resolveModel(const std::string& relPath, std::size_t depth) {
                         elementFace.tintIndex =
                             static_cast<int>(face.at("tintindex").asNumber());
                         data.hasTint = true;
+                    }
+                    if (face.contains("cullface") && face.at("cullface").isString()) {
+                        elementFace.cullDir =
+                            directionIndex(face.at("cullface").asString());
                     }
                     if (!elementFace.texRef.empty()) parsed.faces[dir] = elementFace;
                     // faceRefs keeps the first texture reference per direction
@@ -341,6 +344,8 @@ struct ModelApply {
     std::string ref;
     int quarterTurnsY = 0;   // apply-level "y" rotation, quarter turns about center
     int quarterTurnsX = 0;   // apply-level "x" rotation (only 180 is supported)
+    int rotAxis = -1;        // apply-level x/z rotation emitted per-face
+    float rotAngleDeg = 0.0f;
     bool unsupported = false; // rotations we cannot represent
 };
 
@@ -371,15 +376,23 @@ ModelApply applyModel(const Texts::JsonValue& apply) {
             const double turnsExact = angle / 90.0;
             const int turns = static_cast<int>(std::lround(turnsExact)) & 3;
             // 180° about x is an exact y/z flip (top-half stairs/slabs);
-            // 90°/270° would need face+UV remapping we don't support.
+            // other angles become a per-face rotation about the block
+            // centre at emit time (wall buttons, ...).
             if (turns == 2 && std::fabs(turnsExact - 2.0) < 1e-6)
                 result.quarterTurnsX = 2;
-            else if (std::fabs(angle) > 1e-6)
-                result.unsupported = true;
+            else if (std::fabs(angle) > 1e-6) {
+                result.rotAxis = 0;
+                result.rotAngleDeg = static_cast<float>(angle);
+            }
         }
         if (apply.contains("z") && apply.at("z").isNumber() &&
             std::fabs(apply.at("z").asNumber()) > 1e-6) {
-            result.unsupported = true;
+            if (result.rotAxis >= 0) {
+                result.unsupported = true; // combined x+z rotation: rare
+            } else {
+                result.rotAxis = 2;
+                result.rotAngleDeg = static_cast<float>(apply.at("z").asNumber());
+            }
         }
     }
     return result;
@@ -576,10 +589,29 @@ modelAppliesFromBlockstateState(const Texts::JsonValue& blockstate,
     if (!blockstate.isObject()) return {};
     if (blockstate.contains("variants") && blockstate.at("variants").isObject()) {
         const auto& variants = blockstate.at("variants").asObject();
+        // Java states are complete, but our runtime state keys are sparse
+        // (callers only pass the props they care about). Treat the key as
+        // a partial state: a variant matches when every key prop agrees,
+        // and the variant with the fewest extra props wins — an exact
+        // match is just the zero-extra case.
+        const auto want = statePropsFromKey(canonicalKey);
+        const Texts::JsonValue* best = nullptr;
+        std::size_t bestExtras = std::numeric_limits<std::size_t>::max();
         for (const auto& [key, value] : variants) {
-            if (canonicalVariantKey(key) != canonicalKey) continue;
-            return appliesFromVariantValue(value);
+            const auto have = statePropsFromKey(canonicalVariantKey(key));
+            bool match = true;
+            for (const auto& [k, v] : want) {
+                const auto it = have.find(k);
+                if (it == have.end() || it->second != v) { match = false; break; }
+            }
+            if (!match) continue;
+            const std::size_t extras = have.size() - want.size();
+            if (extras < bestExtras) {
+                bestExtras = extras;
+                best = &value;
+            }
         }
+        if (best) return appliesFromVariantValue(*best);
         return {};
     }
     if (blockstate.contains("multipart") && blockstate.at("multipart").isArray()) {
@@ -635,7 +667,12 @@ void rotateFacesYawQuarter(ModelElementData& element, int turns) {
     static const int kYawCycle[6] = {0, 1, 5, 4, 2, 3}; // newDir[oldDir]
     for (int turn = 0; turn < (turns & 3); ++turn) {
         std::array<std::optional<ModelElementFace>, 6> next;
-        for (int d = 0; d < 6; ++d) next[kYawCycle[d]] = element.faces[d];
+        for (int d = 0; d < 6; ++d) {
+            next[kYawCycle[d]] = element.faces[d];
+            // The cullface direction rotates with the model, like Java.
+            if (next[kYawCycle[d]] && next[kYawCycle[d]]->cullDir >= 0)
+                next[kYawCycle[d]]->cullDir = kYawCycle[next[kYawCycle[d]]->cullDir];
+        }
         element.faces = next;
     }
 }
@@ -670,6 +707,12 @@ void rotateElementX180(ModelElementData& e) {
         if (!old[src]) return;
         ModelElementFace f = *old[src];
         flipUV(f);
+        // The cullface direction flips with the face normal: up<->down,
+        // north<->south, west/east unchanged.
+        if (f.cullDir == 0) f.cullDir = 1;
+        else if (f.cullDir == 1) f.cullDir = 0;
+        else if (f.cullDir == 4) f.cullDir = 5;
+        else if (f.cullDir == 5) f.cullDir = 4;
         e.faces[dst] = f;
     };
     for (int i = 0; i < 6; ++i) e.faces[i].reset();
@@ -708,6 +751,12 @@ BlockModelTextures resolveBlock(const std::string& namespacedName,
         ModelData part = resolveModel(modelPathForRef(apply.ref), 0);
         for (auto& element : part.elements) {
             if (apply.unsupported) element.unsupportedRotation = true;
+            if (apply.rotAxis >= 0) {
+                element.rotAxis = apply.rotAxis;
+                element.rotAngleDeg = apply.rotAngleDeg;
+                element.rotOrigin[0] = element.rotOrigin[1] =
+                    element.rotOrigin[2] = 0.5f;
+            }
             if (apply.quarterTurnsX == 2) rotateElementX180(element);
             rotateXZBounds(element.from[0], element.to[0], element.from[2], element.to[2],
                            8.0f, 8.0f, apply.quarterTurnsY);
@@ -780,6 +829,7 @@ BlockModelTextures resolveBlock(const std::string& namespacedName,
             face.u1 = sourceFace->u1 / 16.0f;
             face.v1 = sourceFace->v1 / 16.0f;
             face.tintIndex = sourceFace->tintIndex;
+            face.cullDir = sourceFace->cullDir;
             element.faces[dir] = face;
             hasFace = true;
         }

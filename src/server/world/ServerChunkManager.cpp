@@ -13,6 +13,10 @@ ServerChunkManager::~ServerChunkManager() {
 
 void ServerChunkManager::requestChunksAroundPlayer(int playerChunkX, int playerChunkZ, int viewDistance,
                                                    double moveDirX, double moveDirZ) {
+    // Held across the whole scan+replace so concurrent callers (animal
+    // thread during portal travel, bridge server thread for client chunk
+    // requests) cannot interleave and drop queued chunks.
+    std::lock_guard<std::mutex> requestLock(requestMutex_);
     if (!serverWorld_) return;
     (void)moveDirX;
     (void)moveDirZ;
@@ -105,8 +109,12 @@ bool ServerChunkManager::processQueue() {
         chunkQueue_.pop();
     }
 
-    // Check if already sent
-    {
+    // Warmup requests (pre-portal-travel terrain heating) must NOT touch
+    // sentChunks_: they generate the chunk into the world cache without
+    // streaming it. Marking them "sent" raced with the post-travel
+    // clearSentChunks + re-stream and left permanent holes — chunks that
+    // were generated but never sent to the client.
+    if (!request.warmup) {
         std::lock_guard<std::mutex> lock(sentChunksMutex_);
         if (sentChunks_.count({request.chunkX, request.chunkZ}) > 0) {
             return true;
@@ -139,6 +147,7 @@ bool ServerChunkManager::processQueue() {
 
 void ServerChunkManager::requestChunksWarmup(int centerChunkX, int centerChunkZ,
                                              int radius) {
+    std::lock_guard<std::mutex> requestLock(requestMutex_);
     std::lock_guard<std::mutex> lock(queueMutex_);
     for (int dz = -radius; dz <= radius; ++dz) {
         for (int dx = -radius; dx <= radius; ++dx) {

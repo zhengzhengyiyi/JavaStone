@@ -3,13 +3,21 @@
 #include <array>
 #include <filesystem>
 #include <memory>
+#include <string>
+#include <unordered_map>
 #include <vector>
 
 namespace entity { class PassiveAnimalEntity; }
-namespace Render { class ShaderProgram; class TextureManager; }
+namespace Render { class ShaderProgram; class TextureManager; struct EntityModel; }
 
 namespace Render {
 
+/**
+ * Renders every entity type through data-driven EntityModels: each model
+ * is a set of textured boxes instanced per entity. New entity types need
+ * only a registry entry plus (optionally) a JSON model under
+ * assets/minecraft/entities/ — no renderer changes.
+ */
 class PassiveAnimalRenderer {
 public:
     PassiveAnimalRenderer();
@@ -21,12 +29,22 @@ public:
     void shutdown();
 
 private:
+    struct TextureMesh {
+        std::string texture;
+        std::vector<float> vertices;
+        unsigned int vertexBuffer = 0;
+    };
+    struct ModelBatch {
+        const EntityModel* model = nullptr;
+        std::vector<TextureMesh> meshes;
+        std::vector<float> instances;
+    };
+    ModelBatch& batchFor(const EntityModel& model);
+
     std::unique_ptr<ShaderProgram> program_;
     std::unique_ptr<TextureManager> textures_;
-    std::array<std::vector<float>, 4> modelBatches_;
-    std::array<std::vector<float>, 4> instanceBatches_;
+    std::unordered_map<const EntityModel*, ModelBatch> batches_;
     unsigned int vertexArray_ = 0;
-    std::array<unsigned int, 4> vertexBuffers_{};
     unsigned int instanceBuffer_ = 0;
 };
 

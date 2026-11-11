@@ -76,6 +76,13 @@ private:
     // Track sent chunks to avoid duplicates
     std::mutex sentChunksMutex_;
     std::set<std::pair<int, int>> sentChunks_;
+
+    // Serializes the whole request operation. requestChunksAroundPlayer
+    // runs from multiple threads (animal thread during portal travel,
+    // bridge server thread for client chunk requests); without this the
+    // build-then-replace-queue sequence can interleave and drop chunks
+    // that were never marked sent — permanent holes in the client world.
+    std::mutex requestMutex_;
 };
 
 } // namespace server::world

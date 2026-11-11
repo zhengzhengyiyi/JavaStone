@@ -1,6 +1,8 @@
 #include "render/PassiveAnimalRenderer.h"
 
+#include "entity/EntityType.h"
 #include "entity/PassiveAnimalEntity.h"
+#include "render/EntityModel.h"
 #include "render/ShaderProgram.h"
 #include "render/TextureManager.h"
 
@@ -20,20 +22,18 @@ namespace Render {
 namespace {
 
 // Vertex layout: position(3) + uv(2) + legPhase(1) + legPivot(3) = 9 floats.
-// legPhase < 0 marks rigid geometry (body/head); otherwise it is the limb's
-// phase offset and legPivot is the hip point the leg swings around.
+// legPhase < 0 marks rigid geometry; otherwise it is the limb's phase
+// offset and legPivot is the pivot the limb swings around.
 void appendQuad(std::vector<float>& vertices,
                 const std::array<std::array<float, 3>, 4>& points,
                 float u0, float v0, float u1, float v1,
-                float legPhase = -1.0f, float pivotX = 0.0f,
-                float pivotY = 0.0f, float pivotZ = 0.0f) {
+                float texScaleX, float texScaleY,
+                float legPhase, float pivotX, float pivotY, float pivotZ) {
     constexpr int indices[] = {0, 1, 2, 0, 2, 3};
-    constexpr float textureScaleX = 1.0f / 64.0f;
-    constexpr float textureScaleY = 1.0f / 32.0f;
-    const float left = u0 * textureScaleX;
-    const float right = u1 * textureScaleX;
-    const float top = 1.0f - v0 * textureScaleY;
-    const float bottom = 1.0f - v1 * textureScaleY;
+    const float left = u0 * texScaleX;
+    const float right = u1 * texScaleX;
+    const float top = 1.0f - v0 * texScaleY;
+    const float bottom = 1.0f - v1 * texScaleY;
     for (int index : indices) {
         const auto& point = points[index];
         const bool rightVertex = index == 1 || index == 2;
@@ -50,91 +50,71 @@ void appendQuad(std::vector<float>& vertices,
     }
 }
 
-void appendBox(std::vector<float>& vertices, double x0, double y0, double z0,
-               double x1, double y1, double z1, int u, int v,
-               int width, int height, int depth,
-               float legPhase = -1.0f, float pivotX = 0.0f,
-               float pivotY = 0.0f, float pivotZ = 0.0f) {
-    const float minX = static_cast<float>(x0), minY = static_cast<float>(y0), minZ = static_cast<float>(z0);
-    const float maxX = static_cast<float>(x1), maxY = static_cast<float>(y1), maxZ = static_cast<float>(z1);
-    const int faceTop = v + depth;
-    const int faceBottom = faceTop + height;
+// Emits the six faces of one model box. UV args are pixel coords into the
+// texture, same convention as the old procedural animal models.
+void appendPart(std::vector<float>& vertices, const EntityModelPart& p,
+                float texScaleX, float texScaleY) {
+    const float minX = p.minX, minY = p.minY, minZ = p.minZ;
+    const float maxX = p.maxX, maxY = p.maxY, maxZ = p.maxZ;
+    const float u = static_cast<float>(p.u), v = static_cast<float>(p.v);
+    const float w = static_cast<float>(p.w), h = static_cast<float>(p.h);
+    const float d = static_cast<float>(p.d);
+    const float faceTop = v + d;
+    const float faceBottom = faceTop + h;
+    const float lp = p.legPhase, px = p.pivotX, py = p.pivotY, pz = p.pivotZ;
     appendQuad(vertices, {{{minX,minY,maxZ},{maxX,minY,maxZ},{maxX,maxY,maxZ},{minX,maxY,maxZ}}},
-               u + depth, faceTop, u + depth + width, faceBottom,
-               legPhase, pivotX, pivotY, pivotZ);
+               u + d, faceTop, u + d + w, faceBottom, texScaleX, texScaleY, lp, px, py, pz);
     appendQuad(vertices, {{{maxX,minY,minZ},{minX,minY,minZ},{minX,maxY,minZ},{maxX,maxY,minZ}}},
-               u + depth + width + depth, faceTop, u + depth + width + depth + width, faceBottom,
-               legPhase, pivotX, pivotY, pivotZ);
+               u + d + w + d, faceTop, u + d + w + d + w, faceBottom, texScaleX, texScaleY, lp, px, py, pz);
     appendQuad(vertices, {{{maxX,minY,maxZ},{maxX,minY,minZ},{maxX,maxY,minZ},{maxX,maxY,maxZ}}},
-               u, faceTop, u + depth, faceBottom,
-               legPhase, pivotX, pivotY, pivotZ);
+               u, faceTop, u + d, faceBottom, texScaleX, texScaleY, lp, px, py, pz);
     appendQuad(vertices, {{{minX,minY,minZ},{minX,minY,maxZ},{minX,maxY,maxZ},{minX,maxY,minZ}}},
-               u + depth + width, faceTop, u + depth + width + depth, faceBottom,
-               legPhase, pivotX, pivotY, pivotZ);
+               u + d + w, faceTop, u + d + w + d, faceBottom, texScaleX, texScaleY, lp, px, py, pz);
     appendQuad(vertices, {{{minX,maxY,maxZ},{maxX,maxY,maxZ},{maxX,maxY,minZ},{minX,maxY,minZ}}},
-               u + depth, v, u + depth + width, v + depth,
-               legPhase, pivotX, pivotY, pivotZ);
+               u + d, v, u + d + w, v + d, texScaleX, texScaleY, lp, px, py, pz);
     appendQuad(vertices, {{{minX,minY,minZ},{maxX,minY,minZ},{maxX,minY,maxZ},{minX,minY,maxZ}}},
-               u + depth + width, v, u + depth + width + width, v + depth,
-               legPhase, pivotX, pivotY, pivotZ);
+               u + d + w, v, u + d + w + w, v + d, texScaleX, texScaleY, lp, px, py, pz);
 }
 
-void appendAnimal(std::array<std::vector<float>, 4>& batches, entity::PassiveAnimalKind kind) {
-    using Kind = entity::PassiveAnimalKind;
-    constexpr double x = 0.0, y = 0.0, z = 0.0;
-    const auto add = [&](std::size_t texture, double minX, double minY, double minZ,
-                         double maxX, double maxY, double maxZ, int u, int v,
-                         int width, int height, int depth,
-                         float legPhase = -1.0f, float pivotX = 0.0f,
-                         float pivotY = 0.0f, float pivotZ = 0.0f) {
-        appendBox(batches[texture], minX, minY, minZ, maxX, maxY, maxZ,
-                  u, v, width, height, depth, legPhase, pivotX, pivotY, pivotZ);
-    };
-    // Diagonal leg pairs swing together (trot gait): front-left with
-    // back-right, front-right with back-left.
-    const auto legPhaseFor = [](double lx, double lz) {
-        return ((lx > 0.0) == (lz > 0.0)) ? 0.0f : static_cast<float>(M_PI);
-    };
-    double bodyWidth = 0.0, bodyHeight = 0.0, bodyLength = 0.0, legHeight = 0.0;
-    const std::size_t baseTexture = kind == Kind::COW ? 0 : kind == Kind::SHEEP ? 1 : 3;
-    if (kind == Kind::COW) {
-        bodyWidth = 0.75; bodyHeight = 0.625; bodyLength = 1.125; legHeight = 0.48;
-        add(baseTexture, x - bodyWidth/2, y + legHeight, z - bodyLength/2,
-            x + bodyWidth/2, y + legHeight + bodyHeight, z + bodyLength/2, 18, 4, 12, 18, 10);
-        add(baseTexture, x - .25, y + .86, z + .34, x + .25, y + 1.36, z + .72, 0, 0, 8, 8, 6);
-        add(baseTexture, x - .32, y + 1.20, z + .43, x - .26, y + 1.39, z + .49, 22, 0, 1, 3, 1);
-        add(baseTexture, x + .26, y + 1.20, z + .43, x + .32, y + 1.39, z + .49, 22, 0, 1, 3, 1);
-        add(baseTexture, x - .125, y + .40, z - .02, x + .125, y + .78, z + .045, 52, 0, 4, 6, 1);
-        for (double lx : {-.25, .25}) for (double lz : {-.38, .38})
-            add(baseTexture, x + lx - .125, y, z + lz - .125, x + lx + .125, y + legHeight, z + lz + .125,
-                0, 16, 4, 12, 4, legPhaseFor(lx, lz), x + lx, y + legHeight, z + lz);
-    } else if (kind == Kind::SHEEP) {
-        bodyWidth = .50; bodyHeight = .375; bodyLength = 1.0; legHeight = .75;
-        add(baseTexture, x - bodyWidth/2, y + .56, z - bodyLength/2,
-            x + bodyWidth/2, y + .56 + bodyHeight, z + bodyLength/2, 28, 8, 8, 16, 6);
-        add(2, x - .36, y + .45, z - .61,
-            x + .36, y + 1.045, z + .61, 28, 8, 8, 16, 6);
-        add(baseTexture, x - .1875, y + .84, z + .34, x + .1875, y + 1.215, z + .84, 0, 0, 6, 6, 8);
-        add(2, x - .225, y + .81, z + .32,
-            x + .225, y + 1.26, z + .80, 0, 0, 6, 6, 6);
-        for (double lx : {-.1875, .1875}) for (double lz : {-.375, .375})
-            add(baseTexture, x + lx - .125, y, z + lz - .125, x + lx + .125, y + legHeight, z + lz + .125,
-                0, 16, 4, 12, 4, legPhaseFor(lx, lz), x + lx, y + legHeight, z + lz);
-        for (double lx : {-.1875, .1875}) for (double lz : {-.375, .375})
-            add(2, x + lx - .156, y + .375, z + lz - .156,
-                x + lx + .156, y + .75, z + lz + .156, 0, 16, 4, 6, 4,
-                legPhaseFor(lx, lz), x + lx, y + legHeight, z + lz);
-    } else {
-        bodyWidth = .625; bodyHeight = .5; bodyLength = 1.0; legHeight = .375;
-        add(baseTexture, x - bodyWidth/2, y + legHeight, z - bodyLength/2,
-            x + bodyWidth/2, y + legHeight + bodyHeight, z + bodyLength/2, 28, 8, 10, 16, 8);
-        add(baseTexture, x - .25, y + .65, z + .35, x + .25, y + 1.15, z + .85, 0, 0, 8, 8, 8);
-        add(baseTexture, x - .125, y + .72, z + .84, x + .125, y + .91, z + .91,
-            16, 16, 4, 3, 1);
-        for (double lx : {-.1875, .1875}) for (double lz : {-.375, .375})
-            add(baseTexture, x + lx - .125, y, z + lz - .125, x + lx + .125, y + legHeight, z + lz + .125,
-                0, 16, 4, 6, 4, legPhaseFor(lx, lz), x + lx, y + legHeight, z + lz);
-    }
+void setVertexAttribs() {
+    // Vertex layout: position(3) + uv(2) + legPhase(1) + legPivot(3) = 9 floats.
+    constexpr GLsizei vertexStride = 9 * sizeof(float);
+    glEnableVertexAttribArray(0);
+    glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, vertexStride, nullptr);
+    glEnableVertexAttribArray(1);
+    glVertexAttribPointer(1, 2, GL_FLOAT, GL_FALSE, vertexStride,
+                          reinterpret_cast<const void*>(3 * sizeof(float)));
+    glEnableVertexAttribArray(5);
+    glVertexAttribPointer(5, 1, GL_FLOAT, GL_FALSE, vertexStride,
+                          reinterpret_cast<const void*>(5 * sizeof(float)));
+    glEnableVertexAttribArray(6);
+    glVertexAttribPointer(6, 3, GL_FLOAT, GL_FALSE, vertexStride,
+                          reinterpret_cast<const void*>(6 * sizeof(float)));
+}
+
+void setInstanceAttribs() {
+    // Instance layout: position(3) + hurtFlash(1) + yaw(1) + walkPhase(1)
+    // + walkSwing(1) = 7 floats.
+    constexpr GLsizei instanceStride = 7 * sizeof(float);
+    glEnableVertexAttribArray(2);
+    glVertexAttribPointer(2, 3, GL_FLOAT, GL_FALSE, instanceStride, nullptr);
+    glVertexAttribDivisor(2, 1);
+    glEnableVertexAttribArray(3);
+    glVertexAttribPointer(3, 1, GL_FLOAT, GL_FALSE, instanceStride,
+                          reinterpret_cast<const void*>(3 * sizeof(float)));
+    glVertexAttribDivisor(3, 1);
+    glEnableVertexAttribArray(4);
+    glVertexAttribPointer(4, 1, GL_FLOAT, GL_FALSE, instanceStride,
+                          reinterpret_cast<const void*>(4 * sizeof(float)));
+    glVertexAttribDivisor(4, 1);
+    glEnableVertexAttribArray(7);
+    glVertexAttribPointer(7, 1, GL_FLOAT, GL_FALSE, instanceStride,
+                          reinterpret_cast<const void*>(5 * sizeof(float)));
+    glVertexAttribDivisor(7, 1);
+    glEnableVertexAttribArray(8);
+    glVertexAttribPointer(8, 1, GL_FLOAT, GL_FALSE, instanceStride,
+                          reinterpret_cast<const void*>(6 * sizeof(float)));
+    glVertexAttribDivisor(8, 1);
 }
 
 } // namespace
@@ -147,6 +127,7 @@ PassiveAnimalRenderer::~PassiveAnimalRenderer() {
 
 void PassiveAnimalRenderer::initialize(const std::filesystem::path& assetRoot) {
     if (program_) return;
+    EntityModels::initialize(assetRoot);
     constexpr const char* vertexShader = R"glsl(#version 330 core
 layout (location = 0) in vec3 position;
 layout (location = 1) in vec2 textureCoordinate;
@@ -193,74 +174,65 @@ void main() {
 )glsl";
     program_ = std::make_unique<ShaderProgram>(vertexShader, fragmentShader);
     textures_ = std::make_unique<TextureManager>(assetRoot);
-    for (const std::string& texture : {"minecraft/textures/entity/cow/cow.png",
-                                       "minecraft/textures/entity/sheep/sheep.png",
-                                       "minecraft/textures/entity/sheep/sheep_fur.png",
-                                       "minecraft/textures/entity/pig/pig.png"}) {
-        textures_->loadTexture(texture);
-    }
-    appendAnimal(modelBatches_, entity::PassiveAnimalKind::COW);
-    appendAnimal(modelBatches_, entity::PassiveAnimalKind::SHEEP);
-    appendAnimal(modelBatches_, entity::PassiveAnimalKind::PIG);
-    for (std::size_t index = 0; index < modelBatches_.size(); ++index) {
-        instanceBatches_[index].reserve(1024);
-    }
     glGenVertexArrays(1, &vertexArray_);
-    glGenBuffers(static_cast<GLsizei>(vertexBuffers_.size()), vertexBuffers_.data());
     glGenBuffers(1, &instanceBuffer_);
     glBindVertexArray(vertexArray_);
-    constexpr GLsizei vertexStride = 9 * sizeof(float);
-    for (std::size_t index = 0; index < vertexBuffers_.size(); ++index) {
-        glBindBuffer(GL_ARRAY_BUFFER, vertexBuffers_[index]);
-        glBufferData(GL_ARRAY_BUFFER,
-            static_cast<GLsizeiptr>(modelBatches_[index].size() * sizeof(float)),
-            modelBatches_[index].data(), GL_STATIC_DRAW);
-        glEnableVertexAttribArray(0);
-        glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, vertexStride, nullptr);
-        glEnableVertexAttribArray(1);
-        glVertexAttribPointer(1, 2, GL_FLOAT, GL_FALSE, vertexStride,
-                              reinterpret_cast<const void*>(3 * sizeof(float)));
-        glEnableVertexAttribArray(5);
-        glVertexAttribPointer(5, 1, GL_FLOAT, GL_FALSE, vertexStride,
-                              reinterpret_cast<const void*>(5 * sizeof(float)));
-        glEnableVertexAttribArray(6);
-        glVertexAttribPointer(6, 3, GL_FLOAT, GL_FALSE, vertexStride,
-                              reinterpret_cast<const void*>(6 * sizeof(float)));
-    }
     glBindBuffer(GL_ARRAY_BUFFER, instanceBuffer_);
-    constexpr GLsizei instanceStride = 7 * sizeof(float);
-    glEnableVertexAttribArray(2);
-    glVertexAttribPointer(2, 3, GL_FLOAT, GL_FALSE, instanceStride, nullptr);
-    glVertexAttribDivisor(2, 1);
-    glEnableVertexAttribArray(3);
-    glVertexAttribPointer(3, 1, GL_FLOAT, GL_FALSE, instanceStride,
-                          reinterpret_cast<const void*>(3 * sizeof(float)));
-    glVertexAttribDivisor(3, 1);
-    glEnableVertexAttribArray(4);
-    glVertexAttribPointer(4, 1, GL_FLOAT, GL_FALSE, instanceStride,
-                          reinterpret_cast<const void*>(4 * sizeof(float)));
-    glVertexAttribDivisor(4, 1);
-    glEnableVertexAttribArray(7);
-    glVertexAttribPointer(7, 1, GL_FLOAT, GL_FALSE, instanceStride,
-                          reinterpret_cast<const void*>(5 * sizeof(float)));
-    glVertexAttribDivisor(7, 1);
-    glEnableVertexAttribArray(8);
-    glVertexAttribPointer(8, 1, GL_FLOAT, GL_FALSE, instanceStride,
-                          reinterpret_cast<const void*>(6 * sizeof(float)));
-    glVertexAttribDivisor(8, 1);
+    setInstanceAttribs();
     glBindVertexArray(0);
+}
+
+PassiveAnimalRenderer::ModelBatch& PassiveAnimalRenderer::batchFor(const EntityModel& model) {
+    auto [it, inserted] = batches_.try_emplace(&model);
+    ModelBatch& batch = it->second;
+    if (inserted) {
+        batch.model = &model;
+        batch.meshes.resize(model.textures.size());
+        const float texScaleX = 1.0f / static_cast<float>(model.textureWidth);
+        const float texScaleY = 1.0f / static_cast<float>(model.textureHeight);
+        for (std::size_t t = 0; t < model.textures.size(); ++t) {
+            TextureMesh& mesh = batch.meshes[t];
+            mesh.texture = model.textures[t];
+            if (t < model.partsByTexture.size()) {
+                for (const auto& part : model.partsByTexture[t]) {
+                    appendPart(mesh.vertices, part, texScaleX, texScaleY);
+                }
+            }
+            if (mesh.vertices.empty()) continue;
+            // bindTexture() throws for unloaded ids — load once here like
+            // the other renderers do.
+            if (!textures_->getTexture(mesh.texture)) {
+                textures_->loadTexture(mesh.texture);
+            }
+            glGenBuffers(1, &mesh.vertexBuffer);
+            glBindBuffer(GL_ARRAY_BUFFER, mesh.vertexBuffer);
+            glBufferData(GL_ARRAY_BUFFER,
+                static_cast<GLsizeiptr>(mesh.vertices.size() * sizeof(float)),
+                mesh.vertices.data(), GL_STATIC_DRAW);
+        }
+        batch.instances.reserve(64);
+    }
+    return batch;
 }
 
 void PassiveAnimalRenderer::render(const std::array<float, 16>& viewProjection,
                                    double cameraX, double cameraY, double cameraZ,
                                    const std::vector<std::shared_ptr<entity::PassiveAnimalEntity>>& animals) {
     if (!program_ || !textures_ || animals.empty()) return;
-    for (auto& batch : instanceBatches_) batch.clear();
+    for (auto& [model, batch] : batches_) (void)model, batch.instances.clear();
     constexpr double maxRenderDistanceSquared = 96.0 * 96.0;
     for (const auto& animal : animals) {
         if (!animal || animal->isDead()) continue;
+        const auto* type = animal->getType();
+        if (!type) continue;
+        const std::string_view modelId = type->model.empty()
+            ? std::string_view(type->identifier) : std::string_view(type->model);
+        const EntityModel* model = EntityModels::forModelId(modelId);
+        if (!model) continue;
+
+        const double radius = model->boundsRadius > 0.0f ? model->boundsRadius : 1.0f;
         const double centerX = animal->getX();
-        const double centerY = animal->getY() + 0.7;
+        const double centerY = animal->getY() + radius * 0.75;
         const double centerZ = animal->getZ();
         const double dx = centerX - cameraX;
         const double dy = centerY - cameraY;
@@ -277,20 +249,20 @@ void PassiveAnimalRenderer::render(const std::array<float, 16>& viewProjection,
         const float clipW = matrix[3] * static_cast<float>(centerX) + matrix[7] * static_cast<float>(centerY) +
                             matrix[11] * static_cast<float>(centerZ) + matrix[15];
         if (clipW <= 0.0f) continue;
-        const float radius = 0.9f;
-        const float marginX = radius * std::sqrt(matrix[0] * matrix[0] + matrix[4] * matrix[4] + matrix[8] * matrix[8]);
-        const float marginY = radius * std::sqrt(matrix[1] * matrix[1] + matrix[5] * matrix[5] + matrix[9] * matrix[9]);
-        const float marginZ = radius * std::sqrt(matrix[2] * matrix[2] + matrix[6] * matrix[6] + matrix[10] * matrix[10]);
+        const float frustumRadius = static_cast<float>(radius);
+        const float marginX = frustumRadius * std::sqrt(matrix[0] * matrix[0] + matrix[4] * matrix[4] + matrix[8] * matrix[8]);
+        const float marginY = frustumRadius * std::sqrt(matrix[1] * matrix[1] + matrix[5] * matrix[5] + matrix[9] * matrix[9]);
+        const float marginZ = frustumRadius * std::sqrt(matrix[2] * matrix[2] + matrix[6] * matrix[6] + matrix[10] * matrix[10]);
         if (clipX < -clipW - marginX || clipX > clipW + marginX ||
             clipY < -clipW - marginY || clipY > clipW + marginY ||
             clipZ < -clipW - marginZ || clipZ > clipW + marginZ) continue;
-        const std::size_t speciesIndex = animal->getKind() == entity::PassiveAnimalKind::COW ? 0 :
-            animal->getKind() == entity::PassiveAnimalKind::SHEEP ? 1 : 3;
+
+        ModelBatch& batch = batchFor(*model);
         const float hurtFlash = animal->isHurt() ? 1.0f : 0.0f;
         const float yawRadians = animal->getYaw() * static_cast<float>(M_PI / 180.0);
         const float walkPhase = animal->getWalkPhase();
         const float walkSwing = animal->getWalkSwing();
-        auto& instances = instanceBatches_[speciesIndex];
+        auto& instances = batch.instances;
         instances.push_back(static_cast<float>(centerX));
         instances.push_back(static_cast<float>(animal->getY()));
         instances.push_back(static_cast<float>(centerZ));
@@ -298,19 +270,12 @@ void PassiveAnimalRenderer::render(const std::array<float, 16>& viewProjection,
         instances.push_back(yawRadians);
         instances.push_back(walkPhase);
         instances.push_back(walkSwing);
-        if (animal->getKind() == entity::PassiveAnimalKind::SHEEP) {
-            auto& woolInstances = instanceBatches_[2];
-            woolInstances.push_back(static_cast<float>(centerX));
-            woolInstances.push_back(static_cast<float>(animal->getY()));
-            woolInstances.push_back(static_cast<float>(centerZ));
-            woolInstances.push_back(hurtFlash);
-            woolInstances.push_back(yawRadians);
-            woolInstances.push_back(walkPhase);
-            woolInstances.push_back(walkSwing);
-        }
     }
     bool hasVertices = false;
-    for (const auto& batch : instanceBatches_) hasVertices = hasVertices || !batch.empty();
+    for (const auto& [model, batch] : batches_) {
+        (void)model;
+        hasVertices = hasVertices || !batch.instances.empty();
+    }
     if (!hasVertices) return;
     program_->use();
     program_->setUniformMatrix4("viewProjection", viewProjection.data());
@@ -319,82 +284,49 @@ void PassiveAnimalRenderer::render(const std::array<float, 16>& viewProjection,
     glActiveTexture(GL_TEXTURE0);
     glEnable(GL_DEPTH_TEST);
     glDepthFunc(GL_LEQUAL);
-    static constexpr std::array<const char*, 4> textureIds = {
-        "minecraft/textures/entity/cow/cow.png",
-        "minecraft/textures/entity/sheep/sheep.png",
-        "minecraft/textures/entity/sheep/sheep_fur.png",
-        "minecraft/textures/entity/pig/pig.png"
-    };
-    for (std::size_t index = 0; index < modelBatches_.size(); ++index) {
-        const auto& instances = instanceBatches_[index];
-        const auto& vertices = modelBatches_[index];
-        if (instances.empty() || vertices.empty()) continue;
-        textures_->bindTexture(textureIds[index]);
-        glBindBuffer(GL_ARRAY_BUFFER, vertexBuffers_[index]);
-        constexpr GLsizei vertexStride = 9 * sizeof(float);
-        glEnableVertexAttribArray(0);
-        glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, vertexStride, nullptr);
-        glEnableVertexAttribArray(1);
-        glVertexAttribPointer(1, 2, GL_FLOAT, GL_FALSE, vertexStride,
-                              reinterpret_cast<const void*>(3 * sizeof(float)));
-        glEnableVertexAttribArray(5);
-        glVertexAttribPointer(5, 1, GL_FLOAT, GL_FALSE, vertexStride,
-                              reinterpret_cast<const void*>(5 * sizeof(float)));
-        glEnableVertexAttribArray(6);
-        glVertexAttribPointer(6, 3, GL_FLOAT, GL_FALSE, vertexStride,
-                              reinterpret_cast<const void*>(6 * sizeof(float)));
+    glEnable(GL_BLEND);
+    glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+    for (auto& [model, batch] : batches_) {
+        (void)model;
+        if (batch.instances.empty()) continue;
         glBindBuffer(GL_ARRAY_BUFFER, instanceBuffer_);
-        glBufferData(GL_ARRAY_BUFFER, static_cast<GLsizeiptr>(instances.size() * sizeof(float)),
-                 instances.data(), GL_STREAM_DRAW);
-        // Instance layout: position(3) + hurtFlash(1) + yaw(1) + walkPhase(1)
-        // + walkSwing(1) = 7 floats.
-        glEnableVertexAttribArray(2);
-        glVertexAttribPointer(2, 3, GL_FLOAT, GL_FALSE, 7 * sizeof(float), nullptr);
-        glVertexAttribDivisor(2, 1);
-        glEnableVertexAttribArray(3);
-        glVertexAttribPointer(3, 1, GL_FLOAT, GL_FALSE, 7 * sizeof(float),
-                              reinterpret_cast<const void*>(3 * sizeof(float)));
-        glVertexAttribDivisor(3, 1);
-        glEnableVertexAttribArray(4);
-        glVertexAttribPointer(4, 1, GL_FLOAT, GL_FALSE, 7 * sizeof(float),
-                              reinterpret_cast<const void*>(4 * sizeof(float)));
-        glVertexAttribDivisor(4, 1);
-        glEnableVertexAttribArray(7);
-        glVertexAttribPointer(7, 1, GL_FLOAT, GL_FALSE, 7 * sizeof(float),
-                              reinterpret_cast<const void*>(5 * sizeof(float)));
-        glVertexAttribDivisor(7, 1);
-        glEnableVertexAttribArray(8);
-        glVertexAttribPointer(8, 1, GL_FLOAT, GL_FALSE, 7 * sizeof(float),
-                              reinterpret_cast<const void*>(6 * sizeof(float)));
-        glVertexAttribDivisor(8, 1);
-        glEnable(GL_BLEND);
-        glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
-        glDrawArraysInstanced(GL_TRIANGLES, 0, static_cast<GLsizei>(vertices.size() / 9),
-                      static_cast<GLsizei>(instances.size() / 7));
-        glDisable(GL_BLEND);
+        glBufferData(GL_ARRAY_BUFFER,
+            static_cast<GLsizeiptr>(batch.instances.size() * sizeof(float)),
+            batch.instances.data(), GL_STREAM_DRAW);
+        setInstanceAttribs();
+        for (const auto& mesh : batch.meshes) {
+            if (mesh.vertexBuffer == 0) continue;
+            textures_->bindTexture(mesh.texture);
+            glBindBuffer(GL_ARRAY_BUFFER, mesh.vertexBuffer);
+            setVertexAttribs();
+            glDrawArraysInstanced(GL_TRIANGLES, 0,
+                static_cast<GLsizei>(mesh.vertices.size() / 9),
+                static_cast<GLsizei>(batch.instances.size() / 7));
+        }
     }
+    glDisable(GL_BLEND);
     glBindVertexArray(0);
     ShaderProgram::stopUsing();
-    glDisable(GL_DEPTH_TEST);
 }
 
 void PassiveAnimalRenderer::shutdown() {
-    if (instanceBuffer_) glDeleteBuffers(1, &instanceBuffer_);
-    if (vertexBuffers_[0] != 0) glDeleteBuffers(static_cast<GLsizei>(vertexBuffers_.size()), vertexBuffers_.data());
-    if (vertexArray_) glDeleteVertexArrays(1, &vertexArray_);
-    instanceBuffer_ = 0;
-    vertexBuffers_.fill(0);
-    vertexArray_ = 0;
+    for (auto& [model, batch] : batches_) {
+        (void)model;
+        for (auto& mesh : batch.meshes) {
+            if (mesh.vertexBuffer != 0) glDeleteBuffers(1, &mesh.vertexBuffer);
+        }
+    }
+    batches_.clear();
+    if (instanceBuffer_ != 0) {
+        glDeleteBuffers(1, &instanceBuffer_);
+        instanceBuffer_ = 0;
+    }
+    if (vertexArray_ != 0) {
+        glDeleteVertexArrays(1, &vertexArray_);
+        vertexArray_ = 0;
+    }
     textures_.reset();
     program_.reset();
-    for (auto& batch : modelBatches_) {
-        batch.clear();
-        batch.shrink_to_fit();
-    }
-    for (auto& batch : instanceBatches_) {
-        batch.clear();
-        batch.shrink_to_fit();
-    }
 }
 
 } // namespace Render

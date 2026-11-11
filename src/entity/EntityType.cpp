@@ -29,12 +29,37 @@ util::Registry<EntityTypeDefinition>& EntityTypes::registry() {
     static std::once_flag once;
     std::call_once(once, [&] {
         // Register in PassiveAnimalKind order so rawId == kind value.
-        reg.registerObject("minecraft:cow",   {"minecraft:cow",   PassiveAnimalKind::COW,   "Cow"});
-        reg.registerObject("minecraft:sheep", {"minecraft:sheep", PassiveAnimalKind::SHEEP, "Sheep"});
-        reg.registerObject("minecraft:pig",   {"minecraft:pig",   PassiveAnimalKind::PIG,   "Pig"});
+        using Group = EntityTypeDefinition::SpawnGroup;
+        using Category = EntityTypeDefinition::Category;
+        reg.registerObject("minecraft:cow",   {"minecraft:cow",   PassiveAnimalKind::COW,   "Cow",
+                                               Category::Animal, Group::OverworldPassive,
+                                               0.9f, 1.4f, 10.0f});
+        reg.registerObject("minecraft:sheep", {"minecraft:sheep", PassiveAnimalKind::SHEEP, "Sheep",
+                                               Category::Animal, Group::OverworldPassive,
+                                               0.9f, 1.3f, 8.0f});
+        reg.registerObject("minecraft:pig",   {"minecraft:pig",   PassiveAnimalKind::PIG,   "Pig",
+                                               Category::Animal, Group::OverworldPassive,
+                                               0.9f, 0.9f, 10.0f});
         // Java EntityType.ITEM — non-living dropped item entity.
         reg.registerObject("minecraft:item",  {"minecraft:item",  PassiveAnimalKind::COW,   "Item",
-                                             EntityTypeDefinition::Category::Item});
+                                               Category::Item});
+        // Nether monsters (Java NetherBiome spawn entries: zombie pigman
+        // weight 100, ghast weight 50 — ZOMBIE_PIGMAN 0.6x1.95 fire-immune,
+        // GHAST 4x4 fire-immune flying).
+        reg.registerObject("minecraft:zombie_pigman",
+            {"minecraft:zombie_pigman", PassiveAnimalKind::PIG, "Zombie Pigman",
+             Category::Monster, Group::NetherMonster,
+             0.6f, 1.95f, 20.0f, true, false, "minecraft:zombie_pigman"});
+        reg.registerObject("minecraft:ghast",
+            {"minecraft:ghast", PassiveAnimalKind::COW, "Ghast",
+             Category::Monster, Group::NetherMonster,
+             4.0f, 4.0f, 10.0f, true, true, "minecraft:ghast"});
+        // Java SILVERFISH — stronghold spawner mob; SpawnGroup::None so
+        // it never natural-spawns (Java spawns it only via spawners).
+        reg.registerObject("minecraft:silverfish",
+            {"minecraft:silverfish", PassiveAnimalKind::PIG, "Silverfish",
+             Category::Monster, Group::None,
+             0.5f, 0.3f, 8.0f, false, false, "minecraft:silverfish"});
     });
     return reg;
 }
@@ -54,6 +79,21 @@ const EntityTypeDefinition* EntityTypes::byKind(PassiveAnimalKind kind) {
 
 const EntityTypeDefinition* EntityTypes::byId(int rawId) {
     return registry().value(rawId);
+}
+
+int EntityTypes::idForIdentifier(std::string_view identifier) {
+    std::string needle(identifier);
+    constexpr std::string_view prefix = "minecraft:";
+    if (needle.rfind(prefix, 0) != 0) needle = std::string(prefix) + needle;
+    return registry().getId(needle);
+}
+
+std::vector<int> EntityTypes::typeIdsInSpawnGroup(EntityTypeDefinition::SpawnGroup group) {
+    std::vector<int> result;
+    for (const auto& entry : registry().entries()) {
+        if (entry.value.spawnGroup == group) result.push_back(entry.rawId);
+    }
+    return result;
 }
 
 const EntityTypeDefinition* EntityTypes::byIdentifier(std::string_view identifier) {

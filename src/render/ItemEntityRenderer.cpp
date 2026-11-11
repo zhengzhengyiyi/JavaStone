@@ -128,10 +128,12 @@ void ItemEntityRenderer::render(const std::array<float, 16>& viewProjection,
         std::vector<float> vertices;
         vertices.reserve(group.size() * 6 * 7);
         for (const auto* item : group) {
-            // Java ItemEntityRenderer offsets the sprite slightly above the
+            // Java ItemEntityRenderer: sprite hovers with a sine bob
+            // (sin(age/10 + per-entity offset) * 0.1 + 0.1) above the
             // entity origin so it doesn't z-fight with the ground.
+            const float bob = std::sin((item->getItemAge() + item->getId()) / 10.0f) * 0.1f + 0.1f;
             const float cx = static_cast<float>(item->getX());
-            const float cy = static_cast<float>(item->getY()) + 0.15f;
+            const float cy = static_cast<float>(item->getY()) + 0.15f + bob;
             const float cz = static_cast<float>(item->getZ());
             for (int i = 0; i < 6; ++i) {
                 const int c = cornerIndex[i];
