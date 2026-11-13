@@ -3,7 +3,10 @@
 #include "inventory/PlayerInventory.h"
 #include "client/gui/Screen.h"
 
+#include <cstdint>
+#include <map>
 #include <memory>
+#include <string>
 
 namespace Render { class Window; }
 namespace client { class ClientPlayerEntity; }
@@ -27,9 +30,22 @@ public:
     // status bars (survival/adventure), never in creative/spectator.
     void setStatusBarsVisible(bool visible) { statusBarsVisible_ = visible; }
 
+    // Java ClientBossBar: one entry per boss-bar uuid received via
+    // BossBarS2CPacket. applyBossBar mirrors the packet actions.
+    void applyBossBar(std::int64_t uuid, std::uint8_t action,
+                      const std::string& title, float health, std::uint8_t color);
+
 private:
     void renderHotbar(const DrawContext& context, int screenWidth, int screenHeight);
     void renderStatusBars(const DrawContext& context, int screenWidth, int screenHeight);
+    void renderBossBars(const DrawContext& context, int screenWidth, int screenHeight);
+
+    struct BossBarEntry {
+        std::string title;
+        float health = 1.0f;
+        std::uint8_t color = 0;
+    };
+    std::map<std::int64_t, BossBarEntry> bossBars_;
 
     std::shared_ptr<inventory::PlayerInventory> playerInventory_;
     float health_ = 20.0f;

@@ -12,6 +12,7 @@
 #include "network/packet/UpdateHealthS2CPacket.h"
 #include "network/packet/DroppedItemSpawnS2CPacket.h"
 #include "network/packet/DimensionChangeS2CPacket.h"
+#include "network/packet/BossBarS2CPacket.h"
 #include "network/packet/EntityDamageS2CPacket.h"
 #include "network/packet/EntityDespawnS2CPacket.h"
 #include "inventory/ItemStack.h"
@@ -62,6 +63,7 @@ public:
     void onEntityDespawn(const ::network::packet::s2c::play::EntityDespawnS2CPacket& packet);
     void onHealthUpdate(const ::network::packet::s2c::play::HealthUpdateS2CPacket& packet);
     void onDroppedItemSpawn(const ::network::packet::s2c::play::DroppedItemSpawnS2CPacket& packet);
+    void onBossBar(const ::network::packet::s2c::play::BossBarS2CPacket& packet);
 
     // Callback for UI to receive chat messages
     void setChatMessageCallback(std::function<void(const std::string&)> callback);
@@ -83,6 +85,7 @@ public:
     void setInventorySlotUpdateCallback(std::function<void(int, const inventory::ItemStack&)> callback);
     void setHealthUpdateCallback(std::function<void(float, int, float, int)> callback);
     void setDroppedItemSpawnCallback(std::function<void(const ::network::packet::s2c::play::DroppedItemSpawnS2CPacket&)> callback);
+    void setBossBarCallback(std::function<void(const ::network::packet::s2c::play::BossBarS2CPacket&)> callback);
     // Fired when the server switches the player's dimension (portal travel);
     // the client must swap its world snapshot before later packets arrive.
     void setDimensionChangeCallback(std::function<void(const ::network::packet::s2c::play::DimensionChangeS2CPacket&)> callback);
@@ -103,6 +106,7 @@ private:
     std::function<void(float, int, float, int)> healthUpdateCallback_;
     std::function<void(const ::network::packet::s2c::play::DroppedItemSpawnS2CPacket&)> droppedItemSpawnCallback_;
     std::function<void(const ::network::packet::s2c::play::DimensionChangeS2CPacket&)> dimensionChangeCallback_;
+    std::function<void(const ::network::packet::s2c::play::BossBarS2CPacket&)> bossBarCallback_;
     bool vanillaJavaProtocol_ = false;
 };
 

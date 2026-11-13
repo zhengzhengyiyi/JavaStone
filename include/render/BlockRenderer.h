@@ -39,7 +39,7 @@ public:
 
     // True while a background mesh build is in progress
     bool isMeshPending() const;
-private:
+
     struct ChunkMeshData {
         struct Batch {
             std::uint16_t material = 0;
@@ -73,6 +73,7 @@ private:
     void renderBreakingOverlay(const Camera::Matrix4& viewProjection);
     bool isChunkLoaded(const network::WorldSnapshot& world, int chunkX, int chunkZ) const;
 
+private:
     std::unique_ptr<ShaderProgram> program_;
     std::unique_ptr<ShaderProgram> skyProgram_;
     std::unique_ptr<TextureManager> textures_;
@@ -95,7 +96,11 @@ private:
     std::array<std::uint32_t, 256> grassColors_{};
     // In-flight chunk mesh builds; a small pool keeps several workers
     // meshing at once instead of one chunk at a time.
-    static constexpr std::size_t kMaxPendingChunkMeshes = 3;
+    // In-flight async chunk-mesh builds. Block edits queue as priority
+    // rebuilds but still wait for a free slot, so a small pool made every
+    // placed/broken block wait behind streaming terrain builds; 8 keeps
+    // edit latency near one build time on modern cores.
+    static constexpr std::size_t kMaxPendingChunkMeshes = 8;
     std::vector<std::future<ChunkMeshData>> pendingChunkMeshes_;
     bool initialized_ = false;
 };

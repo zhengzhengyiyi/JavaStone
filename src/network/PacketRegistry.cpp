@@ -34,6 +34,7 @@
 #include "network/packet/DroppedItemSpawnS2CPacket.h"
 #include "network/packet/DimensionChangeS2CPacket.h"
 #include "network/packet/EntityDespawnS2CPacket.h"
+#include "network/packet/BossBarS2CPacket.h"
 
 namespace network {
 
@@ -140,6 +141,13 @@ void initializePacketRegistry() {
     registry.registerPacket(NetworkState::PLAY, NetworkSide::CLIENTBOUND, 0x80,
         []() -> std::unique_ptr<Packet> {
             return std::make_unique<packet::s2c::play::DimensionChangeS2CPacket>();
+        });
+
+    // Boss bar lifecycle (Java ClientboundBossBarPacket). 0x5D is free in
+    // the clientbound table.
+    registry.registerPacket(NetworkState::PLAY, NetworkSide::CLIENTBOUND, 0x5D,
+        []() -> std::unique_ptr<Packet> {
+            return std::make_unique<packet::s2c::play::BossBarS2CPacket>();
         });
 
     // PLAY state - SERVERBOUND

@@ -3,6 +3,7 @@
 #include "inventory/ItemRegistry.h"
 #include "item/Item.h"
 
+#include <algorithm>
 #include <cmath>
 
 namespace Client::Gui::Hud {
@@ -21,9 +22,79 @@ void InGameHud::setVitals(float health, int food, float saturation, int air) {
 void InGameHud::render(const DrawContext& context, int screenWidth, int screenHeight) {
     // Render hotbar
     renderHotbar(context, screenWidth, screenHeight);
+    // Java InGameHud.renderBossBar — boss bars stack at the top center.
+    renderBossBars(context, screenWidth, screenHeight);
     // Java InGameHud.renderStatusBars — survival/adventure only.
     if (statusBarsVisible_) {
         renderStatusBars(context, screenWidth, screenHeight);
+    }
+}
+
+void InGameHud::applyBossBar(std::int64_t uuid, std::uint8_t action,
+                             const std::string& title, float health, std::uint8_t color) {
+    // Mirrors Java ClientBossBar packet handling.
+    switch (action) {
+        case 0:  // ADD
+            bossBars_[uuid] = {title, std::clamp(health, 0.0f, 1.0f), color};
+            break;
+        case 1:  // REMOVE
+            bossBars_.erase(uuid);
+            break;
+        case 2:  // UPDATE_PROGRESS
+            if (auto it = bossBars_.find(uuid); it != bossBars_.end())
+                it->second.health = std::clamp(health, 0.0f, 1.0f);
+            break;
+        case 3:  // UPDATE_NAME
+            if (auto it = bossBars_.find(uuid); it != bossBars_.end())
+                it->second.title = title;
+            break;
+        case 4:  // UPDATE_COLOR
+            if (auto it = bossBars_.find(uuid); it != bossBars_.end())
+                it->second.color = color;
+            break;
+        default:
+            break;
+    }
+}
+
+void InGameHud::renderBossBars(const DrawContext& context, int screenWidth, int screenHeight) {
+    // Port of Java InGameHud.renderBossBar: title text above a 182px-wide
+    // bar (3x -> 546px) stacked downward from the top of the screen.
+    if (bossBars_.empty() || !context.fill || !context.text) return;
+
+    static const unsigned int kColors[] = {
+        0xFFFF55FFu,  // PINK   (Java Ender Dragon)
+        0xFF5555FFu,  // BLUE
+        0xFFFF5555u,  // RED
+        0xFF55FF55u,  // GREEN
+        0xFFFFFF55u,  // YELLOW
+        0xFFAA00AAu,  // PURPLE
+        0xFFFFFFFFu   // WHITE
+    };
+
+    const int barWidth = 546;   // 182 * 3
+    const int barHeight = 15;   // ~5 * 3
+    const int barX = screenWidth / 2 - barWidth / 2;
+    int y = 30;
+
+    for (const auto& [uuid, bar] : bossBars_) {
+        (void)uuid;
+        // Title centered above the bar (Java draws it in white w/ shadow).
+        const int titleWidth = context.textWidth
+            ? context.textWidth(bar.title, 1) : static_cast<int>(bar.title.size()) * 12;
+        context.text(bar.title, screenWidth / 2 - titleWidth / 2, y, 0xFFFFFFFF, true, 1);
+        y += 16;
+
+        // Dark background with a subtle border, then the colored fill.
+        context.fill(barX - 3, y - 3, barWidth + 6, barHeight + 6, 0xA0000000u);
+        context.fill(barX, y, barWidth, barHeight, 0xFF202020u);
+        const int fillWidth = static_cast<int>(barWidth * bar.health);
+        if (fillWidth > 0) {
+            const unsigned int color =
+                bar.color < 7 ? kColors[bar.color] : kColors[0];
+            context.fill(barX, y, fillWidth, barHeight, color);
+        }
+        y += barHeight + 12;
     }
 }
 

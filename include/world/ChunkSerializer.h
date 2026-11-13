@@ -44,13 +44,27 @@ public:
     static std::vector<std::uint8_t> generateNetherBiomeMap(std::int64_t worldSeed,
                                                            int originX, int originZ,
                                                            int width, int depth);
-    // End terrain: a large end-stone island around (100, 0) with an
-    // obsidian spawn platform, plus sparse satellite islands. Biome map
-    // is uniformly "the_end".
+    // End terrain: Java FloatingIslandsChunkGenerator — the same
+    // SurfaceChunkGenerator density pipeline as the overworld with the
+    // End's noise constants, driven by TheEndBiomeSource.method_8757 as
+    // the island-depth field. Includes EndSpikeFeature obsidian pillars
+    // and EndIslandFeature satellite islands. Biome map is uniformly
+    // "the_end".
     static std::vector<std::uint16_t> generateEndBlockVolume(std::int64_t worldSeed,
                                                            int originX, int originZ,
                                                            int width, int depth,
                                                            int minY, int height);
+    // Topmost solid Y at an End column (Java getHeightOnGround for the
+    // floating-islands generator); 0 when the column is all air.
+    static int endSurfaceY(std::int64_t worldSeed, int worldX, int worldZ);
+    // One EndSpikeFeature.Spike: obsidian pillar position/size.
+    struct EndSpikeInfo {
+        int centerX = 0, centerZ = 0;
+        int radius = 0, height = 0;
+        bool guarded = false;
+    };
+    // The 10 EndSpikeFeature pillars for a world seed (SpikeCache order).
+    static std::vector<EndSpikeInfo> endSpikes(std::int64_t worldSeed);
     static std::vector<std::uint8_t> generateEndBiomeMap(std::int64_t worldSeed,
                                                        int originX, int originZ,
                                                        int width, int depth);

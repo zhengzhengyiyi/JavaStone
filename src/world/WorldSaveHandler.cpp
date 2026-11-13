@@ -17,6 +17,7 @@
 #include <iostream>
 #include <iterator>
 #include <map>
+#include <set>
 #include <tuple>
 #include <utility>
 #include <vector>
@@ -226,6 +227,84 @@ public:
             if (!skipPayload(type)) return false;
         }
         return false;
+    }
+
+    // Parses one entities-region chunk record: root compound "" containing
+    // an "Entities" list of compounds (Java's entity chunk format).
+    bool readEntitiesChunk(std::vector<SavedEntity>& entities) {
+        std::uint8_t type = 0;
+        std::string rootName;
+        if (!readByte(type) || type != 10 || !readString(rootName)) return false;
+        while (readByte(type) && type != 0) {
+            std::string name;
+            if (!readString(name)) return false;
+            if (type == 9 && name == "Entities") {
+                std::uint8_t elementType = 0;
+                std::int32_t length = 0;
+                if (!readByte(elementType) || !readInt(length) ||
+                    elementType != 10 || length < 0 || length > 100000) return false;
+                for (int i = 0; i < length; ++i) {
+                    SavedEntity entity;
+                    std::uint8_t childType = 0;
+                    while (readByte(childType) && childType != 0) {
+                        std::string field;
+                        if (!readString(field)) return false;
+                        if (childType == 8 && field == "id") {
+                            if (!readString(entity.identifier)) return false;
+                        } else if (childType == 3 && field == "EntityId") {
+                            if (!readInt(entity.id)) return false;
+                        } else if (childType == 5 && field == "Health") {
+                            if (!readFloat(entity.health)) return false;
+                        } else if (childType == 1 && field == "OnGround") {
+                            std::uint8_t v = 0;
+                            if (!readByte(v)) return false;
+                            entity.onGround = v != 0;
+                        } else if (childType == 9 && field == "Pos") {
+                            std::uint8_t elem = 0;
+                            std::int32_t len = 0;
+                            if (!readByte(elem) || !readInt(len) || elem != 6 || len != 3)
+                                return false;
+                            if (!readDouble(entity.x) || !readDouble(entity.y) ||
+                                !readDouble(entity.z)) return false;
+                        } else if (childType == 9 && field == "Rotation") {
+                            std::uint8_t elem = 0;
+                            std::int32_t len = 0;
+                            if (!readByte(elem) || !readInt(len) || elem != 5 || len != 2)
+                                return false;
+                            if (!readFloat(entity.yaw) || !readFloat(entity.pitch)) return false;
+                        } else if (childType == 10 && field == "Item") {
+                            std::uint8_t itemType = 0;
+                            while (readByte(itemType) && itemType != 0) {
+                                std::string itemField;
+                                if (!readString(itemField)) return false;
+                                if (itemType == 2 && itemField == "id") {
+                                    std::int16_t v = 0;
+                                    if (!readShort(v)) return false;
+                                    entity.itemId = v;
+                                } else if (itemType == 1 && itemField == "Count") {
+                                    std::uint8_t v = 0;
+                                    if (!readByte(v)) return false;
+                                    entity.count = v;
+                                } else if (itemType == 8 && itemField == "item") {
+                                    if (!readString(entity.itemIdentifier)) return false;
+                                } else if (!skipPayload(itemType)) {
+                                    return false;
+                                }
+                            }
+                            if (itemType != 0) return false;
+                            entity.item = true;
+                        } else if (!skipPayload(childType)) {
+                            return false;
+                        }
+                    }
+                    if (childType != 0) return false;
+                    if (!entity.identifier.empty()) entities.push_back(std::move(entity));
+                }
+            } else if (!skipPayload(type)) {
+                return false;
+            }
+        }
+        return type == 0;
     }
 
 private:
@@ -1005,6 +1084,163 @@ bool WorldSaveHandler::saveChunks(const network::WorldSnapshot& snapshot, std::i
     return true;
 }
 
+namespace {
+
+// Java entity-region chunk payload: root "" compound with an "Entities"
+// list of compounds plus a "Position" int list (chunk coords).
+std::vector<std::uint8_t> writeEntityChunkNbt(int chunkX, int chunkZ,
+                                              const std::vector<SavedEntity>& entities) {
+    NbtWriter nbt;
+    nbt.tag(10, "");
+    nbt.tag(3, "DataVersion");
+    nbt.intValue(JAVA_1_14_4_DATA_VERSION);
+    nbt.tag(9, "Entities");
+    nbt.byte(10);
+    nbt.intValue(static_cast<std::int32_t>(entities.size()));
+    for (const SavedEntity& e : entities) {
+        nbt.tag(8, "id");
+        nbt.string(e.identifier);
+        nbt.tag(9, "Pos");
+        nbt.byte(6);
+        nbt.intValue(3);
+        nbt.doubleValue(e.x);
+        nbt.doubleValue(e.y);
+        nbt.doubleValue(e.z);
+        nbt.tag(9, "Motion");
+        nbt.byte(6);
+        nbt.intValue(3);
+        nbt.doubleValue(0.0);
+        nbt.doubleValue(0.0);
+        nbt.doubleValue(0.0);
+        nbt.tag(9, "Rotation");
+        nbt.byte(5);
+        nbt.intValue(2);
+        nbt.floatValue(e.yaw);
+        nbt.floatValue(e.pitch);
+        if (e.health >= 0.0f) {
+            nbt.tag(5, "Health");
+            nbt.floatValue(e.health);
+        }
+        nbt.tag(1, "OnGround");
+        nbt.byte(e.onGround ? 1 : 0);
+        nbt.tag(3, "EntityId");
+        nbt.intValue(e.id);
+        if (e.item) {
+            nbt.tag(10, "Item");
+            nbt.tag(2, "id");
+            nbt.shortValue(static_cast<std::int16_t>(e.itemId));
+            nbt.tag(1, "Count");
+            nbt.byte(static_cast<std::uint8_t>(e.count));
+            if (!e.itemIdentifier.empty()) {
+                nbt.tag(8, "item");
+                nbt.string(e.itemIdentifier);
+            }
+            nbt.endCompound();
+        }
+        nbt.endCompound();
+    }
+    nbt.tag(9, "Position");
+    nbt.byte(3);
+    nbt.intValue(2);
+    nbt.intValue(chunkX);
+    nbt.intValue(chunkZ);
+    nbt.endCompound();
+    return nbt.data();
+}
+
+} // namespace
+
+bool WorldSaveHandler::saveEntities(::world::Dimension dimension,
+                                    const std::vector<SavedEntity>& entities) {
+    std::lock_guard<std::mutex> lock(ioMutex_);
+    const std::filesystem::path entityDirectory =
+        dimensionDirectory(worldName_, dimension) / "entities";
+    std::error_code error;
+    std::filesystem::create_directories(entityDirectory, error);
+    if (error) return false;
+
+    // Group entities by chunk, then by 32x32-chunk region like Java.
+    std::map<std::pair<int, int>,
+             std::map<int, std::vector<SavedEntity>>> regions;
+    for (const SavedEntity& entity : entities) {
+        const int chunkX = floorDiv(static_cast<int>(std::floor(entity.x)), 16);
+        const int chunkZ = floorDiv(static_cast<int>(std::floor(entity.z)), 16);
+        const auto region = std::make_pair(floorDiv(chunkX, 32), floorDiv(chunkZ, 32));
+        const int localIndex = (chunkX - region.first * 32) +
+                               (chunkZ - region.second * 32) * 32;
+        regions[region][localIndex].push_back(entity);
+    }
+
+    const auto now = std::chrono::system_clock::now().time_since_epoch();
+    const auto timestamp = static_cast<std::uint32_t>(
+        std::chrono::duration_cast<std::chrono::seconds>(now).count());
+    std::set<std::string> written;
+    for (const auto& [regionKey, chunks] : regions) {
+        RegionData data;
+        for (const auto& [localIndex, chunkEntities] : chunks) {
+            // Recover chunk coords from the local slot for the Position tag.
+            const int localX = localIndex % 32;
+            const int localZ = localIndex / 32;
+            const int chunkX = regionKey.first * 32 + localX;
+            const int chunkZ = regionKey.second * 32 + localZ;
+            const auto nbt = writeEntityChunkNbt(chunkX, chunkZ, chunkEntities);
+            std::vector<std::uint8_t>& record = data.chunks[localIndex];
+            uLongf compressedSize = compressBound(static_cast<uLong>(nbt.size()));
+            std::vector<std::uint8_t> compressed(compressedSize);
+            if (compress2(compressed.data(), &compressedSize, nbt.data(),
+                          static_cast<uLong>(nbt.size()), Z_DEFAULT_COMPRESSION) != Z_OK)
+                return false;
+            compressed.resize(compressedSize);
+            record.resize(compressed.size() + 5);
+            writeBigEndian(record.data(),
+                           static_cast<std::uint32_t>(compressed.size() + 1));
+            record[4] = 2;
+            std::copy(compressed.begin(), compressed.end(), record.begin() + 5);
+            data.timestamps[localIndex] = 0;
+        }
+        const std::string filename =
+            "r." + std::to_string(regionKey.first) + "." +
+            std::to_string(regionKey.second) + ".mca";
+        if (!writeRegion(entityDirectory / filename, data, timestamp)) return false;
+        written.insert(filename);
+    }
+
+    // Remove entity region files whose chunks no longer have entities.
+    for (const auto& entry : std::filesystem::directory_iterator(entityDirectory, error)) {
+        if (error) break;
+        if (entry.path().extension() != ".mca") continue;
+        if (written.find(entry.path().filename().string()) == written.end()) {
+            std::filesystem::remove(entry.path(), error);
+            if (error) return false;
+        }
+    }
+    return true;
+}
+
+std::vector<SavedEntity> WorldSaveHandler::loadEntities(
+        ::world::Dimension dimension) const {
+    std::lock_guard<std::mutex> lock(ioMutex_);
+    std::vector<SavedEntity> entities;
+    const std::filesystem::path entityDirectory =
+        dimensionDirectory(worldName_, dimension) / "entities";
+    std::error_code error;
+    if (!std::filesystem::exists(entityDirectory, error) || error) return entities;
+    for (const auto& entry : std::filesystem::directory_iterator(entityDirectory, error)) {
+        if (error) break;
+        if (entry.path().extension() != ".mca") continue;
+        RegionData region;
+        readRegion(entry.path(), region);
+        for (const auto& record : region.chunks) {
+            if (record.size() < 6 || record[4] != 2) continue;
+            std::vector<std::uint8_t> nbt;
+            if (!decompressChunk(record.data() + 5, record.size() - 5, 2, nbt)) continue;
+            NbtReader reader(nbt);
+            reader.readEntitiesChunk(entities);
+        }
+    }
+    return entities;
+}
+
 std::vector<std::uint8_t> WorldSaveHandler::emptyRegionBytes_;
 
 const std::vector<std::uint8_t>& WorldSaveHandler::regionBytes(
@@ -1120,6 +1356,11 @@ bool WorldSaveHandler::loadOrGenerateChunks(network::WorldSnapshot& snapshot, st
                     chunkBlocks = ChunkSerializer::generateNetherBlockVolume(
                         worldSeed, chunkX * 16, chunkZ * 16, 16, 16, 0, 256);
                     chunkBiomes = ChunkSerializer::generateNetherBiomeMap(
+                        worldSeed, chunkX * 16, chunkZ * 16, 16, 16);
+                } else if (dimension == ::world::Dimension::End) {
+                    chunkBlocks = ChunkSerializer::generateEndBlockVolume(
+                        worldSeed, chunkX * 16, chunkZ * 16, 16, 16, 0, 256);
+                    chunkBiomes = ChunkSerializer::generateEndBiomeMap(
                         worldSeed, chunkX * 16, chunkZ * 16, 16, 16);
                 } else {
                     chunkBlocks = ChunkSerializer::generateBlockVolume(

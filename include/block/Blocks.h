@@ -268,6 +268,9 @@ public:
     static const BlockDefinition& get(BlockId id);
     static const BlockDefinition& fromRawId(std::uint16_t id);
     static const BlockDefinition& fromName(const std::string& name);
+    // Java BlockState.isReplaceable()/canReplace(): air variants and
+    // fluids can be overwritten by block placement.
+    static bool isPlacementReplaceable(std::uint16_t id);
     static std::string getName(BlockId id);
     static float getHardness(BlockId id);
     static bool isOpaque(BlockId id);

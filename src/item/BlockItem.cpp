@@ -19,7 +19,9 @@ ActionResult BlockItem::useOnBlock(ItemUsageContext& context) {
         .offset(static_cast<Math::Direction>(context.face));
     const std::uint16_t existing = context.world->getBlock(
         placePos.getX(), placePos.getY(), placePos.getZ());
-    if (existing != 0 && !block::Blocks::fromRawId(existing).fluid)
+    // Java canReplace(): air (incl. cave_air/void_air) and fluids are
+    // replaceable — placement overwrites them.
+    if (!block::Blocks::isPlacementReplaceable(existing))
         return ActionResult::FAIL;
 
     const std::uint16_t blockId =

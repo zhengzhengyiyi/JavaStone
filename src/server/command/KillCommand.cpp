@@ -11,19 +11,41 @@ CommandResult KillCommand::execute(const CommandSource& source,
     if (arguments.size() > 1) {
         return {false, "Usage: /kill [<targets>]"};
     }
-    if (!arguments.empty()) {
-        const std::string& target = arguments[0];
-        const bool isSelf = target == "@s" || target == "me" ||
-            (!source.playerName.empty() && target == source.playerName);
-        if (!isSelf) {
-            return {false, "No player was found"};
+    if (arguments.empty()) {
+        if (!source.killPlayer) {
+            return {false, "Command not available"};
         }
+        source.killPlayer();
+        return {true, "Player was killed"};
     }
-    if (!source.killPlayer) {
+
+    const std::string& target = arguments[0];
+    const bool isSelf = target == "@s" || target == "me" ||
+        (!source.playerName.empty() && target == source.playerName);
+    // Singleplayer has exactly one player, so every player selector
+    // (@a/@p/@r) resolves to the executor.
+    const bool isPlayerSelector = isSelf || target == "@a" || target == "@p" ||
+        target == "@r";
+    if (isPlayerSelector) {
+        if (!source.killPlayer) {
+            return {false, "Command not available"};
+        }
+        source.killPlayer();
+        return {true, "Player was killed"};
+    }
+
+    if (!source.killEntities) {
         return {false, "Command not available"};
     }
-    source.killPlayer();
-    return {true, "Player was killed"};
+    const int killed = source.killEntities(target);
+    if (killed < 0) {
+        return {false, "Unknown or unsupported target: " + target};
+    }
+    if (killed == 0) {
+        return {false, "No entity was found"};
+    }
+    return {true, "Killed " + std::to_string(killed) +
+                  (killed == 1 ? " entity" : " entities")};
 }
 
 std::vector<std::string> KillCommand::suggest(const std::string& command, int /*cursorPos*/,
@@ -37,6 +59,7 @@ std::vector<std::string> KillCommand::suggest(const std::string& command, int /*
     if (args.size() <= 1) {
         const std::string prefix = args.empty() ? "/kill" : args[0];
         suggestions.push_back(prefix + " @s");
+        suggestions.push_back(prefix + " @e");
         if (!source.playerName.empty()) {
             suggestions.push_back(prefix + " " + source.playerName);
         }

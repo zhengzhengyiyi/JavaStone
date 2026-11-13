@@ -614,6 +614,15 @@ const BlockDefinition& Blocks::fromName(const std::string& name) {
     return kFallback;
 }
 
+bool Blocks::isPlacementReplaceable(std::uint16_t id) {
+    if (id == 0) return true;
+    const BlockDefinition& def = fromRawId(id);
+    if (def.fluid) return true;
+    // Java Material.isReplaceable(): every air variant is replaceable.
+    return def.name == "minecraft:air" || def.name == "minecraft:cave_air" ||
+           def.name == "minecraft:void_air";
+}
+
 std::string Blocks::getName(BlockId id) {
     return get(id).name;
 }

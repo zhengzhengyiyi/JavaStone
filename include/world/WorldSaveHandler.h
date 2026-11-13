@@ -44,6 +44,22 @@ struct SavedPlayerPosition {
     std::vector<SavedInventoryItem> inventory;
 };
 
+// One persisted entity, stored Java-style in the dimension's
+// entities/r.X.Z.mca region files (an "Entities" NBT list per chunk).
+struct SavedEntity {
+    int id = 0;                    // runtime entity id (animals/dropped items)
+    std::string identifier;        // EntityTypes identifier, e.g. "minecraft:cow"
+    double x = 0.0, y = 0.0, z = 0.0;
+    float yaw = 0.0f, pitch = 0.0f;
+    float health = -1.0f;          // -1 = unknown/full
+    bool onGround = false;
+    // Dropped item payload (identifier == "minecraft:item").
+    bool item = false;
+    int itemId = 0;
+    int count = 0;
+    std::string itemIdentifier;
+};
+
 struct SavedWorldMetadata {
     std::int64_t seed = 0;
     std::string gameMode = "survival";
@@ -89,6 +105,12 @@ public:
                               const std::function<void(int, int, std::vector<std::uint16_t>,
                                                        std::vector<std::uint8_t>)>& onChunkLoaded = {},
                               ::world::Dimension dimension = ::world::Dimension::Overworld);
+
+    // Entity persistence (Java LevelStorage: <dim>/entities/r.X.Z.mca,
+    // each chunk slot holding an NBT "Entities" list). saveEntities replaces
+    // the dimension's whole entity set — callers pass every live entity.
+    bool saveEntities(::world::Dimension dimension, const std::vector<SavedEntity>& entities);
+    std::vector<SavedEntity> loadEntities(::world::Dimension dimension) const;
 
     // Session lock methods
     void writeSessionLock();

@@ -2095,40 +2095,284 @@ std::vector<std::uint16_t> ChunkSerializer::generateNetherBlockVolume(
 }
 
 // ============================================================
-// End dimension
+// End dimension — FloatingIslandsChunkGenerator port
+// ============================================================
+
+std::vector<std::uint8_t> ChunkSerializer::generateEndBiomeMap(
+        std::int64_t, int, int, int W, int D) {
+    // BiomeRegistry id 9 is "the_end". Java's TheEndBiomeSource has five
+    // End biomes; the gameplay-visible one for generation is
+    // small_end_islands (method_8757 < -20 outside the main island), which
+    // the block pass below evaluates directly.
+    return std::vector<std::uint8_t>(static_cast<std::size_t>(W) * D, 9);
+}
+
+// ============================================================
+// The End — FloatingIslandsChunkGenerator (Java 1.15)
+//
+// Faithful port of:
+//   net/minecraft/world/gen/chunk/FloatingIslandsChunkGenerator.java
+//   net/minecraft/world/gen/chunk/SurfaceChunkGenerator.java (pipeline)
+//   net/minecraft/world/biome/source/TheEndBiomeSource.java (method_8757)
+//   net/minecraft/world/gen/feature/EndSpikeFeature.java
+//   net/minecraft/world/gen/feature/EndIslandFeature.java + EndIslandDecorator
+//
+// Parameters (Java): super(world, biomes, 8, 4, 128, config, true)
+//   -> verticalNoiseResolution = 4, horizontalNoiseResolution = 8
+//   -> noiseSizeX = noiseSizeZ = 2, noiseSizeY = 32 (33 column samples)
+//   -> worldHeight = 128: only y < 128 is filled; above stays air.
+// Density constants: d=1368.824 e=684.412 f=17.1103 g=4.277575,
+// top fade j=-3000 over i=64 cells above cell 14, bottom fade toward
+// -30 below cell 8. defaultBlock=end_stone, defaultFluid=air,
+// seaLevel=0. computeNoiseRange = {method_8757(x,z), 0} and
+// computeNoiseFalloff = 8 - depth, so the End biome "depth" field both
+// selects the biome zone and sculpts the islands.
 // ============================================================
 namespace {
 
-double endHash(std::uint64_t seed, int x, int z) {
-    std::uint64_t n = seed ^ (static_cast<std::uint64_t>(static_cast<std::uint32_t>(x)) * 0x8da6b343ULL)
-                   ^ (static_cast<std::uint64_t>(static_cast<std::uint32_t>(z)) * 0xd8163841ULL);
-    n *= 0xbf58476d1ce4e5b9ULL;
-    n ^= n >> 29;
-    n *= 0x94d049bb133111ebULL;
-    n ^= n >> 32;
-    return static_cast<double>(n >> 11) * (1.0 / 9007199254740992.0);
+// Java SimplexNoiseSampler (2-D variant) — used by TheEndBiomeSource.
+class SimplexNoise2D {
+public:
+    explicit SimplexNoise2D(Random& random) {
+        originX_ = random.nextDouble() * 256.0;
+        originY_ = random.nextDouble() * 256.0;
+        originZ_ = random.nextDouble() * 256.0;
+        for (int i = 0; i < 256; ++i) permutations_[i] = i;
+        for (int i = 0; i < 256; ++i) {
+            const int j = random.nextInt(256 - i);
+            const int k = permutations_[i];
+            permutations_[i] = permutations_[j + i];
+            permutations_[j + i] = k;
+        }
+    }
+
+    double sample(double x, double y) const {
+        static constexpr double kSqrt3 = 1.7320508075688772;
+        static constexpr double kSkew2 = 0.5 * (kSqrt3 - 1.0);
+        static constexpr double kUnskew2 = (3.0 - kSqrt3) / 6.0;
+        static constexpr int kGrad[16][3] = {
+            {1,1,0},{-1,1,0},{1,-1,0},{-1,-1,0},{1,0,1},{-1,0,1},{1,0,-1},{-1,0,-1},
+            {0,1,1},{0,-1,1},{0,1,-1},{0,-1,-1},{1,1,0},{0,-1,1},{-1,1,0},{0,-1,-1}};
+        const double d = (x + y) * kSkew2;
+        const int i = static_cast<int>(std::floor(x + d));
+        const double e = static_cast<double>(i +
+            static_cast<int>(std::floor(y + d))) * kUnskew2;
+        const double f = static_cast<double>(i) - e;
+        const int j = static_cast<int>(std::floor(y + d));
+        const double g = static_cast<double>(j) - e;
+        const double h = x - f;
+        int l, m;
+        double k, n;
+        if (h > (k = y - g)) { l = 1; m = 0; }
+        else { l = 0; m = 1; }
+        n = h - l + kUnskew2;
+        const double o = k - m + kUnskew2;
+        const double p = h - 1.0 + 2.0 * kUnskew2;
+        const double q = k - 1.0 + 2.0 * kUnskew2;
+        const int r = i & 0xFF, s = j & 0xFF;
+        const auto gradAt = [&](int hash) { return permutations_[hash & 0xFF]; };
+        const int t = gradAt(r + gradAt(s)) % 12;
+        const int u = gradAt(r + l + gradAt(s + m)) % 12;
+        const int v = gradAt(r + 1 + gradAt(s + 1)) % 12;
+        const auto dot = [](const int* g, double gx, double gy, double gz) {
+            return static_cast<double>(g[0]) * gx +
+                   static_cast<double>(g[1]) * gy +
+                   static_cast<double>(g[2]) * gz;
+        };
+        const auto grad = [&](int hash, double gx, double gy, double gz) {
+            double e2 = 0.5 - gx * gx - gy * gy - gz * gz;
+            if (e2 < 0.0) return 0.0;
+            e2 *= e2;
+            return e2 * e2 * dot(kGrad[hash], gx, gy, gz);
+        };
+        return 70.0 * (grad(t, h, k, 0.0) + grad(u, n, o, 0.0) + grad(v, p, q, 0.0));
+    }
+
+private:
+    int permutations_[512]{};
+    double originX_ = 0, originY_ = 0, originZ_ = 0;
+};
+
+// End generator samplers: one ChunkRandom(worldSeed) feeding the three
+// density OPNs (16/16/8 octaves) then the 4-octave surface-depth field,
+// exactly like SurfaceChunkGenerator's constructor order.
+struct EndSamplers {
+    Random rng;
+    OPN fieldA, fieldB, fieldC, surfaceDepth;
+    explicit EndSamplers(std::int64_t seed)
+        : rng(seed),
+          fieldA(rng, 16), fieldB(rng, 16), fieldC(rng, 8),
+          surfaceDepth(rng, 4) {}
+};
+
+// SurfaceChunkGenerator.sampleNoise with the End's constants.
+constexpr double kEndD = 1368.824;
+constexpr double kEndE = 684.412;
+constexpr double kEndF = 17.110300000000002;
+constexpr double kEndG = 4.277575000000001;
+
+static double endSampleNoise(OPN& A, OPN& B, OPN& C,
+                             int x, int y, int z) {
+    double h = 0.0, iv = 0.0, j = 0.0;
+    double k = 1.0;
+    for (int l = 0; l < 16; ++l) {
+        const double m = OPN::maintainPrecision(x * kEndD * k);
+        const double n = OPN::maintainPrecision(y * kEndE * k);
+        const double o = OPN::maintainPrecision(z * kEndD * k);
+        const double p = kEndE * k;
+        if (auto* octave = A.getOctave(l)) h  += octave->sample(m, n, o, p, y * p) / k;
+        if (auto* octave = B.getOctave(l)) iv += octave->sample(m, n, o, p, y * p) / k;
+        if (l < 8) {
+            if (auto* octave = C.getOctave(l)) j += octave->sample(
+                OPN::maintainPrecision(x * kEndF * k),
+                OPN::maintainPrecision(y * kEndG * k),
+                OPN::maintainPrecision(z * kEndF * k),
+                kEndG * k, y * kEndG * k) / k;
+        }
+        k /= 2.0;
+    }
+    return clampedLerp(h / 512.0, iv / 512.0, (j / 10.0 + 1.0) / 2.0);
 }
 
-// Smooth value noise in [-1, 1].
-double endNoise(std::int64_t seed, double x, double z) {
-    const int xi = static_cast<int>(std::floor(x));
-    const int zi = static_cast<int>(std::floor(z));
-    const double xf = x - xi, zf = z - zi;
-    const double u = xf * xf * (3.0 - 2.0 * xf);
-    const double v = zf * zf * (3.0 - 2.0 * zf);
-    const double a = endHash(seed, xi, zi) * 2.0 - 1.0;
-    const double b = endHash(seed, xi + 1, zi) * 2.0 - 1.0;
-    const double c = endHash(seed, xi, zi + 1) * 2.0 - 1.0;
-    const double d = endHash(seed, xi + 1, zi + 1) * 2.0 - 1.0;
-    return (a + (b - a) * u) + ((c + (d - c) * u) - (a + (b - a) * u)) * v;
+static double endMethod8757(const SimplexNoise2D& noise, int i, int j) {
+    const int k = i / 2, l = j / 2;
+    const int m = i % 2, n = j % 2;
+    float f = 100.0f - std::sqrt(static_cast<float>(i * i + j * j)) * 8.0f;
+    f = std::clamp(f, -100.0f, 80.0f);
+    for (int o = -12; o <= 12; ++o) {
+        for (int p = -12; p <= 12; ++p) {
+            const long q = k + o, r = l + p;
+            if (q * q + r * r > 4096L) continue;
+            if (!(noise.sample(static_cast<double>(q), static_cast<double>(r)) < -0.9)) continue;
+            const float g = std::fmod(
+                (std::fabs(static_cast<float>(q)) * 3439.0f +
+                 std::fabs(static_cast<float>(r)) * 147.0f), 13.0f) + 9.0f;
+            const float h = static_cast<float>(m - o * 2);
+            const float s = static_cast<float>(n - p * 2);
+            float t = 100.0f - std::sqrt(h * h + s * s) * g;
+            t = std::clamp(t, -100.0f, 80.0f);
+            f = std::max(f, t);
+        }
+    }
+    return f;
+}
+
+// FloatingIslandsChunkGenerator.computeNoiseRange: {method_8757, 0}.
+// FloatingIslandsChunkGenerator.computeNoiseFalloff: 8 - depth.
+// method_16409 -> (getNoiseSizeY()-4)/2 = (33-4)/2 = 14
+// method_16410 -> 8.0
+constexpr int    kEndNSX = 2;      // noiseSizeX = 16/8
+constexpr int    kEndNSZ = 2;
+constexpr int    kEndNSY = 32;     // noiseSizeY = 128/4
+constexpr int    kEndColLen = kEndNSY + 1;
+constexpr int    kEndHRES = 8;     // horizontalNoiseResolution
+constexpr int    kEndVRES = 4;     // verticalNoiseResolution
+constexpr double kEndTopFadeStart = 14.0;  // method_16409() / 2
+constexpr double kEndTopFadeTarget = -3000.0;
+constexpr double kEndTopFadeWidth = 64.0;
+constexpr double kEndBotFadeEnd = 8.0;     // method_16410()
+constexpr double kEndBotFadeTarget = -30.0;
+
+// sampleNoiseColumn for the End: buf[0..32].
+static void endSampleNoiseColumn(std::array<double, kEndColLen>& buf,
+                                 int x, int z, EndSamplers& ts,
+                                 const SimplexNoise2D& biomeNoise) {
+    const double depth = endMethod8757(biomeNoise, x, z);
+    for (int n = 0; n < kEndColLen; ++n) {
+        double o = endSampleNoise(ts.fieldA, ts.fieldB, ts.fieldC, x, n, z);
+        o -= (8.0 - depth);   // computeNoiseFalloff(depth, 0, n) = 8 - depth
+        if (static_cast<double>(n) > kEndTopFadeStart) {
+            o = clampedLerp(o, kEndTopFadeTarget,
+                (static_cast<double>(n) - kEndTopFadeStart) / kEndTopFadeWidth);
+        } else if (static_cast<double>(n) < kEndBotFadeEnd) {
+            o = clampedLerp(o, kEndBotFadeTarget,
+                (kEndBotFadeEnd - static_cast<double>(n)) / (kEndBotFadeEnd - 1.0));
+        }
+        buf[n] = o;
+    }
+}
+
+// EndSpikeFeature.SpikeCache.load: deterministic 10-spike ring at radius 42.
+struct EndSpike {
+    int centerX, centerZ, radius, height;
+    bool guarded;
+};
+
+static std::vector<EndSpike> endSpikeList(std::int64_t seed) {
+    // getSpikes: new Random(seed).nextLong() & 0xFFFF seeds the shuffle.
+    Random r(seed);
+    Random shuffle(static_cast<int64_t>(r.nextLong() & 0xFFFFL));
+    std::array<int, 10> order{0,1,2,3,4,5,6,7,8,9};
+    // Collections.shuffle(list, random): Fisher-Yates from the tail.
+    for (int i = 9; i > 0; --i) {
+        const int j = shuffle.nextInt(i + 1);
+        std::swap(order[i], order[j]);
+    }
+    std::vector<EndSpike> spikes;
+    spikes.reserve(10);
+    for (int i = 0; i < 10; ++i) {
+        const int j = static_cast<int>(std::floor(
+            42.0 * std::cos(2.0 * (-M_PI + 0.3141592653589793 * i))));
+        const int k = static_cast<int>(std::floor(
+            42.0 * std::sin(2.0 * (-M_PI + 0.3141592653589793 * i))));
+        const int l = order[i];
+        spikes.push_back({j, k, 2 + l / 3, 76 + l * 3, l == 1 || l == 2});
+    }
+    return spikes;
 }
 
 } // namespace
 
-std::vector<std::uint8_t> ChunkSerializer::generateEndBiomeMap(
-        std::int64_t, int, int, int W, int D) {
-    // BiomeRegistry id 9 is "the_end".
-    return std::vector<std::uint8_t>(static_cast<std::size_t>(W) * D, 9);
+// Topmost solid Y at a world column in the End — port of
+// SurfaceChunkGenerator.getHeightOnGround for the floating-islands
+// generator (HRES=8, VRES=4, seaLevel=0, defaultBlock=end_stone).
+int endSurfaceYImpl(std::int64_t seed, int wx, int wz) {
+    auto floorDiv = [](int v, int d) {
+        int q = v / d;
+        if (v % d < 0) --q;
+        return q;
+    };
+    auto floorMod = [](int v, int d) {
+        int r = v % d;
+        return r < 0 ? r + d : r;
+    };
+    Random biomeRng(seed);
+    for (int i = 0; i < 17292; ++i) biomeRng.next(1);
+    SimplexNoise2D biomeNoise(biomeRng);
+    EndSamplers ts(seed);
+
+    const int i = floorDiv(wx, kEndHRES), j = floorDiv(wz, kEndHRES);
+    const double d = floorMod(wx, kEndHRES) / static_cast<double>(kEndHRES);
+    const double e = floorMod(wz, kEndHRES) / static_cast<double>(kEndHRES);
+    std::array<double, kEndColLen> c00{}, c10{}, c01{}, c11{};
+    endSampleNoiseColumn(c00, i,     j,     ts, biomeNoise);
+    endSampleNoiseColumn(c10, i + 1, j,     ts, biomeNoise);
+    endSampleNoiseColumn(c01, i,     j + 1, ts, biomeNoise);
+    endSampleNoiseColumn(c11, i + 1, j + 1, ts, biomeNoise);
+
+    // Java MathHelper.lerp3(u, d, e, f, p, h, r, g, q, o, s) is a
+    // trilinear over the 8 column-corner samples; expand it explicitly.
+    // Corner columns: c00=(i,j) c10=(i+1,j) c01=(i,j+1) c11=(i+1,j+1).
+    for (int n = kEndNSY - 1; n >= 0; --n) {
+        const double f0 = c00[n], p0 = c00[n + 1];
+        const double h0 = c10[n], r0 = c10[n + 1];
+        const double g0 = c01[n], q0 = c01[n + 1];
+        const double o0 = c11[n], s0 = c11[n + 1];
+        for (int t = kEndVRES - 1; t >= 0; --t) {
+            const double u = t / static_cast<double>(kEndVRES);
+            // x-lerp (d) at each (z,y) corner pair, then z-lerp (e), y-lerp (u)
+            const double x00 = f0 + d * (h0 - f0), x01 = p0 + d * (r0 - p0);
+            const double x10 = g0 + d * (o0 - g0), x11 = q0 + d * (s0 - q0);
+            const double z0  = x00 + e * (x10 - x00);
+            const double z1  = x01 + e * (x11 - x01);
+            const double v = z0 + u * (z1 - z0);
+            const int w = n * kEndVRES + t;
+            // Sea level is 0: any positive density is end_stone (solid).
+            if (!(v > 0.0) && w >= 0) continue;
+            return w + 1;
+        }
+    }
+    return 0;
 }
 
 std::vector<std::uint16_t> ChunkSerializer::generateEndBlockVolume(
@@ -2139,6 +2383,7 @@ std::vector<std::uint16_t> ChunkSerializer::generateEndBlockVolume(
     const std::uint16_t endStone = static_cast<std::uint16_t>(block::BlockId::END_STONE);
     const std::uint16_t obsidian = static_cast<std::uint16_t>(block::BlockId::OBSIDIAN);
     const std::uint16_t bedrock = static_cast<std::uint16_t>(block::BlockId::BEDROCK);
+    const std::uint16_t ironBars = blockIdOf("minecraft:iron_bars");
 
     std::vector<std::uint16_t> blocks(static_cast<std::size_t>(W) * D * H, air);
     auto IDX = [&](int x, int y, int z) -> std::size_t {
@@ -2151,61 +2396,176 @@ std::vector<std::uint16_t> ChunkSerializer::generateEndBlockVolume(
         blocks[IDX(lx, wy, lz)] = id;
     };
 
-    for (int lz = 0; lz < D; ++lz) {
-        for (int lx = 0; lx < W; ++lx) {
-            const int wx = originX + lx, wz = originZ + lz;
+    // TheEndBiomeSource: ChunkRandom(seed).consume(17292) -> SimplexNoiseSampler.
+    Random biomeRng(seed);
+    for (int i = 0; i < 17292; ++i) biomeRng.next(1);
+    SimplexNoise2D biomeNoise(biomeRng);
 
-            // ---- Main island: radial mask with noisy edge ----
-            const double r = std::sqrt(static_cast<double>(wx) * wx +
-                                       static_cast<double>(wz) * wz);
-            const double edge = 250.0 + endNoise(seed, wx * 0.004, wz * 0.004) * 70.0;
-            if (r < edge) {
-                const int topY = 60 + static_cast<int>(
-                    endNoise(seed, wx * 0.02 + 11.0, wz * 0.02) * 6.0);
-                const int thick = 14 + static_cast<int>(
-                    endNoise(seed, wx * 0.03, wz * 0.03 + 5.0) * 8.0);
-                for (int y = topY - thick; y <= topY; ++y)
-                    if (y >= minY && y < minY + H) set(wx, y, wz, endStone);
-            }
+    // ---- Pass 1: density noise (SurfaceChunkGenerator.populateNoise) ----
+    // 3x3 noise columns of 33 samples; trilinear to every block for y<128.
+    EndSamplers ts(seed);
+    const int nCX = W / kEndHRES + 1;
+    const int nCZ = D / kEndHRES + 1;
+    std::vector<double> noiseGrid(
+        static_cast<std::size_t>(nCX) * nCZ * kEndColLen);
+    auto NI = [&](int cx, int cz, int cy) -> std::size_t {
+        return (static_cast<std::size_t>(cx) * nCZ + cz) * kEndColLen + cy;
+    };
+    const int genTop = std::min(128, H);   // worldHeight param = 128
+    for (int cx = 0; cx < nCX; ++cx) {
+        for (int cz = 0; cz < nCZ; ++cz) {
+            std::array<double, kEndColLen> col{};
+            endSampleNoiseColumn(col, originX / kEndHRES + cx,
+                                 originZ / kEndHRES + cz, ts, biomeNoise);
+            for (int cy = 0; cy < kEndColLen; ++cy)
+                noiseGrid[NI(cx, cz, cy)] = col[cy];
+        }
+    }
 
-            // ---- Satellite islands: sparse hash-placed discs ----
-            const int cellX = static_cast<int>(std::floor(wx / 400.0));
-            const int cellZ = static_cast<int>(std::floor(wz / 400.0));
-            const double h = endHash(seed ^ 0xE11D5EEDULL,
-                                     cellX * 31 + 7, cellZ * 17 + 3);
-            if (h < 0.012) {
-                const double cx = (cellX + 0.2 + endHash(seed, cellX, cellZ) * 0.6) * 400.0;
-                const double cz = (cellZ + 0.2 + endHash(seed, cellZ, cellX) * 0.6) * 400.0;
-                const double ir = 18.0 + endHash(seed, cellX + 99, cellZ - 77) * 34.0;
-                const double dx = wx - cx, dz = wz - cz;
-                if (dx * dx + dz * dz < ir * ir) {
-                    const int topY = 55 + static_cast<int>(
-                        endHash(seed, wx / 8, wz / 8) * 30.0);
-                    const int thick = 10 + static_cast<int>(
-                        endHash(seed, wx / 4 + 3, wz / 4) * 8.0);
-                    for (int y = topY - thick; y <= topY; ++y)
-                        if (y >= minY && y < minY + H) set(wx, y, wz, endStone);
+    const auto lerp = [](double t, double a, double b) { return a + t * (b - a); };
+    for (int cz = 0; cz + 1 < nCZ; ++cz) {
+        for (int cx = 0; cx + 1 < nCX; ++cx) {
+            for (int cy = 0; cy < kEndNSY; ++cy) {
+                const double d000 = noiseGrid[NI(cx,   cz,   cy  )];
+                const double d100 = noiseGrid[NI(cx+1, cz,   cy  )];
+                const double d010 = noiseGrid[NI(cx,   cz+1, cy  )];
+                const double d110 = noiseGrid[NI(cx+1, cz+1, cy  )];
+                const double d001 = noiseGrid[NI(cx,   cz,   cy+1)];
+                const double d101 = noiseGrid[NI(cx+1, cz,   cy+1)];
+                const double d011 = noiseGrid[NI(cx,   cz+1, cy+1)];
+                const double d111 = noiseGrid[NI(cx+1, cz+1, cy+1)];
+                const int yBase = cy * kEndVRES;
+                if (yBase >= genTop) continue;
+                for (int dy = kEndVRES - 1; dy >= 0; --dy) {
+                    const int by = yBase + dy;
+                    if (by >= genTop || by < minY || by >= minY + H) continue;
+                    const double ty = dy / static_cast<double>(kEndVRES);
+                    for (int dx = 0; dx < kEndHRES; ++dx) {
+                        const int bx = cx * kEndHRES + dx;
+                        if (bx >= W) break;
+                        const double tx = dx / static_cast<double>(kEndHRES);
+                        for (int dz = 0; dz < kEndHRES; ++dz) {
+                            const int bz = cz * kEndHRES + dz;
+                            if (bz >= D) break;
+                            const double tz = dz / static_cast<double>(kEndHRES);
+                            const double aq =
+                                d000*(1-tx)*(1-ty)*(1-tz) +
+                                d100*  tx  *(1-ty)*(1-tz) +
+                                d010*(1-tx)*(1-ty)*  tz   +
+                                d110*  tx  *(1-ty)*  tz   +
+                                d001*(1-tx)*  ty  *(1-tz) +
+                                d101*  tx  *  ty  *(1-tz) +
+                                d011*(1-tx)*  ty  *  tz   +
+                                d111*  tx  *  ty  *  tz;
+                            double ar = clamp(aq / 200.0, -1.0, 1.0);
+                            ar = ar / 2.0 - ar * ar * ar / 24.0;
+                            // seaLevel = 0 and defaultFluid = air -> air below.
+                            blocks[IDX(bx, by, bz)] =
+                                ar > 0.0 ? endStone : air;
+                        }
+                    }
                 }
-            }
-
-            // ---- Obsidian spawn platform at (100, 0): 13x13, top y=63,
-            // cleared above so terrain can't bury the arrival point ----
-            if (wx >= 96 && wx <= 108 && wz >= -6 && wz <= 6) {
-                for (int y = 30; y <= 62; ++y) set(wx, y, wz, endStone);
-                set(wx, 63, wz, obsidian);
-                for (int y = 64; y <= 90; ++y) set(wx, y, wz, air);
             }
         }
     }
 
-    // Bedrock floor beneath everything (y=minY) and a thin bedrock
-    // "sky" is unnecessary — the End is open sky like Java.
-    for (int lz = 0; lz < D; ++lz)
-        for (int lx = 0; lx < W; ++lx) {
-            blocks[IDX(lx, minY, lz)] = bedrock;
-            const int top = minY + H - 1;
-            if (top >= minY) blocks[IDX(lx, top, lz)] = bedrock;
+    // ---- Pass 2: EndSpikeFeature — obsidian pillars on the r=42 ring ----
+    const int chunkX = originX >> 4, chunkZ = originZ >> 4;
+    const auto spikes = endSpikeList(seed);
+    const auto barsId = [&](bool n, bool e, bool s, bool w) -> std::uint16_t {
+        if (!ironBars) return air;
+        return static_cast<std::uint16_t>(block::Blocks::stateId(
+            "minecraft:iron_bars",
+            {{"north", n ? "true" : "false"}, {"east", e ? "true" : "false"},
+             {"south", s ? "true" : "false"}, {"west", w ? "true" : "false"}}));
+    };
+    for (const EndSpike& spike : spikes) {
+        if ((spike.centerX >> 4) != chunkX || (spike.centerZ >> 4) != chunkZ)
+            continue;
+        const int i = spike.radius;
+        // Pillar cylinder + air cleared above y=65 (Java generateSpike).
+        for (int bz = spike.centerZ - i; bz <= spike.centerZ + i; ++bz) {
+            for (int bx = spike.centerX - i; bx <= spike.centerX + i; ++bx) {
+                const double dx = bx - spike.centerX;
+                const double dz = bz - spike.centerZ;
+                const bool inside = dx * dx + dz * dz <= static_cast<double>(i) * i;
+                for (int by = 0; by <= spike.height + 10; ++by) {
+                    if (inside && by < spike.height) {
+                        set(bx, by, bz, obsidian);
+                    } else if (by > 65) {
+                        set(bx, by, bz, air);
+                    }
+                }
+            }
         }
+        if (spike.guarded && ironBars) {
+            // Iron-bar cage at height..height+3 (Java guarded pillar).
+            for (int m = -2; m <= 2; ++m) {
+                for (int n = -2; n <= 2; ++n) {
+                    for (int o = 0; o <= 3; ++o) {
+                        const bool bEdge = std::abs(m) == 2;
+                        const bool bEdge2 = std::abs(n) == 2;
+                        const bool bTop = o == 3;
+                        if (!bEdge && !bEdge2 && !bTop) continue;
+                        const bool bH = m == -2 || m == 2 || bTop;
+                        const bool bV = n == -2 || n == 2 || bTop;
+                        set(spike.centerX + m, spike.height + o, spike.centerZ + n,
+                            barsId(bH && n != -2, bV && m != -2,
+                                   bH && n != 2,  bV && m != 2));
+                    }
+                }
+            }
+        }
+        // Bedrock cap where the crystal would sit.
+        set(spike.centerX, spike.height, spike.centerZ, bedrock);
+    }
+
+    // ---- Pass 3: EndIslandDecorator + EndIslandFeature ----
+    // Only the small_end_islands biome zone (method_8757 < -20) outside
+    // the main island (chunk radius^2 > 4096) receives island features.
+    {
+        const long bi = chunkX, bj = chunkZ;
+        const bool mainZone = bi * bi + bj * bj <= 4096L;
+        const double f8757 = endMethod8757(biomeNoise,
+                                           static_cast<int>(bi * 2 + 1),
+                                           static_cast<int>(bj * 2 + 1));
+        if (!mainZone && f8757 < -20.0) {
+            // Decorator RNG: Java uses the per-chunk decoration random;
+            // we derive a deterministic per-chunk stream from the seed.
+            Random drng(static_cast<std::int64_t>(
+                static_cast<std::uint64_t>(seed)
+                ^ (static_cast<std::uint64_t>(static_cast<std::uint32_t>(chunkX)) * 0x9E3779B97F4A7C15ULL)
+                ^ (static_cast<std::uint64_t>(static_cast<std::uint32_t>(chunkZ)) * 0xC2B2AE3D27D4EB4FULL)));
+            if (drng.nextInt(14) == 0) {
+                const int tries = 1 + (drng.nextInt(4) == 0 ? 1 : 0);
+                for (int t = 0; t < tries; ++t) {
+                    const int px = originX + drng.nextInt(16);
+                    const int py = 55 + drng.nextInt(16);
+                    const int pz = originZ + drng.nextInt(16);
+                    // EndIslandFeature.generate: layered shrinking discs.
+                    float fr = static_cast<float>(drng.nextInt(3) + 4);
+                    int layer = 0;
+                    while (fr > 0.5f) {
+                        const int lo = static_cast<int>(std::floor(-fr));
+                        const int hi = static_cast<int>(std::ceil(fr));
+                        const float lim = (fr + 1.0f) * (fr + 1.0f);
+                        for (int j = lo; j <= hi; ++j)
+                            for (int k = lo; k <= hi; ++k)
+                                if (static_cast<float>(j * j + k * k) <= lim)
+                                    set(px + j, py + layer, pz + k, endStone);
+                        fr -= static_cast<float>(drng.nextInt(2)) + 0.5f;
+                        --layer;
+                    }
+                }
+            }
+        }
+    }
+
+    // No buildBedrock pass: Java's FloatingIslandsChunkGeneratorConfig
+    // inherits ChunkGeneratorConfig.getMaxY()=0 / getMinY()=256, so
+    // SurfaceChunkGenerator.buildBedrock skips both windows — the End has
+    // no bedrock floor or ceiling, only void.
+
     return blocks;
 }
 
@@ -2358,6 +2718,18 @@ int ChunkSerializer::surfaceYAfterCaves(std::int64_t seed, int wx, int wz) {
 
 int ChunkSerializer::surfaceYAfterCavesSolid(std::int64_t seed, int wx, int wz) {
     return postCarveSurfaceY(seed, wx, wz, true);
+}
+
+int ChunkSerializer::endSurfaceY(std::int64_t seed, int wx, int wz) {
+    return endSurfaceYImpl(seed, wx, wz);
+}
+
+std::vector<ChunkSerializer::EndSpikeInfo> ChunkSerializer::endSpikes(
+        std::int64_t seed) {
+    std::vector<EndSpikeInfo> out;
+    for (const auto& s : endSpikeList(seed))
+        out.push_back({s.centerX, s.centerZ, s.radius, s.height, s.guarded});
+    return out;
 }
 
 } // namespace world

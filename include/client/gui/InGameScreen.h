@@ -95,6 +95,10 @@ private:
     struct ChunkLoadQueue {
         std::mutex mutex;
         std::deque<LoadedChunk> chunks;
+        // Chunks that arrived outside the current snapshot bounds. They are
+        // held here (not cycled through `chunks`) and re-checked every tick —
+        // unbounded requeue used to spin hundreds of stale entries forever.
+        std::deque<LoadedChunk> heldChunks;
         struct BlockUpdate {
             int x = 0;
             int y = 0;
@@ -159,6 +163,13 @@ private:
             float saturation = 5.0f;
             int air = 300;
         };
+        struct BossBarUpdate {
+            std::int64_t uuid = 0;
+            std::uint8_t action = 0;
+            std::string title;
+            float health = 1.0f;
+            std::uint8_t color = 0;
+        };
         std::deque<BlockUpdate> blockUpdates;
         std::deque<EntityDamageUpdate> entityDamageUpdates;
         std::deque<EntityPositionUpdate> entityPositionUpdates;
@@ -166,6 +177,7 @@ private:
         std::deque<int> entityDespawnIds;
         std::deque<InventorySlotUpdate> inventorySlotUpdates;
         std::deque<DroppedItemSpawnUpdate> droppedItemSpawns;
+        std::deque<BossBarUpdate> bossBarUpdates;
         std::optional<VitalsUpdate> vitals;
         std::optional<PlayerPositionUpdate> playerPosition;
         std::optional<int> gameModeId;
@@ -202,6 +214,7 @@ private:
     void applyEntityDespawnUpdates();
     void applyInventorySlotUpdates();
     void applyDroppedItemSpawnUpdates();
+    void applyBossBarUpdates();
     // Dimension travel (Java ClientPlayerEntity: on dimension change the
     // client drops its world and respawns the chunk stream).
     void applyDimensionChange();

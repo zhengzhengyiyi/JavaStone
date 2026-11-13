@@ -5,6 +5,7 @@
 #include "render/Camera.h"
 #include "render/ShaderProgram.h"
 #include "render/TextureManager.h"
+#include "util/Logger.h"
 #include "util/text/JsonValue.h"
 #include "world/gen/BiomeRegistry.h"
 
@@ -35,6 +36,13 @@
 
 namespace Render {
 namespace {
+
+// JS_CHUNK_DEBUG=1 traces chunk mesh requests/uploads alongside the
+// network-layer ChunkNet logs.
+bool chunkMeshTraceEnabled() {
+    static const bool enabled = std::getenv("JS_CHUNK_DEBUG") != nullptr;
+    return enabled;
+}
 
 constexpr const char* BLOCK_VERTEX_SHADER = R"glsl(#version 330 core
 layout (location = 0) in vec3 position;
@@ -1444,6 +1452,11 @@ void BlockRenderer::uploadCompletedChunkMesh(
         // wrong. Drop it and un-request so it rebuilds against the current
         // snapshot instead of leaving an invisible chunk behind.
         if (!mesh.snapshot || mesh.snapshot != worldSnapshot) {
+            if (chunkMeshTraceEnabled()) {
+                ::util::Logger::debug("ChunkNet",
+                    "MESH dropped stale-snapshot build " +
+                    std::to_string(key.first) + "," + std::to_string(key.second));
+            }
             requestedChunkMeshes_.erase(key);
             continue;
         }
@@ -1460,6 +1473,11 @@ void BlockRenderer::uploadCompletedChunkMesh(
             glDeleteBuffers(1, &existing->second.vertexBuffer);
         }
         chunkMeshes_[key] = std::move(gpuMesh);
+        if (chunkMeshTraceEnabled()) {
+            ::util::Logger::debug("ChunkNet",
+                "MESH gpu-upload " + std::to_string(key.first) + "," +
+                std::to_string(key.second));
+        }
     }
 }
 
@@ -1561,6 +1579,11 @@ void BlockRenderer::requestNextChunkMesh(
     if (selectedDistance == std::numeric_limits<std::int64_t>::max()) break;
 
     requestedChunkMeshes_.insert({selectedX, selectedZ});
+    if (chunkMeshTraceEnabled()) {
+        ::util::Logger::debug("ChunkNet",
+            "MESH build-request " + std::to_string(selectedX) + "," +
+            std::to_string(selectedZ));
+    }
     // The 18x18x256 block/biome extraction (~83k lookups) runs inside the
     // async task so the render thread only submits work, never scans.
     pendingChunkMeshes_.push_back(std::async(std::launch::async,

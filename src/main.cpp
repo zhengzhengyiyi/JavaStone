@@ -88,6 +88,11 @@ int runDedicatedServer(int argc, char* argv[]) {
 
 int main(int argc, char* argv[]) {
     try {
+        // JS_DEBUG=1 lowers the log floor to DEBUG so chunk/network traces
+        // (JS_CHUNK_DEBUG) and other debug() calls actually print.
+        if (std::getenv("JS_DEBUG")) {
+            ::util::Logger::setMinLevel(::util::Logger::Level::Debug);
+        }
         // Initialize command system first so suggestions can read the registry
         server::command::CommandManager::init();
         server::command::CommandSuggestionRegistry::getInstance().initializeDefaults();

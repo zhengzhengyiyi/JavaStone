@@ -444,13 +444,19 @@ std::vector<ModelApply> modelAppliesFromBlockstate(const Texts::JsonValue& block
         }
         const Texts::JsonValue* best = nullptr;
         const Texts::JsonValue* bottom = nullptr;
+        const Texts::JsonValue* axisY = nullptr;
         for (const auto& [key, value] : variants) {
             if (key.find("true") != std::string::npos) continue;
             best = &value;
             if (key.find("bottom") != std::string::npos) bottom = &value;
+            // Java's default pillar state is axis=y; without this the
+            // last-sorted variant (axis=z) wins and every unrotated log
+            // renders with its end caps on the wrong faces.
+            if (key.find("axis=y") != std::string::npos) axisY = &value;
         }
         if (!best && !variants.empty()) best = &variants.begin()->second;
         if (bottom) best = bottom;
+        if (axisY) best = axisY;
         if (best) return appliesFromVariantValue(*best);
         return {};
     }
@@ -724,6 +730,150 @@ void rotateElementX180(ModelElementData& e) {
     put(3, 3); // east stays
 }
 
+// Face table mirrors BlockRenderer's kFaceUvAxes (dirs: up,down,west,
+// east,north,south). Used to bake apply-level x/z quarter-turn rotations
+// into model geometry like Java's BlockModel deserializer does.
+struct FaceAxesDef { int uAxis, vAxis; float uSign, vSign; };
+constexpr FaceAxesDef kFaceAxesDefs[6] = {
+    {0, 2,  1.0f,  1.0f},  // up
+    {0, 2,  1.0f, -1.0f},  // down
+    {2, 1,  1.0f,  1.0f},  // west
+    {2, 1, -1.0f,  1.0f},  // east
+    {0, 1, -1.0f,  1.0f},  // north
+    {0, 1,  1.0f,  1.0f},  // south
+};
+constexpr int kDirNormals[6][3] = {
+    {0, 1, 0}, {0, -1, 0}, {-1, 0, 0}, {1, 0, 0}, {0, 0, -1}, {0, 0, 1}};
+
+int dirForNormal(const int n[3]) {
+    for (int d = 0; d < 6; ++d) {
+        if (kDirNormals[d][0] == n[0] && kDirNormals[d][1] == n[1] &&
+            kDirNormals[d][2] == n[2]) return d;
+    }
+    return -1;
+}
+
+// Signed axis unit vector: axis 0=x,1=y,2=z.
+void axisVec(int axis, float sign, float out[3]) {
+    out[0] = out[1] = out[2] = 0.0f;
+    out[axis] = sign;
+}
+
+// Linear part of a quarter turn about x (axis 0) or z (axis 2).
+// turns is 1..3; matches BlockRenderer's rotatePoint convention:
+// x+90: (x,y,z)->(x,-z,y);  z+90: (x,y,z)->(-y,x,z).
+void rotateVecQuarter(int axis, int turns, const float in[3], float out[3]) {
+    float v[3] = {in[0], in[1], in[2]};
+    for (int i = 0; i < turns; ++i) {
+        if (axis == 0) {
+            const float y = v[1], z = v[2];
+            v[1] = -z; v[2] = y;
+        } else {
+            const float x = v[0], y = v[1];
+            v[0] = -y; v[1] = x;
+        }
+    }
+    out[0] = v[0]; out[1] = v[1]; out[2] = v[2];
+}
+
+// Point map including the 0..16 -> 0..16 flip about the center (8,8,8).
+void rotatePointQuarter(int axis, int turns, const float in[3], float out[3]) {
+    // Translate to centered coords, rotate, translate back.
+    float v[3] = {in[0] - 8.0f, in[1] - 8.0f, in[2] - 8.0f};
+    rotateVecQuarter(axis, turns, v, v);
+    out[0] = v[0] + 8.0f; out[1] = v[1] + 8.0f; out[2] = v[2] + 8.0f;
+}
+
+// Bakes an apply-level quarter-turn rotation (Java BlockModel x/z apply
+// of 90/180/270 degrees) into element bounds and the per-face table:
+// bounds rotate about the block center, each face moves to its rotated
+// direction with UVs transposed/flipped so the texture stays glued to the
+// quad, and cullface directions rotate with their normals.
+void rotateElementQuarter(ModelElementData& e, int axis, int turns) {
+    turns &= 3;
+    if (turns == 0 || e.rotAxis >= 0) return;
+
+    // Bounds: rotate all 8 corners and take the componentwise hull.
+    float newFrom[3] = {16.0f, 16.0f, 16.0f};
+    float newTo[3] = {0.0f, 0.0f, 0.0f};
+    for (int cx = 0; cx < 2; ++cx)
+        for (int cy = 0; cy < 2; ++cy)
+            for (int cz = 0; cz < 2; ++cz) {
+                const float p[3] = {cx ? e.to[0] : e.from[0],
+                                    cy ? e.to[1] : e.from[1],
+                                    cz ? e.to[2] : e.from[2]};
+                float q[3];
+                rotatePointQuarter(axis, turns, p, q);
+                for (int a = 0; a < 3; ++a) {
+                    newFrom[a] = std::min(newFrom[a], q[a]);
+                    newTo[a] = std::max(newTo[a], q[a]);
+                }
+            }
+    for (int a = 0; a < 3; ++a) { e.from[a] = newFrom[a]; e.to[a] = newTo[a]; }
+
+    std::array<std::optional<ModelElementFace>, 6> rotated;
+    for (int d = 0; d < 6; ++d) {
+        if (!e.faces[d]) continue;
+        const ModelElementFace& f = *e.faces[d];
+        // Rotated face normal -> destination direction.
+        const float n[3] = {static_cast<float>(kDirNormals[d][0]),
+                            static_cast<float>(kDirNormals[d][1]),
+                            static_cast<float>(kDirNormals[d][2])};
+        float nr[3];
+        rotateVecQuarter(axis, turns, n, nr);
+        const int nd[3] = {static_cast<int>(std::lround(nr[0])),
+                           static_cast<int>(std::lround(nr[1])),
+                           static_cast<int>(std::lround(nr[2]))};
+        const int dst = dirForNormal(nd);
+        if (dst < 0) continue;
+
+        // Texture axes: old u/v directions rotated into world space.
+        const FaceAxesDef& od = kFaceAxesDefs[d];
+        const FaceAxesDef& ndDef = kFaceAxesDefs[dst];
+        float uo[3], vo[3], un[3], vn[3];
+        axisVec(od.uAxis, od.uSign, uo);
+        axisVec(od.vAxis, od.vSign, vo);
+        axisVec(ndDef.uAxis, ndDef.uSign, un);
+        axisVec(ndDef.vAxis, ndDef.vSign, vn);
+        float uoR[3], voR[3];
+        rotateVecQuarter(axis, turns, uo, uoR);
+        rotateVecQuarter(axis, turns, vo, voR);
+        // s' = alpha*s + beta*t ; t' = gamma*s + delta*t
+        const float alpha = uoR[0]*un[0] + uoR[1]*un[1] + uoR[2]*un[2];
+        const float beta  = voR[0]*un[0] + voR[1]*un[1] + voR[2]*un[2];
+        const float gamma = uoR[0]*vn[0] + uoR[1]*vn[1] + uoR[2]*vn[2];
+        const float delta = voR[0]*vn[0] + voR[1]*vn[1] + voR[2]*vn[2];
+
+        ModelElementFace nf = f;
+        if (std::fabs(beta) > 0.5f || std::fabs(gamma) > 0.5f) {
+            // Transposed: new u comes from old v, new v from old u.
+            const float bu0 = beta * f.v0, bu1 = beta * f.v1;
+            const float gv0 = gamma * f.u0, gv1 = gamma * f.u1;
+            nf.u0 = std::min(bu0, bu1); nf.u1 = std::max(bu0, bu1);
+            nf.v0 = std::min(gv0, gv1); nf.v1 = std::max(gv0, gv1);
+        } else {
+            const float au0 = alpha * f.u0, au1 = alpha * f.u1;
+            const float dv0 = delta * f.v0, dv1 = delta * f.v1;
+            nf.u0 = std::min(au0, au1); nf.u1 = std::max(au0, au1);
+            nf.v0 = std::min(dv0, dv1); nf.v1 = std::max(dv0, dv1);
+        }
+        // cullface rotates with the face normal.
+        if (f.cullDir >= 0 && f.cullDir < 6) {
+            const float cn[3] = {static_cast<float>(kDirNormals[f.cullDir][0]),
+                                 static_cast<float>(kDirNormals[f.cullDir][1]),
+                                 static_cast<float>(kDirNormals[f.cullDir][2])};
+            float cnr[3];
+            rotateVecQuarter(axis, turns, cn, cnr);
+            const int cnd[3] = {static_cast<int>(std::lround(cnr[0])),
+                                static_cast<int>(std::lround(cnr[1])),
+                                static_cast<int>(std::lround(cnr[2]))};
+            nf.cullDir = dirForNormal(cnd);
+        }
+        rotated[dst] = std::move(nf);
+    }
+    e.faces = std::move(rotated);
+}
+
 BlockModelTextures resolveBlock(const std::string& namespacedName,
                                 const std::string& stateKey = {}) {
     BlockModelTextures result;
@@ -751,7 +901,19 @@ BlockModelTextures resolveBlock(const std::string& namespacedName,
         ModelData part = resolveModel(modelPathForRef(apply.ref), 0);
         for (auto& element : part.elements) {
             if (apply.unsupported) element.unsupportedRotation = true;
-            if (apply.rotAxis >= 0) {
+            // Apply-level x/z rotations that are exact quarter turns bake
+            // into bounds + face table like Java's model rotation; other
+            // angles stay as runtime rotAxis quads (fire sheets, ...).
+            bool bakedQuarter = false;
+            if (apply.rotAxis >= 0 && element.rotAxis < 0) {
+                const double turnsExact = apply.rotAngleDeg / 90.0;
+                const int tq = static_cast<int>(std::lround(turnsExact)) & 3;
+                if (tq != 0 && std::fabs(turnsExact - tq) < 1e-6) {
+                    rotateElementQuarter(element, apply.rotAxis, tq);
+                    bakedQuarter = true;
+                }
+            }
+            if (!bakedQuarter && apply.rotAxis >= 0) {
                 element.rotAxis = apply.rotAxis;
                 element.rotAngleDeg = apply.rotAngleDeg;
                 element.rotOrigin[0] = element.rotOrigin[1] =

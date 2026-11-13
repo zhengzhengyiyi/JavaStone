@@ -33,6 +33,12 @@ struct CommandSource {
     // Kills the executing player (server -> vitals + respawn). Null on the
     // client suggestion path.
     std::function<void()> killPlayer;
+    // Kills entities matching a Java-style selector: "@e", "@e[type=...]",
+    // a bare entity-type name ("cow"/"minecraft:cow"), or a numeric entity
+    // id. Returns the number of entities killed, or -1 when the selector is
+    // unsupported/unknown. Null on the client suggestion path. Player
+    // targets are handled through killPlayer instead.
+    std::function<int(const std::string& selector)> killEntities;
     // Spawns an entity of the given EntityTypes raw id at a position in the
     // player's current dimension (server -> animals_ + spawn packet). Null
     // on the client suggestion path. Returns false when the type can't spawn.

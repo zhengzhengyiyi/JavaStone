@@ -60,6 +60,19 @@ util::Registry<EntityTypeDefinition>& EntityTypes::registry() {
             {"minecraft:silverfish", PassiveAnimalKind::PIG, "Silverfish",
              Category::Monster, Group::None,
              0.5f, 0.3f, 8.0f, false, false, "minecraft:silverfish"});
+        // Java ENDER_DRAGON — the End boss. SpawnGroup::None: it only
+        // exists through the EnderDragonFight spawn, never naturally.
+        // 200 HP like Java; fire-immune and flying.
+        reg.registerObject("minecraft:ender_dragon",
+            {"minecraft:ender_dragon", PassiveAnimalKind::COW, "Ender Dragon",
+             Category::Monster, Group::None,
+             8.0f, 5.0f, 200.0f, true, true, "ender_dragon"});
+        // Java END_CRYSTAL — decorative End crystal atop guarded spikes;
+        // damageable like Java (crystals are attackable entities).
+        reg.registerObject("minecraft:ender_crystal",
+            {"minecraft:ender_crystal", PassiveAnimalKind::COW, "Ender Crystal",
+             Category::Monster, Group::None,
+             1.0f, 2.0f, 1.0f, false, true, "ender_crystal"});
     });
     return reg;
 }

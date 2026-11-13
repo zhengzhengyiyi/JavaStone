@@ -42,3 +42,16 @@ elseif(APPLE)
     find_library(COREVIDEO_LIBRARY CoreVideo)
     target_link_libraries(${PROJECT_NAME} PRIVATE ${COCOA_LIBRARY} ${IOKIT_LIBRARY} ${COREVIDEO_LIBRARY})
 endif()
+
+# Headless ghost-chunk regression test: boots a real IntegratedServer +
+# InMemoryNetworkBridge with a fake client — no window, GL context or human
+# input required. Same sources as the game minus src/main.cpp.
+set(GHOST_TEST_SOURCES ${SOURCES})
+list(REMOVE_ITEM GHOST_TEST_SOURCES "${PROJECT_SOURCE_DIR}/src/main.cpp")
+add_executable(GhostChunkTest tmp/test_ghost_chunks.cpp ${GHOST_TEST_SOURCES} ${HEADERS})
+target_link_libraries(GhostChunkTest PRIVATE OpenGL::GL glfw PNG::PNG ZLIB::ZLIB)
+if(WIN32)
+    target_link_libraries(GhostChunkTest PRIVATE gdi32 psapi)
+elseif(APPLE)
+    target_link_libraries(GhostChunkTest PRIVATE ${COCOA_LIBRARY} ${IOKIT_LIBRARY} ${COREVIDEO_LIBRARY})
+endif()
