@@ -1150,6 +1150,7 @@ Structure-generation notes:
 - Other Java structures, structure starts/references, template processing, and cross-chunk piece persistence remain unimplemented.
 - StrongholdGenerator is a faithful port of Java's procedural piece graph (all 12 piece types, weighted selection, recursion caps, per-chunk BlockBox clipping, fillWithOutline interiors). It stamps per-16x16-chunk inside multi-chunk volumes so region snapshots match per-chunk generation. Stronghold blocks use Java state properties (doors half=lower/upper + powered, buttons face/facing/powered, bars/panes cardinal connections, portal frames eye+facing) and resolve vanilla blockstate/model assets; chest uses an authored model from entity/chest/normal.png regions.
 - Client chunk meshing is snapshot-consistent: builds lock WorldSnapshot::blocksMutex while extracting the 18x18x256 volume, and results built against a replaced snapshot (view recenter) are dropped and re-queued. "]" or F3+A rebuilds all chunk meshes client-side via GameRenderer/WorldRenderer/BlockRenderer::refreshAllChunks.
+- The End fight (IntegratedServer) ports EnderDragonFight pieces: ender_crystal entities spawn on the two guarded EndSpikeFeature pillars (stationary, damageable, model assets/minecraft/entities/ender_crystal.json); the dragon orbits the origin and periodically dives at the player with one contact hit per dive; dragonKilled generates the EndPortalFeature exit portal plus one EndGatewayFeature per kill — gateway indices 0-19 shuffled by java.util.Random(world seed), placed at radius 96 y=75. Remaining gaps: no crystal healing/beam, no dragon breath/phase AI or part hitboxes, no gateway block-entity teleport (end_gateway is decorative), no dragon egg, no End cities, gateway order is not persisted.
 
 ---
 
@@ -2002,8 +2003,8 @@ Structure-generation notes:
 | `net/minecraft/entity/boss/CommandBossBar.java` | `-` | `-` | NOT_STARTED |
 | `net/minecraft/entity/boss/ServerBossBar.java` | `-` | `-` | NOT_STARTED |
 | `net/minecraft/entity/boss/WitherEntity.java` | `-` | `-` | NOT_STARTED |
-| `net/minecraft/entity/boss/dragon/EnderDragonEntity.java` | `-` | `-` | NOT_STARTED |
-| `net/minecraft/entity/boss/dragon/EnderDragonFight.java` | `-` | `-` | NOT_STARTED |
+| `net/minecraft/entity/boss/dragon/EnderDragonEntity.java` | `-` | `server/IntegratedServer.cpp` | PARTIAL |
+| `net/minecraft/entity/boss/dragon/EnderDragonFight.java` | `-` | `server/IntegratedServer.cpp` | PARTIAL |
 | `net/minecraft/entity/boss/dragon/EnderDragonPart.java` | `-` | `-` | NOT_STARTED |
 | `net/minecraft/entity/boss/dragon/EnderDragonSpawnState.java` | `-` | `-` | NOT_STARTED |
 | `net/minecraft/entity/boss/dragon/phase/AbstractPhase.java` | `-` | `-` | NOT_STARTED |
@@ -2030,7 +2031,7 @@ Structure-generation notes:
 | `net/minecraft/entity/damage/ProjectileDamageSource.java` | `-` | `-` | NOT_STARTED |
 | `net/minecraft/entity/decoration/AbstractDecorationEntity.java` | `-` | `-` | NOT_STARTED |
 | `net/minecraft/entity/decoration/ArmorStandEntity.java` | `-` | `-` | NOT_STARTED |
-| `net/minecraft/entity/decoration/EnderCrystalEntity.java` | `-` | `-` | NOT_STARTED |
+| `net/minecraft/entity/decoration/EnderCrystalEntity.java` | `-` | `server/IntegratedServer.cpp` + `assets/minecraft/entities/ender_crystal.json` | PARTIAL |
 | `net/minecraft/entity/decoration/ItemFrameEntity.java` | `-` | `-` | NOT_STARTED |
 | `net/minecraft/entity/decoration/LeadKnotEntity.java` | `-` | `-` | NOT_STARTED |
 | `net/minecraft/entity/decoration/painting/PaintingEntity.java` | `-` | `-` | NOT_STARTED |
@@ -2919,7 +2920,7 @@ Structure-generation notes:
 | `net/minecraft/world/biome/source/CheckerboardBiomeSourceConfig.java` | `-` | `-` | NOT_STARTED |
 | `net/minecraft/world/biome/source/FixedBiomeSource.java` | `-` | `-` | NOT_STARTED |
 | `net/minecraft/world/biome/source/FixedBiomeSourceConfig.java` | `-` | `-` | NOT_STARTED |
-| `net/minecraft/world/biome/source/TheEndBiomeSource.java` | `-` | `-` | NOT_STARTED |
+| `net/minecraft/world/biome/source/TheEndBiomeSource.java` | `-` | `world/ChunkSerializer.cpp` | PARTIAL |
 | `net/minecraft/world/biome/source/TheEndBiomeSourceConfig.java` | `-` | `-` | NOT_STARTED |
 | `net/minecraft/world/biome/source/VanillaLayeredBiomeSource.java` | `-` | `-` | NOT_STARTED |
 | `net/minecraft/world/biome/source/VanillaLayeredBiomeSourceConfig.java` | `-` | `-` | NOT_STARTED |
@@ -2959,7 +2960,7 @@ Structure-generation notes:
 | `net/minecraft/world/dimension/Dimension.java` | `-` | `-` | NOT_STARTED |
 | `net/minecraft/world/dimension/DimensionType.java` | `-` | `-` | NOT_STARTED |
 | `net/minecraft/world/dimension/OverworldDimension.java` | `-` | `-` | NOT_STARTED |
-| `net/minecraft/world/dimension/TheEndDimension.java` | `-` | `-` | NOT_STARTED |
+| `net/minecraft/world/dimension/TheEndDimension.java` | `-` | `server/IntegratedServer.cpp` | PARTIAL |
 | `net/minecraft/world/dimension/TheNetherDimension.java` | `-` | `-` | NOT_STARTED |
 | `net/minecraft/world/explosion/Explosion.java` | `-` | `-` | NOT_STARTED |
 | `net/minecraft/world/gen/CatSpawner.java` | `-` | `-` | NOT_STARTED |
@@ -2988,11 +2989,11 @@ Structure-generation notes:
 | `net/minecraft/world/gen/chunk/FlatChunkGenerator.java` | `world/gen/chunk/FlatChunkGenerator.h` | `world/gen/chunk/FlatChunkGenerator.cpp` | COMPLETE |
 | `net/minecraft/world/gen/chunk/FlatChunkGeneratorConfig.java` | `-` | `-` | NOT_STARTED |
 | `net/minecraft/world/gen/chunk/FlatChunkGeneratorLayer.java` | `-` | `-` | NOT_STARTED |
-| `net/minecraft/world/gen/chunk/FloatingIslandsChunkGenerator.java` | `-` | `-` | NOT_STARTED |
+| `net/minecraft/world/gen/chunk/FloatingIslandsChunkGenerator.java` | `world/ChunkSerializer.h` | `world/ChunkSerializer.cpp` | COMPLETE |
 | `net/minecraft/world/gen/chunk/FloatingIslandsChunkGeneratorConfig.java` | `-` | `-` | NOT_STARTED |
 | `net/minecraft/world/gen/chunk/OverworldChunkGenerator.java` | `world/gen/chunk/OverworldChunkGenerator.h` | `world/gen/chunk/OverworldChunkGenerator.cpp` | COMPLETE |
 | `net/minecraft/world/gen/chunk/OverworldChunkGeneratorConfig.java` | `-` | `-` | NOT_STARTED |
-| `net/minecraft/world/gen/chunk/SurfaceChunkGenerator.java` | `-` | `-` | NOT_STARTED |
+| `net/minecraft/world/gen/chunk/SurfaceChunkGenerator.java` | `-` | `world/ChunkSerializer.cpp` | PARTIAL |
 | `net/minecraft/world/gen/decorator/CarvingMaskDecorator.java` | `-` | `-` | NOT_STARTED |
 | `net/minecraft/world/gen/decorator/CarvingMaskDecoratorConfig.java` | `-` | `-` | NOT_STARTED |
 | `net/minecraft/world/gen/decorator/ChanceDecoratorConfig.java` | `-` | `-` | NOT_STARTED |
@@ -3027,7 +3028,7 @@ Structure-generation notes:
 | `net/minecraft/world/gen/decorator/DungeonsDecorator.java` | `-` | `-` | NOT_STARTED |
 | `net/minecraft/world/gen/decorator/EmeraldOreDecorator.java` | `-` | `-` | NOT_STARTED |
 | `net/minecraft/world/gen/decorator/EndGatewayDecorator.java` | `-` | `-` | NOT_STARTED |
-| `net/minecraft/world/gen/decorator/EndIslandDecorator.java` | `-` | `-` | NOT_STARTED |
+| `net/minecraft/world/gen/decorator/EndIslandDecorator.java` | `-` | `world/ChunkSerializer.cpp` | PARTIAL |
 | `net/minecraft/world/gen/decorator/ForestRockDecorator.java` | `-` | `-` | NOT_STARTED |
 | `net/minecraft/world/gen/decorator/HeightmapDecorator.java` | `-` | `-` | NOT_STARTED |
 | `net/minecraft/world/gen/decorator/HeightmapNoiseBiasedDecorator.java` | `-` | `-` | NOT_STARTED |
@@ -3083,11 +3084,11 @@ Structure-generation notes:
 | `net/minecraft/world/gen/feature/EmeraldOreFeature.java` | `-` | `-` | NOT_STARTED |
 | `net/minecraft/world/gen/feature/EmeraldOreFeatureConfig.java` | `-` | `-` | NOT_STARTED |
 | `net/minecraft/world/gen/feature/EndCityFeature.java` | `-` | `-` | NOT_STARTED |
-| `net/minecraft/world/gen/feature/EndGatewayFeature.java` | `-` | `-` | NOT_STARTED |
+| `net/minecraft/world/gen/feature/EndGatewayFeature.java` | `-` | `server/IntegratedServer.cpp` | PARTIAL |
 | `net/minecraft/world/gen/feature/EndGatewayFeatureConfig.java` | `-` | `-` | NOT_STARTED |
-| `net/minecraft/world/gen/feature/EndIslandFeature.java` | `-` | `-` | NOT_STARTED |
-| `net/minecraft/world/gen/feature/EndPortalFeature.java` | `-` | `-` | NOT_STARTED |
-| `net/minecraft/world/gen/feature/EndSpikeFeature.java` | `-` | `-` | NOT_STARTED |
+| `net/minecraft/world/gen/feature/EndIslandFeature.java` | `-` | `world/ChunkSerializer.cpp` | PARTIAL |
+| `net/minecraft/world/gen/feature/EndPortalFeature.java` | `-` | `server/IntegratedServer.cpp` | PARTIAL |
+| `net/minecraft/world/gen/feature/EndSpikeFeature.java` | `-` | `world/ChunkSerializer.cpp` | PARTIAL |
 | `net/minecraft/world/gen/feature/EndSpikeFeatureConfig.java` | `-` | `-` | NOT_STARTED |
 | `net/minecraft/world/gen/feature/Feature.java` | `-` | `-` | NOT_STARTED |
 | `net/minecraft/world/gen/feature/FeatureConfig.java` | `-` | `-` | NOT_STARTED |

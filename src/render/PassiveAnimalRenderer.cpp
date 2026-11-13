@@ -220,7 +220,10 @@ void PassiveAnimalRenderer::render(const std::array<float, 16>& viewProjection,
                                    const std::vector<std::shared_ptr<entity::PassiveAnimalEntity>>& animals) {
     if (!program_ || !textures_ || animals.empty()) return;
     for (auto& [model, batch] : batches_) (void)model, batch.instances.clear();
-    constexpr double maxRenderDistanceSquared = 96.0 * 96.0;
+    // 160 covers the Ender Dragon's orbit (~126 blocks from the End
+    // arrival point at (100,0)); ordinary mobs are unaffected since they
+    // despawn well inside this range anyway.
+    constexpr double maxRenderDistanceSquared = 160.0 * 160.0;
     for (const auto& animal : animals) {
         if (!animal || animal->isDead()) continue;
         const auto* type = animal->getType();

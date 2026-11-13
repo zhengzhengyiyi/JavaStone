@@ -33,6 +33,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cctype>
+#include <cstdlib>
 #include <cstring>
 #include <iostream>
 #include <limits>
@@ -47,6 +48,13 @@ namespace {
 
 // Java's block reach is ~4.5; the user asked for 3.5 for all interactions.
 constexpr double kBlockReach = 3.5;
+
+// JS_CHUNK_DEBUG=1 traces the full chunk pipeline (RX -> queue -> apply ->
+// mesh) so missing/ghost chunks can be correlated end to end.
+bool chunkTraceEnabled() {
+    static const bool enabled = std::getenv("JS_CHUNK_DEBUG") != nullptr;
+    return enabled;
+}
 
 std::string translated(const std::string& key) {
     return Texts::TranslatableText(key).getString();
@@ -169,6 +177,12 @@ InGameScreen::InGameScreen(Render::Window& window,
 
         std::lock_guard<std::mutex> lock(chunkLoadQueue->mutex);
         chunkLoadQueue->chunks.push_back(std::move(chunk));
+        if (chunkTraceEnabled()) {
+            ::util::Logger::debug("ChunkNet",
+                "RX dim=" + std::to_string(dimension) + " chunk=" +
+                std::to_string(chunkX) + "," + std::to_string(chunkZ) +
+                " queued=" + std::to_string(chunkLoadQueue->chunks.size()));
+        }
     });
     integratedClient_->getNetworkHandler()->setBlockUpdateCallback([chunkLoadQueue](const auto& packet) {
         std::lock_guard<std::mutex> lock(chunkLoadQueue->mutex);
@@ -178,8 +192,12 @@ InGameScreen::InGameScreen(Render::Window& window,
     });
     integratedClient_->setDimensionChangeCallback([chunkLoadQueue](const auto& packet) {
         std::lock_guard<std::mutex> lock(chunkLoadQueue->mutex);
-        chunkLoadQueue->pendingDimension = ::world::dimensionFromName(packet.dimension) == ::world::Dimension::Nether
-            ? 1 : 0;
+        // Java DimensionChangeS2CPacket carries the dimension key for all
+        // three dimensions — keep the End distinct (was collapsed to 0,
+        // which made End chunk packets fail the dimension_ filter and left
+        // stale Overworld chunks/meshes visible in the End).
+        chunkLoadQueue->pendingDimension = static_cast<int>(
+            ::world::dimensionFromName(packet.dimension));
     });
     integratedClient_->getNetworkHandler()->setGameModeCallback([chunkLoadQueue](int gameModeId) {
         std::lock_guard<std::mutex> lock(chunkLoadQueue->mutex);
@@ -222,6 +240,12 @@ InGameScreen::InGameScreen(Render::Window& window,
                 {packet.entityId, packet.itemId, packet.count, packet.x, packet.y, packet.z,
                  packet.dimension});
         });
+    integratedClient_->getNetworkHandler()->setBossBarCallback(
+        [chunkLoadQueue](const auto& packet) {
+            std::lock_guard<std::mutex> lock(chunkLoadQueue->mutex);
+            chunkLoadQueue->bossBarUpdates.push_back(
+                {packet.uuid, packet.action, packet.title, packet.health, packet.color});
+        });
 
     if (snapshot_) {
         snapshot_->revision = nextRevision_++;
@@ -255,7 +279,7 @@ void InGameScreen::removed() {
         position.pitch = player_.getPitch();
         position.onGround = player_.isOnGround();
         position.dimension = ::world::dimensionNbtId(
-            dimension_ == 1 ? ::world::Dimension::Nether : ::world::Dimension::Overworld);
+            static_cast<::world::Dimension>(dimension_));
         if (playerInventory_) {
             position.selectedSlot = playerInventory_->getSelectedSlot();
             for (int slot = 0; slot < inventory::PlayerInventory::SLOT_COUNT; ++slot) {
@@ -446,6 +470,7 @@ void InGameScreen::tick() {
     applyEntityDespawnUpdates();
     applyInventorySlotUpdates();
     applyDroppedItemSpawnUpdates();
+    applyBossBarUpdates();
     applyChatMessages();
 
     // Hold-to-attack: while left click is held, repeat the attack ~6 times per
@@ -585,6 +610,7 @@ void InGameScreen::prepareSnapshot(int centerChunkX, int centerChunkZ, int radiu
     expanded->biomes.resize(static_cast<std::size_t>(expanded->width) * expanded->depth);
     expanded->loadedChunks.assign(static_cast<std::size_t>(expanded->width / 16) * (expanded->depth / 16), 0);
 
+    int droppedByRadius = 0;
     if (snapshot_ && !snapshot_->loadedChunks.empty()) {
         for (int oldChunkZ = 0; oldChunkZ < snapshot_->depth / 16; ++oldChunkZ) {
             for (int oldChunkX = 0; oldChunkX < snapshot_->width / 16; ++oldChunkX) {
@@ -594,7 +620,10 @@ void InGameScreen::prepareSnapshot(int centerChunkX, int centerChunkZ, int radiu
                 const int worldChunkZ = snapshot_->originZ / 16 + oldChunkZ;
                 const int distanceX = worldChunkX - centerChunkX;
                 const int distanceZ = worldChunkZ - centerChunkZ;
-                if (!world::ChunkDistance::isWithinCircularViewDistance(distanceX, distanceZ, radius)) continue;
+                if (!world::ChunkDistance::isWithinCircularViewDistance(distanceX, distanceZ, radius)) {
+                    ++droppedByRadius;
+                    continue;
+                }
                 const int newChunkX = worldChunkX - expanded->originX / 16;
                 const int newChunkZ = worldChunkZ - expanded->originZ / 16;
                 if (newChunkX < 0 || newChunkX >= expanded->width / 16 ||
@@ -627,6 +656,11 @@ void InGameScreen::prepareSnapshot(int centerChunkX, int centerChunkZ, int radiu
     }
     expanded->revision = nextRevision_++;
     snapshot_ = std::move(expanded);
+    if (chunkTraceEnabled() && droppedByRadius > 0) {
+        ::util::Logger::debug("ChunkNet",
+            "RECENTER dropped " + std::to_string(droppedByRadius) +
+            " out-of-radius chunk(s) — server will resend if they re-enter view");
+    }
     clientWorld_->setSnapshot(snapshot_);
     snapshotCentreX_ = centerChunkX * 16;
     snapshotCentreZ_ = centerChunkZ * 16;
@@ -642,6 +676,80 @@ void InGameScreen::startChunkLoad(int centerChunkX, int centerChunkZ, int radius
 }
 
 void InGameScreen::applyLoadedChunks() {
+    // Drop every chunk queued for a dimension that is neither current nor
+    // pending — they can arrive late from a previous dimension's chunk
+    // manager. Chunks for the PENDING dimension must be kept: the server
+    // starts streaming the destination dimension immediately, so its
+    // packets reach this queue before pendingDimension flips dimension_,
+    // and erasing them here left the first view of a new dimension
+    // permanently holey (ghost chunks the player falls through).
+    {
+        std::lock_guard<std::mutex> lock(chunkLoadQueue_->mutex);
+        const int keepDimension = chunkLoadQueue_->pendingDimension.value_or(dimension_);
+        auto& queued = chunkLoadQueue_->chunks;
+        const auto before = queued.size();
+        queued.erase(std::remove_if(queued.begin(), queued.end(),
+            [this, keepDimension](const LoadedChunk& chunk) {
+                return chunk.dimension != dimension_ && chunk.dimension != keepDimension;
+            }),
+            queued.end());
+        if (chunkTraceEnabled() && queued.size() != before) {
+            ::util::Logger::debug("ChunkNet",
+                "PREFILTER dropped " + std::to_string(before - queued.size()) +
+                " stale-dimension chunk(s) (current=" + std::to_string(dimension_) +
+                " pending=" + (chunkLoadQueue_->pendingDimension ?
+                    std::to_string(*chunkLoadQueue_->pendingDimension) : "none") + ")");
+        }
+    }
+    // Promote held chunks that are now inside the snapshot (recenters and
+    // dimension changes move the bounds under them). Chunks absurdly far
+    // from the snapshot centre are dropped — the server erases them from
+    // sentChunks_ once they leave its needed-set and resends on approach.
+    if (snapshot_) {
+        const int snapCenterX = snapshot_->originX / 16 + snapshot_->width / 32;
+        const int snapCenterZ = snapshot_->originZ / 16 + snapshot_->depth / 32;
+        const int farMargin =
+            world::ChunkDistance::getServerWatchDistance(clientViewDistance_) * 4;
+        int promoted = 0, droppedFar = 0, stillHeld = 0;
+        {
+            std::lock_guard<std::mutex> lock(chunkLoadQueue_->mutex);
+            auto& held = chunkLoadQueue_->heldChunks;
+            for (auto it = held.begin(); it != held.end();) {
+                const int lx = it->chunkX * 16 - snapshot_->originX;
+                const int lz = it->chunkZ * 16 - snapshot_->originZ;
+                const bool inBounds = lx >= 0 && lz >= 0 &&
+                    lx + 16 <= snapshot_->width && lz + 16 <= snapshot_->depth &&
+                    it->blocks.size() == 16 * 16 * 256;
+                if (inBounds && it->dimension == static_cast<std::uint8_t>(dimension_)) {
+                    chunkLoadQueue_->chunks.push_back(std::move(*it));
+                    it = held.erase(it);
+                    ++promoted;
+                    continue;
+                }
+                const int ddx = it->chunkX - snapCenterX;
+                const int ddz = it->chunkZ - snapCenterZ;
+                if (ddx * ddx + ddz * ddz > farMargin * farMargin) {
+                    if (chunkTraceEnabled()) {
+                        ::util::Logger::debug("ChunkNet",
+                            "DROP held-far dim=" + std::to_string(it->dimension) +
+                            " chunk=" + std::to_string(it->chunkX) + "," +
+                            std::to_string(it->chunkZ));
+                    }
+                    it = held.erase(it);
+                    ++droppedFar;
+                    continue;
+                }
+                ++it;
+            }
+            stillHeld = static_cast<int>(held.size());
+        }
+        if (chunkTraceEnabled() && (promoted > 0 || droppedFar > 0)) {
+            ::util::Logger::debug("ChunkNet",
+                "HELD scan: promoted=" + std::to_string(promoted) +
+                " droppedFar=" + std::to_string(droppedFar) +
+                " stillHeld=" + std::to_string(stillHeld));
+        }
+    }
     // Apply several queued chunks per tick so a fresh view distance fills in
     // quickly instead of one chunk every 50 ms.
     bool changed = false;
@@ -653,13 +761,52 @@ void InGameScreen::applyLoadedChunks() {
             chunk = std::move(chunkLoadQueue_->chunks.front());
             chunkLoadQueue_->chunks.pop_front();
         }
-        // Drop chunks streamed for a different dimension (they can arrive
-        // late from the previous dimension's chunk manager).
-        if (chunk.dimension != dimension_) continue;
+        // Chunks for another dimension are held, not dropped: on a
+        // dimension change the server starts streaming the destination
+        // dimension immediately, so its packets can reach this queue before
+        // pendingDimension flips dimension_ — discarding them here left the
+        // first view of a new dimension permanently holey. Genuinely stale
+        // chunks are purged by the dimension-change handler's queue filter.
+        if (chunk.dimension != dimension_) {
+            if (chunkTraceEnabled()) {
+                ::util::Logger::debug("ChunkNet",
+                    "HOLD dim=" + std::to_string(chunk.dimension) +
+                    " (current=" + std::to_string(dimension_) + ") chunk=" +
+                    std::to_string(chunk.chunkX) + "," + std::to_string(chunk.chunkZ));
+            }
+            std::lock_guard<std::mutex> lock(chunkLoadQueue_->mutex);
+            chunkLoadQueue_->heldChunks.push_back(std::move(chunk));
+            continue;
+        }
         const int localX = chunk.chunkX * 16 - snapshot_->originX;
         const int localZ = chunk.chunkZ * 16 - snapshot_->originZ;
         if (localX < 0 || localZ < 0 || localX + 16 > snapshot_->width || localZ + 16 > snapshot_->depth ||
-            chunk.blocks.size() != 16 * 16 * 256) continue;
+            chunk.blocks.size() != 16 * 16 * 256) {
+            // Out-of-bounds or malformed chunks are HELD, not cycled: packets
+            // legitimately arrive while the snapshot is still recentering
+            // (or during the 16x16 stub after a dimension change), and the
+            // server marks them "sent" so they must not be lost. Held chunks
+            // are re-checked every tick below and promoted once in bounds —
+            // far ones are dropped since the server resends on re-entry.
+            if (chunk.blocks.size() == 16 * 16 * 256 &&
+                chunk.dimension == dimension_) {
+                if (chunkTraceEnabled()) {
+                    ::util::Logger::debug("ChunkNet",
+                        "HOLD oob dim=" + std::to_string(chunk.dimension) +
+                        " chunk=" + std::to_string(chunk.chunkX) + "," +
+                        std::to_string(chunk.chunkZ));
+                }
+                std::lock_guard<std::mutex> lock(chunkLoadQueue_->mutex);
+                chunkLoadQueue_->heldChunks.push_back(std::move(chunk));
+            } else if (chunkTraceEnabled()) {
+                ::util::Logger::debug("ChunkNet",
+                    "DROP bad-size dim=" + std::to_string(chunk.dimension) +
+                    " chunk=" + std::to_string(chunk.chunkX) + "," +
+                    std::to_string(chunk.chunkZ) +
+                    " blocks=" + std::to_string(chunk.blocks.size()));
+            }
+            continue;
+        }
         // The server already merged disk state into the chunk data it sent;
         // reloading from disk here would only risk reverting newer edits.
         {
@@ -684,6 +831,11 @@ void InGameScreen::applyLoadedChunks() {
         const std::size_t chunkIndex = static_cast<std::size_t>(localZ / 16) * (snapshot_->width / 16) + localX / 16;
         snapshot_->loadedChunks[chunkIndex] = 1;
         markChunkAndAdjacentChunksDirty(chunk.chunkX, chunk.chunkZ);
+        if (chunkTraceEnabled()) {
+            ::util::Logger::debug("ChunkNet",
+                "APPLY dim=" + std::to_string(chunk.dimension) + " chunk=" +
+                std::to_string(chunk.chunkX) + "," + std::to_string(chunk.chunkZ));
+        }
         changed = true;
     }
     if (changed) {
@@ -953,6 +1105,19 @@ void InGameScreen::applyDroppedItemSpawnUpdates() {
     }
 }
 
+void InGameScreen::applyBossBarUpdates() {
+    if (!inGameHud_) return;
+    std::deque<ChunkLoadQueue::BossBarUpdate> updates;
+    {
+        std::lock_guard<std::mutex> lock(chunkLoadQueue_->mutex);
+        updates.swap(chunkLoadQueue_->bossBarUpdates);
+    }
+    for (const auto& update : updates) {
+        inGameHud_->applyBossBar(update.uuid, update.action, update.title,
+                                 update.health, update.color);
+    }
+}
+
 void InGameScreen::applyDimensionChange() {
     std::optional<int> pending;
     {
@@ -960,6 +1125,7 @@ void InGameScreen::applyDimensionChange() {
         pending.swap(chunkLoadQueue_->pendingDimension);
     }
     if (!pending || *pending == dimension_) return;
+    const int oldDimension = dimension_;
     dimension_ = *pending;
 
     // Java ClientPlayerEntity.onDimensionChanged: the client drops its
@@ -981,9 +1147,29 @@ void InGameScreen::applyDimensionChange() {
         // streamed for the old dimension.
         const int newDimension = *pending;
         auto& queuedChunks = chunkLoadQueue_->chunks;
+        const auto queuedBefore = queuedChunks.size();
         queuedChunks.erase(std::remove_if(queuedChunks.begin(), queuedChunks.end(),
             [newDimension](const LoadedChunk& chunk) { return chunk.dimension != newDimension; }),
             queuedChunks.end());
+        if (chunkTraceEnabled() && queuedChunks.size() != queuedBefore) {
+            ::util::Logger::debug("ChunkNet",
+                "DIMCHANGE " + std::to_string(oldDimension) + "->" +
+                std::to_string(newDimension) + ": dropped " +
+                std::to_string(queuedBefore - queuedChunks.size()) +
+                " old-dimension queued chunk(s), kept " +
+                std::to_string(queuedChunks.size()));
+        }
+        auto& heldChunks = chunkLoadQueue_->heldChunks;
+        const auto heldBefore = heldChunks.size();
+        heldChunks.erase(std::remove_if(heldChunks.begin(), heldChunks.end(),
+            [newDimension](const LoadedChunk& chunk) { return chunk.dimension != newDimension; }),
+            heldChunks.end());
+        if (chunkTraceEnabled() && heldChunks.size() != heldBefore) {
+            ::util::Logger::debug("ChunkNet",
+                "DIMCHANGE also purged " +
+                std::to_string(heldBefore - heldChunks.size()) +
+                " held old-dimension chunk(s)");
+        }
         auto& queuedBlockUpdates = chunkLoadQueue_->blockUpdates;
         queuedBlockUpdates.erase(std::remove_if(queuedBlockUpdates.begin(), queuedBlockUpdates.end(),
             [newDimension](const ChunkLoadQueue::BlockUpdate& update) { return update.dimension != newDimension; }),
@@ -1023,6 +1209,10 @@ void InGameScreen::applyDimensionChange() {
     expandedSnapshotPrepared_ = false;
     initialMeshSubmitted_ = true;
     viewDistanceChanged_ = true;
+    // Every baked chunk mesh belongs to the old dimension — drop them now
+    // rather than letting foreign terrain render until the next isChunkLoaded
+    // sweep catches up.
+    if (gameRenderer_) gameRenderer_->refreshAllChunks();
 }
 
 bool InGameScreen::isPlayerDead() const {
@@ -1031,48 +1221,18 @@ bool InGameScreen::isPlayerDead() const {
 }
 
 void InGameScreen::unloadChunksOutsideViewDistance() {
-    if (!snapshot_ || snapshot_->loadedChunks.empty()) return;
+    // The client never deletes received chunk data. The server only resends
+    // chunks that leave its needed-set, so wiping blocks here for chunks that
+    // are still "sent" server-side (its request centre lags the player, worst
+    // when moving fast) left permanent holes. Out-of-view chunks simply stop
+    // being rendered; the snapshot grid already bounds how much is held, and
+    // prepareSnapshot drops anything outside the next view circle — which the
+    // server then treats as unsent and streams again.
+    if (!snapshot_) return;
 
     const int centerChunkX = static_cast<int>(std::floor(player_.getX() / 16.0));
     const int centerChunkZ = static_cast<int>(std::floor(player_.getZ() / 16.0));
     const int watchDistance = world::ChunkDistance::getServerWatchDistance(clientViewDistance_);
-
-    bool changed = false;
-    const int columns = snapshot_->width / 16;
-    const int rows = snapshot_->depth / 16;
-
-    for (int chunkZ = 0; chunkZ < rows; ++chunkZ) {
-        for (int chunkX = 0; chunkX < columns; ++chunkX) {
-            const std::size_t chunkIndex = static_cast<std::size_t>(chunkZ) * columns + chunkX;
-            if (!snapshot_->loadedChunks[chunkIndex]) continue;
-
-            const int worldChunkX = snapshot_->originX / 16 + chunkX;
-            const int worldChunkZ = snapshot_->originZ / 16 + chunkZ;
-
-            const int dx = worldChunkX - centerChunkX;
-            const int dz = worldChunkZ - centerChunkZ;
-
-            // Unload chunk if outside circular view distance
-            if (!world::ChunkDistance::isWithinCircularViewDistance(dx, dz, watchDistance)) {
-                // Clear chunk data (set to air/blocks=0)
-                {
-                    std::lock_guard<std::mutex> lock(*snapshot_->blocksMutex);
-                    for (int y = 0; y < 256; ++y) {
-                        for (int z = 0; z < 16; ++z) {
-                            for (int x = 0; x < 16; ++x) {
-                                const std::size_t index = (static_cast<std::size_t>(y) * snapshot_->depth + chunkZ * 16 + z) *
-                                                         snapshot_->width + chunkX * 16 + x;
-                                snapshot_->blocks[index] = 0; // Air block
-                            }
-                        }
-                    }
-                }
-                snapshot_->loadedChunks[chunkIndex] = 0;
-                markChunkAndAdjacentChunksDirty(worldChunkX, worldChunkZ);
-                changed = true;
-            }
-        }
-    }
 
     passiveAnimals_.erase(std::remove_if(passiveAnimals_.begin(), passiveAnimals_.end(),
         [&](const auto& animal) {
@@ -1090,8 +1250,6 @@ void InGameScreen::unloadChunksOutsideViewDistance() {
             ++chunk;
         }
     }
-
-    if (changed) snapshot_->revision = nextRevision_++;
 }
 
 void InGameScreen::renderWorld() {
@@ -1418,8 +1576,9 @@ bool InGameScreen::mouseClicked(double mouseX, double mouseY, int button) {
                 const auto placeBlockId = inventory::blockIdForItem(stack.item);
                 const std::uint16_t targetId =
                     snapshot_->getBlock(localX, target.getY(), localZ);
-                const bool targetAir = targetId == 0 ||
-                    block::Blocks::fromRawId(targetId).fluid;
+                // Java canReplace(): air variants (air/cave_air/void_air)
+                // and fluids are replaceable — predict the placement.
+                const bool targetAir = block::Blocks::isPlacementReplaceable(targetId);
                 if (insideSnapshot && !intersectsPlayer && placeBlockId && targetAir) {
                     predictBlock(target.getX(), target.getY(), target.getZ(), *placeBlockId);
                     // Creative mode does not consume blocks, like Java.

@@ -58,6 +58,8 @@ void ClientPlayNetworkHandler::handlePacket(const ::network::Packet& packet) {
         onDroppedItemSpawn(*itemSpawn);
     } else if (auto dimensionChange = dynamic_cast<const ::network::packet::s2c::play::DimensionChangeS2CPacket*>(&packet)) {
         if (dimensionChangeCallback_) dimensionChangeCallback_(*dimensionChange);
+    } else if (auto bossBar = dynamic_cast<const ::network::packet::s2c::play::BossBarS2CPacket*>(&packet)) {
+        onBossBar(*bossBar);
     } else if (auto keepAlive = dynamic_cast<const ::network::packet::s2c::play::KeepAliveS2CPacket*>(&packet)) {
         // Keep-alives are handled at the connection level; ignore here.
         (void)keepAlive;
@@ -146,6 +148,16 @@ void ClientPlayNetworkHandler::onDroppedItemSpawn(
 void ClientPlayNetworkHandler::setDroppedItemSpawnCallback(
     std::function<void(const ::network::packet::s2c::play::DroppedItemSpawnS2CPacket&)> callback) {
     droppedItemSpawnCallback_ = std::move(callback);
+}
+
+void ClientPlayNetworkHandler::onBossBar(
+    const ::network::packet::s2c::play::BossBarS2CPacket& packet) {
+    if (bossBarCallback_) bossBarCallback_(packet);
+}
+
+void ClientPlayNetworkHandler::setBossBarCallback(
+    std::function<void(const ::network::packet::s2c::play::BossBarS2CPacket&)> callback) {
+    bossBarCallback_ = std::move(callback);
 }
 
 void ClientPlayNetworkHandler::setChatMessageCallback(std::function<void(const std::string&)> callback) {

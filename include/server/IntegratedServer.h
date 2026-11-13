@@ -20,6 +20,7 @@
 #include <condition_variable>
 #include <functional>
 #include <deque>
+#include <limits>
 #include <map>
 #include <mutex>
 #include <thread>
@@ -139,7 +140,30 @@ private:
     // End portal crossing: Overworld <-> End via the stronghold portal and
     // the End's exit portal (creates the 3x3 end_portal + bedrock ring).
     void travelEndPortal();
-    void ensureEndExitPortal();
+    // EnderDragonFight: on End entry, spawn the dragon unless the exit
+    // portal already exists (fight won); on dragon death, generate the
+    // exit portal at the world origin like Java's EndPortalFeature.
+    void ensureEndDragonFight();
+    void generateEndExitPortal();
+    // EnderDragonFight.bossEvent: the dragon's boss bar (Java shows a pink
+    // "Ender Dragon" bar while the fight is active). Sends the BossBar
+    // add packet on fight start and progress/remove as health changes.
+    void sendDragonBossBarAdd(float fraction);
+    void sendDragonBossBarProgress(float health, float maxHealth);
+    void sendDragonBossBarRemove();
+    // Entity persistence (Java LevelStorage entities/ region files): every
+    // autosave rewrites each dimension's live entity set; on connect the
+    // saved entities are restored and re-broadcast to the client.
+    void savePersistedEntities();
+    void loadPersistedEntities();
+    bool entitiesLoaded_ = false;
+    // EnderDragonFight.generateNewEndGateway: pops one shuffled index and
+    // places EndGatewayFeature at radius 96, y=75 (one per dragon kill).
+    void generateEndGateway();
+    // Per-tick EnderDragonEntity substitute: orbits the origin like
+    // Java's circling flight phase (no part hitboxes/crystal healing).
+    void tickEnderDragon(std::int32_t entityId,
+                         entity::PassiveAnimalEntity& dragon);
     // EyeOfEnderItem use(): locate nearest stronghold, spawn homing eye.
     bool throwEyeOfEnder();
     // Java PortalForcer: find a lit portal near the target position, or
@@ -187,6 +211,13 @@ private:
     double endReturnX_ = 0.0, endReturnY_ = 0.0, endReturnZ_ = 0.0;
     float endReturnYaw_ = 0.0f, endReturnPitch_ = 0.0f;
     int lastViewDistance_ = 8;
+    // Last chunk the server streamed around; chunk-border crossings trigger
+    // a re-stream (Java ServerChunkManager sends as the player moves).
+    int lastStreamChunkX_ = std::numeric_limits<int>::min();
+    int lastStreamChunkZ_ = std::numeric_limits<int>::min();
+    // Chunks generated before the network handler attached (join race) —
+    // counted for diagnostics; connectToNetwork resends them regardless.
+    std::atomic<int> chunksDroppedNoHandler_{0};
     // Cached safe spawn inside the Nether (computed on first use).
     bool netherSpawnComputed_ = false;
     int netherSpawnX_ = 0;
@@ -249,6 +280,24 @@ private:
     // Entity IDs erased in advanceAnimalsToNow, flushed as despawn packets by
     // broadcastAnimalPositions. Guarded by animalsMutex_.
     std::deque<int> pendingEntityDespawns_;
+    // EnderDragonFight per-dragon state: orbit phase plus a simple
+    // orbit/dive attack cycle (Java's strafe/charge phases simplified).
+    struct DragonFightState {
+        double angle = 0.0;      // orbit phase, radians
+        int mode = 0;            // 0 = orbit, 1 = dive at player
+        int modeTicks = 0;
+        int cooldown = 0;
+        double sx = 0, sy = 0, sz = 0;   // position where the dive began
+        double tx = 0, ty = 0, tz = 0;   // dive target (player pos)
+        bool hitPlayer = false;          // dive contact damage applied
+    };
+    std::unordered_map<std::int32_t, DragonFightState> dragonFight_;
+    // Boss-bar bookkeeping for the dragon fight (single player: one bar).
+    bool dragonBossBarSent_ = false;
+    float dragonBossBarHealth_ = -1.0f;   // last fraction sent, -1 = none
+    // EnderDragonFight.gateways: indices 0-19 shuffled by java.util.Random
+    // (world seed); popped from the back on each dragon kill.
+    std::vector<int> endGatewayOrder_;
     std::atomic<bool> animalThreadRunning_{false};
     std::thread animalThread_;
     std::mutex networkSendMutex_;
