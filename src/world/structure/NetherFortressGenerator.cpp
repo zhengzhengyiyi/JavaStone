@@ -10,6 +10,7 @@
 
 #include "world/structure/NetherFortressGenerator.h"
 #include "world/structure/StructureContext.h"
+#include "world/ChestLoot.h"
 #include "block/Blocks.h"
 #include "util/Random.h"
 
@@ -226,6 +227,8 @@ void support(Vol& v, const Piece& p, int x, int y, int z) {
 void addChest(Vol& v, const Piece& p, int x, int y, int z,
               const FB& fb) {
     addBlock(v, p, x, y, z, fb.chest);
+    ChestLoot::record(v.c.dimension, applyX(p, x, z), applyY(p, y),
+                      applyZ(p, x, z), "chests/nether_bridge");
 }
 
 // ---- Piece.generate bodies (1:1 translations) --------------------------
@@ -372,11 +375,11 @@ void genBridgePlatform(Vol& v, const Piece& p, const FB& b) {
     addBlock(v, p, 2, 8, 8, b.fence[0b0010]);  // E
     addBlock(v, p, 3, 8, 8, we);
     addBlock(v, p, 4, 8, 8, b.fence[0b1000]);  // W
-    // Java places a blaze spawner here; our spawner uses the
-    // dimension-appropriate mob (zombie pigman in the Nether).
+    // Java places a blaze spawner here — our spawner block carries the
+    // mob in its "mob" state (Java uses spawner block-entity NBT).
     {
         const int sx = applyX(p, 3, 5), sy = applyY(p, 5), sz = applyZ(p, 3, 5);
-        v.set(sx, sy, sz, b.spawner);
+        v.set(sx, sy, sz, stateId("minecraft:spawner", {{"mob", "blaze"}}));
     }
     for (int i = 0; i <= 6; ++i)
         for (int j = 0; j <= 6; ++j) support(v, p, i, -1, j);

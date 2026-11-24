@@ -27,11 +27,13 @@ AbstractInventoryScreen::AbstractInventoryScreen(
     std::shared_ptr<inventory::PlayerInventory> inventory,
     SlotChangedCallback onSlotChanged,
     CloseCallback onClose,
-    bool creative)
+    bool creative,
+    SlotClickCallback onSlotClick)
     : Screen(std::move(title))
     , inventory_(std::move(inventory))
     , onSlotChanged_(std::move(onSlotChanged))
     , onClose_(std::move(onClose))
+    , onSlotClick_(std::move(onSlotClick))
     , creative_(creative) {
 }
 
@@ -81,13 +83,22 @@ int AbstractInventoryScreen::slotAt(double mouseX, double mouseY) const {
 }
 
 inventory::ItemStack AbstractInventoryScreen::stackForSlot(const SlotRect& slot) const {
-    if (slot.slotIndex >= 0) return inventory_->getSlotByIndex(slot.slotIndex);
+    if (slot.slotIndex >= 0) return getSlotStack(slot.slotIndex);
     return inventory::ItemStack(slot.itemId, 64);
+}
+
+inventory::ItemStack AbstractInventoryScreen::getSlotStack(int slotIndex) const {
+    return inventory_->getSlotByIndex(slotIndex);
+}
+
+void AbstractInventoryScreen::setSlotStack(int slotIndex,
+                                           const inventory::ItemStack& stack) {
+    inventory_->setSlotByIndex(slotIndex, stack);
 }
 
 void AbstractInventoryScreen::syncSlot(int slotIndex) {
     if (onSlotChanged_ && slotIndex >= 0) {
-        onSlotChanged_(slotIndex, inventory_->getSlotByIndex(slotIndex));
+        onSlotChanged_(slotIndex, getSlotStack(slotIndex));
     }
 }
 
@@ -108,12 +119,12 @@ void AbstractInventoryScreen::activateSlot(int viewIndex, int button) {
     }
 
     const int idx = slot.slotIndex;
-    const inventory::ItemStack current = inventory_->getSlotByIndex(idx);
+    const inventory::ItemStack current = getSlotStack(idx);
     const bool rightClick = button == 1;
 
     // Java: armor slots only accept the matching armor piece.
     const int armorIdx = idx - inventory::PlayerInventory::ARMOR_BASE;
-    const bool isArmorSlot = armorIdx >= 0 &&
+    const bool isArmorSlot = hasArmorSlots() && armorIdx >= 0 &&
         armorIdx < inventory::PlayerInventory::ARMOR_SIZE;
     if (isArmorSlot && !cursorStack_.isEmpty() &&
         armorSlotForItem(cursorStack_.item) != armorIdx) {
@@ -123,15 +134,15 @@ void AbstractInventoryScreen::activateSlot(int viewIndex, int button) {
     if (!rightClick) {
         // Java: clicking an armor item in the inventory equips it, swapping
         // with whatever is already worn in that slot.
-        if (cursorStack_.isEmpty() && !current.isEmpty() && !isArmorSlot) {
+        if (autoEquipOnClick() && cursorStack_.isEmpty() && !current.isEmpty() && !isArmorSlot) {
             const int equipSlot = armorSlotForItem(current.item);
             if (equipSlot >= 0) {
                 const int armorIndex =
                     inventory::PlayerInventory::ARMOR_BASE + equipSlot;
                 const inventory::ItemStack worn =
-                    inventory_->getSlotByIndex(armorIndex);
-                inventory_->setSlotByIndex(armorIndex, current);
-                inventory_->setSlotByIndex(idx, worn);
+                    getSlotStack(armorIndex);
+                setSlotStack(armorIndex, current);
+                setSlotStack(idx, worn);
                 syncSlot(idx);
                 syncSlot(armorIndex);
                 return;
@@ -140,7 +151,7 @@ void AbstractInventoryScreen::activateSlot(int viewIndex, int button) {
         if (cursorStack_.isEmpty()) {
             if (!current.isEmpty()) {
                 cursorStack_ = current;
-                inventory_->setSlotByIndex(idx, inventory::ItemStack());
+                setSlotStack(idx, inventory::ItemStack());
                 syncSlot(idx);
             }
         } else if (current.isEmpty() || (current.item == cursorStack_.item && current.count < 64)) {
@@ -153,10 +164,10 @@ void AbstractInventoryScreen::activateSlot(int viewIndex, int button) {
             if (!current.isEmpty()) next.count += moved;
             cursorStack_.count -= moved;
             if (cursorStack_.count <= 0) cursorStack_ = inventory::ItemStack();
-            inventory_->setSlotByIndex(idx, next);
+            setSlotStack(idx, next);
             syncSlot(idx);
         } else {
-            inventory_->setSlotByIndex(idx, cursorStack_);
+            setSlotStack(idx, cursorStack_);
             cursorStack_ = current;
             syncSlot(idx);
         }
@@ -170,7 +181,7 @@ void AbstractInventoryScreen::activateSlot(int viewIndex, int button) {
             cursorStack_ = inventory::ItemStack(current.item, taken, current.damage);
             inventory::ItemStack next = current;
             next.count -= taken;
-            inventory_->setSlotByIndex(idx, next);
+            setSlotStack(idx, next);
             syncSlot(idx);
         }
     } else if (current.isEmpty() || (current.item == cursorStack_.item && current.count < 64)) {
@@ -178,7 +189,7 @@ void AbstractInventoryScreen::activateSlot(int viewIndex, int button) {
         next.count += 1;
         cursorStack_.count -= 1;
         if (cursorStack_.count <= 0) cursorStack_ = inventory::ItemStack();
-        inventory_->setSlotByIndex(idx, next);
+        setSlotStack(idx, next);
         syncSlot(idx);
     }
 }
@@ -186,6 +197,11 @@ void AbstractInventoryScreen::activateSlot(int viewIndex, int button) {
 bool AbstractInventoryScreen::mouseClicked(double mouseX, double mouseY, int button) {
     const int viewIndex = slotAt(mouseX, mouseY);
     activateSlot(viewIndex, button);
+    if (onSlotClick_ && viewIndex >= 0 && viewIndex < static_cast<int>(slots_.size()) &&
+        slots_[viewIndex].slotIndex >= 0) {
+        const int windowSlot = slots_[viewIndex].slotIndex;
+        onSlotClick_(windowSlot, button, getSlotStack(windowSlot));
+    }
     return true;
 }
 
@@ -204,10 +220,11 @@ bool AbstractInventoryScreen::keyPressed(int key) {
     // Number keys swap the cursor stack with a hotbar slot.
     if (key >= GLFW_KEY_1 && key <= GLFW_KEY_9) {
         const int idx = key - GLFW_KEY_1;
-        const inventory::ItemStack hotbar = inventory_->getSlotByIndex(idx);
-        inventory_->setSlotByIndex(idx, cursorStack_);
+        const int wIdx = hotbarWindowIndex(idx);
+        const inventory::ItemStack hotbar = getSlotStack(wIdx);
+        setSlotStack(wIdx, cursorStack_);
         cursorStack_ = hotbar;
-        syncSlot(idx);
+        syncSlot(wIdx);
         return true;
     }
     return Screen::keyPressed(key);
@@ -306,7 +323,10 @@ void AbstractInventoryScreen::render(const DrawContext& context, double mouseX, 
     // Hover tooltip.
     if (hovered >= 0 && !hoveredStack.isEmpty() && context.fill && context.text) {
         constexpr int tooltipScale = 2;
-        const std::string label = itemName(hoveredStack.item) +
+        const std::string baseName = !hoveredStack.customName.empty()
+            ? hoveredStack.customName
+            : itemName(hoveredStack.item);
+        const std::string label = baseName +
             (hoveredStack.count > 1 ? " x" + std::to_string(hoveredStack.count) : "");
         const int tw = context.textWidth ? context.textWidth(label, tooltipScale)
                                          : static_cast<int>(label.size()) * 6 * tooltipScale;

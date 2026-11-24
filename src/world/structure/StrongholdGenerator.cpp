@@ -11,6 +11,7 @@
 
 #include "world/structure/StrongholdGenerator.h"
 #include "world/structure/StructureContext.h"
+#include "world/ChestLoot.h"
 #include "world/structure/StructureFeature.h"
 #include "world/gen/ChunkRandom.h"
 #include "block/Blocks.h"
@@ -152,7 +153,8 @@ struct SB {
     std::uint16_t cobble = 0, cobbleStairs = 0, brickStairs = 0;
     std::uint16_t brickSlab = 0, smoothSlab = 0;
     std::uint16_t planks = 0, bookshelf = 0, cobweb = 0;
-    std::uint16_t water = 0, lava = 0, chest = 0, spawner = 0;
+    std::uint16_t water = 0, lava = 0, chest = 0, spawner = 0,
+                  silverfishSpawner = 0;
     std::uint16_t torch = 0, wallTorch[4] = {}, ladder[4] = {};
     std::uint16_t buttonWall[2] = {};
     std::uint16_t ironDoor[2] = {}, ironDoorW[2] = {}, oakDoor[2] = {};
@@ -188,6 +190,8 @@ SB& blocks() {
         s.lava = sid("minecraft:lava");
         s.chest = sid("minecraft:chest");
         s.spawner = sid("minecraft:spawner");
+        s.silverfishSpawner = static_cast<std::uint16_t>(block::Blocks::stateId(
+            "minecraft:spawner", {{"mob", "silverfish"}}));
         s.torch = sid("minecraft:torch");
         s.endPortal = sid("minecraft:end_portal");
 
@@ -410,6 +414,13 @@ struct Gen {
         if (!v.inChunk(wx, wy, wz)) return;
         if (v.get(wx, wy, wz) == b.chest) return;
         v.set(wx, wy, wz, b.chest);
+        // Java loot tables: corridor / crossing / library per piece kind.
+        const char* table = "chests/stronghold_crossing";
+        if (p.kind == SKind::ChestCorridor)
+            table = "chests/stronghold_corridor";
+        else if (p.kind == SKind::Library)
+            table = "chests/stronghold_library";
+        ChestLoot::record(v.c.dimension, wx, wy, wz, table);
     }
     void entrance(const SPiece& p, Entrance type, int x, int y, int z) {
         switch (type) {
@@ -1296,7 +1307,7 @@ void genPortalRoom(Gen& g, const SPiece& p) {
     {
         const int wx = applyX(p, 5, 6), wy = applyY(p, 3), wz = applyZ(p, 5, 6);
         if (g.v.inChunk(wx, wy, wz))
-            g.v.set(wx, wy, wz, b.spawner);
+            g.v.set(wx, wy, wz, b.silverfishSpawner);
     }
 }
 

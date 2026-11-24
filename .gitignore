@@ -10,7 +10,7 @@ lib/
 .idea/
 .DS_Store
 minecraftsource/
-# assets/
+assets/
 /minecraft/
 /data/
 /assets/

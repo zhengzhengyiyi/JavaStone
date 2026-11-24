@@ -10,6 +10,7 @@
 namespace Render {
 
 class WorldRenderer;
+struct RemotePlayerView;
 
 class GameRenderer {
 public:
@@ -28,9 +29,10 @@ public:
                 bool renderHand, int mainHandItem, int offHandItem, float handSwing,
                 const std::vector<std::shared_ptr<entity::PassiveAnimalEntity>>& animals,
                 const std::vector<std::shared_ptr<entity::ItemEntity>>& droppedItems,
+                const std::vector<RemotePlayerView>& remotePlayers,
                 bool hasBlockTarget, int targetX, int targetY, int targetZ,
                 bool hasBreakingTarget, int breakingX, int breakingY, int breakingZ,
-                int breakingStage);
+                int breakingStage, bool showEntityHitboxes);
     void shutdown();
     // True while a background mesh build is in progress for the current snapshot
     bool isMeshPending() const;

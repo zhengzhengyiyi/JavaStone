@@ -1,6 +1,7 @@
 #include "world/structure/JungleTempleGenerator.h"
 
 #include "block/Blocks.h"
+#include "world/ChestLoot.h"
 #include "world/Heightmap.h"
 #include "world/structure/StructureFeature.h"
 
@@ -81,6 +82,12 @@ void JungleTempleGenerator::generate(StructureContext& context) {
             }
             setBlock(context, x0 + 5, baseY + 1, z0 + 5, chest);
             setBlock(context, x0 + 6, baseY + 1, z0 + 9, chest);
+            ChestLoot::record(context.dimension, context.originX + x0 + 5,
+                              baseY + 1, context.originZ + z0 + 5,
+                              "chests/jungle_temple");
+            ChestLoot::record(context.dimension, context.originX + x0 + 6,
+                              baseY + 1, context.originZ + z0 + 9,
+                              "chests/jungle_temple");
         }
     }
 }

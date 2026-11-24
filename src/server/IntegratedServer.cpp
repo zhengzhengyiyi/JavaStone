@@ -1,5 +1,7 @@
 #include "server/IntegratedServer.h"
 #include "entity/EntityType.h"
+#include "entity/EndCrystalEntity.h"
+#include "entity/FireballEntity.h"
 #include "item/Item.h"
 #include "util/Logger.h"
 #include "server/command/LocateCommand.h"
@@ -17,7 +19,13 @@
 #include "network/packet/DroppedItemSpawnS2CPacket.h"
 #include "network/packet/DimensionChangeS2CPacket.h"
 #include "network/packet/BossBarS2CPacket.h"
+#include "network/packet/OpenChestS2CPacket.h"
+#include "network/packet/OpenCraftingTableS2CPacket.h"
+#include "network/packet/CraftingResultS2CPacket.h"
+#include "network/packet/CraftingCursorS2CPacket.h"
+#include "world/ChestLoot.h"
 #include "world/LootTables.h"
+#include "world/RecipeManager.h"
 #include "world/structure/StructureBootstrap.h"
 #include "world/structure/StructureManager.h"
 #include "world/gen/BiomeRegistry.h"
@@ -31,10 +39,12 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdlib>
+#include <cstring>
 #include <limits>
 #include <random>
 #include <chrono>
 #include <iostream>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -79,6 +89,12 @@ void IntegratedServer::initialize(std::int64_t worldSeed,
     worldSeed_ = worldSeed;
     biomeLookup_ = std::move(biomeLookup);
     playerDimension_ = ::world::Dimension::Overworld;
+    {
+        std::lock_guard<std::mutex> lock(chestMutex_);
+        chests_.clear();
+        openChestKey_.reset();
+    }
+    ::world::ChestLoot::clear();
     ensureWorld(::world::Dimension::Overworld);
     serverWorld_ = overworldWorld_.get();
     chunkManager_ = overworldChunkManager_.get();
@@ -126,6 +142,9 @@ void IntegratedServer::configureChunkManager(world::ServerWorld* world,
                     worldSeed_, chunkX, chunkZ, chunkBlocks);
             } else if (dimension == ::world::Dimension::Nether) {
                 mobSpawns = entity::generateNetherMobSpawns(
+                    worldSeed_, chunkX, chunkZ, chunkBlocks);
+            } else if (dimension == ::world::Dimension::End) {
+                mobSpawns = entity::generateEndMobSpawns(
                     worldSeed_, chunkX, chunkZ, chunkBlocks);
             }
         }
@@ -526,73 +545,94 @@ void IntegratedServer::ensureEndDragonFight() {
     }
     const int dragonType = ::entity::EntityTypes::idForIdentifier(
         "minecraft:ender_dragon");
-    if (dragonType < 0) return;
+    const int crystalType = ::entity::EntityTypes::idForIdentifier(
+        "minecraft:ender_crystal");
+    bool dragonExists = false;
+    bool crystalsExist = false;
     {
+        std::lock_guard<std::mutex> lock(animalsMutex_);
+        for (const auto& [id, animal] : animals_) {
+            if (!animal || animal->isDead() ||
+                animal->getDimension() != ::world::Dimension::End) continue;
+            if (animal->getTypeId() == dragonType) dragonExists = true;
+            if (crystalType >= 0 && animal->getTypeId() == crystalType)
+                crystalsExist = true;
+        }
+    }
+    if (!dragonExists) {
+        // The fountain structure (bedrock bowl, torches, column) is part of
+        // the main island from fight start; only the end_portal cells wait
+        // for dragonKilled.
+        generateEndFountain(false);
+        // Java spawnDragon: the dragon appears near the fight origin and
+        // begins its circling flight; place it above the main island.
+        const int surfaceY = ::world::ChunkSerializer::endSurfaceY(worldSeed_, 0, 0);
+        const double spawnY = surfaceY > 0 ? surfaceY + 30.0 : 85.0;
+        std::int32_t entityId = 0;
+        {
+            std::lock_guard<std::mutex> lock(animalsMutex_);
+            entityId = 2000000000;
+            while (animals_.find(entityId) != animals_.end()) ++entityId;
+            auto dragon = std::make_shared<entity::PassiveAnimalEntity>(
+                dragonType, entityId, 0.0, spawnY, 0.0);
+            dragon->setDimension(::world::Dimension::End);
+            animals_.emplace(entityId, std::move(dragon));
+        }
+        dragonFight_[entityId] = DragonFightState{};
+        {
+            std::lock_guard<std::mutex> sendLock(networkSendMutex_);
+            if (networkHandler_) {
+                auto packet = std::make_shared<::network::packet::s2c::play::EntitySpawnS2CPacket>();
+                packet->id = entityId;
+                packet->x = 0.0; packet->y = spawnY; packet->z = 0.0;
+                packet->entityData = dragonType;
+                packet->dimension = static_cast<int>(::world::Dimension::End);
+                networkHandler_->sendPacket(packet);
+            }
+        }
+        // Java EnderDragonFight.showDragon or bossEvent: the fight's boss bar
+        // appears as soon as the dragon spawns.
+        dragonBossBarHealth_ = -1.0f;
+        sendDragonBossBarAdd(1.0f);
+    } else if (!dragonBossBarSent_) {
+        // Fight already running (e.g. rejoin): re-add the boss bar like
+        // Java's EnderDragonFight re-showing it on fight load.
         std::lock_guard<std::mutex> lock(animalsMutex_);
         for (const auto& [id, animal] : animals_) {
             if (animal && !animal->isDead() &&
                 animal->getTypeId() == dragonType &&
                 animal->getDimension() == ::world::Dimension::End) {
-                // Fight already running (e.g. rejoin): re-add the boss bar
-                // if this session hasn't sent it yet, like Java's
-                // EnderDragonFight re-showing the bar on fight load.
-                if (!dragonBossBarSent_) {
-                    const float fraction = animal->getMaxHealth() > 0.0f
-                        ? animal->getHealth() / animal->getMaxHealth() : 1.0f;
-                    sendDragonBossBarAdd(fraction);
-                }
-                return;
+                const float fraction = animal->getMaxHealth() > 0.0f
+                    ? animal->getHealth() / animal->getMaxHealth() : 1.0f;
+                sendDragonBossBarAdd(fraction);
+                break;
             }
         }
     }
-    // Java spawnDragon: the dragon appears near the fight origin and
-    // begins its circling flight; place it above the main island.
-    const int surfaceY = ::world::ChunkSerializer::endSurfaceY(worldSeed_, 0, 0);
-    const double spawnY = surfaceY > 0 ? surfaceY + 30.0 : 85.0;
-    std::int32_t entityId = 0;
-    {
-        std::lock_guard<std::mutex> lock(animalsMutex_);
-        entityId = 2000000000;
-        while (animals_.find(entityId) != animals_.end()) ++entityId;
-        auto dragon = std::make_shared<entity::PassiveAnimalEntity>(
-            dragonType, entityId, 0.0, spawnY, 0.0);
-        dragon->setDimension(::world::Dimension::End);
-        animals_.emplace(entityId, std::move(dragon));
-    }
-    dragonFight_[entityId] = DragonFightState{};
-    {
-        std::lock_guard<std::mutex> sendLock(networkSendMutex_);
-        if (networkHandler_) {
-            auto packet = std::make_shared<::network::packet::s2c::play::EntitySpawnS2CPacket>();
-            packet->id = entityId;
-            packet->x = 0.0; packet->y = spawnY; packet->z = 0.0;
-            packet->entityData = dragonType;
-            packet->dimension = static_cast<int>(::world::Dimension::End);
-            networkHandler_->sendPacket(packet);
-        }
-    }
-    // Java EnderDragonFight.showDragon or bossEvent: the fight's boss bar
-    // appears as soon as the dragon spawns.
-    dragonBossBarHealth_ = -1.0f;
-    sendDragonBossBarAdd(1.0f);
-    // Java EndSpikeFeature spawns an EnderCrystalEntity on each guarded
-    // pillar (exactly two per world). They sit on the bedrock cap.
-    const int crystalType = ::entity::EntityTypes::idForIdentifier(
-        "minecraft:ender_crystal");
-    if (crystalType >= 0) {
+    // Java EndSpikeFeature.generateSpike: EVERY spike gets an
+    // EnderCrystalEntity on its bedrock cap at (cx+0.5, height+1, cz+0.5);
+    // only the two guarded spikes additionally get the iron-bar cage.
+    // Crystals are independent of the dragon — spawn them whenever none
+    // exist (first visit or a world whose crystals were lost).
+    if (crystalType >= 0 && !crystalsExist) {
+        Random crystalYawRand(worldSeed_);
         for (const auto& spike : ::world::ChunkSerializer::endSpikes(worldSeed_)) {
-            if (!spike.guarded) continue;
             const double cx = spike.centerX + 0.5;
             const double cy = spike.height + 1.0;
             const double cz = spike.centerZ + 0.5;
+            const float yaw = static_cast<float>(crystalYawRand.nextFloat() * 360.0);
             std::int32_t crystalId = 0;
             {
                 std::lock_guard<std::mutex> lock(animalsMutex_);
                 crystalId = 2000000000;
                 while (animals_.find(crystalId) != animals_.end()) ++crystalId;
-                auto crystal = std::make_shared<entity::PassiveAnimalEntity>(
+                // Spike crystals rest on the bedrock cap -> SHOW_BOTTOM.
+                auto crystal = std::make_shared<entity::EndCrystalEntity>(
                     crystalType, crystalId, cx, cy, cz);
+                crystal->setShowBottom(crystalShowBottom(
+                    ::world::Dimension::End, cx, cy, cz));
                 crystal->setDimension(::world::Dimension::End);
+                crystal->setPosition(cx, cy, cz, yaw, 0.0f);
                 animals_.emplace(crystalId, std::move(crystal));
             }
             std::lock_guard<std::mutex> sendLock(networkSendMutex_);
@@ -602,6 +642,8 @@ void IntegratedServer::ensureEndDragonFight() {
                 packet->x = cx; packet->y = cy; packet->z = cz;
                 packet->entityData = crystalType;
                 packet->dimension = static_cast<int>(::world::Dimension::End);
+                packet->showBottom = crystalShowBottom(
+                    ::world::Dimension::End, cx, cy, cz);
                 networkHandler_->sendPacket(packet);
             }
         }
@@ -619,6 +661,7 @@ void IntegratedServer::sendDragonBossBarAdd(float fraction) {
     packet->title = "Ender Dragon";
     packet->health = std::clamp(fraction, 0.0f, 1.0f);
     packet->color = ::network::packet::s2c::play::BossBarS2CPacket::PINK;
+    packet->style = ::network::packet::s2c::play::BossBarS2CPacket::PROGRESS;
     networkHandler_->sendPacket(packet);
     dragonBossBarSent_ = true;
     dragonBossBarHealth_ = packet->health;
@@ -649,21 +692,72 @@ void IntegratedServer::sendDragonBossBarRemove() {
     networkHandler_->sendPacket(packet);
 }
 
-void IntegratedServer::generateEndExitPortal() {
+void IntegratedServer::generateEndFountain(bool withPortal) {
     // Java EndPortalFeature at EndPortalFeature.ORIGIN (0,0): a 5x5 bedrock
     // ring around a 3x3 end_portal sunk one block into the terrain, with
-    // a bedrock column and wall torches on top. Only generated after the
-    // dragon is killed (EnderDragonFight.dragonKilled).
+    // a bedrock column and wall torches on top. The fountain structure is
+    // placed when the dragon fight starts; the end_portal cells are only
+    // filled on dragonKilled (EnderDragonFight.dragonKilled), like Java.
     world::ServerWorld* end = ensureWorld(::world::Dimension::End);
     if (!end) return;
     const std::uint16_t portalId = static_cast<std::uint16_t>(
         block::Blocks::fromName("minecraft:end_portal").id);
+    const std::uint16_t airId = static_cast<std::uint16_t>(block::BlockId::AIR);
     const std::uint16_t endStoneId = static_cast<std::uint16_t>(block::BlockId::END_STONE);
     const std::uint16_t bedrockId = static_cast<std::uint16_t>(block::BlockId::BEDROCK);
 
-    // pos = world top position at the origin (first air above ground).
-    int posY = ::world::ChunkSerializer::endSurfaceY(worldSeed_, 0, 0);
-    if (posY <= 0) posY = 64;
+    // Java EnderDragonFight stores exitPortalLocation once it is found
+    // and re-runs EndPortalFeature at that fixed position — the bowl is
+    // never rebuilt. Detect an existing fountain by its bedrock column
+    // (4 high over a bedrock base, rim bedrock at ±3, inner cell AIR or
+    // end_portal) so kills and rejoins neither stack a second bowl one
+    // block lower nor reseal an open exit portal.
+    int posY = -1;
+    bool portalOpen = false;
+    {
+        const int surface = ::world::ChunkSerializer::endSurfaceY(worldSeed_, 0, 0);
+        for (int y = surface + 40; y >= surface - 45 && posY < 0; --y) {
+            if (end->getBlock(0, y, 0) != bedrockId) continue;
+            const int candidate = y - 3;   // column top = posY + 3
+            if (candidate <= 0) continue;
+            const auto rim = end->getBlock(3, candidate, 0);
+            const auto inner = end->getBlock(1, candidate, 0);
+            if (rim == bedrockId && (inner == portalId || inner == airId)) {
+                posY = candidate;
+                portalOpen = inner == portalId;
+            }
+        }
+    }
+    if (posY >= 0) {
+        endFountainPosY_ = posY;
+        if (withPortal && !portalOpen) {
+            // EnderDragonFight.dragonKilled -> EndPortalFeature(open=true):
+            // only the inner cells become end_portal; the bedrock center
+            // column and torches are already in place.
+            std::vector<std::array<int, 3>> updates;
+            for (int bz = -2; bz <= 2; ++bz) {
+                for (int bx = -2; bx <= 2; ++bx) {
+                    if (bx * bx + bz * bz > 6) continue;   // bl: d^2 <= 2.5^2
+                    if (bx == 0 && bz == 0) continue;      // center column
+                    if (end->getBlock(bx, posY, bz) == portalId) continue;
+                    if (!end->setBlock(bx, posY, bz, portalId)) continue;
+                    updates.push_back({bx, posY, bz});
+                }
+            }
+            for (const auto& u : updates)
+                sendBlockUpdate(u[0], u[1], u[2], end->getBlock(u[0], u[1], u[2]),
+                                ::world::Dimension::End);
+        }
+        return;
+    }
+
+    // exitPortalLocation = topPosition(MOTION_BLOCKING_NO_LEAVES).down(),
+    // then keep moving down while standing on bedrock. endSurfaceY returns
+    // the first air above ground, so the solid top is one below it.
+    posY = ::world::ChunkSerializer::endSurfaceY(worldSeed_, 0, 0) - 1;
+    if (posY <= 0) posY = 63;
+    while (end->getBlock(0, posY, 0) == bedrockId && posY > 1) --posY;
+    endFountainPosY_ = posY;
 
     std::vector<std::array<int, 3>> updates;  // x, y, z of changed cells
     auto place = [&](int x, int y, int z, std::uint16_t id) {
@@ -684,7 +778,13 @@ void IntegratedServer::generateEndExitPortal() {
                 } else if (by > posY) {
                     place(bx, by, bz, static_cast<std::uint16_t>(block::BlockId::AIR));
                 } else {
-                    place(bx, by, bz, bl ? portalId : bedrockId);
+                    // Java EndPortalFeature(open=false) leaves the inner
+                    // cells as AIR — the closed fountain is an open pit;
+                    // open=true fills them with end_portal on dragonKilled.
+                    const std::uint16_t inner =
+                        withPortal ? portalId
+                                   : static_cast<std::uint16_t>(block::BlockId::AIR);
+                    place(bx, by, bz, bl ? inner : bedrockId);
                 }
             }
         }
@@ -766,9 +866,42 @@ void IntegratedServer::tickEnderDragon(std::int32_t entityId,
                                        entity::PassiveAnimalEntity& dragon) {
     // Simplified EnderDragonEntity: orbits the exit-portal origin like
     // Java's peacetime flight, and periodically DIVES at the player
-    // (Java's strafe/charge phases collapsed into one attack). No crystal
-    // healing, breath damage, or part hitboxes yet.
+    // (Java's strafe/charge phases collapsed into one attack). Crystal
+    // healing is below; breath damage and part hitboxes are not.
     DragonFightState& st = dragonFight_[entityId];
+    // Java EnderDragonEntity.tickWithEndCrystals: rescan the nearest
+    // living EnderCrystalEntity inside the 32-block cuboid every 10
+    // ticks; while connected, heal 1 HP every 10 ticks (0.5s).
+    if (++st.crystalScan >= 10) {
+        st.crystalScan = 0;
+        st.crystalId = -1;
+        double bestDist = std::numeric_limits<double>::max();
+        for (const auto& [cid, candidate] : animals_) {
+            if (!candidate || candidate->isDead()) continue;
+            const auto* ctype = candidate->getType();
+            if (!ctype || ctype->identifier != "minecraft:ender_crystal") continue;
+            if (candidate->getDimension() != ::world::Dimension::End) continue;
+            const double cdx = candidate->getX() - dragon.getX();
+            const double cdy = candidate->getY() - dragon.getY();
+            const double cdz = candidate->getZ() - dragon.getZ();
+            if (std::abs(cdx) > 32.0 || std::abs(cdy) > 32.0 ||
+                std::abs(cdz) > 32.0) continue;
+            const double d2 = cdx * cdx + cdy * cdy + cdz * cdz;
+            if (d2 < bestDist) { bestDist = d2; st.crystalId = cid; }
+        }
+    }
+    if (st.crystalId >= 0) {
+        const auto cit = animals_.find(st.crystalId);
+        if (cit == animals_.end() || !cit->second || cit->second->isDead()) {
+            st.crystalId = -1;
+        } else if (++st.healTicks >= 10) {
+            st.healTicks = 0;
+            if (dragon.getHealth() < dragon.getMaxHealth()) {
+                dragon.setHealth(std::min(dragon.getMaxHealth(),
+                                           dragon.getHealth() + 1.0f));
+            }
+        }
+    }
     // Boss bar progress mirrors the dragon's health fraction (Java's
     // bossEvent(BossBar.Color...) updates on damage).
     sendDragonBossBarProgress(dragon.getHealth(), dragon.getMaxHealth());
@@ -787,14 +920,31 @@ void IntegratedServer::tickEnderDragon(std::int32_t entityId,
     }
     const double pdx = px - orbitX, pdz = pz - orbitZ;
     const bool playerNear = pdx * pdx + pdz * pdz < 48.0 * 48.0;
+    if (st.mode == 2) {
+        // Perched on the fountain (Java EnderDragonEntity.perch): holds
+        // position facing south for ~10s, then resumes orbiting.
+        ++st.modeTicks;
+        dragon.setPosition(0.0, st.perchY, 0.0, 0.0f, 0.0f);
+        if (st.modeTicks >= 200) {
+            st.mode = 0; st.modeTicks = 0; st.cooldown = 100;
+        }
+        return;
+    }
 
     if (st.mode == 0) {
-        // Orbit; every ~12s near the player, start a 3s dive.
+        // Orbit; every ~12s near the player, start a 3s dive. Below half
+        // health the dragon also perches on the fountain like Java.
         if (st.cooldown > 0) --st.cooldown;
         else if (playerNear && (st.modeTicks++ % 240) == 0) {
             st.mode = 1; st.modeTicks = 0; st.hitPlayer = false;
             st.sx = orbitX; st.sy = orbitY; st.sz = orbitZ;
             st.tx = px; st.ty = py + 1.0; st.tz = pz;
+        } else if (dragon.getMaxHealth() > 0.0f &&
+                   dragon.getHealth() <= dragon.getMaxHealth() * 0.5f &&
+                   (st.modeTicks++ % 600) == 0) {
+            const int fy = ::world::ChunkSerializer::endSurfaceY(worldSeed_, 0, 0);
+            st.perchY = (fy > 0 ? fy : 64) + 6.0;
+            st.mode = 2; st.modeTicks = 0;
         }
         dragon.setPosition(orbitX, orbitY, orbitZ, orbitYaw, 0.0f);
         return;
@@ -832,6 +982,52 @@ void IntegratedServer::tickEnderDragon(std::int32_t entityId,
             syncVitalsIfChanged();
         }
     }
+}
+
+void IntegratedServer::tickBlazeAttack(
+    std::int32_t entityId, entity::PassiveAnimalEntity& blaze,
+    const entity::ai::AiContext& context) {
+    // Java BlazeEntity: every ~2s lobs a small fireball when the player
+    // is within ~16 blocks. The projectile itself is a FireballEntity.
+    int& cooldown = blazeShootCooldown_[entityId];
+    if (cooldown > 0) { --cooldown; return; }
+    cooldown = 10;   // re-check soon while out of range
+    if (!context.nearestPlayer) return;
+    const auto player = context.nearestPlayer();
+    if (!player) return;
+
+    const double px = player->x, py = player->y + 1.2, pz = player->z;
+    double dx = px - blaze.getX();
+    double dy = py - (blaze.getY() + 1.0);
+    double dz = pz - blaze.getZ();
+    const double dist = std::sqrt(dx * dx + dy * dy + dz * dz);
+    if (dist > 16.0 || dist < 1.0e-3) return;
+
+    const int fireballType = entity::EntityTypes::idForIdentifier(
+        "minecraft:small_fireball");
+    if (fireballType < 0) return;
+
+    // Java's fireball has slight random spread.
+    static std::mt19937 rng(std::random_device{}());
+    std::uniform_real_distribution<double> spread(-0.04, 0.04);
+    dx += spread(rng); dy += spread(rng); dz += spread(rng);
+    const double len = std::sqrt(dx * dx + dy * dy + dz * dz);
+    if (len < 1.0e-6) return;
+    constexpr double speed = 1.0;   // blocks per tick (~20 b/s)
+
+    // Spawn just ahead of the blaze so it doesn't collide with its own hitbox.
+    PendingProjectile shot;
+    shot.typeId = fireballType;
+    shot.x = blaze.getX() + dx / len * 0.9;
+    shot.y = blaze.getY() + 1.0 + dy / len * 0.9;
+    shot.z = blaze.getZ() + dz / len * 0.9;
+    shot.vx = dx / len * speed;
+    shot.vy = dy / len * speed;
+    shot.vz = dz / len * speed;
+    shot.dimension = blaze.getDimension();
+    pendingProjectiles_.push_back(shot);
+    cooldown = 30 + static_cast<int>(rng() % 30);   // ~1.5-3s like Java
+    (void)entityId;
 }
 
 void IntegratedServer::travelEndPortal() {
@@ -1074,6 +1270,22 @@ void IntegratedServer::ensureNetherSpawn() {
     }
 }
 
+bool IntegratedServer::crystalShowBottom(::world::Dimension dimension,
+                                         double x, double y, double z) const {
+    // The block directly under the crystal's feet: spike crystals sit on
+    // the bedrock cap (Java keeps SHOW_BOTTOM=true); anything else —
+    // /summon, item placement — does not get the base plate.
+    world::ServerWorld* world = nullptr;
+    if (dimension == ::world::Dimension::Overworld) world = overworldWorld_.get();
+    else if (dimension == ::world::Dimension::Nether) world = netherWorld_.get();
+    else if (dimension == ::world::Dimension::End) world = endWorld_.get();
+    if (!world) return false;
+    return world->getBlock(static_cast<int>(std::floor(x)),
+                           static_cast<int>(std::floor(y)) - 1,
+                           static_cast<int>(std::floor(z))) ==
+           static_cast<std::uint16_t>(block::BlockId::BEDROCK);
+}
+
 void IntegratedServer::resendEntitiesForDimension(::world::Dimension dimension) {
     if (!networkHandler_) return;
     double px = 0.0, pz = 0.0;
@@ -1082,15 +1294,24 @@ void IntegratedServer::resendEntitiesForDimension(::world::Dimension dimension) 
         px = playerX_;
         pz = playerZ_;
     }
-    constexpr double radiusSquared = 128.0 * 128.0;
+    // 160 blocks matches the client's passive-animal spawn/render radius
+    // and covers the dragon's orbit around the End origin from the (100,0)
+    // arrival point (~130 blocks away).
+    constexpr double radiusSquared = 160.0 * 160.0;
     std::vector<std::shared_ptr<::network::Packet>> packets;
     {
         std::lock_guard<std::mutex> animalsLock(animalsMutex_);
         for (const auto& [entityId, animal] : animals_) {
             if (!animal || animal->isDead() || animal->getDimension() != dimension) continue;
+            const auto* animalType = animal->getType();
+            // Java's dragon/crystals have boss-scale tracking range —
+            // always respawn them on dimension entry regardless of distance.
+            const bool fightEntity = animalType &&
+                (animalType->identifier == "minecraft:ender_dragon" ||
+                 animalType->identifier == "minecraft:ender_crystal");
             const double dx = animal->getX() - px;
             const double dz = animal->getZ() - pz;
-            if (dx * dx + dz * dz > radiusSquared) continue;
+            if (!fightEntity && dx * dx + dz * dz > radiusSquared) continue;
             auto spawnPacket = std::make_shared<::network::packet::s2c::play::EntitySpawnS2CPacket>();
             spawnPacket->id = entityId;
             spawnPacket->x = animal->getX();
@@ -1098,6 +1319,10 @@ void IntegratedServer::resendEntitiesForDimension(::world::Dimension dimension) 
             spawnPacket->z = animal->getZ();
             spawnPacket->entityData = animal->getTypeId();
             spawnPacket->dimension = static_cast<int>(dimension);
+            if (const auto* crystal =
+                    dynamic_cast<const entity::EndCrystalEntity*>(animal.get())) {
+                spawnPacket->showBottom = crystal->getShowBottom();
+            }
             packets.push_back(std::move(spawnPacket));
         }
     }
@@ -1230,6 +1455,18 @@ void IntegratedServer::configureHandlerCallbacks() {
         std::lock_guard<std::mutex> lock(inventoryMutex_);
         playerInventory_.setSlotByIndex(slot, stack);
     });
+    networkHandler_->setChestSlotCallback([this](int slot, const inventory::ItemStack& stack) {
+        handleSetChestSlot(slot, stack);
+    });
+    networkHandler_->setCraftingSlotCallback([this](int slot, const inventory::ItemStack& stack) {
+        handleSetCraftingSlot(slot, stack);
+    });
+    networkHandler_->setCraftResultCallback([this](const inventory::ItemStack& carried) {
+        handleCraftResult(carried);
+    });
+    networkHandler_->setCloseContainerCallback([this]() {
+        handleCloseContainer();
+    });
     networkHandler_->setEntityAttackCallback([this](int entityId, float damage, float knockbackX,
                                                     float knockbackZ, bool critical, bool strong,
                                                     bool sprintKnockback) {
@@ -1275,15 +1512,25 @@ void IntegratedServer::handleBlockInteract(
     if (!serverWorld_ || selectedSlot < 0 || selectedSlot >= inventory::PlayerInventory::HOTBAR_SIZE)
         return;
 
-    // Java DoorBlock.onUse: clicking a door toggles both halves. Runs
-    // before item use so it works with an empty hand.
+    // Java DoorBlock/TrapdoorBlock/FenceGateBlock.onUse: clicking toggles
+    // "open". Doors flip both halves; trapdoors/gates are single blocks.
+    // Chests open their container GUI. All run before item use so they
+    // work with an empty hand.
     {
         const std::uint16_t doorId =
             serverWorld_->getBlock(packet.blockX, packet.blockY, packet.blockZ);
         const auto& doorDef = block::Blocks::fromRawId(doorId);
-        if (doorDef.name.size() >= 5 &&
-            doorDef.name.compare(doorDef.name.size() - 5, 5, "_door") == 0) {
-            auto flipDoor = [&](int x, int y, int z, std::uint16_t id) {
+        const std::string& doorName = doorDef.name;
+        const auto endsWith = [&](const char* suffix) {
+            const std::size_t n = std::strlen(suffix);
+            return doorName.size() >= n &&
+                   doorName.compare(doorName.size() - n, n, suffix) == 0;
+        };
+        const bool isDoor = endsWith("_door");
+        const bool isTrapdoor = endsWith("_trapdoor");
+        const bool isGate = endsWith("_fence_gate");
+        if (isDoor || isTrapdoor || isGate) {
+            auto flipOpen = [&](int x, int y, int z, std::uint16_t id) {
                 const std::string key = block::Blocks::stateKeyOf(
                     static_cast<block::BlockId>(id));
                 if (key.empty()) return;
@@ -1303,19 +1550,34 @@ void IntegratedServer::handleBlockInteract(
                 }
                 props["open"] = props["open"] == "true" ? "false" : "true";
                 const std::uint16_t next = static_cast<std::uint16_t>(
-                    block::Blocks::stateId(doorDef.name, props));
+                    block::Blocks::stateId(doorName, props));
                 serverWorld_->setBlock(x, y, z, next);
                 sendBlockUpdate(x, y, z, next, playerDimension_);
             };
-            flipDoor(packet.blockX, packet.blockY, packet.blockZ, doorId);
-            const std::string key = block::Blocks::stateKeyOf(
-                static_cast<block::BlockId>(doorId));
-            const int otherY =
-                packet.blockY + (key.find("half=upper") != std::string::npos ? -1 : 1);
-            const std::uint16_t otherId =
-                serverWorld_->getBlock(packet.blockX, otherY, packet.blockZ);
-            if (block::Blocks::fromRawId(otherId).name == doorDef.name)
-                flipDoor(packet.blockX, otherY, packet.blockZ, otherId);
+            flipOpen(packet.blockX, packet.blockY, packet.blockZ, doorId);
+            if (isDoor) {
+                // Doors are two blocks tall — flip the other half too.
+                const std::string key = block::Blocks::stateKeyOf(
+                    static_cast<block::BlockId>(doorId));
+                const int otherY =
+                    packet.blockY + (key.find("half=upper") != std::string::npos ? -1 : 1);
+                const std::uint16_t otherId =
+                    serverWorld_->getBlock(packet.blockX, otherY, packet.blockZ);
+                if (block::Blocks::fromRawId(otherId).name == doorName)
+                    flipOpen(packet.blockX, otherY, packet.blockZ, otherId);
+            }
+            return;
+        }
+        if (doorName == "minecraft:chest" ||
+            doorName == "minecraft:trapped_chest") {
+            openChest(playerDimension_, packet.blockX, packet.blockY,
+                      packet.blockZ);
+            return;
+        }
+        // Java CraftingTableBlock.activate: opens the 3x3 crafting
+        // container, even with an empty hand.
+        if (doorName == "minecraft:crafting_table") {
+            openCrafting(packet.blockX, packet.blockY, packet.blockZ);
             return;
         }
     }
@@ -1834,6 +2096,46 @@ bool IntegratedServer::handleAnimalAttack(int entityId, float damage, float knoc
         response.sprintKnockback = sprintKnockback;
         if (animal.isDead()) {
             if (const auto* type = animal.getType()) deadAnimalLootName = type->identifier;
+            // Java EnderCrystalEntity.onDestroyedBy: shattering the
+            // crystal the dragon is charging from deals it 10 damage.
+            const auto* deadType = animal.getType();
+            if (deadType && deadType->identifier == "minecraft:ender_crystal") {
+                for (auto& [dragonId, fight] : dragonFight_) {
+                    if (fight.crystalId != entityId) continue;
+                    const auto dit = animals_.find(dragonId);
+                    if (dit != animals_.end() && dit->second &&
+                        !dit->second->isDead()) {
+                        dit->second->damage(10.0f);
+                    }
+                }
+            }
+        } else {
+            // Java EndermanEntity: blinks to a nearby safe spot when hurt.
+            const auto* hurtType = animal.getType();
+            if (hurtType && hurtType->identifier == "minecraft:enderman" &&
+                serverWorld_) {
+                std::mt19937 blinkRng(std::random_device{}());
+                std::uniform_real_distribution<double> offset(-8.0, 8.0);
+                std::uniform_real_distribution<double> lift(-2.0, 4.0);
+                const Math::Box bounds = animal.getBoundingBox();
+                const double halfWidth = (bounds.x2 - bounds.x1) * 0.5;
+                const double height = bounds.y2 - bounds.y1;
+                for (int attempt = 0; attempt < 8; ++attempt) {
+                    const double nx = animal.getX() + offset(blinkRng);
+                    const double ny = animal.getY() + lift(blinkRng);
+                    const double nz = animal.getZ() + offset(blinkRng);
+                    const Math::Box box(nx - halfWidth, ny, nz - halfWidth,
+                                        nx + halfWidth, ny + height, nz + halfWidth);
+                    if (serverWorld_->collides(box)) continue;
+                    if (serverWorld_->getBlock(static_cast<int>(std::floor(nx)),
+                                               static_cast<int>(std::floor(ny)) - 1,
+                                               static_cast<int>(std::floor(nz))) == 0)
+                        continue;
+                    animal.setPosition(nx, ny, nz, animal.getYaw(), animal.getPitch());
+                    animal.resetMotion();
+                    break;
+                }
+            }
         }
     }
     {
@@ -2131,14 +2433,25 @@ void IntegratedServer::updatePlayerPosition(double x, double y, double z,
             dimension = playerDimension_;
         }
         std::int32_t entityId = 0;
+        const bool isCrystal = def->identifier == "minecraft:ender_crystal";
+        const bool showBottom = isCrystal &&
+            crystalShowBottom(dimension, x, y, z);
         {
             std::lock_guard<std::mutex> lock(animalsMutex_);
             // Summoned ids start above the natural-spawn hash range and
             // skip any id already in use.
             entityId = 2000000000;
             while (animals_.find(entityId) != animals_.end()) ++entityId;
-            auto animal = std::make_shared<entity::PassiveAnimalEntity>(
-                typeId, entityId, x, y, z);
+            std::shared_ptr<entity::PassiveAnimalEntity> animal;
+            if (isCrystal) {
+                auto crystal = std::make_shared<entity::EndCrystalEntity>(
+                    typeId, entityId, x, y, z);
+                crystal->setShowBottom(showBottom);
+                animal = std::move(crystal);
+            } else {
+                animal = std::make_shared<entity::PassiveAnimalEntity>(
+                    typeId, entityId, x, y, z);
+            }
             animal->setDimension(dimension);
             animals_.emplace(entityId, std::move(animal));
         }
@@ -2149,6 +2462,7 @@ void IntegratedServer::updatePlayerPosition(double x, double y, double z,
         packet->z = z;
         packet->entityData = typeId;
         packet->dimension = static_cast<int>(dimension);
+        packet->showBottom = showBottom;
         {
             std::lock_guard<std::mutex> sendLock(networkSendMutex_);
             if (networkHandler_) networkHandler_->sendPacket(packet);
@@ -2182,10 +2496,9 @@ void IntegratedServer::setSavedPlayer(std::string playerUuid, double x, double y
         chunkManager_ = chunkManagerFor(dimension);
         requestChunksAroundPlayer(x, z, lastViewDistance_);
     }
-    // Java reloads the EnderDragonFight with the End dimension; on a fresh
-    // join into the End, spawn the dragon/crystals and boss bar unless the
-    // exit portal already exists (fight won).
-    if (dimension == ::world::Dimension::End) ensureEndDragonFight();
+    // The End dragon fight is initialized in loadPersistedEntities,
+    // after saved entities are restored — running it here would race the
+    // entity load and spawn a duplicate dragon / regenerate the fountain.
 }
 
 void IntegratedServer::loadSavedInventory(const ::world::SavedPlayerPosition& saved) {
@@ -2223,7 +2536,8 @@ void IntegratedServer::savePersistedEntities() {
                 if (!animal || animal->isDead() ||
                     animal->getDimension() != dimension) continue;
                 const auto* type = animal->getType();
-                if (!type || type->identifier.empty()) continue;
+                if (!type || type->identifier.empty() ||
+                    type->identifier == "minecraft:small_fireball") continue;
                 ::world::SavedEntity saved;
                 saved.id = id;
                 saved.identifier = type->identifier;
@@ -2261,6 +2575,7 @@ void IntegratedServer::savePersistedEntities() {
         }
         handler->saveEntities(dimension, entities);
     }
+    savePersistedChests();
 }
 
 void IntegratedServer::loadPersistedEntities() {
@@ -2291,8 +2606,13 @@ void IntegratedServer::loadPersistedEntities() {
             ::world::Dimension::End}) {
         for (const ::world::SavedEntity& saved : handler->loadEntities(dimension)) {
             const double dx = saved.x - px, dz = saved.z - pz;
+            // Java's dragon/crystals have boss-scale tracking — always
+            // spawn them for the player's dimension regardless of range.
+            const bool fightEntity =
+                saved.identifier == "minecraft:ender_dragon" ||
+                saved.identifier == "minecraft:ender_crystal";
             const bool nearPlayer = dimension == playerDim &&
-                dx * dx + dz * dz <= spawnRadiusSquared;
+                (fightEntity || dx * dx + dz * dz <= spawnRadiusSquared);
             if (saved.item) {
                 int itemId = saved.itemId;
                 if (!inventory::ItemRegistry::byId(itemId) &&
@@ -2324,8 +2644,19 @@ void IntegratedServer::loadPersistedEntities() {
             }
             const int typeId = ::entity::EntityTypes::idForIdentifier(saved.identifier);
             if (typeId < 0) continue;
-            auto animal = std::make_shared<entity::PassiveAnimalEntity>(
-                typeId, saved.id, saved.x, saved.y, saved.z);
+            const bool isCrystal = saved.identifier == "minecraft:ender_crystal";
+            const bool showBottom = isCrystal &&
+                crystalShowBottom(dimension, saved.x, saved.y, saved.z);
+            std::shared_ptr<entity::PassiveAnimalEntity> animal;
+            if (isCrystal) {
+                auto crystal = std::make_shared<entity::EndCrystalEntity>(
+                    typeId, saved.id, saved.x, saved.y, saved.z);
+                crystal->setShowBottom(showBottom);
+                animal = std::move(crystal);
+            } else {
+                animal = std::make_shared<entity::PassiveAnimalEntity>(
+                    typeId, saved.id, saved.x, saved.y, saved.z);
+            }
             animal->setDimension(dimension);
             animal->setPosition(saved.x, saved.y, saved.z, saved.yaw, saved.pitch);
             if (saved.health >= 0.0f) animal->setHealth(saved.health);
@@ -2340,6 +2671,7 @@ void IntegratedServer::loadPersistedEntities() {
                 packet->x = saved.x; packet->y = saved.y; packet->z = saved.z;
                 packet->entityData = typeId;
                 packet->dimension = static_cast<int>(dimension);
+                packet->showBottom = showBottom;
                 animalPackets.push_back(std::move(packet));
             }
         }
@@ -2352,7 +2684,11 @@ void IntegratedServer::loadPersistedEntities() {
         }
     }
     // A restored dragon continues its fight: boss bar re-add happens in
-    // ensureEndDragonFight when the player enters the End.
+    // ensureEndDragonFight when the player enters the End. Run it now
+    // (entities are loaded) so a rejoin straight into the End doesn't
+    // spawn a duplicate dragon or regenerate the fountain.
+    if (playerDimension_ == ::world::Dimension::End) ensureEndDragonFight();
+    loadPersistedChests();
 }
 
 void IntegratedServer::saveBasicData() {
@@ -2423,10 +2759,8 @@ void IntegratedServer::saveBasicData() {
 }
 
 void IntegratedServer::advanceAnimalsToNow() {
-    // Passive animals only live in the Overworld; while the player is in
-    // another dimension they stay frozen (Java keeps simulating them, but
-    // they are outside the ticking area anyway).
-    if (playerDimension_ != ::world::Dimension::Overworld) return;
+    // Entities in non-player dimensions are skipped per-entity below;
+    // the End dragon must keep ticking while the player is in the End.
     std::lock_guard<std::mutex> tickLock(animalTickMutex_);
     const auto now = std::chrono::steady_clock::now();
     if (lastAnimalTickTime_ == std::chrono::steady_clock::time_point{}) {
@@ -2458,28 +2792,33 @@ void IntegratedServer::advanceAnimalsToNow() {
         playerChunkX = static_cast<int>(std::floor(playerX / 16.0));
         playerChunkZ = static_cast<int>(std::floor(playerZ / 16.0));
     }
-    constexpr double activeEntityRadiusSquared = 128.0 * 128.0;
     // Entities only simulate within a 2-chunk radius of the player, matching
     // Minecraft's ticking-distance behavior and keeping idle entities cheap.
     constexpr int tickChunkRadius = 2;
     for (auto animal = animals_.begin(); animal != animals_.end();) {
-        // Entities in other dimensions neither tick nor despawn — only the
-        // player's current dimension is simulated (Java ticks per-player).
-        if (animal->second->getDimension() != playerDimension_) {
-            ++animal;
-            continue;
-        }
-        const double dx = animal->second->getX() - playerX;
-        const double dz = animal->second->getZ() - playerZ;
-        if (animal->second->isDead() || dx * dx + dz * dz > activeEntityRadiusSquared) {
-            if (animal->second->isDead() &&
-                animal->second->getDimension() == ::world::Dimension::End) {
+        // Only dead entities are removed here. Live entities are never
+        // culled by distance — Java saves every entity with its chunk
+        // and despawns mobs only while their chunk is entity-ticking
+        // (the checkDespawn rules in the tick loop below).
+        if (animal->second->isDead()) {
+            if (animal->second->getDimension() == ::world::Dimension::End) {
                 const auto* type = animal->second->getType();
                 if (type && type->identifier == "minecraft:ender_dragon") {
                     dragonFight_.erase(animal->first);
                     sendDragonBossBarRemove();   // EnderDragonFight.bossEvent end
-                    generateEndExitPortal();   // EnderDragonFight.dragonKilled
+                    generateEndFountain(true);   // EnderDragonFight.dragonKilled
                     generateEndGateway();      // -> generateNewEndGateway
+                    // Java dragonKilled: first kill also seats a
+                    // DRAGON_EGG on top of the fountain (we don't track
+                    // previouslyKilled, so it is placed on every kill).
+                    if (endFountainPosY_ > 0 && endWorld_) {
+                        const int eggY = endFountainPosY_ + 4;
+                        const std::uint16_t eggId = static_cast<std::uint16_t>(
+                            block::Blocks::fromName("minecraft:dragon_egg").id);
+                        if (endWorld_->setBlock(0, eggY, 0, eggId))
+                            sendBlockUpdate(0, eggY, 0, eggId,
+                                            ::world::Dimension::End);
+                    }
                 }
             }
             pendingEntityDespawns_.push_back(animal->first);
@@ -2510,6 +2849,20 @@ void IntegratedServer::advanceAnimalsToNow() {
         return Math::Vec3d(playerX, y, playerZ);
     };
     animalContext.mobGriefing = ::server::command::GameRule::getBool("mobGriefing", true);
+    // Hostile-mob hooks: enderman stare aggro reads the player's look
+    // angles; melee/fireball damage goes through hurtPlayer.
+    animalContext.playerLookAngles = [this]() -> std::optional<std::array<float, 2>> {
+        std::lock_guard<std::mutex> lock(playerStateMutex_);
+        return std::array<float, 2>{playerYaw_, playerPitch_};
+    };
+    animalContext.hurtPlayer = [this](float amount) {
+        {
+            std::lock_guard<std::mutex> lock(playerStateMutex_);
+            playerVitals_.health = std::max(
+                0.0f, playerVitals_.health - reduceDamageByArmor(amount));
+        }
+        syncVitalsIfChanged();
+    };
     animalContext.getSlipperiness = [this](const Math::Box& box) -> float {
         if (!serverWorld_) return 0.6f;
         const double centerX = (box.x1 + box.x2) * 0.5;
@@ -2519,6 +2872,13 @@ void IntegratedServer::advanceAnimalsToNow() {
             static_cast<int>(std::floor(centerX)), blockY,
             static_cast<int>(std::floor(centerZ)))).slipperiness;
     };
+    // Java MobEntity.checkDespawn: monsters despawn only while their
+    // chunk is entity-ticking — instantly beyond 128 blocks from the
+    // player, or with a 1/800 chance per tick between 32 and 128 blocks.
+    // Animals and the dragon/crystals never despawn.
+    std::vector<int> despawnNow;
+    std::mt19937 despawnRng(std::random_device{}());
+    std::uniform_int_distribution<int> despawnRoll(0, 799);
     for (int tick = 0; tick < ticks; ++tick) {
         for (auto& [entityId, animal] : animals_) {
             (void)entityId;
@@ -2535,22 +2895,66 @@ void IntegratedServer::advanceAnimalsToNow() {
             const bool isDragon = type &&
                 type->identifier == "minecraft:ender_dragon" &&
                 animal->getDimension() == ::world::Dimension::End;
+            // Fireballs are projectiles: they must keep flying even when
+            // they leave the 2-chunk entity-tick radius mid-flight.
+            const bool isFireball = type &&
+                type->identifier == "minecraft:small_fireball";
             // The dragon always ticks while the player is in the End —
             // it orbits the origin far from the (100,0) arrival point.
-            if (!isDragon &&
+            if (!isDragon && !isFireball &&
                 (std::abs(animalChunkX - playerChunkX) > tickChunkRadius ||
                  std::abs(animalChunkZ - playerChunkZ) > tickChunkRadius)) continue;
             if (isDragon) {
                 tickEnderDragon(entityId, *animal);
                 continue;
             }
+            if (type && type->category == entity::EntityTypeDefinition::Category::Monster &&
+                type->identifier != "minecraft:ender_dragon" &&
+                type->identifier != "minecraft:ender_crystal" &&
+                type->identifier != "minecraft:small_fireball") {
+                const double mdx = animal->getX() - playerX;
+                const double mdz = animal->getZ() - playerZ;
+                const double md2 = mdx * mdx + mdz * mdz;
+                if (md2 > 128.0 * 128.0 ||
+                    (md2 > 32.0 * 32.0 && despawnRoll(despawnRng) == 0)) {
+                    despawnNow.push_back(entityId);
+                    continue;
+                }
+            }
             animal->tickWithCollision(animalContext.collides, animalContext);
+            if (type && type->identifier == "minecraft:blaze") {
+                tickBlazeAttack(entityId, *animal, animalContext);
+            }
         }
+    }
+    // Instantiate fireballs queued during the tick loops (inserting into
+    // animals_ mid-iteration could rehash and invalidate the iterators).
+    while (!pendingProjectiles_.empty()) {
+        const PendingProjectile shot = pendingProjectiles_.front();
+        pendingProjectiles_.pop_front();
+        std::int32_t fireballId = 2000000000;
+        while (animals_.find(fireballId) != animals_.end()) ++fireballId;
+        auto fireball = std::make_shared<entity::FireballEntity>(
+            shot.typeId, fireballId, shot.x, shot.y, shot.z);
+        fireball->setDimension(shot.dimension);
+        fireball->launch(shot.vx, shot.vy, shot.vz);
+        animals_.emplace(fireballId, std::move(fireball));
+        auto packet = std::make_shared<
+            ::network::packet::s2c::play::EntitySpawnS2CPacket>();
+        packet->id = fireballId;
+        packet->x = shot.x; packet->y = shot.y; packet->z = shot.z;
+        packet->entityData = shot.typeId;
+        packet->dimension = static_cast<int>(shot.dimension);
+        pendingEntitySpawnPackets_.push_back(std::move(packet));
+    }
+    for (const int id : despawnNow) {
+        if (animals_.erase(id) > 0) pendingEntityDespawns_.push_back(id);
     }
 }
 
 void IntegratedServer::animalLoop() {
     int chunkResyncCounter = 0;
+    int entityResyncCounter = 0;
     while (animalThreadRunning_) {
         advanceAnimalsToNow();
         // Fluid/fire/block-change simulation runs for every loaded
@@ -2579,7 +2983,16 @@ void IntegratedServer::animalLoop() {
         tickPlayerVitals();
         tickDroppedItems();
         tickMobSpawners();
+        tickPressurePlates();
         broadcastAnimalPositions();
+        // Entity respawn every ~4s (80 iterations at 50ms): entities that
+        // entered the 160-block spawn radius since join — or whose spawn
+        // packet raced a dimension switch — get re-announced. The client
+        // dedupes by entity id, so this only fills actual gaps.
+        if (++entityResyncCounter >= 80) {
+            entityResyncCounter = 0;
+            resendEntitiesForDimension(playerDimension_);
+        }
         // Chunk resync every ~1s (20 iterations at 50ms): re-run the chunk
         // request around the player so any chunk the client is missing —
         // dropped packet, teleports, fast movement — is regenerated and
@@ -2622,13 +3035,14 @@ void IntegratedServer::broadcastAnimalPositions() {
             if (!animal || animal->isDead()) continue;
             if (animal->getDimension() != playerDimension_) continue;
             const auto* type = animal->getType();
-            const bool isDragon = type &&
-                type->identifier == "minecraft:ender_dragon";
+            const bool isFightEntity = type &&
+                (type->identifier == "minecraft:ender_dragon" ||
+                 type->identifier == "minecraft:ender_crystal");
             const int animalChunkX = static_cast<int>(std::floor(animal->getX() / 16.0));
             const int animalChunkZ = static_cast<int>(std::floor(animal->getZ() / 16.0));
-            // The dragon orbits ~100 blocks from the End arrival point;
-            // broadcast it across the whole island like Java's boss.
-            const int radius = isDragon ? 8 : broadcastChunkRadius;
+            // Fight entities broadcast across the whole island like
+            // Java's boss — no chunk-radius cutoff.
+            const int radius = isFightEntity ? 1000 : broadcastChunkRadius;
             if (std::abs(animalChunkX - playerChunkX) > radius ||
                 std::abs(animalChunkZ - playerChunkZ) > radius) continue;
             auto packet = std::make_shared<::network::packet::s2c::play::EntityPositionS2CPacket>();
@@ -2643,9 +3057,11 @@ void IntegratedServer::broadcastAnimalPositions() {
         }
     }
     std::deque<int> despawnIds;
+    std::deque<std::shared_ptr<::network::Packet>> spawnPackets;
     {
         std::lock_guard<std::mutex> animalsLock(animalsMutex_);
         despawnIds.swap(pendingEntityDespawns_);
+        spawnPackets.swap(pendingEntitySpawnPackets_);
     }
     // Dropped items reuse EntityPositionS2CPacket with ids >= kDroppedItemIdBase.
     // Only items in the player's current dimension are broadcast.
@@ -2669,10 +3085,13 @@ void IntegratedServer::broadcastAnimalPositions() {
             packets.push_back(std::move(packet));
         }
     }
-    if (packets.empty() && despawnIds.empty()) return;
+    if (packets.empty() && despawnIds.empty() && spawnPackets.empty()) return;
     std::lock_guard<std::mutex> sendLock(networkSendMutex_);
     if (!networkHandler_) return;
     for (const auto& packet : packets) {
+        networkHandler_->sendPacket(packet);
+    }
+    for (const auto& packet : spawnPackets) {
         networkHandler_->sendPacket(packet);
     }
     for (const int entityId : despawnIds) {
@@ -3015,15 +3434,20 @@ void IntegratedServer::tickMobSpawners() {
     if (!world) return;
 
     // Java MobSpawnerBaseLogic: requiredPlayerRange 16, spawnRange 4,
-    // spawnCount 4, maxNearbyEntities 6, delay 200..800 ticks.
-    // Stronghold spawners -> silverfish; nether fortress -> zombie pigman.
-    const int typeId = entity::EntityTypes::idForIdentifier(
-        dimension == ::world::Dimension::Nether ? "minecraft:zombie_pigman"
-              : dimension == ::world::Dimension::End ? "minecraft:enderman"
-                                                : "minecraft:silverfish");
-    if (typeId < 0) return;
-    const std::uint16_t spawnerId =
-        static_cast<std::uint16_t>(block::Blocks::getId("minecraft:spawner"));
+    // spawnCount 4, maxNearbyEntities 6, delay 200..800 ticks. Each
+    // spawner's "mob" state picks the entity (Java uses block-entity
+    // NBT); legacy stateless spawners fall back to the dimension mob.
+    const std::string fallbackMob =
+        dimension == ::world::Dimension::Nether ? "zombie_pigman"
+              : dimension == ::world::Dimension::End ? "enderman"
+                                                    : "silverfish";
+    // All block ids named minecraft:spawner (base + mob variants).
+    std::unordered_set<std::uint16_t> spawnerIds;
+    for (const auto& entry : block::Blocks::registry().entries()) {
+        if (entry.value.name == "minecraft:spawner")
+            spawnerIds.insert(entry.rawId);
+    }
+    if (spawnerIds.empty()) return;
     static Random rng;
     const int dimInt = static_cast<int>(dimension);
     const int pxi = static_cast<int>(std::floor(px));
@@ -3038,8 +3462,23 @@ void IntegratedServer::tickMobSpawners() {
                 const double ddx = bx + 0.5 - px, ddy = by + 0.5 - py,
                              ddz = bz + 0.5 - pz;
                 if (ddx * ddx + ddy * ddy + ddz * ddz > 256.0) continue;
-                if (world->getBlock(bx, by, bz) != spawnerId)
-                    continue;
+                const std::uint16_t spawnerRaw = world->getBlock(bx, by, bz);
+                if (spawnerIds.count(spawnerRaw) == 0) continue;
+
+                // Read the spawner's mob state ("mob=blaze" etc.); empty
+                // for the stateless base block -> dimension fallback.
+                std::string mob = fallbackMob;
+                const std::string stateKey = block::Blocks::stateKeyOf(
+                    static_cast<block::BlockId>(spawnerRaw));
+                const std::size_t mobPos = stateKey.find("mob=");
+                if (mobPos != std::string::npos) {
+                    mob = stateKey.substr(mobPos + 4);
+                    const std::size_t semi = mob.find(';');
+                    if (semi != std::string::npos) mob.resize(semi);
+                }
+                const int typeId = entity::EntityTypes::idForIdentifier(
+                    "minecraft:" + mob);
+                if (typeId < 0) continue;
 
                 auto key = std::make_tuple(dimInt, bx, by, bz);
                 auto it = spawnerDelays_.try_emplace(key, 20 + rng.nextInt(60)).first;
@@ -3062,30 +3501,51 @@ void IntegratedServer::tickMobSpawners() {
                         }
                     }
                     if (nearby >= 6) break;
-                    const int sx = bx + rng.nextInt(9) - 4;
-                    const int sy = by + rng.nextInt(9) - 4;
-                    const int sz = bz + rng.nextInt(9) - 4;
-                    const auto solid = [&](int x, int y, int z) {
-                        return block::Blocks::fromRawId(world->getBlock(x, y, z)).solid;
-                    };
-                    if (solid(sx, sy, sz) || solid(sx, sy + 1, sz)) continue;
-                    if (world->getBlock(sx, sy - 1, sz) == 0) continue;
+                    // Flying types (Java's blaze) materialize inside the
+                    // spawner cage: centered on the block, hovering just
+                    // off its top face — the spawner block itself is a
+                    // solid cube, so feet start at by+1.
+                    const auto* typeDef = entity::EntityTypes::byId(typeId);
+                    double spawnX = 0.0, spawnY = 0.0, spawnZ = 0.0;
+                    if (typeDef && typeDef->flying) {
+                        spawnX = bx + 0.5 + (rng.nextDouble() - 0.5) * 0.3;
+                        spawnY = by + 1.0 + rng.nextDouble() * 0.3;
+                        spawnZ = bz + 0.5 + (rng.nextDouble() - 0.5) * 0.3;
+                        const double halfWidth = typeDef->width * 0.5;
+                        if (world->collides(Math::Box(
+                                spawnX - halfWidth, spawnY, spawnZ - halfWidth,
+                                spawnX + halfWidth, spawnY + typeDef->height,
+                                spawnZ + halfWidth)))
+                            continue;
+                    } else {
+                        const int sx = bx + rng.nextInt(9) - 4;
+                        const int sy = by + rng.nextInt(9) - 4;
+                        const int sz = bz + rng.nextInt(9) - 4;
+                        const auto solid = [&](int x, int y, int z) {
+                            return block::Blocks::fromRawId(world->getBlock(x, y, z)).solid;
+                        };
+                        if (solid(sx, sy, sz) || solid(sx, sy + 1, sz)) continue;
+                        if (world->getBlock(sx, sy - 1, sz) == 0) continue;
+                        spawnX = sx + 0.5;
+                        spawnY = sy;
+                        spawnZ = sz + 0.5;
+                    }
                     std::int32_t entityId = 0;
                     {
                         std::lock_guard<std::mutex> lock(animalsMutex_);
                         entityId = 2000000000;
                         while (animals_.find(entityId) != animals_.end()) ++entityId;
                         auto animal = std::make_shared<entity::PassiveAnimalEntity>(
-                            typeId, entityId, sx + 0.5, sy, sz + 0.5);
+                            typeId, entityId, spawnX, spawnY, spawnZ);
                         animal->setDimension(dimension);
                         animals_.emplace(entityId, std::move(animal));
                     }
                     auto packet = std::make_shared<
                         ::network::packet::s2c::play::EntitySpawnS2CPacket>();
                     packet->id = entityId;
-                    packet->x = sx + 0.5;
-                    packet->y = sy;
-                    packet->z = sz + 0.5;
+                    packet->x = spawnX;
+                    packet->y = spawnY;
+                    packet->z = spawnZ;
                     packet->entityData = typeId;
                     packet->dimension = dimInt;
                     {
@@ -3094,6 +3554,438 @@ void IntegratedServer::tickMobSpawners() {
                     }
                 }
                 delay = 20 + rng.nextInt(60);
+            }
+}
+
+// ---- Chest containers -------------------------------------------------
+
+void IntegratedServer::openChest(::world::Dimension dimension, int x, int y,
+                                 int z) {
+    const int dimInt = static_cast<int>(dimension);
+    const auto key = std::make_tuple(dimInt, x, y, z);
+    std::array<inventory::ItemStack, 27> snapshot;
+    {
+        std::lock_guard<std::mutex> lock(chestMutex_);
+        ChestData& data = chests_[key];
+        if (data.lootTable.empty())
+            data.lootTable = ::world::ChestLoot::lookup(dimInt, x, y, z);
+        // Java ChestBlockEntity.unpackLoot: roll the recorded loot table
+        // once, on first open, then keep the result.
+        if (!data.lootTable.empty() && !data.lootRolled) {
+            data.lootRolled = true;
+            for (const ::world::LootDrop& drop :
+                 ::world::LootTables::roll(data.lootTable)) {
+                if (drop.itemId <= 0 || drop.count <= 0) continue;
+                bool placed = false;
+                for (auto& slot : data.items) {
+                    if (!slot.isEmpty() && slot.item == drop.itemId &&
+                        slot.count + drop.count <= slot.getMaxCount()) {
+                        slot.count += drop.count;
+                        placed = true;
+                        break;
+                    }
+                }
+                if (placed) continue;
+                for (auto& slot : data.items) {
+                    if (slot.isEmpty()) {
+                        slot.item = drop.itemId;
+                        slot.count = std::min(drop.count, slot.getMaxCount());
+                        placed = true;
+                        break;
+                    }
+                }
+                // Overflow past 27 stacks is dropped (Java spills to world).
+                (void)placed;
+            }
+        }
+        snapshot = data.items;
+        openChestKey_ = key;
+    }
+
+    auto packet = std::make_shared<OpenChestS2CPacket>();
+    packet->blockX = x;
+    packet->blockY = y;
+    packet->blockZ = z;
+    packet->items.assign(snapshot.begin(), snapshot.end());
+    {
+        std::lock_guard<std::mutex> lock(networkSendMutex_);
+        if (networkHandler_) networkHandler_->sendPacket(packet);
+    }
+}
+
+void IntegratedServer::handleSetChestSlot(int slot,
+                                          const inventory::ItemStack& stack) {
+    std::lock_guard<std::mutex> lock(chestMutex_);
+    if (!openChestKey_) return;
+    auto it = chests_.find(*openChestKey_);
+    if (it == chests_.end()) return;
+    it->second.items[static_cast<std::size_t>(slot)] = stack;
+}
+
+void IntegratedServer::handleCloseContainer() {
+    {
+        std::lock_guard<std::mutex> lock(chestMutex_);
+        openChestKey_.reset();
+    }
+
+    // Java CraftingTableContainer.close: grid contents drop into the
+    // player inventory (overflow spills as item entities).
+    std::array<inventory::ItemStack, 9> leftover;
+    {
+        std::lock_guard<std::mutex> lock(craftingMutex_);
+        if (!craftingOpen_) return;
+        craftingOpen_ = false;
+        leftover = craftingGrid_;
+        craftingGrid_.fill(inventory::ItemStack{});
+        craftingResult_ = inventory::ItemStack{};
+    }
+
+    std::vector<inventory::ItemStack> overflow;
+    {
+        std::lock_guard<std::mutex> lock(inventoryMutex_);
+        for (const auto& stack : leftover) {
+            if (stack.isEmpty()) continue;
+            inventory::ItemStack remaining = stack;
+            // Merge into existing partial stacks first.
+            for (int i = 0; i < inventory::PlayerInventory::MAIN_SIZE && !remaining.isEmpty(); ++i) {
+                auto& slot = playerInventory_.main[i];
+                if (!slot.isEmpty() && slot.item == remaining.item &&
+                    slot.count < slot.getMaxCount()) {
+                    const int moved = std::min(slot.getMaxCount() - slot.count,
+                                               remaining.count);
+                    slot.count += moved;
+                    remaining.count -= moved;
+                }
+            }
+            for (int i = 0; i < inventory::PlayerInventory::MAIN_SIZE && !remaining.isEmpty(); ++i) {
+                auto& slot = playerInventory_.main[i];
+                if (!slot.isEmpty()) continue;
+                const int moved = std::min(remaining.count, slot.getMaxCount());
+                slot = inventory::ItemStack(remaining.item, moved, remaining.damage);
+                remaining.count -= moved;
+            }
+            if (!remaining.isEmpty()) overflow.push_back(remaining);
+        }
+    }
+    sendInventorySync();
+
+    double px = playerX_, py = playerY_, pz = playerZ_;
+    {
+        std::lock_guard<std::mutex> lock(playerStateMutex_);
+        px = playerX_; py = playerY_; pz = playerZ_;
+    }
+    for (const auto& stack : overflow)
+        dropItemStack(stack.item, stack.count, px, py + 0.5, pz);
+}
+
+// ---- Crafting-table container ------------------------------------------
+
+void IntegratedServer::openCrafting(int x, int y, int z) {
+    inventory::ItemStack result;
+    {
+        std::lock_guard<std::mutex> lock(craftingMutex_);
+        craftingOpen_ = true;
+        craftingX_ = x; craftingY_ = y; craftingZ_ = z;
+        craftingGrid_.fill(inventory::ItemStack{});
+        craftingResult_ = ::world::RecipeManager::matchCrafting(craftingGrid_).result;
+        result = craftingResult_;
+    }
+
+    auto packet = std::make_shared<OpenCraftingTableS2CPacket>();
+    packet->blockX = x;
+    packet->blockY = y;
+    packet->blockZ = z;
+    {
+        std::lock_guard<std::mutex> lock(craftingMutex_);
+        packet->grid = craftingGrid_;
+    }
+    packet->result = result;
+    {
+        std::lock_guard<std::mutex> lock(networkSendMutex_);
+        if (networkHandler_) networkHandler_->sendPacket(packet);
+    }
+}
+
+void IntegratedServer::handleSetCraftingSlot(int slot,
+                                             const inventory::ItemStack& stack) {
+    inventory::ItemStack result;
+    {
+        std::lock_guard<std::mutex> lock(craftingMutex_);
+        if (!craftingOpen_) return;
+        craftingGrid_[static_cast<std::size_t>(slot)] = stack;
+        const ::world::CraftingMatch match =
+            ::world::RecipeManager::matchCrafting(craftingGrid_);
+        craftingResult_ = match.result;
+        result = craftingResult_;
+    }
+
+    auto packet = std::make_shared<CraftingResultS2CPacket>();
+    packet->result = result;
+    {
+        std::lock_guard<std::mutex> lock(networkSendMutex_);
+        if (networkHandler_) networkHandler_->sendPacket(packet);
+    }
+}
+
+void IntegratedServer::handleCraftResult(const inventory::ItemStack& carried) {
+    inventory::ItemStack result;
+    {
+        std::lock_guard<std::mutex> lock(craftingMutex_);
+        if (!craftingOpen_) return;
+        const ::world::CraftingMatch match =
+            ::world::RecipeManager::matchCrafting(craftingGrid_);
+        if (!match.valid) {
+            result = craftingResult_;
+        } else {
+            // Consume one item from each grid slot the recipe uses, then
+            // recompute the result for the remaining ingredients.
+            for (int i = 0; i < 9; ++i) {
+                if (!match.consume[i]) continue;
+                auto& grid = craftingGrid_[i];
+                if (grid.count > 1) --grid.count;
+                else grid = inventory::ItemStack{};
+            }
+            craftingResult_ = ::world::RecipeManager::matchCrafting(craftingGrid_).result;
+            result = craftingResult_;
+        }
+    }
+
+    // The carried stack is client-predicted; only sanity-check it lines up
+    // with the crafted result before echoing it back.
+    inventory::ItemStack echoed = carried;
+    if (!carried.isEmpty() && carried.item != result.item &&
+        carried.count > 0) {
+        echoed = inventory::ItemStack{};
+    }
+    if (echoed.count > echoed.getMaxCount()) echoed.count = echoed.getMaxCount();
+
+    {
+        std::lock_guard<std::mutex> sendLock(networkSendMutex_);
+        if (networkHandler_) {
+            auto resultPacket = std::make_shared<CraftingResultS2CPacket>();
+            resultPacket->result = result;
+            networkHandler_->sendPacket(resultPacket);
+            auto cursorPacket = std::make_shared<CraftingCursorS2CPacket>();
+            cursorPacket->carried = echoed;
+            networkHandler_->sendPacket(cursorPacket);
+        }
+    }
+}
+
+void IntegratedServer::savePersistedChests() {
+    std::shared_ptr<::world::WorldSaveHandler> handler;
+    {
+        std::lock_guard<std::mutex> lock(autosaveMutex_);
+        handler = saveHandler_;
+    }
+    if (!handler) return;
+    for (const auto dimension : {
+            ::world::Dimension::Overworld, ::world::Dimension::Nether,
+            ::world::Dimension::End}) {
+        std::vector<::world::SavedChest> chests;
+        {
+            std::lock_guard<std::mutex> lock(chestMutex_);
+            for (const auto& [key, data] : chests_) {
+                if (std::get<0>(key) != static_cast<int>(dimension)) continue;
+                ::world::SavedChest saved;
+                saved.x = std::get<1>(key);
+                saved.y = std::get<2>(key);
+                saved.z = std::get<3>(key);
+                saved.lootTable = data.lootTable;
+                saved.lootRolled = data.lootRolled;
+                for (std::size_t i = 0; i < data.items.size(); ++i) {
+                    const auto& s = data.items[i];
+                    if (s.isEmpty()) continue;
+                    saved.items.push_back({static_cast<int>(i), s.item, s.count,
+                                           s.damage});
+                }
+                chests.push_back(std::move(saved));
+            }
+        }
+        handler->saveChests(dimension, chests);
+    }
+}
+
+void IntegratedServer::loadPersistedChests() {
+    std::shared_ptr<::world::WorldSaveHandler> handler;
+    {
+        std::lock_guard<std::mutex> lock(autosaveMutex_);
+        handler = saveHandler_;
+    }
+    if (!handler) return;
+    for (const auto dimension : {
+            ::world::Dimension::Overworld, ::world::Dimension::Nether,
+            ::world::Dimension::End}) {
+        for (const ::world::SavedChest& saved : handler->loadChests(dimension)) {
+            auto& data = chests_[std::make_tuple(
+                static_cast<int>(dimension), saved.x, saved.y, saved.z)];
+            data.lootTable = saved.lootTable;
+            data.lootRolled = saved.lootRolled;
+            data.items.fill(inventory::ItemStack{});
+            for (const auto& item : saved.items) {
+                if (item.slot < 0 || item.slot >= 27) continue;
+                data.items[static_cast<std::size_t>(item.slot)] =
+                    inventory::ItemStack(item.item, item.count, item.damage);
+            }
+        }
+    }
+}
+
+// ---- Pressure plates ---------------------------------------------------
+
+void IntegratedServer::tickPressurePlates() {
+    static int counter = 0;
+    if (++counter % 10 != 0) return;
+
+    double px = 0.0, py = 0.0, pz = 0.0;
+    ::world::Dimension dimension = ::world::Dimension::Overworld;
+    {
+        std::lock_guard<std::mutex> lock(playerStateMutex_);
+        px = playerX_; py = playerY_; pz = playerZ_;
+        dimension = playerDimension_;
+    }
+    world::ServerWorld* world = worldFor(dimension);
+    if (!world) return;
+
+    // Entities standing near the player that can press plates.
+    struct StandingEntity { double x, y, z; };
+    std::vector<StandingEntity> entities;
+    entities.push_back({px, py, pz});
+    {
+        std::lock_guard<std::mutex> lock(animalsMutex_);
+        for (const auto& [id, animal] : animals_) {
+            if (!animal || animal->isDead() ||
+                animal->getDimension() != dimension) continue;
+            const double dx = animal->getX() - px;
+            const double dz = animal->getZ() - pz;
+            if (dx * dx + dz * dz > 144.0) continue;
+            entities.push_back({animal->getX(), animal->getY(), animal->getZ()});
+        }
+    }
+
+    const auto endsWith = [](const std::string& name, const char* suffix) {
+        const std::size_t n = std::strlen(suffix);
+        return name.size() >= n && name.compare(name.size() - n, n, suffix) == 0;
+    };
+    const int centerX = static_cast<int>(std::floor(px));
+    const int centerY = static_cast<int>(std::floor(py));
+    const int centerZ = static_cast<int>(std::floor(pz));
+
+    for (int dy = -3; dy <= 3; ++dy)
+        for (int dz = -8; dz <= 8; ++dz)
+            for (int dx = -8; dx <= 8; ++dx) {
+                const int bx = centerX + dx, by = centerY + dy,
+                          bz = centerZ + dz;
+                const std::uint16_t raw = world->getBlock(bx, by, bz);
+                if (raw == 0) continue;
+                const auto& def = block::Blocks::fromRawId(raw);
+                if (!endsWith(def.name, "_pressure_plate")) continue;
+
+                const std::string key = block::Blocks::stateKeyOf(
+                    static_cast<block::BlockId>(raw));
+                const bool powered = key.find("powered=true") != std::string::npos;
+                bool occupied = false;
+                for (const auto& e : entities) {
+                    // Plate sensitivity box: the block's footprint shrunk
+                    // slightly, ~0.25 tall (Java's plate AABB).
+                    if (std::abs(e.x - (bx + 0.5)) > 0.75 ||
+                        std::abs(e.z - (bz + 0.5)) > 0.75) continue;
+                    if (e.y < static_cast<double>(by) - 0.2 ||
+                        e.y > static_cast<double>(by) + 0.75) continue;
+                    occupied = true;
+                    break;
+                }
+                if (occupied == powered) continue;
+
+                std::unordered_map<std::string, std::string> props;
+                std::size_t start = 0;
+                while (start <= key.size()) {
+                    const std::size_t sep = key.find(';', start);
+                    const std::string kv = key.substr(
+                        start, sep == std::string::npos ? std::string::npos
+                                                        : sep - start);
+                    const std::size_t eq = kv.find('=');
+                    if (eq != std::string::npos)
+                        props[kv.substr(0, eq)] = kv.substr(eq + 1);
+                    if (sep == std::string::npos) break;
+                    start = sep + 1;
+                }
+                props["powered"] = occupied ? "true" : "false";
+                const std::uint16_t next = static_cast<std::uint16_t>(
+                    block::Blocks::stateId(def.name, props));
+                if (!world->setBlock(bx, by, bz, next)) continue;
+                sendBlockUpdate(bx, by, bz, next, dimension);
+
+                // Java: a powered plate opens adjacent doors/trapdoors/
+                // fence gates; stepping off closes them again.
+                static const int kDirs[4][2] = {{1,0},{-1,0},{0,1},{0,-1}};
+                for (const auto& d : kDirs) {
+                    const int nx = bx + d[0], ny = by, nz = bz + d[1];
+                    const std::uint16_t nraw = world->getBlock(nx, ny, nz);
+                    if (nraw == 0) continue;
+                    const auto& ndef = block::Blocks::fromRawId(nraw);
+                    const std::string& nn = ndef.name;
+                    const bool doorLike =
+                        (nn.size() >= 5 && nn.compare(nn.size()-5,5,"_door")==0) ||
+                        (nn.size() >= 9 && nn.compare(nn.size()-9,9,"_trapdoor")==0) ||
+                        (nn.size() >= 11 && nn.compare(nn.size()-11,11,"_fence_gate")==0);
+                    if (!doorLike) continue;
+                    const std::string nkey = block::Blocks::stateKeyOf(
+                        static_cast<block::BlockId>(nraw));
+                    if (nkey.find("open=") == std::string::npos) continue;
+                    std::unordered_map<std::string, std::string> nprops;
+                    std::size_t ns = 0;
+                    while (ns <= nkey.size()) {
+                        const std::size_t sep = nkey.find(';', ns);
+                        const std::string kv = nkey.substr(
+                            ns, sep == std::string::npos ? std::string::npos
+                                                         : sep - ns);
+                        const std::size_t eq = kv.find('=');
+                        if (eq != std::string::npos)
+                            nprops[kv.substr(0, eq)] = kv.substr(eq + 1);
+                        if (sep == std::string::npos) break;
+                        ns = sep + 1;
+                    }
+                    nprops["open"] = occupied ? "true" : "false";
+                    nprops["powered"] = occupied ? "true" : "false";
+                    const std::uint16_t nnext = static_cast<std::uint16_t>(
+                        block::Blocks::stateId(nn, nprops));
+                    if (!world->setBlock(nx, ny, nz, nnext)) continue;
+                    sendBlockUpdate(nx, ny, nz, nnext, dimension);
+                    // Doors: flip the other half to match.
+                    if (nn.size() >= 5 &&
+                        nn.compare(nn.size() - 5, 5, "_door") == 0) {
+                        const int otherY =
+                            ny + (nkey.find("half=upper") != std::string::npos
+                                      ? -1 : 1);
+                        const std::uint16_t otherRaw =
+                            world->getBlock(nx, otherY, nz);
+                        if (block::Blocks::fromRawId(otherRaw).name == nn) {
+                            const std::string okey = block::Blocks::stateKeyOf(
+                                static_cast<block::BlockId>(otherRaw));
+                            std::unordered_map<std::string, std::string> oprops;
+                            std::size_t os = 0;
+                            while (os <= okey.size()) {
+                                const std::size_t sep = okey.find(';', os);
+                                const std::string kv = okey.substr(
+                                    os, sep == std::string::npos
+                                              ? std::string::npos : sep - os);
+                                const std::size_t eq = kv.find('=');
+                                if (eq != std::string::npos)
+                                    oprops[kv.substr(0, eq)] = kv.substr(eq + 1);
+                                if (sep == std::string::npos) break;
+                                os = sep + 1;
+                            }
+                            oprops["open"] = occupied ? "true" : "false";
+                            oprops["powered"] = occupied ? "true" : "false";
+                            const std::uint16_t onext =
+                                static_cast<std::uint16_t>(
+                                    block::Blocks::stateId(nn, oprops));
+                            if (world->setBlock(nx, otherY, nz, onext))
+                                sendBlockUpdate(nx, otherY, nz, onext, dimension);
+                        }
+                    }
+                }
             }
 }
 

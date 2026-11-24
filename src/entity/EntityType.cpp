@@ -60,6 +60,25 @@ util::Registry<EntityTypeDefinition>& EntityTypes::registry() {
             {"minecraft:silverfish", PassiveAnimalKind::PIG, "Silverfish",
              Category::Monster, Group::None,
              0.5f, 0.3f, 8.0f, false, false, "minecraft:silverfish"});
+        // Java BLAZE — nether fortress spawner mob. SpawnGroup::None: it
+        // only exists through blaze spawners (and /summon), never natural
+        // spawns. 20 HP, fire-immune, flying like Java's FlyingEntity.
+        reg.registerObject("minecraft:blaze",
+            {"minecraft:blaze", PassiveAnimalKind::PIG, "Blaze",
+             Category::Monster, Group::None,
+             0.6f, 1.8f, 20.0f, true, true, "blaze"});
+        // Java ENDERMAN — hostile neutral mob (stare aggro, melee, teleport).
+        // 40 HP like Java; tall 2.9-block humanoid.
+        reg.registerObject("minecraft:enderman",
+            {"minecraft:enderman", PassiveAnimalKind::PIG, "Enderman",
+             Category::Monster, Group::None,
+             0.6f, 2.9f, 40.0f, false, false, "enderman"});
+        // Java SMALL_FIREBALL — the blaze's projectile. Flying flag is
+        // informational only; FireballEntity drives its own motion.
+        reg.registerObject("minecraft:small_fireball",
+            {"minecraft:small_fireball", PassiveAnimalKind::PIG, "Small Fireball",
+             Category::Monster, Group::None,
+             0.5f, 0.5f, 1.0f, false, true, "small_fireball"});
         // Java ENDER_DRAGON — the End boss. SpawnGroup::None: it only
         // exists through the EnderDragonFight spawn, never naturally.
         // 200 HP like Java; fire-immune and flying.

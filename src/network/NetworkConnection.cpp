@@ -2,8 +2,8 @@
 #include "network/NetworkState.h"
 #include "network/Packet.h"
 #include "network/PacketByteBuf.h"
-#include "network/packet/GameJoinS2CPacket.h"
-#include "network/packet/ChunkDataS2CPacket.h"
+#include "network/packet/PlayerPositionLookS2CPacket.h"
+#include "util/Logger.h"
 
 #include <algorithm>
 #include <cstring>
@@ -25,6 +25,10 @@ void NetworkConnection::setPacketHandler(PacketHandler handler) {
 }
 
 std::vector<std::uint8_t> NetworkConnection::encodePacket(const Packet& packet) {
+    if (vanillaJavaProtocol_) {
+        return javaTranslator_.encodeServerboundPacket(packet);
+    }
+
     // Body = packet id (varint) + payload
     PacketByteBuf body;
     body.writeVarInt(packet.getId());
@@ -93,46 +97,35 @@ void NetworkConnection::feed(const std::uint8_t* data, std::size_t length) {
             break; // incomplete frame, wait for more bytes
         }
 
-        // Extract the frame body (id varint + payload).
+        // Extract the frame body (id varint + payload, or the Java compression
+        // prefix + payload once Set Compression has been received).
         const std::size_t bodyStart = consumed + lengthBytes;
         std::vector<std::uint8_t> body(receiveBuffer_.begin() + bodyStart,
                                        receiveBuffer_.begin() + bodyStart + frameLength);
         consumed = bodyStart + frameLength;
 
+        if (vanillaJavaProtocol_ &&
+            side_ == NetworkSide::CLIENTBOUND) {
+            std::unique_ptr<Packet> packet;
+            try {
+                packet = javaTranslator_.decodeClientboundFrame(body, state_);
+            } catch (const std::exception& e) {
+                util::Logger::debug("Net", "Java packet decode failed: " +
+                    std::string(e.what()) + " frameSize=" + std::to_string(body.size()));
+                packet.reset();
+            } catch (...) {
+                util::Logger::debug("Net", "Java packet decode failed (unknown exception), frameSize=" +
+                    std::to_string(body.size()));
+                packet.reset();
+            }
+            if (packet && packetHandler_) {
+                packetHandler_(std::move(packet));
+            }
+            continue;
+        }
+
         PacketByteBuf buf(body);
         const std::int32_t packetId = buf.readVarInt();
-
-        if (vanillaJavaProtocol_ && state_ == NetworkState::PLAY &&
-            side_ == NetworkSide::CLIENTBOUND) {
-            if (packetId == 0x25) {
-                auto join = std::make_unique<packet::s2c::play::GameJoinS2CPacket>();
-                try {
-                    join->entityId = buf.readInt();
-                    const std::uint8_t gameModeAndFlags = buf.readUnsignedByte();
-                    join->gameMode = gameModeAndFlags & 0x07;
-                    join->dimensionType = std::to_string(buf.readInt());
-                    join->maxPlayers = static_cast<std::int8_t>(buf.readUnsignedByte());
-                    join->levelType = buf.readString(16);
-                    join->viewDistance = buf.readVarInt();
-                    join->reducedDebugInfo = buf.readBoolean();
-                    join->enableRespawnScreen = true;
-                    join->worldSeed = 0;
-                    join->spawnX = 0.0;
-                    join->spawnY = 80.0;
-                    join->spawnZ = 0.0;
-                    join->levelName.clear();
-                } catch (...) {
-                    continue;
-                }
-                if (packetHandler_) packetHandler_(std::move(join));
-                continue;
-            }
-            if (packetId == 0x21) {
-                // Vanilla chunk data contains NBT, palettes, and packed states.
-                // Consume the framed packet without applying unsupported chunk contents.
-                continue;
-            }
-        }
 
         auto& registry = NetworkStateRegistry::getInstance();
         auto packet = registry.createPacket(state_, side_, packetId);
@@ -147,7 +140,10 @@ void NetworkConnection::feed(const std::uint8_t* data, std::size_t length) {
                 packetHandler_(std::move(packet));
             }
         }
-        // Unknown packet id: silently drop and continue with the next frame.
+        util::Logger::debug("Net", "Unknown packet id=" + std::to_string(packetId) +
+            " state=" + std::to_string(static_cast<int>(state_)) +
+            " side=" + std::to_string(static_cast<int>(side_)) +
+            " size=" + std::to_string(buf.readableBytes()));
     }
 
     // Remove consumed bytes from the front of the receive buffer.
@@ -159,6 +155,21 @@ void NetworkConnection::feed(const std::uint8_t* data, std::size_t length) {
 
 void NetworkConnection::processData(const std::vector<std::uint8_t>& data) {
     feed(data.data(), data.size());
+}
+
+void NetworkConnection::bufferEarlyPacket(std::unique_ptr<Packet> packet) {
+    // Cap the buffer so a stalled handoff cannot grow memory without bound;
+    // oldest packets are dropped first (chat/system packets matter less than
+    // the chunk stream, but ordering is preserved for what remains).
+    constexpr std::size_t kMaxEarlyPackets = 8192;
+    if (earlyPackets_.size() >= kMaxEarlyPackets) earlyPackets_.pop_front();
+    earlyPackets_.push_back(std::move(packet));
+}
+
+std::deque<std::unique_ptr<Packet>> NetworkConnection::drainEarlyPackets() {
+    std::deque<std::unique_ptr<Packet>> out;
+    out.swap(earlyPackets_);
+    return out;
 }
 
 } // namespace network

@@ -7,6 +7,9 @@
 #include <unordered_map>
 #include <vector>
 
+#include "util/math/Box.h"
+#include "render/DragonModel.h"
+
 namespace entity { class PassiveAnimalEntity; }
 namespace Render { class ShaderProgram; class TextureManager; struct EntityModel; }
 
@@ -28,6 +31,13 @@ public:
                 const std::vector<std::shared_ptr<entity::PassiveAnimalEntity>>& animals);
     void shutdown();
 
+    /**
+     * World-space part boxes for the dragon rendered this frame — Java's
+     * F3+B draws these in green. nullptr when the entity isn't a dragon
+     * or wasn't rendered.
+     */
+    const std::vector<Math::Box>* dragonPartBoxes(int entityId) const;
+
 private:
     struct TextureMesh {
         std::string texture;
@@ -40,12 +50,35 @@ private:
         std::vector<float> instances;
     };
     ModelBatch& batchFor(const EntityModel& model);
+    void renderDragon(const entity::PassiveAnimalEntity& dragon,
+                      const std::array<float, 16>& viewProjection);
+    void renderCrystal(const entity::PassiveAnimalEntity& crystal,
+                       const std::array<float, 16>& viewProjection);
+    // Java EnderCrystalEntityRenderer beam: white beam from the crystal
+    // to the dragon it is charging (nearest crystal within 32 blocks).
+    void renderCrystalBeam(const entity::PassiveAnimalEntity& crystal,
+                           const entity::PassiveAnimalEntity& dragon,
+                           const std::array<float, 16>& viewProjection,
+                           double cameraX, double cameraY, double cameraZ);
+    // Blaze small fireball: camera-facing billboard quad.
+    void renderFireball(const entity::PassiveAnimalEntity& fireball,
+                        const std::array<float, 16>& viewProjection,
+                        double cameraX, double cameraY, double cameraZ);
 
     std::unique_ptr<ShaderProgram> program_;
     std::unique_ptr<TextureManager> textures_;
+    std::unique_ptr<DragonModel> dragonModel_;
     std::unordered_map<const EntityModel*, ModelBatch> batches_;
     unsigned int vertexArray_ = 0;
     unsigned int instanceBuffer_ = 0;
+    unsigned int dragonVertexBuffer_ = 0;
+    std::vector<float> dragonVertices_;
+    std::vector<float> crystalVertices_;
+    // Scratch buffer for world-space FX geometry (crystal beams,
+    // fireball billboards) drawn through the same vertex format.
+    std::vector<float> fxVertices_;
+    std::vector<DragonModel::LocalBox> dragonLocalBoxes_;
+    std::unordered_map<int, std::vector<Math::Box>> dragonPartBoxes_;
 };
 
 } // namespace Render

@@ -11,10 +11,12 @@
 #include "world/Dimension.h"
 #include "network/packet/PlayerActionC2SPacket.h"
 #include "render/GameRenderer.h"
+#include "render/WorldRenderer.h"
 #include "inventory/PlayerInventory.h"
 #include "client/gui/hud/InGameHud.h"
 #include "util/math/BlockPos.h"
 
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <deque>
@@ -35,6 +37,8 @@ namespace util { namespace math { class BlockPos; } }
 
 namespace client { class IntegratedClient; }
 namespace Client::Gui {
+
+namespace Screens::InGame { class CraftingScreen; class ChestScreen; }
 
 /**
  * The main in-game screen. Owns the GameRenderer and world snapshot, handles
@@ -136,6 +140,12 @@ private:
             float pitch = 0.0f;
             bool onGround = false;
         };
+        struct EntityVelocityUpdate {
+            int entityId = 0;
+            double x = 0.0;
+            double y = 0.0;
+            double z = 0.0;
+        };
         struct EntitySpawnUpdate {
             int entityId = 0;
             int kind = 0;
@@ -143,6 +153,7 @@ private:
             double y = 0.0;
             double z = 0.0;
             int dimension = 0;
+            bool showBottom = true;
         };
         struct InventorySlotUpdate {
             int slot = 0;
@@ -169,18 +180,72 @@ private:
             std::string title;
             float health = 1.0f;
             std::uint8_t color = 0;
+            std::uint8_t style = 0;
+        };
+        struct OpenChestUpdate {
+            int x = 0;
+            int y = 0;
+            int z = 0;
+            int syncId = 0;
+            int containerSlots = 27;
+            std::string title;
+            std::vector<inventory::ItemStack> items;
+        };
+        struct ContainerInventoryUpdate {
+            int syncId = 0;
+            std::vector<std::pair<int, inventory::ItemStack>> slots;
+        };
+        struct ContainerSlotUpdate {
+            int windowSlot = 0;
+            inventory::ItemStack stack;
+        };
+        struct OpenCraftingUpdate {
+            int x = 0;
+            int y = 0;
+            int z = 0;
+            std::array<inventory::ItemStack, 9> grid{};
+            inventory::ItemStack result;
+        };
+        struct CraftingResultUpdate {
+            inventory::ItemStack result;
+        };
+        struct CraftingCursorUpdate {
+            inventory::ItemStack carried;
+        };
+        struct RemotePlayerSpawnUpdate {
+            int entityId = 0;
+            double x = 0.0;
+            double y = 0.0;
+            double z = 0.0;
+            float yaw = 0.0f;
+            float pitch = 0.0f;
+            int dimension = 0;
         };
         std::deque<BlockUpdate> blockUpdates;
         std::deque<EntityDamageUpdate> entityDamageUpdates;
         std::deque<EntityPositionUpdate> entityPositionUpdates;
+        std::deque<EntityVelocityUpdate> entityVelocityUpdates;
         std::deque<EntitySpawnUpdate> entitySpawnUpdates;
+        // Spawns received for a dimension the client hasn't switched to
+        // yet (same race as heldChunks): promoted once dimension_ matches.
+        std::deque<EntitySpawnUpdate> heldEntitySpawns;
+        std::deque<DroppedItemSpawnUpdate> heldDroppedItemSpawns;
         std::deque<int> entityDespawnIds;
         std::deque<InventorySlotUpdate> inventorySlotUpdates;
         std::deque<DroppedItemSpawnUpdate> droppedItemSpawns;
         std::deque<BossBarUpdate> bossBarUpdates;
+        std::deque<OpenChestUpdate> openChestUpdates;
+        std::deque<ContainerInventoryUpdate> containerInventoryUpdates;
+        std::deque<ContainerSlotUpdate> containerSlotUpdates;
+        std::deque<int> containerCloseSyncIds;
+        std::deque<OpenCraftingUpdate> openCraftingUpdates;
+        std::deque<CraftingResultUpdate> craftingResultUpdates;
+        std::deque<CraftingCursorUpdate> craftingCursorUpdates;
+        std::deque<RemotePlayerSpawnUpdate> remotePlayerSpawns;
         std::optional<VitalsUpdate> vitals;
         std::optional<PlayerPositionUpdate> playerPosition;
         std::optional<int> gameModeId;
+        std::optional<int> heldItemSlot;
         // world::Dimension ordinal reported by DimensionChangeS2CPacket.
         std::optional<int> pendingDimension;
     };
@@ -192,6 +257,8 @@ private:
 
     void openPauseMenu();
     void openInventoryScreen();
+    void openChestScreen(const ChunkLoadQueue::OpenChestUpdate& update);
+    void openCraftingScreen(const ChunkLoadQueue::OpenCraftingUpdate& update);
     void openDeathScreen();
     void maybeRechunk();
     void prepareSnapshot(int centerChunkX, int centerChunkZ, int radius);
@@ -210,11 +277,21 @@ private:
     void spawnPassiveAnimalsForChunk(int chunkX, int chunkZ, const std::vector<std::uint16_t>& blocks);
     void applyEntityDamageUpdates();
     void applyEntityPositionUpdates();
+    void applyEntityVelocityUpdates();
     void applyEntitySpawnUpdates();
     void applyEntityDespawnUpdates();
     void applyInventorySlotUpdates();
+    void applyHeldItemUpdate();
     void applyDroppedItemSpawnUpdates();
     void applyBossBarUpdates();
+    void applyOpenChestUpdates();
+    void applyContainerInventoryUpdates();
+    void applyContainerSlotUpdates();
+    void applyContainerCloseUpdates();
+    void applyOpenCraftingUpdates();
+    void applyCraftingResultUpdates();
+    void applyCraftingCursorUpdates();
+    void applyRemotePlayerSpawns();
     // Dimension travel (Java ClientPlayerEntity: on dimension change the
     // client drops its world and respawns the chunk stream).
     void applyDimensionChange();
@@ -243,6 +320,7 @@ private:
     // floating over ungenerated terrain (and made them un-hittable ghosts).
     bool isEntityChunkReady(double x, double z) const;
     bool tryAttackAnimal();
+    bool tryAttackRemotePlayer();
 
     Render::Window& window_;
     std::shared_ptr<Render::GameRenderer> gameRenderer_;
@@ -262,6 +340,7 @@ private:
     int worldSpawnZ_ = 0;
     std::shared_ptr<world::WorldSaveHandler> saveHandler_;
     int    cameraPerspective_ = 0; // 0=first, 1=third-back, 2=third-front (following Java)
+    bool   showEntityHitboxes_ = false; // F3+B debug hitboxes
     double mouseSensitivity_ = 0.5;
     bool invertYMouse_ = false;
 
@@ -329,6 +408,18 @@ private:
     // isEntityChunkReady). Rebuilt each frame before gameRenderer_->render.
     std::vector<std::shared_ptr<entity::PassiveAnimalEntity>> renderableAnimals_;
     std::vector<std::shared_ptr<entity::ItemEntity>> renderableItems_;
+    // Other players synced from the server (Java PlayerSpawn + moves).
+    struct RemotePlayer {
+        int entityId = 0;
+        double x = 0.0;
+        double y = 0.0;
+        double z = 0.0;
+        float yaw = 0.0f;
+        float pitch = 0.0f;
+        int dimension = 0;
+    };
+    std::unordered_map<int, RemotePlayer> remotePlayers_;
+    std::vector<Render::RemotePlayerView> renderableRemotePlayers_;
     // Server-authoritative health; <=0 shows the Java-style death screen.
     float playerHealth_ = 20.0f;
     bool deathScreenWasOpen_ = false;
@@ -338,6 +429,14 @@ private:
     // Inventory and HUD
     std::shared_ptr<inventory::PlayerInventory> playerInventory_;
     std::unique_ptr<Client::Gui::Hud::InGameHud> inGameHud_;
+    // Live crafting screen (if open) so server result/cursor updates can
+    // reach it; expires when the screen closes.
+    std::weak_ptr<Client::Gui::Screens::InGame::CraftingScreen> craftingScreen_;
+    // Live container (chest GUI) screen and its Java window sync id, used to
+    // route ContainerSlotUpdate/Inventory packets and ClickWindow replies.
+    std::weak_ptr<Client::Gui::Screens::InGame::ChestScreen> chestScreen_;
+    int containerSyncId_ = -1;
+    std::int16_t containerTransactionId_ = 0;
 
 };
 

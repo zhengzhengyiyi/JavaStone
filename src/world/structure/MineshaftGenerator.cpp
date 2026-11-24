@@ -2,6 +2,7 @@
 
 #include "block/BlockClass.h"
 #include "block/Blocks.h"
+#include "world/ChestLoot.h"
 #include "world/ChunkSerializer.h"
 #include "world/gen/ChunkRandom.h"
 #include "util/Random.h"
@@ -335,8 +336,8 @@ ShaftBlocks resolveBlocks(ShaftType type) {
         block::Blocks::getId("minecraft:cobweb"));
     b.dirt = static_cast<std::uint16_t>(
         block::Blocks::getId("minecraft:dirt"));
-    b.spawner = static_cast<std::uint16_t>(
-        block::Blocks::getId("minecraft:spawner"));
+    b.spawner = static_cast<std::uint16_t>(block::Blocks::stateId(
+        "minecraft:spawner", {{"mob", "silverfish"}}));
     b.chest = static_cast<std::uint16_t>(
         block::Blocks::getId("minecraft:chest"));
     // Java addChest picks a random flat rail shape per chest.
@@ -398,6 +399,8 @@ void addChest(View& v, const Box& clip, Piece& p, Random& rng,
     if (v.isAir(v.get(wx, wy - 1, wz))) return;
     v.set(wx, wy, wz, rng.nextBoolean() ? b.railRandomA : b.railRandomB);
     v.set(wx, wy + 1, wz, b.chest);
+    ChestLoot::record(v.c.dimension, wx, wy + 1, wz,
+                      "chests/abandoned_mineshaft");
 }
 
 void generateCorridor(View& v, const Box& clip, Piece& p, Random& rng,

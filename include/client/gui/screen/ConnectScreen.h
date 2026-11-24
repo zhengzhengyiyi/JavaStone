@@ -25,6 +25,7 @@ struct MultiplayerJoinData {
     int gameMode = 0;
     std::string levelName;
     std::string playerName;
+    std::string playerUuid;
 };
 
 /**
@@ -62,6 +63,10 @@ private:
     std::atomic<bool> connected_{false};
     std::atomic<bool> loginComplete_{false};
     std::atomic<bool> gameJoined_{false};
+    // First PlayerPositionLook received — required before entering the
+    // world so the chunk snapshot is centred on the real spawn position
+    // (GameJoin carries no coordinates in this protocol version).
+    std::atomic<bool> positionReceived_{false};
     std::atomic<bool> transitioned_{false};
     MultiplayerJoinData join_;
     std::string connectError_;

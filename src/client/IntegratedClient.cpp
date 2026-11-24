@@ -2,6 +2,7 @@
 #include "network/ClientConnection.h"
 #include "network/packet/PlayerMoveC2SPacket.h"
 #include "network/packet/RequestChunksC2SPacket.h"
+#include "util/Logger.h"
 
 namespace client {
 
@@ -37,6 +38,10 @@ void IntegratedClient::connectToRemote(::network::ClientConnection& connection) 
         }
     );
     networkHandler_->setVanillaJavaProtocol(true);
+    // Hold incoming packets until InGameScreen finishes registering its UI
+    // callbacks, then flush — otherwise the initial Inventory/chat/entity
+    // packets in the join window are silently dropped.
+    networkHandler_->setInputBuffering(true);
 
     // Incoming: the socket codec decodes server->client packets and hands them
     // to the same dispatch used by the in-memory path.
@@ -45,6 +50,17 @@ void IntegratedClient::connectToRemote(::network::ClientConnection& connection) 
             networkHandler_->handlePacket(std::move(packet));
         }
     );
+
+    // Replay play packets that arrived during the ConnectScreen ->
+    // InGameScreen handoff (they were buffered, not dropped).
+    const std::size_t earlyCount = connection.getNetworkConnection().earlyPacketCount();
+    for (auto& packet : connection.getNetworkConnection().drainEarlyPackets()) {
+        networkHandler_->handlePacket(std::move(packet));
+    }
+    if (earlyCount > 0) {
+        ::util::Logger::debug("Net", "Replayed " + std::to_string(earlyCount) +
+            " buffered play packet(s) after world join");
+    }
 }
 
 void IntegratedClient::setChatMessageCallback(std::function<void(const std::string&)> callback) {

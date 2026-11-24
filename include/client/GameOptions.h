@@ -56,7 +56,11 @@ public:
     
     // Language
     std::string language = "en_us";
-    
+
+    // Offline-mode player name (generated once, then persisted here so the
+    // derived UUID/playerdata stay stable across launches).
+    std::string playerName;
+
     // Resource packs
     std::vector<std::string> resourcePacks;
     std::vector<std::string> incompatibleResourcePacks;

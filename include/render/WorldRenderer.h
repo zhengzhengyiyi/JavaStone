@@ -14,6 +14,17 @@ namespace Render {
 
 class BlockRenderer;
 
+// Minimal remote-player view state (Java PlayerSpawn + movement packets).
+// Rendered with the same player model/skin as the local player.
+struct RemotePlayerView {
+    double x = 0.0;
+    double y = 0.0;
+    double z = 0.0;
+    float yaw = 0.0f;
+    float pitch = 0.0f;
+    bool sneaking = false;
+};
+
 class WorldRenderer {
 public:
     WorldRenderer();
@@ -30,9 +41,10 @@ public:
                 bool renderHand, int mainHandItem, int offHandItem, float handSwing,
                 const std::vector<std::shared_ptr<entity::PassiveAnimalEntity>>& animals,
                 const std::vector<std::shared_ptr<entity::ItemEntity>>& droppedItems,
+                const std::vector<RemotePlayerView>& remotePlayers,
                 bool hasBlockTarget, int targetX, int targetY, int targetZ,
                 bool hasBreakingTarget, int breakingX, int breakingY, int breakingZ,
-                int breakingStage);
+                int breakingStage, bool showEntityHitboxes);
     void shutdown();
     bool isMeshPending() const;
 

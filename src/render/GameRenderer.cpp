@@ -42,18 +42,20 @@ void GameRenderer::render(std::shared_ptr<const network::WorldSnapshot> world, i
                           bool renderHand, int mainHandItem, int offHandItem, float handSwing,
                           const std::vector<std::shared_ptr<entity::PassiveAnimalEntity>>& animals,
                           const std::vector<std::shared_ptr<entity::ItemEntity>>& droppedItems,
+                          const std::vector<RemotePlayerView>& remotePlayers,
                           bool hasBlockTarget, int targetX, int targetY, int targetZ,
                           bool hasBreakingTarget, int breakingX, int breakingY, int breakingZ,
-                          int breakingStage) {
+                          int breakingStage, bool showEntityHitboxes) {
     if (worldRenderer_)
         worldRenderer_->render(std::move(world), width, height,
                                cameraX, cameraY, cameraZ, cameraEyeHeight, cameraYaw, cameraPitch, fieldOfView,
                                playerX, playerY, playerZ, playerYaw,
                                limbAngle, limbDistance, renderPlayer, playerSneaking, renderHand,
                                mainHandItem, offHandItem, handSwing,
-                               animals, droppedItems,
+                               animals, droppedItems, remotePlayers,
                                hasBlockTarget, targetX, targetY, targetZ,
-                               hasBreakingTarget, breakingX, breakingY, breakingZ, breakingStage);
+                               hasBreakingTarget, breakingX, breakingY, breakingZ, breakingStage,
+                               showEntityHitboxes);
 }
 
 void GameRenderer::shutdown() {

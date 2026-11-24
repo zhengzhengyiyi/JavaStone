@@ -22,6 +22,8 @@ public:
         std::int16_t y = 0;
         std::int16_t z = 0;
         std::uint16_t state = 0; // index into the chosen palette
+        // Loot table id from the block-entity "nbt" tag ("chests/...").
+        std::string lootTable;
     };
 
     int sizeX = 0;

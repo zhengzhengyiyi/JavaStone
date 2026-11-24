@@ -6,6 +6,8 @@
 #include "util/math/Box.h"
 #include "world/Dimension.h"
 
+#include <array>
+#include <chrono>
 #include <functional>
 #include <random>
 #include <vector>
@@ -41,12 +43,18 @@ std::vector<PassiveAnimalSpawn> generateNetherMobSpawns(
     std::int64_t worldSeed, int chunkX, int chunkZ,
     const std::vector<std::uint16_t>& chunkBlocks);
 
-class PassiveAnimalEntity final : public ::LivingEntity {
+// End spawning (Java EndBiome MONSTER entries: enderman). Scans for
+// end_stone surface columns in the chunk's 16x256 block volume.
+std::vector<PassiveAnimalSpawn> generateEndMobSpawns(
+    std::int64_t worldSeed, int chunkX, int chunkZ,
+    const std::vector<std::uint16_t>& chunkBlocks);
+
+class PassiveAnimalEntity : public ::LivingEntity {
 public:
     PassiveAnimalEntity(int typeId, std::int32_t id, double x, double y, double z);
 
     void tick() override;
-    void tickWithCollision(const std::function<bool(const Math::Box&)>& collides,
+    virtual void tickWithCollision(const std::function<bool(const Math::Box&)>& collides,
                            const ai::AiContext& context = {});
     int getTypeId() const { return typeId_; }
     const EntityTypeDefinition* getType() const;
@@ -67,12 +75,28 @@ public:
     double getVelocityX() const { return velocityX_; }
     double getVelocityY() const { return velocityY_; }
     double getVelocityZ() const { return velocityZ_; }
+    // Server-authoritative velocity (Java EntityVelocityUpdateS2CPacket).
+    void setVelocity(double x, double y, double z) {
+        velocityX_ = x;
+        velocityY_ = y;
+        velocityZ_ = z;
+    }
 
     // AI hooks (mirrors MobEntityWithAi navigation/look controls).
     std::mt19937& getRandom() { return random_; }
     float nextFloat() { return floatDist_(random_); }
     int nextInt(int bound);
-    void setSteerVelocity(double x, double z) { steerX_ = x; steerZ_ = z; }
+    void setSteerVelocity(double x, double z) { setSteerVelocity(x, 0.0, z); }
+    // 3-axis steer for flying mobs (blaze hover); y is ignored on ground.
+    void setSteerVelocity(double x, double y, double z) {
+        steerX_ = x; steerY_ = y; steerZ_ = z;
+    }
+    double getSteerY() const { return steerY_; }
+    // Zeroes physics velocity and AI steer — used when teleporting.
+    void resetMotion() {
+        velocityX_ = velocityY_ = velocityZ_ = 0.0;
+        steerX_ = steerY_ = steerZ_ = 0.0;
+    }
     double getSteerX() const { return steerX_; }
     double getSteerZ() const { return steerZ_; }
     void requestJump() { jumpRequested_ = true; }
@@ -88,6 +112,28 @@ public:
     // Decrements timed state (hurt flash, flee, eating) without running AI or
     // physics; used when the server drives movement and local prediction is off.
     void tickStatusEffects();
+
+    // Ender dragon animation state — mirrors Java EnderDragonEntity's
+    // field_7026 (64-entry ring of past (yaw, y) samples, one per tick)
+    // and field_7030 (flap phase accumulator). Only meaningful for
+    // minecraft:ender_dragon; updated inside updateWalkAnimation.
+    struct DragonHistorySample { double yaw = 0.0; double y = 0.0; };
+    const std::array<DragonHistorySample, 64>& dragonHistory() const { return dragonHistory_; }
+    int dragonHistoryIndex() const { return dragonHistoryIndex_; }
+    float dragonFlapPhase() const { return dragonFlap_; }
+    float dragonPrevFlapPhase() const { return dragonPrevFlap_; }
+    bool dragonSitting() const { return dragonSitting_; }
+    void setDragonSitting(bool sitting) { dragonSitting_ = sitting; }
+    // Java method_6817: interpolated (yaw, y) i ticks back. alpha is the
+    // fraction toward the newest sample (1.0 = latest).
+    void dragonPosAt(int index, float alpha, double& yaw, double& y) const;
+
+    // Entity age in seconds since spawn — drives ambient animations like
+    // the End crystal's spin (Java EnderCrystalEntity.field_7034).
+    double getAgeSeconds() const {
+        return std::chrono::duration<double>(
+            std::chrono::steady_clock::now() - spawnTime_).count();
+    }
 
 private:
     void dropLoot();
@@ -110,6 +156,7 @@ private:
     std::mt19937 random_;
     std::uniform_real_distribution<float> floatDist_{0.0f, 1.0f};
     double steerX_ = 0.0;
+    double steerY_ = 0.0;
     double steerZ_ = 0.0;
     bool jumpRequested_ = false;
     int fleeTime_ = 0;
@@ -121,6 +168,14 @@ private:
     float walkSwing_ = 0.0f;
     double lastAnimX_ = 0.0;
     double lastAnimZ_ = 0.0;
+
+    std::array<DragonHistorySample, 64> dragonHistory_{};
+    int dragonHistoryIndex_ = -1;
+    float dragonPrevFlap_ = 0.0f;
+    float dragonFlap_ = 0.0f;
+    bool dragonSitting_ = false;
+    std::chrono::steady_clock::time_point dragonLastSample_{};
+    std::chrono::steady_clock::time_point spawnTime_ = std::chrono::steady_clock::now();
 };
 
 } // namespace entity

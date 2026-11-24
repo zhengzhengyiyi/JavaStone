@@ -96,6 +96,8 @@ void GameOptions::load() {
             backgroundForChatOnly = parseBool(value);
         } else if (key == "lang") {
             language = value;
+        } else if (key == "playerName") {
+            playerName = value;
         } else if (key == "fullscreenResolution") {
             fullscreenResolution = value;
         } else if (key == "overrideWidth") {
@@ -152,6 +154,9 @@ void GameOptions::save() {
     file << "bobView:" << (bobView ? "true" : "false") << "\n";
     file << "backgroundForChatOnly:" << (backgroundForChatOnly ? "true" : "false") << "\n";
     file << "lang:" << language << "\n";
+    if (!playerName.empty()) {
+        file << "playerName:" << playerName << "\n";
+    }
     
     if (!fullscreenResolution.empty()) {
         file << "fullscreenResolution:" << fullscreenResolution << "\n";

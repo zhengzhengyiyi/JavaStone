@@ -2,11 +2,36 @@
 
 #include <chrono>
 #include <ctime>
+#include <filesystem>
+#include <fstream>
 #include <iostream>
+#include <mutex>
 
 namespace util {
 
 Logger::Level Logger::minLevel_ = Logger::Level::Info;
+std::filesystem::path Logger::logPath_;
+bool Logger::logFileFailed_ = false;
+namespace {
+std::mutex logFileMutex_;
+std::ofstream logFile_;
+}
+
+void Logger::setLogFile(const std::filesystem::path& path) {
+    std::lock_guard<std::mutex> lock(logFileMutex_);
+    if (path.empty()) {
+        logPath_.clear();
+        if (logFile_.is_open()) logFile_.close();
+        logFileFailed_ = false;
+        return;
+    }
+    std::error_code ec;
+    std::filesystem::create_directories(path.parent_path(), ec);
+    logPath_ = path;
+    logFile_.close();
+    logFile_.open(path, std::ios::out | std::ios::app);
+    logFileFailed_ = !logFile_.is_open();
+}
 
 const char* Logger::levelTag(Level level) {
     switch (level) {
@@ -29,8 +54,6 @@ const char* Logger::levelColor(Level level) {
 }
 
 void Logger::log(Level level, const std::string& tag, const std::string& message) {
-    if (static_cast<int>(level) < static_cast<int>(minLevel_)) return;
-
     const auto now = std::chrono::system_clock::now();
     const std::time_t time = std::chrono::system_clock::to_time_t(now);
     std::tm tm{};
@@ -41,6 +64,22 @@ void Logger::log(Level level, const std::string& tag, const std::string& message
 #endif
     char timestamp[16];
     std::strftime(timestamp, sizeof(timestamp), "%H:%M:%S", &tm);
+
+    // The file captures every level (including debug) so unknown-packet
+    // diagnostics are available even when the console filter is stricter.
+    if (!logPath_.empty()) {
+        std::lock_guard<std::mutex> lock(logFileMutex_);
+        if (!logFileFailed_ && logFile_.is_open()) {
+            logFile_ << '[' << timestamp << "][" << levelTag(level) << ']';
+            if (!tag.empty()) {
+                logFile_ << " [" << tag << ']';
+            }
+            logFile_ << ' ' << message << '\n';
+            logFile_.flush();
+        }
+    }
+
+    if (static_cast<int>(level) < static_cast<int>(minLevel_)) return;
 
     std::cout << levelColor(level)
               << '[' << timestamp << "][" << levelTag(level) << "]\033[0m";

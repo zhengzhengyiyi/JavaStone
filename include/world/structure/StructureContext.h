@@ -21,6 +21,8 @@ struct StructureContext {
     int minY;
     int height;
     std::int64_t worldSeed;
+    // 0 = overworld, 1 = nether, 2 = end (matches world::Dimension).
+    int dimension = 0;
     BiomeLookup biomeAt;
 };
 

@@ -21,6 +21,9 @@ public:
     int entityData = 0;
     // world::Dimension ordinal — stale spawns are dropped client-side.
     int dimension = 0;
+    // Java EnderCrystalEntity.SHOW_BOTTOM tracked data (ender crystals
+    // only): whether the base plate renders under the crystal.
+    bool showBottom = true;
 
     int getId() const override { return 0x00; }
     void read(PacketByteBuf& buf) override;

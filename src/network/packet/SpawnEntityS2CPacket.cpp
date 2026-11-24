@@ -15,6 +15,7 @@ void EntitySpawnS2CPacket::read(PacketByteBuf& buf) {
     yaw = buf.readByte();
     entityData = buf.readInt();
     dimension = buf.readVarInt();
+    showBottom = buf.readByte() != 0;
     // velocity = buf.readShort(); // TODO: Add velocity
 }
 
@@ -30,6 +31,7 @@ void EntitySpawnS2CPacket::write(PacketByteBuf& buf) const {
     buf.writeByte(yaw);
     buf.writeInt(entityData);
     buf.writeVarInt(dimension);
+    buf.writeByte(showBottom ? 1 : 0);
     // buf.writeShort(velocity); // TODO: Add velocity
 }
 

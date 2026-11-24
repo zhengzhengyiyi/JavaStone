@@ -85,6 +85,40 @@ void appendVertex(std::vector<float>& vertices, float x, float y, float red, flo
     vertices.insert(vertices.end(), std::begin(values), std::end(values));
 }
 
+// Minecraft formatting colors (Java Formatting enum), RGB without alpha.
+unsigned int sectionSignColor(char code, unsigned int baseColor) {
+    static const unsigned int colors[] = {
+        0x000000u, 0x0000AAu, 0x00AA00u, 0x00AAAAu,
+        0xAA0000u, 0xAA00AAu, 0xFFAA00u, 0xAAAAAAu,
+        0x555555u, 0x5555FFu, 0x55FF55u, 0x55FFFFu,
+        0xFF5555u, 0xFF55FFu, 0xFFFF55u, 0xFFFFFFu,
+    };
+    int index = -1;
+    if (code >= '0' && code <= '9') index = code - '0';
+    else if (code >= 'a' && code <= 'f') index = code - 'a' + 10;
+    if (index < 0) return baseColor;
+    return (baseColor & 0xFF000000u) | colors[index];
+}
+
+// Returns the index just past a §-format sequence starting at i, or i if the
+// bytes at i are not a format code. Handles both raw 0xA7 and UTF-8 C2 A7.
+std::size_t skipFormattingCode(const std::string& text, std::size_t i) {
+    const auto byte = [&](std::size_t pos) -> int {
+        return pos < text.size() ? static_cast<unsigned char>(text[pos]) : -1;
+    };
+    int len = 0;
+    if (byte(i) == 0xA7) len = 1;
+    else if (byte(i) == 0xC2 && byte(i + 1) == 0xA7) len = 2;
+    else return i;
+    const int code = byte(i + len);
+    if (code < 0) return i;
+    const char c = static_cast<char>(code);
+    const bool known = (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') ||
+                       c == 'k' || c == 'l' || c == 'm' || c == 'n' ||
+                       c == 'o' || c == 'r';
+    return known ? i + len + 1 : i;
+}
+
 }
 
 Renderer::Renderer() = default;
@@ -189,8 +223,15 @@ Client::Gui::DrawContext Renderer::createDrawContext() {
     context.textWidth = [this](const std::string& text, int scale) {
         loadTexture("minecraft/textures/font/ascii.png");
         int width = 0;
-        for (const unsigned char character : text) {
-            width += textureManager_->getAsciiGlyphAdvance(character) * std::max(scale, 1);
+        for (std::size_t i = 0; i < text.size();) {
+            const std::size_t next = skipFormattingCode(text, i);
+            if (next != i) {
+                i = next;
+                continue;
+            }
+            width += textureManager_->getAsciiGlyphAdvance(
+                static_cast<unsigned char>(text[i])) * std::max(scale, 1);
+            ++i;
         }
         return width;
     };
@@ -372,17 +413,43 @@ void Renderer::addText(const std::string& text, int x, int y, unsigned int color
     scale = std::max(scale, 1);
     const std::string fontAsset = "minecraft/textures/font/ascii.png";
     loadTexture(fontAsset);
+
+    // §-format sequences change the active color; everything else advances.
     int textWidth = 0;
-    for (const unsigned char character : text) {
+    unsigned int activeColor = color;
+    for (std::size_t i = 0; i < text.size();) {
+        const std::size_t next = skipFormattingCode(text, i);
+        if (next != i) {
+            const int len = (text[i] == static_cast<char>(0xC2)) ? 2 : 1;
+            const char code = text[i + len];
+            if (code == 'r') activeColor = color;
+            else activeColor = sectionSignColor(code, activeColor);
+            i = next;
+            continue;
+        }
+        const unsigned char character = static_cast<unsigned char>(text[i]);
         textWidth += textureManager_->getAsciiGlyphAdvance(character) * scale;
+        ++i;
     }
     int cursorX = centered ? x - textWidth / 2 : x;
-    for (const unsigned char character : text) {
+    activeColor = color;
+    for (std::size_t i = 0; i < text.size();) {
+        const std::size_t next = skipFormattingCode(text, i);
+        if (next != i) {
+            const int len = (text[i] == static_cast<char>(0xC2)) ? 2 : 1;
+            const char code = text[i + len];
+            if (code == 'r') activeColor = color;
+            else activeColor = sectionSignColor(code, activeColor);
+            i = next;
+            continue;
+        }
+        const unsigned char character = static_cast<unsigned char>(text[i]);
         if (character >= 32 && character < 128) {
             addImage("minecraft/textures/font/ascii.png", cursorX + scale, y, 7 * scale, 8 * scale,
-                     (character % 16) * 8 + 0, (character / 16) * 8, 7, 8, 128, 128, color);
+                     (character % 16) * 8 + 0, (character / 16) * 8, 7, 8, 128, 128, activeColor);
         }
         cursorX += textureManager_->getAsciiGlyphAdvance(character) * scale;
+        ++i;
     }
 }
 

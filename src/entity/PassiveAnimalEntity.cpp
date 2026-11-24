@@ -2,6 +2,8 @@
 
 #include "block/Blocks.h"
 #include "entity/EntityType.h"
+#include "entity/ai/goal/BlazeGoal.h"
+#include "entity/ai/goal/EndermanGoal.h"
 #include "entity/ai/goal/EatGrassGoal.h"
 #include "entity/ai/goal/EscapeDangerGoal.h"
 #include "entity/ai/goal/LookAroundGoal.h"
@@ -142,6 +144,68 @@ std::vector<PassiveAnimalSpawn> generateNetherMobSpawns(
     return spawns;
 }
 
+std::vector<PassiveAnimalSpawn> generateEndMobSpawns(
+    std::int64_t worldSeed, int chunkX, int chunkZ,
+    const std::vector<std::uint16_t>& chunkBlocks) {
+    constexpr std::size_t expectedSize = 16u * 16u * 256u;
+    if (chunkBlocks.size() != expectedSize) return {};
+
+    std::uint32_t seed = static_cast<std::uint32_t>(worldSeed) ^
+        static_cast<std::uint32_t>(static_cast<std::uint64_t>(worldSeed) >> 32) ^
+        static_cast<std::uint32_t>(chunkX * 0x9e3779b9u) ^
+        static_cast<std::uint32_t>(chunkZ * 0x85ebca6bu);
+    std::mt19937 random(seed);
+
+    // Java EndBiome MONSTER: enderman is the only natural End mob we
+    // register (endermite is not implemented).
+    const auto endermanId = EntityTypes::registry().getId("minecraft:enderman");
+    if (endermanId < 0) return {};
+
+    // End stone surface columns with three air blocks above — endermen
+    // are 2.9 blocks tall.
+    std::vector<std::array<int, 3>> surfaceColumns;
+    const std::uint16_t air = static_cast<std::uint16_t>(block::BlockId::AIR);
+    for (int z = 1; z < 15; ++z) {
+        for (int x = 1; x < 15; ++x) {
+            for (int y = 127; y >= 1; --y) {
+                const std::uint16_t block =
+                    chunkBlocks[(static_cast<std::size_t>(y) * 16 + z) * 16 + x];
+                if (block == air) continue;
+                if (block::Blocks::fromRawId(block).name == "minecraft:end_stone" &&
+                    y + 3 <= 127 &&
+                    chunkBlocks[(static_cast<std::size_t>(y + 1) * 16 + z) * 16 + x] == air &&
+                    chunkBlocks[(static_cast<std::size_t>(y + 2) * 16 + z) * 16 + x] == air &&
+                    chunkBlocks[(static_cast<std::size_t>(y + 3) * 16 + z) * 16 + x] == air) {
+                    surfaceColumns.push_back({x, z, y});
+                }
+                break; // only the topmost solid matters
+            }
+        }
+    }
+    if (surfaceColumns.empty()) return {};
+    std::shuffle(surfaceColumns.begin(), surfaceColumns.end(), random);
+
+    std::vector<PassiveAnimalSpawn> spawns;
+    const std::size_t count = std::min<std::size_t>(2, surfaceColumns.size());
+    spawns.reserve(count);
+    for (std::size_t index = 0; index < count; ++index) {
+        const int localX = surfaceColumns[index][0];
+        const int localZ = surfaceColumns[index][1];
+        const int surfaceY = surfaceColumns[index][2];
+        const int worldX = chunkX * 16 + localX;
+        const int worldZ = chunkZ * 16 + localZ;
+        std::uint32_t idHash = seed ^ static_cast<std::uint32_t>(worldX * 0x45d9f3b) ^
+                               static_cast<std::uint32_t>(worldZ * 0x119de1f3);
+        idHash ^= idHash >> 16;
+        idHash *= 0x7feb352d;
+        idHash ^= idHash >> 15;
+        const std::int32_t entityId = 1000000000 + static_cast<std::int32_t>(idHash & 0x3fffffff);
+        spawns.push_back({entityId, endermanId, worldX + 0.5,
+                          static_cast<double>(surfaceY) + 1.0, worldZ + 0.5});
+    }
+    return spawns;
+}
+
 const EntityTypeDefinition* PassiveAnimalEntity::getType() const {
     return EntityTypes::byId(typeId_);
 }
@@ -183,6 +247,28 @@ int PassiveAnimalEntity::nextInt(int bound) {
 
 void PassiveAnimalEntity::initGoals() {
     // Mirrors AnimalEntity.initGoals / SheepEntity.initGoals goal priorities.
+    const auto* type = getType();
+    const std::string& id = type ? type->identifier : std::string{};
+    if (id == "minecraft:blaze") {
+        // Java BlazeEntity: hovers around its spawn and attacks with
+        // fireballs (the shot itself is driven by the server).
+        goalSelector_.add(2, std::make_unique<ai::BlazeGoal>(*this));
+        goalSelector_.add(7, std::make_unique<ai::LookAtEntityGoal>(*this, 8.0f));
+        goalSelector_.add(8, std::make_unique<ai::LookAroundGoal>(*this));
+        return;
+    }
+    if (id == "minecraft:enderman") {
+        // Java EndermanEntity: neutral until stared at, then hostile.
+        goalSelector_.add(1, std::make_unique<ai::EndermanGoal>(*this));
+        goalSelector_.add(6, std::make_unique<ai::WanderAroundFarGoal>(*this, 1.0));
+        goalSelector_.add(7, std::make_unique<ai::LookAtEntityGoal>(*this, 6.0f));
+        goalSelector_.add(8, std::make_unique<ai::LookAroundGoal>(*this));
+        return;
+    }
+    if (id == "minecraft:small_fireball") {
+        // Projectile: FireballEntity::tickWithCollision drives motion.
+        return;
+    }
     goalSelector_.add(1, std::make_unique<ai::EscapeDangerGoal>(*this, 1.25));
     if (getKind() == PassiveAnimalKind::SHEEP) {
         goalSelector_.add(5, std::make_unique<ai::EatGrassGoal>(*this));
@@ -206,11 +292,13 @@ void PassiveAnimalEntity::tickWithCollision(const std::function<bool(const Math:
     // AI goals write their steering intent for this tick, then it is merged
     // into the physics velocity so knockback momentum can still carry over.
     steerX_ = 0.0;
+    steerY_ = 0.0;
     steerZ_ = 0.0;
     jumpRequested_ = false;
     goalSelector_.tick(context);
     velocityX_ = steerX_ + velocityX_ * 0.6;
     velocityZ_ = steerZ_ + velocityZ_ * 0.6;
+    if (isFlying()) velocityY_ = steerY_ + velocityY_ * 0.6;
     if (jumpRequested_ && onGround_) velocityY_ = 0.42;
 
     if (velocityX_ == 0.0 && velocityY_ == 0.0 && velocityZ_ == 0.0) return;
@@ -235,8 +323,12 @@ void PassiveAnimalEntity::tickWithCollision(const std::function<bool(const Math:
     double nextY = y_ + velocityY_;
     bool landed = false;
     if (flying) {
-        velocityY_ = 0.0;
-        nextY = y_;
+        // Flying types (Java FlyingEntity, e.g. ghast/blaze) ignore
+        // gravity; steerY drives altitude like Java's moveControl.
+        if (collides(boundsAt(nextX, nextY, nextZ))) {
+            nextY = y_;
+            velocityY_ = 0.0;
+        }
     } else if (collides(boundsAt(nextX, nextY, nextZ))) {
         landed = velocityY_ < 0.0;
         nextY = y_;
@@ -273,6 +365,61 @@ void PassiveAnimalEntity::updateWalkAnimation() {
     walkPhase_ += static_cast<float>(speed * 1.9);
     if (walkPhase_ > 6.2831853f) walkPhase_ -= 6.2831853f;
     walkSwing_ = static_cast<float>(std::clamp(speed / 0.18, 0.0, 1.0));
+
+    // Ender dragon: Java EnderDragonEntity.tickMovement keeps a 64-entry
+    // ring of (yaw, y) samples at the entity tick rate (~20 Hz) plus a
+    // flap-phase accumulator. Sample on the same cadence here.
+    const auto* type = getType();
+    if (type && type->identifier == "minecraft:ender_dragon") {
+        // Java's sitting phases (LANDING/HOVER/perch) hold the dragon
+        // nearly stationary over the fountain; detect that locally
+        // since phase state isn't synced to the client.
+        dragonSitting_ = speed < 0.1 &&
+            std::abs(x_) < 8.0 && std::abs(z_) < 8.0;
+        const auto now = std::chrono::steady_clock::now();
+        if (dragonLastSample_.time_since_epoch().count() == 0 ||
+            now - dragonLastSample_ >= std::chrono::milliseconds(50)) {
+            dragonPrevFlap_ = dragonFlap_;
+            // Java: sitting phases advance flapPhase by 0.1/tick; flying
+            // phases use a velocity-scaled increment (~0.005-0.05/tick).
+            dragonFlap_ += dragonSitting_ ? 0.1f : 0.03f;
+            if (dragonFlap_ > 1.0e6f) dragonFlap_ -= 1.0e6f;
+            dragonLastSample_ = now;
+            if (dragonHistoryIndex_ < 0) {
+                for (int i = 0; i < 64; ++i) {
+                    dragonHistory_[i] = {getYaw(), getY()};
+                }
+                dragonHistoryIndex_ = 0;
+            } else {
+                dragonHistoryIndex_ = (dragonHistoryIndex_ + 1) & 63;
+                dragonHistory_[dragonHistoryIndex_] = {getYaw(), getY()};
+            }
+        }
+    }
+}
+
+void PassiveAnimalEntity::dragonPosAt(int index, float alpha,
+                                      double& yaw, double& y) const {
+    if (dragonHistoryIndex_ < 0) {
+        yaw = getYaw();
+        y = getY();
+        return;
+    }
+    // Java method_6817: j = (posIndex - i) & 63 is the newest of the pair,
+    // k = j - 1 the older one; f = 1 - delta lerps j -> k. Our alpha is
+    // the fraction toward the newest sample, so weight on k is 1-alpha.
+    const int j = (dragonHistoryIndex_ - index) & 63;
+    const int k = (dragonHistoryIndex_ - index - 1) & 63;
+    const auto& a = dragonHistory_[j];
+    const auto& b = dragonHistory_[k];
+    double yawDelta = b.yaw - a.yaw;
+    while (yawDelta > 180.0) yawDelta -= 360.0;
+    while (yawDelta < -180.0) yawDelta += 360.0;
+    const double w = static_cast<double>(1.0f - alpha);
+    yaw = a.yaw + yawDelta * w;
+    y = a.y + (b.y - a.y) * w;
+    while (yaw > 180.0) yaw -= 360.0;
+    while (yaw < -180.0) yaw += 360.0;
 }
 
 Math::Box PassiveAnimalEntity::getBoundingBox() const {

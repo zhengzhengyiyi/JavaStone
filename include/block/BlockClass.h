@@ -197,6 +197,15 @@ public:
     BlockTraits traits() const override;
 };
 
+// Java: PressurePlateBlock — powered=true|false flips while an entity
+// stands on the plate (server ticks entities against its bounds).
+class PressurePlateBlock : public BlockClass {
+public:
+    const std::vector<std::pair<std::string, std::vector<std::string>>>&
+    properties() const override;
+    BlockTraits traits() const override;
+};
+
 // Java: small decor blocks — signs, buttons, pressure plates, carpets,
 // beds, lanterns, wall heads/skulls.
 class DecorBlock : public BlockClass {
@@ -227,6 +236,14 @@ public:
     const std::vector<std::pair<std::string, std::vector<std::string>>>&
     properties() const override;
     BlockTraits traits() const override;
+};
+
+// Java: monster_spawner — our "mob" state picks which entity the
+// spawner logic summons (Java stores this in block-entity NBT instead).
+class SpawnerBlock : public BlockClass {
+public:
+    const std::vector<std::pair<std::string, std::vector<std::string>>>&
+    properties() const override;
 };
 
 // Java: EndPortalFrameBlock — facing=north|south|east|west picks the

@@ -11,8 +11,18 @@
 #include "network/packet/GameStateChangeS2CPacket.h"
 #include "network/packet/UpdateHealthS2CPacket.h"
 #include "network/packet/DroppedItemSpawnS2CPacket.h"
+#include "network/packet/RemotePlayerSpawnS2CPacket.h"
 #include "network/packet/DimensionChangeS2CPacket.h"
 #include "network/packet/BossBarS2CPacket.h"
+#include "network/packet/OpenChestS2CPacket.h"
+#include "network/packet/OpenCraftingTableS2CPacket.h"
+#include "network/packet/CraftingResultS2CPacket.h"
+#include "network/packet/CraftingCursorS2CPacket.h"
+#include "network/packet/CommandSuggestionsS2CPacket.h"
+#include "network/packet/CommandTreeS2CPacket.h"
+#include "network/packet/HeldItemChangeS2CPacket.h"
+#include "network/packet/EntityVelocityS2CPacket.h"
+#include "network/packet/RequestCommandCompletionsC2SPacket.h"
 #include "network/packet/EntityDamageS2CPacket.h"
 #include "network/packet/EntityDespawnS2CPacket.h"
 #include "inventory/ItemStack.h"
@@ -21,8 +31,11 @@
 #include "network/NetworkConnection.h"
 #include "network/Packet.h"
 
+#include <deque>
 #include <functional>
 #include <memory>
+#include <mutex>
+#include <optional>
 
 namespace client::network {
 
@@ -44,12 +57,38 @@ public:
     // Outgoing: send any packet to server
     void sendPacket(std::shared_ptr<::network::Packet> packet);
 
+    bool usesVanillaJavaProtocol() const { return vanillaJavaProtocol_; }
+
+    // Outgoing: ask the server for command completions (Java protocol only).
+    void requestCommandCompletions(std::int32_t completionId, const std::string& partialCommand);
+
+    // Latest server command-suggestion response, consumed once by the chat UI.
+    struct CommandSuggestionsResult {
+        std::int32_t completionId = 0;
+        std::int32_t start = 0;
+        std::int32_t length = 0;
+        std::vector<std::string> suggestions;
+    };
+    std::optional<CommandSuggestionsResult> pollCommandSuggestions();
+
+    // Local literal completions derived from the server's Declare Commands
+    // tree (Java protocol only). Returns full replacement input strings.
+    std::vector<std::string> commandTreeLiteralSuggestions(const std::string& input);
+
     // Incoming: dispatch a decoded server->client packet to the right
     // listener method. Used by both the in-memory bridge and the real socket
     // transport so there is a single receive path.
     void handlePacket(const ::network::Packet& packet);
     void handlePacket(std::unique_ptr<::network::Packet> packet);
     void setVanillaJavaProtocol(bool enabled) { vanillaJavaProtocol_ = enabled; }
+
+    // Input gate for the remote join handoff: while enabled, decoded packets
+    // are queued instead of dispatched (the InGameScreen registers its UI
+    // callbacks during construction — packets arriving in that window, like
+    // the initial Inventory sync, would otherwise be dropped). flushInputBuffer
+    // disables buffering and replays the queue in order.
+    void setInputBuffering(bool enabled) { inputBuffering_ = enabled; }
+    void flushInputBuffer();
 
     void onGameJoin(const ::network::packet::s2c::play::GameJoinS2CPacket& packet) override;
     void onChunkData(const ::network::packet::s2c::play::ChunkDataS2CPacket& packet) override;
@@ -70,6 +109,10 @@ public:
 
     // Callback for UI to receive chunk data (dimension is the world::Dimension
     // ordinal carried by ChunkDataS2CPacket so stale chunks can be dropped).
+    // Chunks arriving before this is set (the integrated server starts
+    // streaming inside IntegratedGameSession::start, before InGameScreen
+    // exists) are buffered and flushed on registration — dropping them
+    // left permanent holes the server never resends.
     void setChunkDataCallback(std::function<void(int, int, const std::vector<std::uint16_t>&, const std::vector<std::uint8_t>&, int dimension)> callback);
     void setPlayerPositionCallback(std::function<void(double, double, double, float, float)> callback);
 
@@ -80,15 +123,27 @@ public:
     void setGameModeCallback(std::function<void(int)> callback);
     void setEntityDamageCallback(std::function<void(const ::network::packet::s2c::play::EntityDamageS2CPacket&)> callback);
     void setEntityPositionCallback(std::function<void(const ::network::packet::s2c::play::EntityPositionS2CPacket&)> callback);
+    void setEntityVelocityCallback(std::function<void(const ::network::packet::s2c::play::EntityVelocityS2CPacket&)> callback);
     void setEntitySpawnCallback(std::function<void(const ::network::packet::s2c::play::EntitySpawnS2CPacket&)> callback);
     void setEntityDespawnCallback(std::function<void(const ::network::packet::s2c::play::EntityDespawnS2CPacket&)> callback);
     void setInventorySlotUpdateCallback(std::function<void(int, const inventory::ItemStack&)> callback);
+    void setHeldItemChangeCallback(std::function<void(int)> callback);
     void setHealthUpdateCallback(std::function<void(float, int, float, int)> callback);
     void setDroppedItemSpawnCallback(std::function<void(const ::network::packet::s2c::play::DroppedItemSpawnS2CPacket&)> callback);
+    void setRemotePlayerSpawnCallback(std::function<void(const ::network::packet::s2c::play::RemotePlayerSpawnS2CPacket&)> callback);
     void setBossBarCallback(std::function<void(const ::network::packet::s2c::play::BossBarS2CPacket&)> callback);
+    void setOpenChestCallback(std::function<void(const ::network::packet::s2c::play::OpenChestS2CPacket&)> callback);
+    void setOpenCraftingCallback(std::function<void(const ::network::packet::s2c::play::OpenCraftingTableS2CPacket&)> callback);
+    void setCraftingResultCallback(std::function<void(const ::network::packet::s2c::play::CraftingResultS2CPacket&)> callback);
+    void setCraftingCursorCallback(std::function<void(const ::network::packet::s2c::play::CraftingCursorS2CPacket&)> callback);
     // Fired when the server switches the player's dimension (portal travel);
     // the client must swap its world snapshot before later packets arrive.
     void setDimensionChangeCallback(std::function<void(const ::network::packet::s2c::play::DimensionChangeS2CPacket&)> callback);
+    // Container GUI sync: Inventory/ContainerSlotUpdate packets with a
+    // non-zero syncId carry raw window slot indices.
+    void setContainerInventoryCallback(std::function<void(int, const std::vector<std::pair<int, inventory::ItemStack>>&)> callback);
+    void setContainerSlotUpdateCallback(std::function<void(int, const inventory::ItemStack&)> callback);
+    void setContainerCloseCallback(std::function<void(int)> callback);
 
 private:
     SendPacketCallback sendPacket_;
@@ -100,14 +155,43 @@ private:
     std::function<void(int)> gameModeCallback_;
     std::function<void(const ::network::packet::s2c::play::EntityDamageS2CPacket&)> entityDamageCallback_;
     std::function<void(const ::network::packet::s2c::play::EntityPositionS2CPacket&)> entityPositionCallback_;
+    std::function<void(const ::network::packet::s2c::play::EntityVelocityS2CPacket&)> entityVelocityCallback_;
     std::function<void(const ::network::packet::s2c::play::EntitySpawnS2CPacket&)> entitySpawnCallback_;
     std::function<void(const ::network::packet::s2c::play::EntityDespawnS2CPacket&)> entityDespawnCallback_;
     std::function<void(int, const inventory::ItemStack&)> inventorySlotUpdateCallback_;
+    std::function<void(int)> heldItemChangeCallback_;
     std::function<void(float, int, float, int)> healthUpdateCallback_;
     std::function<void(const ::network::packet::s2c::play::DroppedItemSpawnS2CPacket&)> droppedItemSpawnCallback_;
+    std::function<void(const ::network::packet::s2c::play::RemotePlayerSpawnS2CPacket&)> remotePlayerSpawnCallback_;
     std::function<void(const ::network::packet::s2c::play::DimensionChangeS2CPacket&)> dimensionChangeCallback_;
     std::function<void(const ::network::packet::s2c::play::BossBarS2CPacket&)> bossBarCallback_;
+    std::function<void(const ::network::packet::s2c::play::OpenChestS2CPacket&)> openChestCallback_;
+    std::function<void(const ::network::packet::s2c::play::OpenCraftingTableS2CPacket&)> openCraftingCallback_;
+    std::function<void(const ::network::packet::s2c::play::CraftingResultS2CPacket&)> craftingResultCallback_;
+    std::function<void(const ::network::packet::s2c::play::CraftingCursorS2CPacket&)> craftingCursorCallback_;
+    std::function<void(int, const std::vector<std::pair<int, inventory::ItemStack>>&)> containerInventoryCallback_;
+    std::function<void(int, const inventory::ItemStack&)> containerSlotUpdateCallback_;
+    std::function<void(int)> containerCloseCallback_;
     bool vanillaJavaProtocol_ = false;
+
+    std::mutex commandTreeMutex_;
+    std::shared_ptr<const ::network::packet::s2c::play::CommandTreeS2CPacket> commandTree_;
+
+    struct PendingChunk {
+        int chunkX;
+        int chunkZ;
+        std::vector<std::uint16_t> blocks;
+        std::vector<std::uint8_t> biomes;
+        int dimension;
+    };
+    std::mutex pendingChunksMutex_;
+    std::deque<PendingChunk> pendingChunks_;
+
+    std::mutex commandSuggestionsMutex_;
+    std::optional<CommandSuggestionsResult> commandSuggestionsResult_;
+
+    bool inputBuffering_ = false;
+    std::deque<std::unique_ptr<::network::Packet>> inputBuffer_;
 };
 
 } // namespace client::network

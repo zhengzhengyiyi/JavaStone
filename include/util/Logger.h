@@ -1,5 +1,6 @@
 #pragma once
 
+#include <filesystem>
 #include <string>
 
 namespace util {
@@ -20,6 +21,10 @@ public:
     static void setMinLevel(Level level) { minLevel_ = level; }
     static Level minLevel() { return minLevel_; }
 
+    // Mirror log output to a file (created on first write). The parent
+    // directory is created if needed. Pass an empty path to disable.
+    static void setLogFile(const std::filesystem::path& path);
+
     static void log(Level level, const std::string& tag, const std::string& message);
 
     static void debug(const std::string& tag, const std::string& message);
@@ -38,6 +43,8 @@ private:
     static const char* levelColor(Level level);
 
     static Level minLevel_;
+    static std::filesystem::path logPath_;
+    static bool logFileFailed_;
 };
 
 } // namespace util

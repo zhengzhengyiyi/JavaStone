@@ -121,7 +121,8 @@ enum class BlockId : std::uint16_t {
     MOSSY_STONE_BRICKS = 105,
     CRACKED_STONE_BRICKS = 106,
     CHISELED_STONE_BRICKS = 107,
-    NETHER_BRICK_STAIRS = 108
+    NETHER_BRICK_STAIRS = 108,
+    DRAGON_EGG = 109
 };
 
 struct BlockDefinition {

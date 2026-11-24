@@ -1,12 +1,14 @@
 #include "world/structure/DesertTempleGenerator.h"
 
 #include "block/Blocks.h"
+#include "world/ChestLoot.h"
 #include "world/Heightmap.h"
 #include "world/structure/StructureFeature.h"
 
 #include <algorithm>
 #include <cstdint>
 #include <string>
+#include <utility>
 
 namespace world::structure {
 namespace {
@@ -100,10 +102,16 @@ void DesertTempleGenerator::generate(StructureContext& context) {
             setBlock(context, structureX + 8, chamberY, structureZ + 7, tnt);
             setBlock(context, structureX + 7, chamberY, structureZ + 8, tnt);
             setBlock(context, structureX + 8, chamberY, structureZ + 8, tnt);
-            setBlock(context, structureX + 7, chamberY + 1, structureZ + 7, blueTerracotta);
-            setBlock(context, structureX + 8, chamberY + 1, structureZ + 7, chiseledSandstone);
             setBlock(context, structureX + 7, chamberY + 1, structureZ + 8, chiseledSandstone);
             setBlock(context, structureX + 8, chamberY + 1, structureZ + 8, blueTerracotta);
+
+            const std::uint16_t chest = static_cast<std::uint16_t>(block::Blocks::getId("chest"));
+            for (const auto [cx, cz] : {std::pair{6, 6}, {9, 6}, {6, 9}, {9, 9}}) {
+                setBlock(context, structureX + cx, chamberY + 1, structureZ + cz, chest);
+                ChestLoot::record(context.dimension, context.originX + structureX + cx,
+                                  chamberY + 1, context.originZ + structureZ + cz,
+                                  "chests/desert_pyramid");
+            }
         }
     }
 }

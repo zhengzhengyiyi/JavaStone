@@ -307,7 +307,92 @@ public:
         return type == 0;
     }
 
+    // Parses chests.dat: root compound with a "Chests" list.
+    bool readChestsFile(std::vector<SavedChest>& chests) {
+        std::uint8_t type = 0;
+        std::string rootName;
+        if (!readByte(type) || type != 10 || !readString(rootName)) return false;
+        while (readByte(type) && type != 0) {
+            std::string name;
+            if (!readString(name)) return false;
+            if (type == 9 && name == "Chests") {
+                std::uint8_t elementType = 0;
+                std::int32_t length = 0;
+                if (!readByte(elementType) || !readInt(length) ||
+                    elementType != 10 || length < 0 || length > 100000)
+                    return false;
+                for (int i = 0; i < length; ++i) {
+                    SavedChest chest;
+                    std::uint8_t childType = 0;
+                    while (readByte(childType) && childType != 0) {
+                        std::string field;
+                        if (!readString(field)) return false;
+                        if (childType == 3 && field == "x") {
+                            if (!readInt(chest.x)) return false;
+                        } else if (childType == 3 && field == "y") {
+                            if (!readInt(chest.y)) return false;
+                        } else if (childType == 3 && field == "z") {
+                            if (!readInt(chest.z)) return false;
+                        } else if (childType == 8 && field == "LootTable") {
+                            if (!readString(chest.lootTable)) return false;
+                        } else if (childType == 1 && field == "LootRolled") {
+                            std::uint8_t v = 0;
+                            if (!readByte(v)) return false;
+                            chest.lootRolled = v != 0;
+                        } else if (childType == 9 && field == "Items") {
+                            if (!readChestItems(chest.items)) return false;
+                        } else if (!skipPayload(childType)) {
+                            return false;
+                        }
+                    }
+                    if (childType != 0) return false;
+                    chests.push_back(std::move(chest));
+                }
+            } else if (!skipPayload(type)) {
+                return false;
+            }
+        }
+        return type == 0;
+    }
+
 private:
+    bool readChestItems(std::vector<SavedChestItem>& items) {
+        std::uint8_t elementType = 0;
+        std::int32_t length = 0;
+        if (!readByte(elementType) || !readInt(length) || length < 0 ||
+            length > 100000)
+            return false;
+        for (int i = 0; i < length; ++i) {
+            if (elementType != 10) {
+                if (!skipPayload(elementType)) return false;
+                continue;
+            }
+            SavedChestItem item;
+            std::uint8_t childType = 0;
+            while (readByte(childType) && childType != 0) {
+                std::string field;
+                if (!readString(field)) return false;
+                if (childType == 1 && field == "Slot") {
+                    std::uint8_t v = 0;
+                    if (!readByte(v)) return false;
+                    item.slot = v;
+                } else if (childType == 3 && field == "item") {
+                    if (!readInt(item.item)) return false;
+                } else if (childType == 3 && field == "count") {
+                    if (!readInt(item.count)) return false;
+                } else if (childType == 3 && field == "damage") {
+                    if (!readInt(item.damage)) return false;
+                } else if (!skipPayload(childType)) {
+                    return false;
+                }
+            }
+            if (childType != 0) return false;
+            if (item.slot >= 0 && item.slot < 27 && item.count > 0)
+                items.push_back(item);
+        }
+        return true;
+    }
+
     bool readShort(std::int16_t& value) {
         std::uint16_t raw = 0;
         if (!readU16(raw)) return false;
@@ -1148,6 +1233,37 @@ std::vector<std::uint8_t> writeEntityChunkNbt(int chunkX, int chunkZ,
     return nbt.data();
 }
 
+// chests.dat payload: root compound with a "Chests" list of compounds —
+// {x,y,z ints, LootTable string, LootRolled byte, Items list of
+// {Slot, item, count, damage}}.
+std::vector<std::uint8_t> writeChestsNbt(const std::vector<SavedChest>& chests) {
+    NbtWriter nbt;
+    nbt.tag(10, "");
+    nbt.tag(9, "Chests");
+    nbt.byte(10);
+    nbt.intValue(static_cast<std::int32_t>(chests.size()));
+    for (const SavedChest& c : chests) {
+        nbt.tag(3, "x"); nbt.intValue(c.x);
+        nbt.tag(3, "y"); nbt.intValue(c.y);
+        nbt.tag(3, "z"); nbt.intValue(c.z);
+        nbt.tag(8, "LootTable"); nbt.string(c.lootTable);
+        nbt.tag(1, "LootRolled"); nbt.byte(c.lootRolled ? 1 : 0);
+        nbt.tag(9, "Items");
+        nbt.byte(10);
+        nbt.intValue(static_cast<std::int32_t>(c.items.size()));
+        for (const SavedChestItem& item : c.items) {
+            nbt.tag(1, "Slot"); nbt.byte(static_cast<std::uint8_t>(item.slot));
+            nbt.tag(3, "item"); nbt.intValue(item.item);
+            nbt.tag(3, "count"); nbt.intValue(item.count);
+            nbt.tag(3, "damage"); nbt.intValue(item.damage);
+            nbt.endCompound();
+        }
+        nbt.endCompound();
+    }
+    nbt.endCompound();
+    return nbt.data();
+}
+
 } // namespace
 
 bool WorldSaveHandler::saveEntities(::world::Dimension dimension,
@@ -1239,6 +1355,31 @@ std::vector<SavedEntity> WorldSaveHandler::loadEntities(
         }
     }
     return entities;
+}
+
+bool WorldSaveHandler::saveChests(::world::Dimension dimension,
+                                  const std::vector<SavedChest>& chests) {
+    std::lock_guard<std::mutex> lock(ioMutex_);
+    const std::filesystem::path path =
+        dimensionDirectory(worldName_, dimension) / "chests.dat";
+    return writeCompressedNbt(path, writeChestsNbt(chests));
+}
+
+std::vector<SavedChest> WorldSaveHandler::loadChests(
+        ::world::Dimension dimension) const {
+    std::lock_guard<std::mutex> lock(ioMutex_);
+    std::vector<SavedChest> chests;
+    const std::filesystem::path path =
+        dimensionDirectory(worldName_, dimension) / "chests.dat";
+    std::ifstream input(path, std::ios::binary);
+    if (!input) return chests;
+    const std::vector<std::uint8_t> compressed(
+        (std::istreambuf_iterator<char>(input)), std::istreambuf_iterator<char>());
+    std::vector<std::uint8_t> uncompressed;
+    if (!gzipDecompress(compressed, uncompressed)) return chests;
+    NbtReader reader(uncompressed);
+    reader.readChestsFile(chests);
+    return chests;
 }
 
 std::vector<std::uint8_t> WorldSaveHandler::emptyRegionBytes_;

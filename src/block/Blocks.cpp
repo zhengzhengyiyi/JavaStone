@@ -219,7 +219,8 @@ const std::vector<BlockDefinition> seedDefinitions = {
     {BlockId::MOSSY_STONE_BRICKS, "minecraft:mossy_stone_bricks", true, false, true, false},
     {BlockId::CRACKED_STONE_BRICKS, "minecraft:cracked_stone_bricks", true, false, true, false},
     {BlockId::CHISELED_STONE_BRICKS, "minecraft:chiseled_stone_bricks", true, false, true, false},
-    {BlockId::NETHER_BRICK_STAIRS, "minecraft:nether_brick_stairs", false, false, true, false}
+    {BlockId::NETHER_BRICK_STAIRS, "minecraft:nether_brick_stairs", false, false, true, false},
+    {BlockId::DRAGON_EGG, "minecraft:dragon_egg", true, false, false, false}
 };
 
 bool containsName(const std::string& name) {

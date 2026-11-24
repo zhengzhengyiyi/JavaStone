@@ -31,11 +31,12 @@ void InGameHud::render(const DrawContext& context, int screenWidth, int screenHe
 }
 
 void InGameHud::applyBossBar(std::int64_t uuid, std::uint8_t action,
-                             const std::string& title, float health, std::uint8_t color) {
+                             const std::string& title, float health, std::uint8_t color,
+                             std::uint8_t style) {
     // Mirrors Java ClientBossBar packet handling.
     switch (action) {
         case 0:  // ADD
-            bossBars_[uuid] = {title, std::clamp(health, 0.0f, 1.0f), color};
+            bossBars_[uuid] = {title, std::clamp(health, 0.0f, 1.0f), color, style};
             break;
         case 1:  // REMOVE
             bossBars_.erase(uuid);
@@ -52,49 +53,55 @@ void InGameHud::applyBossBar(std::int64_t uuid, std::uint8_t action,
             if (auto it = bossBars_.find(uuid); it != bossBars_.end())
                 it->second.color = color;
             break;
+        case 5:  // UPDATE_STYLE
+            if (auto it = bossBars_.find(uuid); it != bossBars_.end())
+                it->second.style = style;
+            break;
         default:
             break;
     }
 }
 
 void InGameHud::renderBossBars(const DrawContext& context, int screenWidth, int screenHeight) {
-    // Port of Java InGameHud.renderBossBar: title text above a 182px-wide
-    // bar (3x -> 546px) stacked downward from the top of the screen.
-    if (bossBars_.empty() || !context.fill || !context.text) return;
+    // Port of Java BossBarHud.render/renderBossBar: the bar is drawn from
+    // textures/gui/bars.png — background row at color*10, notched overlay
+    // at 80+(style-1)*10, progress strips offset +5 and clipped to
+    // percent*183 source px. 182x5 GUI px drawn at 3x like the hotbar.
+    if (bossBars_.empty() || !context.image || !context.text) return;
 
-    static const unsigned int kColors[] = {
-        0xFFFF55FFu,  // PINK   (Java Ender Dragon)
-        0xFF5555FFu,  // BLUE
-        0xFFFF5555u,  // RED
-        0xFF55FF55u,  // GREEN
-        0xFFFFFF55u,  // YELLOW
-        0xFFAA00AAu,  // PURPLE
-        0xFFFFFFFFu   // WHITE
-    };
-
-    const int barWidth = 546;   // 182 * 3
-    const int barHeight = 15;   // ~5 * 3
-    const int barX = screenWidth / 2 - barWidth / 2;
-    int y = 30;
+    constexpr int kScale = 3;
+    constexpr int kBarW = 182 * kScale;   // 546
+    constexpr int kBarH = 5 * kScale;     // 15
+    constexpr const char* kBarTexture = "minecraft/textures/gui/bars.png";
+    const int barX = screenWidth / 2 - kBarW / 2;
+    int y = 12 * kScale;
 
     for (const auto& [uuid, bar] : bossBars_) {
         (void)uuid;
-        // Title centered above the bar (Java draws it in white w/ shadow).
-        const int titleWidth = context.textWidth
-            ? context.textWidth(bar.title, 1) : static_cast<int>(bar.title.size()) * 12;
-        context.text(bar.title, screenWidth / 2 - titleWidth / 2, y, 0xFFFFFFFF, true, 1);
-        y += 16;
-
-        // Dark background with a subtle border, then the colored fill.
-        context.fill(barX - 3, y - 3, barWidth + 6, barHeight + 6, 0xA0000000u);
-        context.fill(barX, y, barWidth, barHeight, 0xFF202020u);
-        const int fillWidth = static_cast<int>(barWidth * bar.health);
-        if (fillWidth > 0) {
-            const unsigned int color =
-                bar.color < 7 ? kColors[bar.color] : kColors[0];
-            context.fill(barX, y, fillWidth, barHeight, color);
+        const int color = std::clamp<int>(bar.color, 0, 6);
+        const int style = std::clamp<int>(bar.style, 0, 4);
+        context.image(kBarTexture, barX, y, kBarW, kBarH,
+                      0, color * 10, 182, 5, 256, 256, 0xFFFFFFFFu);
+        const int overlayV = style == 0 ? -1 : 80 + (style - 1) * 10;
+        if (overlayV >= 0) {
+            context.image(kBarTexture, barX, y, kBarW, kBarH,
+                          0, overlayV, 182, 5, 256, 256, 0xFFFFFFFFu);
         }
-        y += barHeight + 12;
+        const int progress = static_cast<int>(bar.health * 183.0f);
+        if (progress > 0) {
+            context.image(kBarTexture, barX, y, progress * kScale, kBarH,
+                          0, color * 10 + 5, progress, 5, 256, 256, 0xFFFFFFFFu);
+            if (overlayV >= 0) {
+                context.image(kBarTexture, barX, y, progress * kScale, kBarH,
+                              0, overlayV + 5, progress, 5, 256, 256, 0xFFFFFFFFu);
+            }
+        }
+        // Title centered above the bar (Java: y - 9 GUI px, white w/ shadow
+        // handled by the text pipeline).
+        constexpr int kTitleScale = 2;
+        context.text(bar.title, screenWidth / 2, y - 9 * kScale,
+                     0xFFFFFFFFu, true, kTitleScale);
+        y += (10 + 9) * kScale;   // Java: j += 10 + fontHeight
     }
 }
 

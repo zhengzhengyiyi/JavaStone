@@ -2,6 +2,7 @@
 
 #include "block/Blocks.h"
 #include "block/BlockClass.h"
+#include "world/ChestLoot.h"
 #include "world/ChunkSerializer.h"
 
 #include <zlib.h>
@@ -280,6 +281,18 @@ std::shared_ptr<StructureTemplate> StructureTemplate::load(const std::filesystem
         e.y = static_cast<std::int16_t>(pos[1]);
         e.z = static_cast<std::int16_t>(pos[2]);
         e.state = static_cast<std::uint16_t>(stateV->i32);
+        // Block-entity data rides along in "nbt" — chests carry their
+        // loot table there ("LootTable": "minecraft:chests/...").
+        if (const NbtValue* nbt = b.find("nbt");
+            nbt && nbt->type == 10) {
+            if (const NbtValue* lt = nbt->find("LootTable");
+                lt && lt->type == 8) {
+                std::string table = lt->str;
+                if (table.rfind("minecraft:", 0) == 0)
+                    table = table.substr(10);
+                e.lootTable = std::move(table);
+            }
+        }
         tpl->entries.push_back(e);
     }
 
@@ -365,6 +378,9 @@ void StructureTemplate::place(StructureContext& context,
             wy < minLY || wy > maxLY) continue;
         context.blocks[(static_cast<std::size_t>(wy - context.minY) * context.depth + lz) *
                            context.width + lx] = id;
+        if (!e.lootTable.empty()) {
+            ChestLoot::record(context.dimension, wx, wy, wz, e.lootTable);
+        }
     }
 }
 

@@ -1,6 +1,9 @@
 #include "client/MainArguments.h"
 
 #include <algorithm>
+#include <iomanip>
+#include <random>
+#include <sstream>
 #include <stdexcept>
 #include <string_view>
 #include <vector>
@@ -19,12 +22,17 @@ int parseInteger(const std::string& value, const std::string& option) {
     }
 }
 
-std::string defaultUsername() {
-    // Must be stable across launches: the offline-mode UUID (and therefore the
-    // playerdata save file) is derived from this name.
-    return "Player";
 }
 
+std::string generateDefaultUsername() {
+    // Random-looking but generated once per launch; MinecraftClient persists
+    // the chosen value in options.txt so the offline-mode UUID (and the
+    // playerdata save file) stays stable across restarts.
+    static std::mt19937 rng(std::random_device{}());
+    std::uniform_int_distribution<int> suffix(0, 999);
+    std::ostringstream out;
+    out << "Player" << std::setw(3) << std::setfill('0') << suffix(rng);
+    return out.str();
 }
 
 MainArguments MainArguments::parse(int argc, char* argv[]) {
@@ -35,7 +43,7 @@ MainArguments MainArguments::parse(int argc, char* argv[]) {
         "fullscreenWidth", "fullscreenHeight", "userProperties", "profileProperties",
         "assetIndex", "userType", "versionType"
     };
-    result.username = defaultUsername();
+    result.username = generateDefaultUsername();
 
     bool hasAccessToken = false;
     bool hasVersion = false;
@@ -78,7 +86,10 @@ MainArguments MainArguments::parse(int argc, char* argv[]) {
         else if (name == "proxyPort") result.proxyPort = parseInteger(*value, name);
         else if (name == "proxyUser") result.proxyUser = *value;
         else if (name == "proxyPass") result.proxyPassword = *value;
-        else if (name == "username") result.username = *value;
+        else if (name == "username") {
+            result.username = *value;
+            result.usernameFromArgs = true;
+        }
         else if (name == "uuid") result.uuid = *value;
         else if (name == "width") result.width = parseInteger(*value, name);
         else if (name == "height") result.height = parseInteger(*value, name);

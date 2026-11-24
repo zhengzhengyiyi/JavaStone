@@ -1,0 +1,134 @@
+#include "client/gui/screen/ingame/CraftingScreen.h"
+
+#include "world/RecipeManager.h"
+
+#include <GLFW/glfw3.h>
+
+namespace Client::Gui::Screens::InGame {
+
+namespace {
+constexpr int SLOT_PITCH = 18;
+} // namespace
+
+CraftingScreen::CraftingScreen(std::string title,
+                               std::shared_ptr<inventory::PlayerInventory> inventory,
+                               std::array<inventory::ItemStack, 9> grid,
+                               inventory::ItemStack result,
+                               SlotChangedCallback onSlotChanged,
+                               CraftCallback onCraft,
+                               CloseCursorCallback onCloseCursor,
+                               CloseCallback onClose)
+    : AbstractInventoryScreen(std::move(title), std::move(inventory),
+                              std::move(onSlotChanged), std::move(onClose),
+                              false),
+      grid_(std::move(grid)),
+      result_(std::move(result)),
+      onCraft_(std::move(onCraft)),
+      onCloseCursor_(std::move(onCloseCursor)) {
+}
+
+std::vector<AbstractInventoryScreen::SlotRect> CraftingScreen::buildSlots() const {
+    std::vector<SlotRect> slots;
+    slots.reserve(46);
+    // Result slot (Java CraftingTableContainer: x=124, y=35).
+    slots.push_back({0, 0, 124, 35});
+    // 3x3 crafting grid (x=30+col*18, y=17+row*18).
+    for (int row = 0; row < 3; ++row)
+        for (int col = 0; col < 3; ++col)
+            slots.push_back({1 + row * 3 + col, 0,
+                             30 + col * SLOT_PITCH, 17 + row * SLOT_PITCH});
+    // Player storage: unified 9-35 -> window 10-36 (y = 84..120).
+    for (int row = 0; row < 3; ++row)
+        for (int col = 0; col < 9; ++col)
+            slots.push_back({10 + row * 9 + col, 0,
+                             8 + col * SLOT_PITCH, 84 + row * SLOT_PITCH});
+    // Hotbar: unified 0-8 -> window 37-45 (y = 142).
+    for (int i = 0; i < 9; ++i)
+        slots.push_back({37 + i, 0, 8 + i * SLOT_PITCH, 142});
+    return slots;
+}
+
+inventory::ItemStack CraftingScreen::getSlotStack(int slotIndex) const {
+    if (slotIndex == 0) return result_;
+    if (slotIndex >= 1 && slotIndex <= 9) return grid_[slotIndex - 1];
+    if (slotIndex >= 10 && slotIndex <= 36)
+        return inventory_->getSlotByIndex(9 + (slotIndex - 10));
+    if (slotIndex >= 37 && slotIndex <= 45)
+        return inventory_->getSlotByIndex(slotIndex - 37);
+    return inventory::ItemStack();
+}
+
+void CraftingScreen::setSlotStack(int slotIndex,
+                                  const inventory::ItemStack& stack) {
+    if (slotIndex >= 1 && slotIndex <= 9) {
+        grid_[slotIndex - 1] = stack;
+        return;
+    }
+    if (slotIndex >= 10 && slotIndex <= 36) {
+        inventory_->setSlotByIndex(9 + (slotIndex - 10), stack);
+        return;
+    }
+    if (slotIndex >= 37 && slotIndex <= 45)
+        inventory_->setSlotByIndex(slotIndex - 37, stack);
+}
+
+bool CraftingScreen::mouseClicked(double mouseX, double mouseY, int button) {
+    const int viewIndex = slotAt(mouseX, mouseY);
+    if (viewIndex >= 0 && viewIndex < static_cast<int>(slots_.size()) &&
+        slots_[viewIndex].slotIndex == 0) {
+        craft();
+        return true;
+    }
+    return AbstractInventoryScreen::mouseClicked(mouseX, mouseY, button);
+}
+
+bool CraftingScreen::keyPressed(int key) {
+    if (key == GLFW_KEY_E || key == GLFW_KEY_ESCAPE) {
+        // Return the carried stack to the player inventory like Java's
+        // container close does, instead of dropping it on the floor here.
+        if (!cursorStack_.isEmpty() && onCloseCursor_) {
+            onCloseCursor_(cursorStack_);
+            cursorStack_ = inventory::ItemStack();
+        }
+        if (onClose_) onClose_();
+        return true;
+    }
+    return AbstractInventoryScreen::keyPressed(key);
+}
+
+void CraftingScreen::craft() {
+    if (result_.isEmpty()) return;
+    // The cursor must be empty or hold the same item with room for the
+    // whole result stack (Java's CraftingResultSlot.onTakeItem).
+    if (!cursorStack_.isEmpty() &&
+        (cursorStack_.item != result_.item ||
+         cursorStack_.count + result_.count > cursorStack_.getMaxCount())) {
+        return;
+    }
+    const world::CraftingMatch match = world::RecipeManager::matchCrafting(grid_);
+    if (!match.valid || match.result.item != result_.item) return;
+
+    inventory::ItemStack carried = cursorStack_.isEmpty()
+        ? match.result
+        : inventory::ItemStack(cursorStack_.item,
+                               cursorStack_.count + match.result.count,
+                               cursorStack_.damage);
+    for (int i = 0; i < 9; ++i) {
+        if (!match.consume[i] || grid_[i].isEmpty()) continue;
+        if (grid_[i].count > 1) --grid_[i].count;
+        else grid_[i] = inventory::ItemStack();
+    }
+    const world::CraftingMatch next = world::RecipeManager::matchCrafting(grid_);
+    result_ = next.valid ? next.result : inventory::ItemStack();
+    cursorStack_ = carried;
+
+    // CraftResult goes first: the server consumes its pre-craft grid copy,
+    // then the slot updates below mirror the same post-craft state.
+    if (onCraft_) onCraft_(carried);
+    for (int i = 0; i < 9; ++i) {
+        if (match.consume[i] && onSlotChanged_)
+            onSlotChanged_(i + 1, grid_[i]);
+    }
+}
+
+} // namespace Client::Gui::Screens::InGame

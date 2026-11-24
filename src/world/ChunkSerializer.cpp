@@ -1744,7 +1744,7 @@ std::vector<std::uint16_t> ChunkSerializer::generateBlockVolume(
 
     // ---- Structure starts and pieces ----
     structure::StructureContext structureContext{
-        blocks, worldSurface, oceanFloor, originX, originZ, W, D, minY, H, seed,
+        blocks, worldSurface, oceanFloor, originX, originZ, W, D, minY, H, seed, 0,
         [&](int worldX, int worldZ) -> const gen::BiomeDefinition& {
             return biomeAt(tN, rN, cN, eN, worldX, worldZ);
         }
@@ -2085,7 +2085,7 @@ std::vector<std::uint16_t> ChunkSerializer::generateNetherBlockVolume(
             gen::BiomeRegistry::fromName("nether");
         structure::StructureContext fortressContext{
             blocks, kEmptyHeights, kEmptyHeights, originX, originZ, W, D,
-            minY, H, seed,
+            minY, H, seed, 1,
             [&](int, int) -> const gen::BiomeDefinition& { return kNetherBiome; }
         };
         structure::NetherFortressGenerator::generate(fortressContext);

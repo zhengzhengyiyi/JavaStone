@@ -105,6 +105,12 @@ const auto kButtonProps = [] {
     return p;
 }();
 
+const auto kPressurePlateProps = [] {
+    std::vector<std::pair<std::string, std::vector<std::string>>> p;
+    p.emplace_back("powered", kBooleans);
+    return p;
+}();
+
 const auto kSnowProps = [] {
     std::vector<std::pair<std::string, std::vector<std::string>>> p;
     p.emplace_back("layers", rangeStrings(1, 8));
@@ -121,6 +127,16 @@ const auto kEndPortalFrameProps = [] {
     std::vector<std::pair<std::string, std::vector<std::string>>> p;
     p.emplace_back("eye", kBooleans);
     p.emplace_back("facing", kFacings);
+    return p;
+}();
+
+// Java: monster_spawner — our "mob" state picks which entity the
+// spawner logic summons (Java stores this in block-entity NBT instead).
+const auto kSpawnerProps = [] {
+    std::vector<std::pair<std::string, std::vector<std::string>>> p;
+    p.emplace_back("mob",
+                   std::vector<std::string>{
+                       "silverfish", "zombie_pigman", "blaze", "enderman"});
     return p;
 }();
 
@@ -217,6 +233,8 @@ PROPS_TABLE(FluidBlock, kFluidProps)
 PROPS_TABLE(RailBlock, kRailProps)
 PROPS_TABLE(EndPortalFrameBlock, kEndPortalFrameProps)
 PROPS_TABLE(ButtonBlock, kButtonProps)
+PROPS_TABLE(PressurePlateBlock, kPressurePlateProps)
+PROPS_TABLE(SpawnerBlock, kSpawnerProps)
 
 #undef PROPS_TABLE
 
@@ -310,6 +328,7 @@ BlockTraits CrossPlantBlock::traits() const { return nonSolid(); }
 BlockTraits TallPlantBlock::traits() const { return nonSolid(); }
 BlockTraits DecorBlock::traits() const { return nonSolid(); }
 BlockTraits ButtonBlock::traits() const { return nonSolid(); }
+BlockTraits PressurePlateBlock::traits() const { return nonSolid(); }
 BlockTraits TorchBlock::traits() const { return nonSolid(); }
 
 const std::vector<std::pair<std::string, std::vector<std::string>>>&
@@ -354,7 +373,9 @@ const BlockClass& pick(const std::string& shortName) {
     static const TallPlantBlock kTallPlant;
     static const DecorBlock kDecor;
     static const ButtonBlock kButton;
+    static const PressurePlateBlock kPressurePlate;
     static const TorchBlock kTorch;
+    static const SpawnerBlock kSpawner;
 
     // Air variants must never be solid/occluding — the default class would
     // mark them opaqueCube, which made every face adjacent to cave_air
@@ -419,12 +440,14 @@ const BlockClass& pick(const std::string& shortName) {
 
     // Ladders carry a facing state like Java's HorizontalFacingBlock.
     if (shortName == "ladder") return kHorizontal;
+    if (shortName == "spawner") return kSpawner;
     if (nameEndsWith(shortName, "_button")) return kButton;
+    if (nameEndsWith(shortName, "_pressure_plate")) return kPressurePlate;
 
     // Small decor blocks (Java: SignBlock, ButtonBlock, CarpetBlock, ...).
     if (nameStartsWith(shortName, "lantern") ||
         nameEndsWith(shortName, "_sign") || nameEndsWith(shortName, "_wall_sign") ||
-        nameEndsWith(shortName, "_button") || nameEndsWith(shortName, "_pressure_plate") ||
+        nameEndsWith(shortName, "_button") ||
         nameEndsWith(shortName, "_carpet") || nameEndsWith(shortName, "_bed") ||
         nameEndsWith(shortName, "_wall_head") || nameEndsWith(shortName, "_wall_skull"))
         return kDecor;

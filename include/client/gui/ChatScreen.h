@@ -3,6 +3,7 @@
 #include "client/gui/Screen.h"
 #include "client/network/ClientPlayNetworkHandler.h"
 
+#include <cstdint>
 #include <functional>
 #include <string>
 #include <vector>
@@ -32,6 +33,7 @@ public:
                CommandSourceProvider commandSourceProvider = {});
 
     void init(int width, int height) override;
+    void tick() override;
     void render(const DrawContext& context, double mouseX, double mouseY) override;
     bool keyPressed(int key) override;
     bool charTyped(char character) override;
@@ -50,6 +52,9 @@ private:
     std::string inputText_;
     int cursorPosition_ = 0;
     bool autoSuggestions_ = true;
+    bool serverSuggestions_ = false;
+    std::int32_t completionId_ = 0;
+    std::string lastRequestedText_;
     std::vector<std::string> suggestions_;
     std::size_t selectedSuggestion_ = 0;
     std::size_t suggestionWindowStart_ = 0;
