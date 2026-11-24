@@ -30,6 +30,10 @@ struct EntityModelPart {
     // sin(walkPhase + legPhase) * 0.7 * walkSwing in the shader.
     float legPhase = -1.0f;
     float pivotX = 0.0f, pivotY = 0.0f, pivotZ = 0.0f;
+    // Static rotation in degrees (Euler X then Y then Z about pivot),
+    // baked into the vertices on the CPU — for non-limb geometry like
+    // the blaze's angled rods. All zero = unrotated.
+    float rotX = 0.0f, rotY = 0.0f, rotZ = 0.0f;
 };
 
 struct EntityModel {

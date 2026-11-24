@@ -1,5 +1,7 @@
 #include "render/WorldRenderer.h"
 
+#include "entity/ItemEntity.h"
+#include "entity/EntityType.h"
 #include "render/BlockRenderer.h"
 #include "render/Camera.h"
 #include "render/ShaderProgram.h"
@@ -74,9 +76,10 @@ void WorldRenderer::render(std::shared_ptr<const network::WorldSnapshot> world,
                            bool renderHand, int mainHandItem, int offHandItem, float handSwing,
                            const std::vector<std::shared_ptr<entity::PassiveAnimalEntity>>& animals,
                            const std::vector<std::shared_ptr<entity::ItemEntity>>& droppedItems,
+                           const std::vector<RemotePlayerView>& remotePlayers,
                            bool hasBlockTarget, int targetX, int targetY, int targetZ,
                            bool hasBreakingTarget, int breakingX, int breakingY, int breakingZ,
-                           int breakingStage) {
+                           int breakingStage, bool showEntityHitboxes) {
     if (!initialized_ || width <= 0 || height <= 0) return;
     const Camera::Matrix4 viewProjection = Camera::makeViewProjection(
         static_cast<float>(width) / height,
@@ -112,6 +115,18 @@ void WorldRenderer::render(std::shared_ptr<const network::WorldSnapshot> world,
                                limbAngle, limbDistance, playerSneaking);
         glDisable(GL_DEPTH_TEST);
     }
+    // Other players (Java PlayerSpawn + entity movement): same model and
+    // skin texture as the local player — per-player skins need the
+    // PlayerInfo/skin pipeline which is not implemented yet.
+    if (!remotePlayers.empty()) {
+        glEnable(GL_DEPTH_TEST);
+        glDepthFunc(GL_LEQUAL);
+        for (const auto& remote : remotePlayers) {
+            playerRenderer_.render(viewProjection, remote.x, remote.y, remote.z,
+                                   remote.yaw, 0.0f, 0.0f, remote.sneaking);
+        }
+        glDisable(GL_DEPTH_TEST);
+    }
     if (renderHand) {
         const Camera::Matrix4 handProjection = Camera::makeProjection(
             static_cast<float>(width) / height, fieldOfView);
@@ -121,6 +136,122 @@ void WorldRenderer::render(std::shared_ptr<const network::WorldSnapshot> world,
         glEnable(GL_DEPTH_TEST);
         glDepthFunc(GL_LEQUAL);
         playerRenderer_.renderFirstPersonHand(handProjection, mainHandItem, offHandItem, handSwing);
+        glDisable(GL_DEPTH_TEST);
+    }
+    if (showEntityHitboxes) {
+        // Java EntityRenderDispatcher.renderHitbox (F3+B): every entity
+        // gets a white bounding-box outline; the dragon additionally gets
+        // green boxes per EnderDragonPart; living entities get a small red
+        // box at eye height plus a blue line along the view vector. All
+        // lines render untextured, unblended, with depth writes off.
+        std::vector<float> whiteVertices;
+        std::vector<float> greenVertices;
+        std::vector<float> redVertices;
+        std::vector<float> blueVertices;
+        auto appendBox = [](std::vector<float>& out, double x1, double y1, double z1,
+                            double x2, double y2, double z2) {
+            const std::array<std::array<float, 3>, 8> corners = {{
+                {{static_cast<float>(x1), static_cast<float>(y1), static_cast<float>(z1)}},
+                {{static_cast<float>(x2), static_cast<float>(y1), static_cast<float>(z1)}},
+                {{static_cast<float>(x2), static_cast<float>(y1), static_cast<float>(z2)}},
+                {{static_cast<float>(x1), static_cast<float>(y1), static_cast<float>(z2)}},
+                {{static_cast<float>(x1), static_cast<float>(y2), static_cast<float>(z1)}},
+                {{static_cast<float>(x2), static_cast<float>(y2), static_cast<float>(z1)}},
+                {{static_cast<float>(x2), static_cast<float>(y2), static_cast<float>(z2)}},
+                {{static_cast<float>(x1), static_cast<float>(y2), static_cast<float>(z2)}}
+            }};
+            constexpr std::array<std::array<int, 2>, 12> edges = {{
+                {{0, 1}}, {{1, 2}}, {{2, 3}}, {{3, 0}},
+                {{4, 5}}, {{5, 6}}, {{6, 7}}, {{7, 4}},
+                {{0, 4}}, {{1, 5}}, {{2, 6}}, {{3, 7}}
+            }};
+            for (const auto& edge : edges) {
+                for (int cornerIndex : edge) {
+                    for (float coordinate : corners[cornerIndex])
+                        out.push_back(coordinate);
+                }
+            }
+        };
+        // Java: red eye-height box + blue 2-block look line for LivingEntity.
+        auto appendLivingMarkers = [&](double x, double y, double z, float yawDeg,
+                                       float pitchDeg, double width, double eyeHeight) {
+            const double half = width * 0.5;
+            appendBox(redVertices, x - half, y + eyeHeight - 0.01, z - half,
+                      x + half, y + eyeHeight + 0.01, z + half);
+            const double yaw = static_cast<double>(yawDeg) * (M_PI / 180.0);
+            const double pitch = static_cast<double>(pitchDeg) * (M_PI / 180.0);
+            const double dirX = -std::sin(yaw) * std::cos(pitch);
+            const double dirY = -std::sin(pitch);
+            const double dirZ = std::cos(yaw) * std::cos(pitch);
+            const double ex = x, ey = y + eyeHeight, ez = z;
+            blueVertices.push_back(static_cast<float>(ex));
+            blueVertices.push_back(static_cast<float>(ey));
+            blueVertices.push_back(static_cast<float>(ez));
+            blueVertices.push_back(static_cast<float>(ex + dirX * 2.0));
+            blueVertices.push_back(static_cast<float>(ey + dirY * 2.0));
+            blueVertices.push_back(static_cast<float>(ez + dirZ * 2.0));
+        };
+        for (const auto& animal : animals) {
+            if (!animal || animal->isDead()) continue;
+            const auto box = animal->getBoundingBox();
+            appendBox(whiteVertices, box.x1, box.y1, box.z1,
+                      box.x2, box.y2, box.z2);
+            if (const auto* parts =
+                    passiveAnimalRenderer_.dragonPartBoxes(animal->getId())) {
+                for (const auto& part : *parts)
+                    appendBox(greenVertices, part.x1, part.y1, part.z1,
+                              part.x2, part.y2, part.z2);
+            }
+            if (const auto* type = animal->getType()) {
+                appendLivingMarkers(animal->getX(), animal->getY(), animal->getZ(),
+                                    animal->getYaw(), animal->getPitch(),
+                                    type->width, type->height * 0.85);
+            }
+        }
+        for (const auto& item : droppedItems) {
+            if (!item) continue;
+            constexpr double half = 0.125;
+            appendBox(whiteVertices, item->getX() - half, item->getY() - half, item->getZ() - half,
+                      item->getX() + half, item->getY() + half, item->getZ() + half);
+        }
+        {
+            // Player hitbox: 0.6 wide, 1.8 tall (1.5 sneaking) — Java's
+            // PlayerEntity dimensions; eye height 1.62 standing.
+            constexpr double halfWidth = 0.3;
+            const double height = playerSneaking ? 1.5 : 1.8;
+            appendBox(whiteVertices, playerX - halfWidth, playerY, playerZ - halfWidth,
+                      playerX + halfWidth, playerY + height, playerZ + halfWidth);
+            appendLivingMarkers(playerX, playerY, playerZ, playerYaw,
+                                0.0f, 0.6, 1.62);
+        }
+        const std::array<std::pair<const std::vector<float>*, std::array<float, 4>>, 4> groups = {{
+            {&whiteVertices, {1.0f, 1.0f, 1.0f, 1.0f}},    // Java white box
+            {&greenVertices, {0.25f, 1.0f, 0.0f, 1.0f}},  // dragon parts
+            {&redVertices, {1.0f, 0.0f, 0.0f, 1.0f}},     // eye box
+            {&blueVertices, {0.0f, 0.0f, 1.0f, 1.0f}},    // look line
+        }};
+        glEnable(GL_DEPTH_TEST);
+        glDepthFunc(GL_LEQUAL);
+        glDepthMask(GL_FALSE);
+        glDisable(GL_BLEND);
+        glLineWidth(1.0f);
+        selectionProgram_->use();
+        selectionProgram_->setUniformMatrix4("viewProjection", viewProjection.data());
+        glBindVertexArray(selectionVertexArray_);
+        glBindBuffer(GL_ARRAY_BUFFER, selectionVertexBuffer_);
+        for (const auto& [vertices, color] : groups) {
+            if (vertices->empty()) continue;
+            selectionProgram_->setUniform4("lineColor",
+                color[0], color[1], color[2], color[3]);
+            glBufferData(GL_ARRAY_BUFFER,
+                static_cast<GLsizeiptr>(vertices->size() * sizeof(float)),
+                vertices->data(), GL_DYNAMIC_DRAW);
+            glDrawArrays(GL_LINES, 0,
+                static_cast<GLsizei>(vertices->size() / 3));
+        }
+        glBindVertexArray(0);
+        ShaderProgram::stopUsing();
+        glDepthMask(GL_TRUE);
         glDisable(GL_DEPTH_TEST);
     }
     if (hasBlockTarget) {

@@ -141,10 +141,13 @@ private:
     // the End's exit portal (creates the 3x3 end_portal + bedrock ring).
     void travelEndPortal();
     // EnderDragonFight: on End entry, spawn the dragon unless the exit
-    // portal already exists (fight won); on dragon death, generate the
-    // exit portal at the world origin like Java's EndPortalFeature.
+    // portal already exists (fight won); on dragon death, fill the exit
+    // portal at the world origin like Java's EndPortalFeature.
     void ensureEndDragonFight();
-    void generateEndExitPortal();
+    // Places the 0,0 fountain structure (bedrock bowl, torches, column).
+    // withPortal=false builds the dry fountain when the fight starts;
+    // withPortal=true fills the 3x3 end_portal on dragonKilled.
+    void generateEndFountain(bool withPortal);
     // EnderDragonFight.bossEvent: the dragon's boss bar (Java shows a pink
     // "Ender Dragon" bar while the fight is active). Sends the BossBar
     // add packet on fight start and progress/remove as health changes.
@@ -157,13 +160,52 @@ private:
     void savePersistedEntities();
     void loadPersistedEntities();
     bool entitiesLoaded_ = false;
+
+    // Chest containers: 27-slot inventories keyed by (dimension, x, y, z).
+    // Loot tables recorded by worldgen (world::ChestLoot) roll lazily on
+    // first open, like Java's LootTable block entities.
+    struct ChestData {
+        std::string lootTable;
+        bool lootRolled = false;
+        std::array<inventory::ItemStack, 27> items{};
+    };
+    void openChest(::world::Dimension dimension, int x, int y, int z);
+    void handleSetChestSlot(int slot, const inventory::ItemStack& stack);
+    // Crafting-table container: a single 3x3 grid + result slot, like Java's
+    // CraftingTableContainer. Grid contents return to the player on close.
+    void openCrafting(int x, int y, int z);
+    void handleSetCraftingSlot(int slot, const inventory::ItemStack& stack);
+    void handleCraftResult(const inventory::ItemStack& carried);
+    void handleCloseContainer();
+    void savePersistedChests();
+    void loadPersistedChests();
+    std::mutex chestMutex_;
+    std::map<std::tuple<int, int, int, int>, ChestData> chests_;
+    std::optional<std::tuple<int, int, int, int>> openChestKey_;
+    // Crafting session state (single player: one open crafting table at a
+    // time). craftingResult_ mirrors world::RecipeManager::matchCrafting.
+    std::mutex craftingMutex_;
+    bool craftingOpen_ = false;
+    std::array<inventory::ItemStack, 9> craftingGrid_{};
+    inventory::ItemStack craftingResult_;
+    int craftingX_ = 0, craftingY_ = 0, craftingZ_ = 0;
+    // Java Block.updateComparators/pressure plates: every 10 ticks scan
+    // plates near the player and flip their "powered" state on entity
+    // overlap, powering adjacent doors/trapdoors/fence gates.
+    void tickPressurePlates();
     // EnderDragonFight.generateNewEndGateway: pops one shuffled index and
     // places EndGatewayFeature at radius 96, y=75 (one per dragon kill).
     void generateEndGateway();
     // Per-tick EnderDragonEntity substitute: orbits the origin like
-    // Java's circling flight phase (no part hitboxes/crystal healing).
+    // Java's circling flight phase, with EnderDragonEntity's crystal
+    // healing (nearest crystal within 32 blocks, +1 HP per 10 ticks).
     void tickEnderDragon(std::int32_t entityId,
                          entity::PassiveAnimalEntity& dragon);
+    // Java BlazeEntity attack: every ~2s a blaze near the player lobs a
+    // small fireball (entity::FireballEntity) at them.
+    void tickBlazeAttack(std::int32_t entityId,
+                         entity::PassiveAnimalEntity& blaze,
+                         const entity::ai::AiContext& context);
     // EyeOfEnderItem use(): locate nearest stronghold, spawn homing eye.
     bool throwEyeOfEnder();
     // Java PortalForcer: find a lit portal near the target position, or
@@ -178,6 +220,10 @@ private:
     // Re-send entity spawn packets for the dimension the player just
     // entered (client cleared its entity lists on the dimension swap).
     void resendEntitiesForDimension(::world::Dimension dimension);
+    // Java EnderCrystalEntity.SHOW_BOTTOM: the base plate renders only
+    // when the crystal rests on bedrock (spike caps); false otherwise.
+    bool crystalShowBottom(::world::Dimension dimension,
+                           double x, double y, double z) const;
 
     std::shared_ptr<network::ServerPlayNetworkHandler> networkHandler_;
     // serverWorld_/chunkManager_ alias the ACTIVE dimension's world/manager;
@@ -280,18 +326,44 @@ private:
     // Entity IDs erased in advanceAnimalsToNow, flushed as despawn packets by
     // broadcastAnimalPositions. Guarded by animalsMutex_.
     std::deque<int> pendingEntityDespawns_;
+    // Spawn packets queued while animalsMutex_ is held (blaze fireballs),
+    // flushed by broadcastAnimalPositions. Guarded by animalsMutex_.
+    std::deque<std::shared_ptr<::network::Packet>> pendingEntitySpawnPackets_;
+    // Per-blaze fireball cooldowns keyed by entity id (Java
+    // BlazeEntity attack cooldown ~2s).
+    std::unordered_map<int, int> blazeShootCooldown_;
+    // Fireballs queued by tickBlazeAttack while iterating animals_
+    // (unordered_map insertion would invalidate the loop iterators);
+    // instantiated right after the tick loops. Guarded by animalsMutex_.
+    struct PendingProjectile {
+        int typeId = 0;
+        double x = 0.0, y = 0.0, z = 0.0;
+        double vx = 0.0, vy = 0.0, vz = 0.0;
+        ::world::Dimension dimension = ::world::Dimension::Overworld;
+    };
+    std::deque<PendingProjectile> pendingProjectiles_;
     // EnderDragonFight per-dragon state: orbit phase plus a simple
     // orbit/dive attack cycle (Java's strafe/charge phases simplified).
     struct DragonFightState {
         double angle = 0.0;      // orbit phase, radians
-        int mode = 0;            // 0 = orbit, 1 = dive at player
+        int mode = 0;            // 0 = orbit, 1 = dive, 2 = perch on fountain
         int modeTicks = 0;
         int cooldown = 0;
         double sx = 0, sy = 0, sz = 0;   // position where the dive began
         double tx = 0, ty = 0, tz = 0;   // dive target (player pos)
         bool hitPlayer = false;          // dive contact damage applied
+        double perchY = 0.0;             // fountain-top height while perched
+        // Java EnderDragonEntity.connectedCrystal / heal timer: the
+        // nearest living crystal within 32 blocks rescanned every 10
+        // ticks; while connected the dragon heals 1 HP per 10 ticks.
+        std::int32_t crystalId = -1;
+        int crystalScan = 0;
+        int healTicks = 0;
     };
     std::unordered_map<std::int32_t, DragonFightState> dragonFight_;
+    // Y of the 0,0 fountain floor block (Java exitPortalLocation), set by
+    // generateEndFountain; used to seat the dragon egg on top after a kill.
+    int endFountainPosY_ = -1;
     // Boss-bar bookkeeping for the dragon fight (single player: one bar).
     bool dragonBossBarSent_ = false;
     float dragonBossBarHealth_ = -1.0f;   // last fraction sent, -1 = none

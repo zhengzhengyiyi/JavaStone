@@ -19,6 +19,10 @@ class AbstractInventoryScreen : public Client::Gui::Screen {
 public:
     using SlotChangedCallback = std::function<void(int, const inventory::ItemStack&)>;
     using CloseCallback = std::function<void()>;
+    // Fired after a click mutates a real slot: window slot index, mouse
+    // button and the slot's resulting stack (for server-authoritative
+    // ClickWindow packets).
+    using SlotClickCallback = std::function<void(int, int, const inventory::ItemStack&)>;
 
     struct SlotRect {
         int slotIndex = -1;   // unified PlayerInventory index, -1 for creative sources
@@ -31,7 +35,8 @@ public:
                             std::shared_ptr<inventory::PlayerInventory> inventory,
                             SlotChangedCallback onSlotChanged,
                             CloseCallback onClose,
-                            bool creative);
+                            bool creative,
+                            SlotClickCallback onSlotClick = {});
 
     void init(int width, int height) override;
     void render(const DrawContext& context, double mouseX, double mouseY) override;
@@ -69,6 +74,17 @@ protected:
     void syncSlot(int slotIndex);
     inventory::ItemStack stackForSlot(const SlotRect& slot) const;
 
+    // Slot storage abstraction: the base implementation maps slotIndex to
+    // PlayerInventory::getSlotByIndex/setSlotByIndex; container screens
+    // (chest) override to span their own slots plus the player inventory.
+    virtual inventory::ItemStack getSlotStack(int slotIndex) const;
+    virtual void setSlotStack(int slotIndex, const inventory::ItemStack& stack);
+    // Whether this screen shows armor slots / auto-equips armor on click.
+    virtual bool hasArmorSlots() const { return true; }
+    virtual bool autoEquipOnClick() const { return true; }
+    // Window index of hotbar slot i for the number-key swap.
+    virtual int hotbarWindowIndex(int hotbar) const { return hotbar; }
+
     int scale_ = 3;
     int panelX_ = 0;
     int panelY_ = 0;
@@ -78,6 +94,7 @@ protected:
     std::shared_ptr<inventory::PlayerInventory> inventory_;
     SlotChangedCallback onSlotChanged_;
     CloseCallback onClose_;
+    SlotClickCallback onSlotClick_;
     bool creative_ = false;
     inventory::ItemStack cursorStack_;
     std::vector<SlotRect> slots_;

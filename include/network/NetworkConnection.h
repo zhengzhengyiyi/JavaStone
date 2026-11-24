@@ -2,8 +2,10 @@
 
 #include "network/NetworkState.h"
 #include "network/PacketByteBuf.h"
+#include "network/JavaClientTranslator.h"
 
 #include <cstdint>
+#include <deque>
 #include <functional>
 #include <memory>
 #include <vector>
@@ -71,12 +73,24 @@ public:
      */
     void processData(const std::vector<std::uint8_t>& data);
 
+    /**
+     * Early-packet buffer for the login -> play handoff. Packets that arrive
+     * after GameJoin but before the in-game screen installs its handler would
+     * otherwise be dropped (e.g. the initial ChunkData stream). The interim
+     * handler stashes them here; the new handler drains and replays them.
+     */
+    void bufferEarlyPacket(std::unique_ptr<Packet> packet);
+    std::deque<std::unique_ptr<Packet>> drainEarlyPackets();
+    std::size_t earlyPacketCount() const { return earlyPackets_.size(); }
+
 private:
     NetworkState state_ = NetworkState::HANDSHAKING;
     NetworkSide side_ = NetworkSide::CLIENTBOUND;
     bool vanillaJavaProtocol_ = false;
+    JavaClientTranslator javaTranslator_;
     PacketHandler packetHandler_;
     std::vector<std::uint8_t> receiveBuffer_;
+    std::deque<std::unique_ptr<Packet>> earlyPackets_;
 };
 
 } // namespace network

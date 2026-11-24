@@ -32,6 +32,14 @@ void ServerPlayNetworkHandler::handlePacket(const ::network::Packet& packet) {
         onUpdateSelectedSlot(*selectedSlot);
     } else if (auto slotUpdate = dynamic_cast<const ::network::packet::c2s::play::SetInventorySlotC2SPacket*>(&packet)) {
         onSetInventorySlot(*slotUpdate);
+    } else if (auto chestSlot = dynamic_cast<const ::network::packet::c2s::play::SetChestSlotC2SPacket*>(&packet)) {
+        onSetChestSlot(*chestSlot);
+    } else if (auto craftingSlot = dynamic_cast<const ::network::packet::c2s::play::SetCraftingSlotC2SPacket*>(&packet)) {
+        onSetCraftingSlot(*craftingSlot);
+    } else if (auto craftResult = dynamic_cast<const ::network::packet::c2s::play::CraftResultC2SPacket*>(&packet)) {
+        onCraftResult(*craftResult);
+    } else if (auto closeContainer = dynamic_cast<const ::network::packet::c2s::play::CloseContainerC2SPacket*>(&packet)) {
+        onCloseContainer(*closeContainer);
     } else if (auto command = dynamic_cast<const ::network::packet::c2s::play::ClientCommandC2SPacket*>(&packet)) {
         onClientCommand(*command);
     } else if (auto interactEntity = dynamic_cast<const ::network::packet::c2s::play::PlayerInteractEntityC2SPacket*>(&packet)) {
@@ -185,6 +193,43 @@ void ServerPlayNetworkHandler::onSetInventorySlot(
     if (inventorySlotCallback_) inventorySlotCallback_(packet.slot, packet.stack);
 }
 
+void ServerPlayNetworkHandler::onSetChestSlot(
+    const ::network::packet::c2s::play::SetChestSlotC2SPacket& packet) {
+    if (packet.slot < 0 || packet.slot >= 27) return;
+    if (packet.stack.count < 0 || packet.stack.count > 64) return;
+    if (packet.stack.item < 0) return;
+    if (packet.stack.count == 0) {
+        if (chestSlotCallback_) chestSlotCallback_(packet.slot, inventory::ItemStack());
+        return;
+    }
+    if (chestSlotCallback_) chestSlotCallback_(packet.slot, packet.stack);
+}
+
+void ServerPlayNetworkHandler::onSetCraftingSlot(
+    const ::network::packet::c2s::play::SetCraftingSlotC2SPacket& packet) {
+    if (packet.slot < 0 || packet.slot >= 9) return;
+    if (packet.stack.count < 0 || packet.stack.count > 64) return;
+    if (packet.stack.item < 0) return;
+    if (packet.stack.count == 0) {
+        if (craftingSlotCallback_) craftingSlotCallback_(packet.slot, inventory::ItemStack());
+        return;
+    }
+    if (craftingSlotCallback_) craftingSlotCallback_(packet.slot, packet.stack);
+}
+
+void ServerPlayNetworkHandler::onCraftResult(
+    const ::network::packet::c2s::play::CraftResultC2SPacket& packet) {
+    if (packet.carried.count < 0 || packet.carried.count > 64) return;
+    if (packet.carried.item < 0) return;
+    if (craftResultCallback_) craftResultCallback_(packet.carried);
+}
+
+void ServerPlayNetworkHandler::onCloseContainer(
+    const ::network::packet::c2s::play::CloseContainerC2SPacket& packet) {
+    (void)packet;
+    if (closeContainerCallback_) closeContainerCallback_();
+}
+
 void ServerPlayNetworkHandler::onClientCommand(
     const ::network::packet::c2s::play::ClientCommandC2SPacket& packet) {
     using Mode = ::network::packet::c2s::play::ClientCommandC2SPacket::Mode;
@@ -288,6 +333,22 @@ void ServerPlayNetworkHandler::setSelectedSlotCallback(SelectedSlotCallback call
 
 void ServerPlayNetworkHandler::setInventorySlotCallback(InventorySlotCallback callback) {
     inventorySlotCallback_ = std::move(callback);
+}
+
+void ServerPlayNetworkHandler::setChestSlotCallback(ChestSlotCallback callback) {
+    chestSlotCallback_ = std::move(callback);
+}
+
+void ServerPlayNetworkHandler::setCraftingSlotCallback(CraftingSlotCallback callback) {
+    craftingSlotCallback_ = std::move(callback);
+}
+
+void ServerPlayNetworkHandler::setCraftResultCallback(CraftResultCallback callback) {
+    craftResultCallback_ = std::move(callback);
+}
+
+void ServerPlayNetworkHandler::setCloseContainerCallback(CloseContainerCallback callback) {
+    closeContainerCallback_ = std::move(callback);
 }
 
 void ServerPlayNetworkHandler::setEntityAttackCallback(EntityAttackCallback callback) {

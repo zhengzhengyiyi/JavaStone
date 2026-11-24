@@ -33,7 +33,8 @@ public:
     // Java ClientBossBar: one entry per boss-bar uuid received via
     // BossBarS2CPacket. applyBossBar mirrors the packet actions.
     void applyBossBar(std::int64_t uuid, std::uint8_t action,
-                      const std::string& title, float health, std::uint8_t color);
+                      const std::string& title, float health, std::uint8_t color,
+                      std::uint8_t style = 0);
 
 private:
     void renderHotbar(const DrawContext& context, int screenWidth, int screenHeight);
@@ -44,6 +45,7 @@ private:
         std::string title;
         float health = 1.0f;
         std::uint8_t color = 0;
+        std::uint8_t style = 0;   // BossBarS2CPacket::Style
     };
     std::map<std::int64_t, BossBarEntry> bossBars_;
 

@@ -7,11 +7,12 @@
 #include "network/packet/KeepAliveS2CPacket.h"
 #include "network/packet/KeepAliveC2SPacket.h"
 #include "network/packet/ClientSettingsC2SPacket.h"
+#include "network/packet/DisconnectS2CPacket.h"
 #include "network/packet/PlayerPositionLookS2CPacket.h"
 #include "network/packet/TeleportConfirmC2SPacket.h"
 
 #include <algorithm>
-#include <chrono>
+#include <cctype>
 
 namespace Client::Gui {
 
@@ -50,15 +51,18 @@ void ConnectScreen::tick() {
         // Connection is active.
     } else if (connection_ && connected_ && !transitioned_ && !connectingCancelled_) {
         // The socket closed before we finished logging in.
-        setStatus("Connection closed" + (connectError_.empty() ? "" : ": " + connectError_));
+        const std::string& reason = connectError_.empty() ? "Connection closed" : connectError_;
+        setStatus(reason);
         transitioned_ = true;
-        if (callback_) callback_(false, "Connection closed", nullptr, MultiplayerJoinData{});
+        if (callback_) callback_(false, reason, nullptr, MultiplayerJoinData{});
     }
 
-    // Transition into the world once the server has sent GameJoin. This runs
-    // on the main thread (tick) so screen creation is safe; the join data was
-    // written on the receive thread before gameJoined_ was set.
-    if (gameJoined_ && !transitioned_) {
+    // Transition into the world once the server has sent GameJoin AND the
+    // first PlayerPositionLook — the snapshot must be centred on the real
+    // spawn or every streamed chunk lands outside its bounds. This runs
+    // on the main thread (tick) so screen creation is safe; the join data
+    // was written on the receive thread before the flags were set.
+    if (gameJoined_ && positionReceived_ && !transitioned_) {
         transitioned_ = true;
         if (callback_) callback_(true, "", connection_, join_);
     }
@@ -99,8 +103,15 @@ void ConnectScreen::connect(const std::string& address, int port) {
             if (!conn) return;
             auto& nc = conn->getNetworkConnection();
 
+            if (auto disconnect = dynamic_cast<network::packet::DisconnectS2CPacket*>(packet.get())) {
+                connectError_ = disconnect->reason;
+                return;
+            }
+
             if (auto login = dynamic_cast<network::packet::s2c::login::LoginSuccessS2CPacket*>(packet.get())) {
                 nc.setState(network::NetworkState::PLAY);
+                join_.playerName = login->playerName;
+                join_.playerUuid = login->playerId;
                 loginComplete_ = true;
                 network::packet::c2s::play::ClientSettingsC2SPacket settings;
                 settings.viewDistance = 8;
@@ -120,7 +131,8 @@ void ConnectScreen::connect(const std::string& address, int port) {
                 data.viewDistance = std::max(2, std::min(join->viewDistance, 32));
                 data.gameMode = join->gameMode;
                 data.levelName = join->levelName.empty() ? serverInfo_.name : join->levelName;
-                data.playerName = username_;
+                data.playerName = join_.playerName.empty() ? username_ : join_.playerName;
+                data.playerUuid = join_.playerUuid;
                 join_ = data;
                 gameJoined_ = true;
                 return;
@@ -130,6 +142,9 @@ void ConnectScreen::connect(const std::string& address, int port) {
                 join_.spawnX = position->x;
                 join_.spawnY = position->y;
                 join_.spawnZ = position->z;
+                join_.spawnYaw = position->yaw;
+                join_.spawnPitch = position->pitch;
+                positionReceived_ = true;
                 network::packet::c2s::play::TeleportConfirmC2SPacket confirm;
                 confirm.teleportId = position->teleportId;
                 conn->send(confirm);
@@ -143,12 +158,18 @@ void ConnectScreen::connect(const std::string& address, int port) {
                 return;
             }
 
-            // Any other packet arriving during login is ignored; once the
-            // in-game screen takes over it re-installs the play handler.
+            // Unrecognized PLAY-state packets (above all the initial ChunkData
+            // stream) are buffered on the connection and replayed once the
+            // in-game screen installs its real handler — dropping them here
+            // left permanent holes in the world. Login-phase stragglers are
+            // still ignored.
+            if (nc.getState() == network::NetworkState::PLAY) {
+                nc.bufferEarlyPacket(std::move(packet));
+            }
         });
 
     connection_->setDisconnectCallback([this](const std::string& /*reason*/) {
-        if (!connectingCancelled_ && !transitioned_) {
+        if (!connectingCancelled_ && !transitioned_ && connectError_.empty()) {
             connectError_ = "Connection lost";
         }
     });
@@ -179,7 +200,10 @@ void ConnectScreen::connect(const std::string& address, int port) {
 
         // In Java: connection.send(new LoginHelloC2SPacket(profile))
         network::packet::c2s::login::LoginHelloC2SPacket loginHello;
-        loginHello.playerName = username_;
+        std::string loginName = username_;
+        std::transform(loginName.begin(), loginName.end(), loginName.begin(),
+            [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+        loginHello.playerName = loginName;
         connection_->send(loginHello);
 
         setStatus("Logging in...");

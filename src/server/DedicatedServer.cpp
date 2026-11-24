@@ -8,6 +8,9 @@
 #include "network/packet/GameJoinS2CPacket.h"
 #include "network/packet/ChatMessageS2CPacket.h"
 #include "block/Blocks.h"
+#include "inventory/ItemRegistry.h"
+#include "world/LootTables.h"
+#include "world/RecipeManager.h"
 #include "util/Logger.h"
 #include "world/ChunkSerializer.h"
 #include "world/WorldSaveHandler.h"
@@ -58,6 +61,10 @@ bool DedicatedServer::start(const Options& options, const std::string& assetRoot
     // Block names must be registered before any chunk generation, exactly as
     // the client does, so ChunkSerializer can look blocks up by name.
     block::Blocks::initialize(assetRoot + "/minecraft/blockstates");
+    // Loot tables and item ids are needed for block drops and chest loot.
+    inventory::ItemRegistry::initialize(std::filesystem::path(assetRoot));
+    ::world::LootTables::initialize(std::filesystem::path(assetRoot));
+    ::world::RecipeManager::initialize(std::filesystem::path(assetRoot));
 
     ::network::initializePacketRegistry();
 

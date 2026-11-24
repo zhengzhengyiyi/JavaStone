@@ -18,6 +18,9 @@ public:
     int item = 0; // Item ID
     int count = 0; // Stack size
     int damage = 0; // Item damage
+    // Custom display name decoded from the stack's NBT display.Name tag,
+    // already rendered to §-format text (empty = use the registry name).
+    std::string customName;
 
     ItemStack() = default;
     ItemStack(int item, int count, int damage = 0)

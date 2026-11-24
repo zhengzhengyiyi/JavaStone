@@ -34,6 +34,10 @@ public:
     ItemStack getSlotByIndex(int index) const;
     void setSlotByIndex(int index, const ItemStack& stack);
 
+    // Empties every slot (main, armor, off-hand). Used for remote servers,
+    // where the server's inventory sync is authoritative.
+    void clear();
+
     // Main inventory (36 slots: 9 hotbar + 27 main)
     std::array<ItemStack, MAIN_SIZE> main;
     // Armor inventory (4 slots: head, chest, legs, feet)

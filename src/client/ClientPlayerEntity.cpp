@@ -52,9 +52,10 @@ void ClientPlayerEntity::tickMovement(const ClientWorld& world) {
     }
     jumpWasDown_ = jumpDown_;
 
-    // Jump if key is held and we just touched the ground (matching Java's behavior)
-    // We track when we became on ground to prevent continuous velocity reset
-    if (jumpDown_ && onGround_ && !wasOnGround_) {
+    // Jump whenever the key is held and we're on the ground — like Java,
+    // which re-jumps on every landing so holding space auto-hops. The old
+    // !wasOnGround_ edge meant space did nothing while standing still.
+    if (jumpDown_ && onGround_) {
         velocity_.y = kJumpVelocity;
         // Add sprint momentum when jumping (matching Java lines 1544-1547)
         if (sprintToggled_) {

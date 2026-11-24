@@ -35,6 +35,14 @@
 #include "network/packet/DimensionChangeS2CPacket.h"
 #include "network/packet/EntityDespawnS2CPacket.h"
 #include "network/packet/BossBarS2CPacket.h"
+#include "network/packet/OpenChestS2CPacket.h"
+#include "network/packet/SetChestSlotC2SPacket.h"
+#include "network/packet/CloseContainerC2SPacket.h"
+#include "network/packet/OpenCraftingTableS2CPacket.h"
+#include "network/packet/CraftingResultS2CPacket.h"
+#include "network/packet/CraftingCursorS2CPacket.h"
+#include "network/packet/SetCraftingSlotC2SPacket.h"
+#include "network/packet/CraftResultC2SPacket.h"
 
 namespace network {
 
@@ -150,6 +158,26 @@ void initializePacketRegistry() {
             return std::make_unique<packet::s2c::play::BossBarS2CPacket>();
         });
 
+    // Private C++ extension: open a chest container with its 27 slots.
+    registry.registerPacket(NetworkState::PLAY, NetworkSide::CLIENTBOUND, 0x81,
+        []() -> std::unique_ptr<Packet> {
+            return std::make_unique<packet::s2c::play::OpenChestS2CPacket>();
+        });
+
+    // Private C++ extensions: crafting-table container (3x3 grid + result).
+    registry.registerPacket(NetworkState::PLAY, NetworkSide::CLIENTBOUND, 0x82,
+        []() -> std::unique_ptr<Packet> {
+            return std::make_unique<packet::s2c::play::OpenCraftingTableS2CPacket>();
+        });
+    registry.registerPacket(NetworkState::PLAY, NetworkSide::CLIENTBOUND, 0x83,
+        []() -> std::unique_ptr<Packet> {
+            return std::make_unique<packet::s2c::play::CraftingResultS2CPacket>();
+        });
+    registry.registerPacket(NetworkState::PLAY, NetworkSide::CLIENTBOUND, 0x84,
+        []() -> std::unique_ptr<Packet> {
+            return std::make_unique<packet::s2c::play::CraftingCursorS2CPacket>();
+        });
+
     // PLAY state - SERVERBOUND
     registry.registerPacket(NetworkState::PLAY, NetworkSide::SERVERBOUND, 0x03,
         []() -> std::unique_ptr<Packet> {
@@ -232,6 +260,26 @@ void initializePacketRegistry() {
     registry.registerPacket(NetworkState::PLAY, NetworkSide::SERVERBOUND, 0x7F,
         []() -> std::unique_ptr<Packet> {
             return std::make_unique<packet::c2s::play::SetInventorySlotC2SPacket>();
+        });
+
+    // Private C++ extensions for chest containers.
+    registry.registerPacket(NetworkState::PLAY, NetworkSide::SERVERBOUND, 0x80,
+        []() -> std::unique_ptr<Packet> {
+            return std::make_unique<packet::c2s::play::SetChestSlotC2SPacket>();
+        });
+    registry.registerPacket(NetworkState::PLAY, NetworkSide::SERVERBOUND, 0x81,
+        []() -> std::unique_ptr<Packet> {
+            return std::make_unique<packet::c2s::play::CloseContainerC2SPacket>();
+        });
+
+    // Private C++ extensions for the crafting-table container.
+    registry.registerPacket(NetworkState::PLAY, NetworkSide::SERVERBOUND, 0x82,
+        []() -> std::unique_ptr<Packet> {
+            return std::make_unique<packet::c2s::play::SetCraftingSlotC2SPacket>();
+        });
+    registry.registerPacket(NetworkState::PLAY, NetworkSide::SERVERBOUND, 0x83,
+        []() -> std::unique_ptr<Packet> {
+            return std::make_unique<packet::c2s::play::CraftResultC2SPacket>();
         });
 
     // Bundled Java NetworkState reference catalog. Entries below are comments

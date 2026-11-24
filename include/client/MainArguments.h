@@ -21,6 +21,7 @@ struct MainArguments {
     std::optional<std::string> assetIndex;
 
     std::string username;
+    bool usernameFromArgs = false;
     std::optional<std::string> uuid;
     std::string userProperties = "{}";
     std::string profileProperties = "{}";
@@ -33,5 +34,8 @@ struct MainArguments {
 
     static MainArguments parse(int argc, char* argv[]);
 };
+
+// Default offline-mode name: "Player" + a stable-per-install 3-digit suffix.
+std::string generateDefaultUsername();
 
 }

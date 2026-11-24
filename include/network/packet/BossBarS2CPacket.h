@@ -18,7 +18,8 @@ public:
         REMOVE = 1,
         UPDATE_PROGRESS = 2,
         UPDATE_NAME = 3,
-        UPDATE_COLOR = 4
+        UPDATE_COLOR = 4,
+        UPDATE_STYLE = 5
     };
 
     // Java BossBar.Color ordinals.
@@ -32,11 +33,21 @@ public:
         WHITE = 6
     };
 
+    // Java BossBar.Style ordinals.
+    enum Style : std::uint8_t {
+        PROGRESS = 0,      // smooth bar (Ender Dragon, Wither)
+        NOTCHED_6 = 1,
+        NOTCHED_10 = 2,
+        NOTCHED_12 = 3,
+        NOTCHED_20 = 4
+    };
+
     std::int64_t uuid = 0;
     std::uint8_t action = ADD;
     std::string title;
     float health = 1.0f;      // 0..1 for ADD / UPDATE_PROGRESS
     std::uint8_t color = PINK;
+    std::uint8_t style = PROGRESS;
 
     void read(PacketByteBuf& buf) override;
     void write(PacketByteBuf& buf) const override;

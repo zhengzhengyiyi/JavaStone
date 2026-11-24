@@ -1,6 +1,7 @@
 #include "world/structure/BuriedTreasureGenerator.h"
 
 #include "block/Blocks.h"
+#include "world/ChestLoot.h"
 #include "world/Heightmap.h"
 #include "world/gen/ChunkRandom.h"
 
@@ -96,6 +97,9 @@ void BuriedTreasureGenerator::generate(StructureContext& context) {
                 context.blocks[adjacent] = hasSupport ? sand : context.blocks[center];
             }
             setBlock(context, localX, y, localZ, chest);
+            ChestLoot::record(context.dimension, context.originX + localX, y,
+                              context.originZ + localZ,
+                              "chests/buried_treasure");
         }
     }
 }

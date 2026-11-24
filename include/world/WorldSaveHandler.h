@@ -60,6 +60,22 @@ struct SavedEntity {
     std::string itemIdentifier;
 };
 
+// One chest container's persisted contents (chests.dat per dimension).
+struct SavedChestItem {
+    int slot = 0;
+    int item = 0;
+    int count = 0;
+    int damage = 0;
+};
+struct SavedChest {
+    int x = 0;
+    int y = 0;
+    int z = 0;
+    std::string lootTable;   // "chests/..." recorded at worldgen
+    bool lootRolled = false; // true once the table has been rolled
+    std::vector<SavedChestItem> items;
+};
+
 struct SavedWorldMetadata {
     std::int64_t seed = 0;
     std::string gameMode = "survival";
@@ -111,6 +127,12 @@ public:
     // the dimension's whole entity set — callers pass every live entity.
     bool saveEntities(::world::Dimension dimension, const std::vector<SavedEntity>& entities);
     std::vector<SavedEntity> loadEntities(::world::Dimension dimension) const;
+
+    // Chest container persistence: <dim>/chests.dat holds every opened
+    // chest's contents (plus un-rolled loot tables) like Java's block-entity
+    // data in chunk NBT.
+    bool saveChests(::world::Dimension dimension, const std::vector<SavedChest>& chests);
+    std::vector<SavedChest> loadChests(::world::Dimension dimension) const;
 
     // Session lock methods
     void writeSessionLock();

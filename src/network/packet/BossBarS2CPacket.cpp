@@ -11,6 +11,7 @@ void BossBarS2CPacket::read(PacketByteBuf& buf) {
             title = buf.readString();
             health = buf.readFloat();
             color = buf.readUnsignedByte();
+            style = buf.readUnsignedByte();
             break;
         case UPDATE_PROGRESS:
             health = buf.readFloat();
@@ -20,6 +21,9 @@ void BossBarS2CPacket::read(PacketByteBuf& buf) {
             break;
         case UPDATE_COLOR:
             color = buf.readUnsignedByte();
+            break;
+        case UPDATE_STYLE:
+            style = buf.readUnsignedByte();
             break;
         default:
             break;
@@ -34,6 +38,7 @@ void BossBarS2CPacket::write(PacketByteBuf& buf) const {
             buf.writeString(title);
             buf.writeFloat(health);
             buf.writeByte(static_cast<std::int8_t>(color));
+            buf.writeByte(static_cast<std::int8_t>(style));
             break;
         case UPDATE_PROGRESS:
             buf.writeFloat(health);
@@ -43,6 +48,9 @@ void BossBarS2CPacket::write(PacketByteBuf& buf) const {
             break;
         case UPDATE_COLOR:
             buf.writeByte(static_cast<std::int8_t>(color));
+            break;
+        case UPDATE_STYLE:
+            buf.writeByte(static_cast<std::int8_t>(style));
             break;
         default:
             break;

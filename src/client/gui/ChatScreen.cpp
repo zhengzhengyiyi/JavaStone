@@ -23,11 +23,37 @@ ChatScreen::ChatScreen(std::shared_ptr<client::network::ClientPlayNetworkHandler
     , inputText_(std::move(initialText))
     , cursorPosition_(static_cast<int>(inputText_.size()))
     , autoSuggestions_(autoSuggestions) {
+    serverSuggestions_ = networkHandler_ && networkHandler_->usesVanillaJavaProtocol();
     updateSuggestions();
 }
 
 void ChatScreen::init(int width, int height) {
     Screen::init(width, height);
+}
+
+void ChatScreen::tick() {
+    Screen::tick();
+    if (!serverSuggestions_ || !networkHandler_) return;
+    const auto result = networkHandler_->pollCommandSuggestions();
+    if (!result || result->completionId != completionId_ || inputText_ != lastRequestedText_) {
+        return;
+    }
+    const std::int32_t start = result->start;
+    const std::int32_t length = result->length;
+    if (start < 0 || length < 0 ||
+        static_cast<std::size_t>(start) > inputText_.size() ||
+        static_cast<std::size_t>(start + length) > inputText_.size()) {
+        return;
+    }
+    suggestions_.clear();
+    suggestions_.reserve(result->suggestions.size());
+    const std::string prefix = inputText_.substr(0, static_cast<std::size_t>(start));
+    const std::string suffix = inputText_.substr(static_cast<std::size_t>(start + length));
+    for (const std::string& suggestion : result->suggestions) {
+        suggestions_.push_back(prefix + suggestion + suffix);
+    }
+    selectedSuggestion_ = 0;
+    suggestionWindowStart_ = 0;
 }
 
 void ChatScreen::render(const DrawContext& context, double mouseX, double mouseY) {
@@ -200,6 +226,21 @@ void ChatScreen::updateSuggestions() {
     suggestionWindowStart_ = 0;
     if (!autoSuggestions_ || cursorPosition_ != static_cast<int>(inputText_.size()) || inputText_.empty() ||
         inputText_.front() != '/') {
+        return;
+    }
+
+    if (serverSuggestions_ && networkHandler_) {
+        // Local literal completions from the server's command tree give
+        // instant feedback (including server-added commands); the server
+        // request below still supplies argument suggestions.
+        suggestions_ = networkHandler_->commandTreeLiteralSuggestions(inputText_);
+        selectedSuggestion_ = 0;
+        suggestionWindowStart_ = 0;
+        if (inputText_ != lastRequestedText_) {
+            lastRequestedText_ = inputText_;
+            ++completionId_;
+            networkHandler_->requestCommandCompletions(completionId_, inputText_);
+        }
         return;
     }
 

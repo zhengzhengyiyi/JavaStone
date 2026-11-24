@@ -12,6 +12,11 @@ public:
 
     std::int32_t entityId = 0;
     InteractionType type = InteractionType::ATTACK;
+    // Java 1.14.4 fields used only by the remote-protocol translator.
+    std::int32_t hand = 0; // MAIN_HAND = 0, OFF_HAND = 1
+    float hitPosX = 0.0f;
+    float hitPosY = 0.0f;
+    float hitPosZ = 0.0f;
 
     void read(PacketByteBuf& buf) override;
     void write(PacketByteBuf& buf) const override;

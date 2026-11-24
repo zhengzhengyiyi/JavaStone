@@ -1,7 +1,9 @@
 #include "render/PassiveAnimalRenderer.h"
 
 #include "entity/EntityType.h"
+#include "entity/EndCrystalEntity.h"
 #include "entity/PassiveAnimalEntity.h"
+#include "render/DragonModel.h"
 #include "render/EntityModel.h"
 #include "render/ShaderProgram.h"
 #include "render/TextureManager.h"
@@ -15,6 +17,7 @@
 
 #include <array>
 #include <cmath>
+#include <limits>
 #include <string>
 #include <vector>
 
@@ -50,8 +53,77 @@ void appendQuad(std::vector<float>& vertices,
     }
 }
 
-// Emits the six faces of one model box. UV args are pixel coords into the
-// texture, same convention as the old procedural animal models.
+// Emits the six faces of one model box from 8 corners (bit0 = xMax,
+// bit1 = yMax, bit2 = zMax), matching Java's Box polygons exactly:
+// vertex order and UV region per face come from
+// net.minecraft.client.model.Box (polygon[0..5]). UV args are pixel
+// coords into the texture; appendQuad takes (uMax, vMax, uMin, vMin)
+// because its corner-to-UV mapping is the transpose of Java's Quad remap.
+void appendPartFaces(std::vector<float>& vertices,
+                     const std::array<std::array<float, 3>, 8>& c,
+                     float u, float v, float w, float h, float d,
+                     float texScaleX, float texScaleY,
+                     float legPhase, float pivotX, float pivotY, float pivotZ) {
+    // +X face (Java polygon[0]): verts {v6,v2,v3,v7}, region
+    // u:[u+d+w, u+2d+w] v:[v+d, v+d+h]
+    appendQuad(vertices, {c[5], c[1], c[3], c[7]},
+               u + 2 * d + w, v + d + h, u + d + w, v + d,
+               texScaleX, texScaleY, legPhase, pivotX, pivotY, pivotZ);
+    // -X face (polygon[1]): verts {v,v5,v8,v4}, region
+    // u:[u, u+d] v:[v+d, v+d+h]
+    appendQuad(vertices, {c[0], c[4], c[6], c[2]},
+               u + d, v + d + h, u, v + d,
+               texScaleX, texScaleY, legPhase, pivotX, pivotY, pivotZ);
+    // Bottom / -Y face (polygon[2]): verts {v6,v5,v,v2}, region
+    // u:[u+d, u+d+w] v:[v, v+d]
+    appendQuad(vertices, {c[5], c[4], c[0], c[1]},
+               u + d + w, v + d, u + d, v,
+               texScaleX, texScaleY, legPhase, pivotX, pivotY, pivotZ);
+    // Top / +Y face (polygon[3]): verts {v3,v4,v8,v7}, region
+    // u:[u+d+w, u+d+2w] v:[v, v+d]
+    appendQuad(vertices, {c[3], c[2], c[6], c[7]},
+               u + d + 2 * w, v + d, u + d + w, v,
+               texScaleX, texScaleY, legPhase, pivotX, pivotY, pivotZ);
+    // -Z face (polygon[4]): verts {v2,v,v4,v3}, region
+    // u:[u+d, u+d+w] v:[v+d, v+d+h]
+    appendQuad(vertices, {c[1], c[0], c[2], c[3]},
+               u + d + w, v + d + h, u + d, v + d,
+               texScaleX, texScaleY, legPhase, pivotX, pivotY, pivotZ);
+    // +Z face (polygon[5]): verts {v5,v6,v7,v8}, region
+    // u:[u+2d+w, u+2d+2w] v:[v+d, v+d+h]
+    appendQuad(vertices, {c[4], c[5], c[7], c[6]},
+               u + 2 * d + 2 * w, v + d + h, u + 2 * d + w, v + d,
+               texScaleX, texScaleY, legPhase, pivotX, pivotY, pivotZ);
+}
+
+// Static per-part rotation (JSON "rot", degrees) baked into the corners:
+// v' = Ry(rotY) * Rx(rotX) * Rz(rotZ) * (v - pivot) + pivot, matching the
+// yaw convention of the vertex shader's instance rotation.
+void rotateCorner(float& x, float& y, float& z,
+                  float px, float py, float pz,
+                  float rotXDeg, float rotYDeg, float rotZDeg) {
+    x -= px; y -= py; z -= pz;
+    if (rotZDeg != 0.0f) {
+        const float rad = rotZDeg * static_cast<float>(M_PI / 180.0);
+        const float c = std::cos(rad), s = std::sin(rad);
+        const float nx = c * x - s * y, ny = s * x + c * y;
+        x = nx; y = ny;
+    }
+    if (rotXDeg != 0.0f) {
+        const float rad = rotXDeg * static_cast<float>(M_PI / 180.0);
+        const float c = std::cos(rad), s = std::sin(rad);
+        const float ny = c * y - s * z, nz = s * y + c * z;
+        y = ny; z = nz;
+    }
+    if (rotYDeg != 0.0f) {
+        const float rad = rotYDeg * static_cast<float>(M_PI / 180.0);
+        const float c = std::cos(rad), s = std::sin(rad);
+        const float nx = c * x + s * z, nz = -s * x + c * z;
+        x = nx; z = nz;
+    }
+    x += px; y += py; z += pz;
+}
+
 void appendPart(std::vector<float>& vertices, const EntityModelPart& p,
                 float texScaleX, float texScaleY) {
     const float minX = p.minX, minY = p.minY, minZ = p.minZ;
@@ -59,21 +131,88 @@ void appendPart(std::vector<float>& vertices, const EntityModelPart& p,
     const float u = static_cast<float>(p.u), v = static_cast<float>(p.v);
     const float w = static_cast<float>(p.w), h = static_cast<float>(p.h);
     const float d = static_cast<float>(p.d);
-    const float faceTop = v + d;
-    const float faceBottom = faceTop + h;
     const float lp = p.legPhase, px = p.pivotX, py = p.pivotY, pz = p.pivotZ;
-    appendQuad(vertices, {{{minX,minY,maxZ},{maxX,minY,maxZ},{maxX,maxY,maxZ},{minX,maxY,maxZ}}},
-               u + d, faceTop, u + d + w, faceBottom, texScaleX, texScaleY, lp, px, py, pz);
-    appendQuad(vertices, {{{maxX,minY,minZ},{minX,minY,minZ},{minX,maxY,minZ},{maxX,maxY,minZ}}},
-               u + d + w + d, faceTop, u + d + w + d + w, faceBottom, texScaleX, texScaleY, lp, px, py, pz);
-    appendQuad(vertices, {{{maxX,minY,maxZ},{maxX,minY,minZ},{maxX,maxY,minZ},{maxX,maxY,maxZ}}},
-               u, faceTop, u + d, faceBottom, texScaleX, texScaleY, lp, px, py, pz);
-    appendQuad(vertices, {{{minX,minY,minZ},{minX,minY,maxZ},{minX,maxY,maxZ},{minX,maxY,minZ}}},
-               u + d + w, faceTop, u + d + w + d, faceBottom, texScaleX, texScaleY, lp, px, py, pz);
-    appendQuad(vertices, {{{minX,maxY,maxZ},{maxX,maxY,maxZ},{maxX,maxY,minZ},{minX,maxY,minZ}}},
-               u + d, v, u + d + w, v + d, texScaleX, texScaleY, lp, px, py, pz);
-    appendQuad(vertices, {{{minX,minY,minZ},{maxX,minY,minZ},{maxX,minY,maxZ},{minX,minY,maxZ}}},
-               u + d + w, v, u + d + w + w, v + d, texScaleX, texScaleY, lp, px, py, pz);
+    // Corner index: bit0 = xMax, bit1 = yMax, bit2 = zMax.
+    std::array<std::array<float, 3>, 8> c = {{
+        {minX, minY, minZ}, {maxX, minY, minZ},
+        {minX, maxY, minZ}, {maxX, maxY, minZ},
+        {minX, minY, maxZ}, {maxX, minY, maxZ},
+        {minX, maxY, maxZ}, {maxX, maxY, maxZ},
+    }};
+    if (p.rotX != 0.0f || p.rotY != 0.0f || p.rotZ != 0.0f) {
+        for (auto& corner : c)
+            rotateCorner(corner[0], corner[1], corner[2],
+                         p.pivotX, p.pivotY, p.pivotZ, p.rotX, p.rotY, p.rotZ);
+    }
+    appendPartFaces(vertices, c, u, v, w, h, d, texScaleX, texScaleY,
+                    lp, px, py, pz);
+}
+
+// ---- End crystal (Java EndCrystalEntityModel) ----
+// Column-major 4x4 for transforming cuboid corners on the CPU.
+struct Mat4 { float m[16]; };
+
+Mat4 matIdentity() {
+    Mat4 r{};
+    r.m[0] = r.m[5] = r.m[10] = r.m[15] = 1.0f;
+    return r;
+}
+Mat4 matMultiply(const Mat4& a, const Mat4& b) {
+    Mat4 r{};
+    for (int col = 0; col < 4; ++col)
+        for (int row = 0; row < 4; ++row)
+            for (int k = 0; k < 4; ++k)
+                r.m[col * 4 + row] += a.m[k * 4 + row] * b.m[col * 4 + k];
+    return r;
+}
+Mat4 matTranslate(float x, float y, float z) {
+    Mat4 r = matIdentity();
+    r.m[12] = x; r.m[13] = y; r.m[14] = z;
+    return r;
+}
+Mat4 matScale(float s) {
+    Mat4 r = matIdentity();
+    r.m[0] = r.m[5] = r.m[10] = s;
+    return r;
+}
+Mat4 matRotateY(float rad) {
+    Mat4 r = matIdentity();
+    const float c = std::cos(rad), s = std::sin(rad);
+    r.m[0] = c; r.m[2] = -s; r.m[8] = s; r.m[10] = c;
+    return r;
+}
+Mat4 matRotateAxis(float rad, float ax, float ay, float az) {
+    const float c = std::cos(rad), s = std::sin(rad), t = 1.0f - c;
+    Mat4 r = matIdentity();
+    r.m[0]  = t * ax * ax + c;     r.m[4]  = t * ax * ay - s * az; r.m[8]  = t * ax * az + s * ay;
+    r.m[1]  = t * ax * ay + s * az; r.m[5]  = t * ay * ay + c;     r.m[9]  = t * ay * az - s * ax;
+    r.m[2]  = t * ax * az - s * ay; r.m[6]  = t * ay * az + s * ax; r.m[10] = t * az * az + c;
+    return r;
+}
+void matTransform(const Mat4& m, float& x, float& y, float& z) {
+    const float ox = x, oy = y, oz = z;
+    x = m.m[0] * ox + m.m[4] * oy + m.m[8] * oz + m.m[12];
+    y = m.m[1] * ox + m.m[5] * oy + m.m[9] * oz + m.m[13];
+    z = m.m[2] * ox + m.m[6] * oy + m.m[10] * oz + m.m[14];
+}
+
+// Emits one crystal cuboid: Java cuboid coords are pixels, rendered at
+// scale 0.0625 then doubled by the outer glScalef(2) -> 0.125 blocks/px.
+void emitCrystalPart(std::vector<float>& vertices, const Mat4& m,
+                     float x0, float y0, float z0,
+                     float x1, float y1, float z1,
+                     float u, float v, float w, float h, float d,
+                     float texScaleX, float texScaleY) {
+    const float xs[2] = {x0 * 0.125f, x1 * 0.125f};
+    const float ys[2] = {y0 * 0.125f, y1 * 0.125f};
+    const float zs[2] = {z0 * 0.125f, z1 * 0.125f};
+    std::array<std::array<float, 3>, 8> c;
+    for (int i = 0; i < 8; ++i) {
+        c[i] = {xs[i & 1], ys[(i >> 1) & 1], zs[(i >> 2) & 1]};
+        matTransform(m, c[i][0], c[i][1], c[i][2]);
+    }
+    appendPartFaces(vertices, c, u, v, w, h, d, texScaleX, texScaleY,
+                    -1.0f, 0.0f, 0.0f, 0.0f);
 }
 
 void setVertexAttribs() {
@@ -174,8 +313,11 @@ void main() {
 )glsl";
     program_ = std::make_unique<ShaderProgram>(vertexShader, fragmentShader);
     textures_ = std::make_unique<TextureManager>(assetRoot);
+    dragonModel_ = std::make_unique<DragonModel>();
+    dragonVertices_.reserve(8192);
     glGenVertexArrays(1, &vertexArray_);
     glGenBuffers(1, &instanceBuffer_);
+    glGenBuffers(1, &dragonVertexBuffer_);
     glBindVertexArray(vertexArray_);
     glBindBuffer(GL_ARRAY_BUFFER, instanceBuffer_);
     setInstanceAttribs();
@@ -218,16 +360,36 @@ PassiveAnimalRenderer::ModelBatch& PassiveAnimalRenderer::batchFor(const EntityM
 void PassiveAnimalRenderer::render(const std::array<float, 16>& viewProjection,
                                    double cameraX, double cameraY, double cameraZ,
                                    const std::vector<std::shared_ptr<entity::PassiveAnimalEntity>>& animals) {
-    if (!program_ || !textures_ || animals.empty()) return;
+    if (!program_ || !textures_ || animals.empty()) {
+        dragonPartBoxes_.clear();
+        return;
+    }
+    dragonPartBoxes_.clear();
     for (auto& [model, batch] : batches_) (void)model, batch.instances.clear();
     // 160 covers the Ender Dragon's orbit (~126 blocks from the End
     // arrival point at (100,0)); ordinary mobs are unaffected since they
     // despawn well inside this range anyway.
     constexpr double maxRenderDistanceSquared = 160.0 * 160.0;
+    std::vector<const entity::PassiveAnimalEntity*> dragons;
+    std::vector<const entity::PassiveAnimalEntity*> crystals;
+    std::vector<const entity::PassiveAnimalEntity*> fireballs;
+    for (const auto& animal : animals) {
+        const auto* type = animal ? animal->getType() : nullptr;
+        if (!type) continue;
+        if (type->identifier == "minecraft:ender_dragon") {
+            dragons.push_back(animal.get());
+        } else if (type->identifier == "minecraft:ender_crystal") {
+            crystals.push_back(animal.get());
+        } else if (type->identifier == "minecraft:small_fireball") {
+            fireballs.push_back(animal.get());
+        }
+    }
     for (const auto& animal : animals) {
         if (!animal || animal->isDead()) continue;
         const auto* type = animal->getType();
-        if (!type) continue;
+        if (!type || type->identifier == "minecraft:ender_dragon" ||
+            type->identifier == "minecraft:ender_crystal" ||
+            type->identifier == "minecraft:small_fireball") continue;
         const std::string_view modelId = type->model.empty()
             ? std::string_view(type->identifier) : std::string_view(type->model);
         const EntityModel* model = EntityModels::forModelId(modelId);
@@ -279,7 +441,7 @@ void PassiveAnimalRenderer::render(const std::array<float, 16>& viewProjection,
         (void)model;
         hasVertices = hasVertices || !batch.instances.empty();
     }
-    if (!hasVertices) return;
+    if (!hasVertices && dragons.empty() && crystals.empty()) return;
     program_->use();
     program_->setUniformMatrix4("viewProjection", viewProjection.data());
     program_->setUniform("animalTexture", 0);
@@ -307,9 +469,352 @@ void PassiveAnimalRenderer::render(const std::array<float, 16>& viewProjection,
                 static_cast<GLsizei>(batch.instances.size() / 7));
         }
     }
+    for (const auto* dragon : dragons) {
+        if (dragon && !dragon->isDead()) renderDragon(*dragon, viewProjection);
+    }
+    for (const auto* crystal : crystals) {
+        if (crystal && !crystal->isDead()) renderCrystal(*crystal, viewProjection);
+    }
+    // Crystal->dragon charge beams: the server heals the dragon from the
+    // nearest crystal inside a 32-block cuboid; mirror that pick here so
+    // only the connected crystal draws its beam (Java connectedCrystal).
+    for (const auto* dragon : dragons) {
+        if (!dragon || dragon->isDead()) continue;
+        const entity::PassiveAnimalEntity* best = nullptr;
+        double bestDist = std::numeric_limits<double>::max();
+        for (const auto* crystal : crystals) {
+            if (!crystal || crystal->isDead()) continue;
+            const double cdx = crystal->getX() - dragon->getX();
+            const double cdy = crystal->getY() - dragon->getY();
+            const double cdz = crystal->getZ() - dragon->getZ();
+            if (std::abs(cdx) > 32.0 || std::abs(cdy) > 32.0 ||
+                std::abs(cdz) > 32.0) continue;
+            const double d2 = cdx * cdx + cdy * cdy + cdz * cdz;
+            if (d2 < bestDist) { bestDist = d2; best = crystal; }
+        }
+        if (best) {
+            renderCrystalBeam(*best, *dragon, viewProjection,
+                              cameraX, cameraY, cameraZ);
+        }
+    }
+    for (const auto* fireball : fireballs) {
+        if (fireball && !fireball->isDead()) {
+            renderFireball(*fireball, viewProjection, cameraX, cameraY, cameraZ);
+        }
+    }
     glDisable(GL_BLEND);
     glBindVertexArray(0);
     ShaderProgram::stopUsing();
+}
+
+void PassiveAnimalRenderer::renderDragon(
+    const entity::PassiveAnimalEntity& dragon,
+    const std::array<float, 16>& viewProjection) {
+    if (!dragonModel_) return;
+    dragonVertices_.clear();
+    dragonLocalBoxes_.clear();
+    dragonModel_->buildVertices(dragon, dragonVertices_, &dragonLocalBoxes_);
+    if (dragonVertices_.empty()) return;
+
+    constexpr const char* dragonTexture =
+        "minecraft/textures/entity/enderdragon/dragon.png";
+    if (!textures_->getTexture(dragonTexture)) {
+        textures_->loadTexture(dragonTexture);
+    }
+
+    glBindBuffer(GL_ARRAY_BUFFER, dragonVertexBuffer_);
+    glBufferData(GL_ARRAY_BUFFER,
+        static_cast<GLsizeiptr>(dragonVertices_.size() * sizeof(float)),
+        dragonVertices_.data(), GL_STREAM_DRAW);
+    setVertexAttribs();
+
+    const float instance[7] = {
+        static_cast<float>(dragon.getX()),
+        static_cast<float>(dragon.getY()),
+        static_cast<float>(dragon.getZ()),
+        dragon.isHurt() ? 1.0f : 0.0f,
+        dragon.getYaw() * static_cast<float>(M_PI / 180.0),
+        dragon.getWalkPhase(),
+        dragon.getWalkSwing(),
+    };
+    glBindBuffer(GL_ARRAY_BUFFER, instanceBuffer_);
+    glBufferData(GL_ARRAY_BUFFER, sizeof(instance), instance, GL_STREAM_DRAW);
+    setInstanceAttribs();
+
+    textures_->bindTexture(dragonTexture);
+    glDrawArraysInstanced(GL_TRIANGLES, 0,
+        static_cast<GLsizei>(dragonVertices_.size() / 9), 1);
+
+    // Cache world-space part boxes for the F3+B hitbox pass — same
+    // yaw/position transform the instanced vertex shader applies.
+    const double yaw = static_cast<double>(dragon.getYaw()) * (M_PI / 180.0);
+    const double cy = std::cos(yaw), sy = std::sin(yaw);
+    const double px = dragon.getX(), py = dragon.getY(), pz = dragon.getZ();
+    auto& worldBoxes = dragonPartBoxes_[dragon.getId()];
+    worldBoxes.clear();
+    worldBoxes.reserve(dragonLocalBoxes_.size());
+    for (const auto& lb : dragonLocalBoxes_) {
+        double loX = 1e300, loY = 1e300, loZ = 1e300;
+        double hiX = -1e300, hiY = -1e300, hiZ = -1e300;
+        for (int i = 0; i < 8; ++i) {
+            const double lx = (i & 1) ? lb.x2 : lb.x1;
+            const double ly = (i & 2) ? lb.y2 : lb.y1;
+            const double lz = (i & 4) ? lb.z2 : lb.z1;
+            const double wx = lx * cy - lz * sy + px;
+            const double wy = ly + py;
+            const double wz = lx * sy + lz * cy + pz;
+            loX = std::min(loX, wx); hiX = std::max(hiX, wx);
+            loY = std::min(loY, wy); hiY = std::max(hiY, wy);
+            loZ = std::min(loZ, wz); hiZ = std::max(hiZ, wz);
+        }
+        worldBoxes.emplace_back(loX, loY, loZ, hiX, hiY, hiZ);
+    }
+}
+
+const std::vector<Math::Box>* PassiveAnimalRenderer::dragonPartBoxes(
+    int entityId) const {
+    const auto it = dragonPartBoxes_.find(entityId);
+    return it == dragonPartBoxes_.end() ? nullptr : &it->second;
+}
+
+void PassiveAnimalRenderer::renderCrystal(
+    const entity::PassiveAnimalEntity& crystal,
+    const std::array<float, 16>& viewProjection) {
+    crystalVertices_.clear();
+    // Java EnderCrystalEntityRenderer/EndCrystalEntityModel: i is the
+    // entity age in ticks, j the bounce factor; the model spins the
+    // glass around Y while bobbing, with two nested 60-degree facets.
+    const float ageTicks = static_cast<float>(crystal.getAgeSeconds() * 20.0);
+    const float bounce = std::sin(ageTicks * 0.2f) * 0.5f + 0.5f;
+    const float j = bounce * bounce + bounce;
+    const float spinDeg = ageTicks * 3.0f;
+    const float bobY = 1.6f + 0.4f * j;   // (0.8 + j*0.2) * outer scale 2
+    constexpr float kAxisX = 0.7071f, kAxisZ = 0.7071f;
+    const float facetRad = 60.0f * static_cast<float>(M_PI / 180.0);
+    const float spinRad = spinDeg * static_cast<float>(M_PI / 180.0);
+
+    // Outer glScalef(2) + translatef(0,-0.5,0) -> -1 block base offset.
+    const Mat4 base = matTranslate(0.0f, -1.0f, 0.0f);
+    const Mat4 facet = matRotateAxis(facetRad, kAxisX, 0.0f, kAxisZ);
+    const Mat4 spin = matMultiply(base, matMultiply(matRotateY(spinRad),
+        matMultiply(matTranslate(0.0f, bobY, 0.0f), facet)));
+    const Mat4 glassInner = matMultiply(spin,
+        matMultiply(matScale(0.875f), facet));
+    const Mat4 cubeFrame = matMultiply(glassInner,
+        matMultiply(matScale(0.875f), facet));
+
+    // end_crystal.png is 128x64.
+    constexpr float texScaleX = 1.0f / 128.0f;
+    constexpr float texScaleY = 1.0f / 64.0f;
+    // Draw order matters: the solid core cube must land in the depth
+    // buffer before the mostly-transparent glass shells, or the glass's
+    // depth writes occlude it and only the frame texture remains visible.
+    // Java's glass faces are picture frames — the opaque cube is the body.
+    emitCrystalPart(crystalVertices_, cubeFrame,
+                    -4.0f, -4.0f, -4.0f, 4.0f, 4.0f, 4.0f,
+                    32.0f, 0.0f, 8.0f, 8.0f, 8.0f, texScaleX, texScaleY);
+    emitCrystalPart(crystalVertices_, glassInner,
+                    -4.0f, -4.0f, -4.0f, 4.0f, 4.0f, 4.0f,
+                    0.0f, 0.0f, 8.0f, 8.0f, 8.0f, texScaleX, texScaleY);
+    emitCrystalPart(crystalVertices_, spin,
+                    -4.0f, -4.0f, -4.0f, 4.0f, 4.0f, 4.0f,
+                    0.0f, 0.0f, 8.0f, 8.0f, 8.0f, texScaleX, texScaleY);
+    // Base plate only when Java's SHOW_BOTTOM is set (spike crystals sit
+    // on the bedrock cap; player-placed crystals suppress it).
+    const auto* crystalEntity =
+        dynamic_cast<const entity::EndCrystalEntity*>(&crystal);
+    if (!crystalEntity || crystalEntity->getShowBottom()) {
+        emitCrystalPart(crystalVertices_, base,
+                        -6.0f, 0.0f, -6.0f, 6.0f, 4.0f, 6.0f,
+                        0.0f, 16.0f, 12.0f, 4.0f, 12.0f, texScaleX, texScaleY);
+    }
+    if (crystalVertices_.empty()) return;
+
+    constexpr const char* crystalTexture =
+        "minecraft/textures/entity/end_crystal/end_crystal.png";
+    if (!textures_->getTexture(crystalTexture)) {
+        textures_->loadTexture(crystalTexture);
+    }
+
+    glBindBuffer(GL_ARRAY_BUFFER, dragonVertexBuffer_);
+    glBufferData(GL_ARRAY_BUFFER,
+        static_cast<GLsizeiptr>(crystalVertices_.size() * sizeof(float)),
+        crystalVertices_.data(), GL_STREAM_DRAW);
+    setVertexAttribs();
+
+    const float instance[7] = {
+        static_cast<float>(crystal.getX()),
+        static_cast<float>(crystal.getY()),
+        static_cast<float>(crystal.getZ()),
+        crystal.isHurt() ? 1.0f : 0.0f,
+        crystal.getYaw() * static_cast<float>(M_PI / 180.0),
+        crystal.getWalkPhase(),
+        crystal.getWalkSwing(),
+    };
+    glBindBuffer(GL_ARRAY_BUFFER, instanceBuffer_);
+    glBufferData(GL_ARRAY_BUFFER, sizeof(instance), instance, GL_STREAM_DRAW);
+    setInstanceAttribs();
+
+    textures_->bindTexture(crystalTexture);
+    glDrawArraysInstanced(GL_TRIANGLES, 0,
+        static_cast<GLsizei>(crystalVertices_.size() / 9), 1);
+}
+
+namespace {
+
+// Emits one world-space quad (two triangles) into the FX vertex stream.
+// Layout matches setVertexAttribs: pos(3) + uv(2) + legPhase(1) + pivot(3).
+// Corners go p0->p1->p2->p3 around the quad; uvs map p0=(0,0), p1=(1,0),
+// p2=(1,1), p3=(0,1) so v runs along the quad length for beams.
+void emitQuad(std::vector<float>& vertices,
+              const double p[4][3]) {
+    const float uvs[4][2] = {{0, 0}, {1, 0}, {1, 1}, {0, 1}};
+    const int tris[6] = {0, 1, 2, 0, 2, 3};
+    for (int i : tris) {
+        vertices.push_back(static_cast<float>(p[i][0]));
+        vertices.push_back(static_cast<float>(p[i][1]));
+        vertices.push_back(static_cast<float>(p[i][2]));
+        vertices.push_back(uvs[i][0]);
+        vertices.push_back(uvs[i][1]);
+        vertices.push_back(-1.0f);   // legPhase: rigid geometry
+        vertices.push_back(0.0f);
+        vertices.push_back(0.0f);
+        vertices.push_back(0.0f);
+    }
+}
+
+// Quad spanning start->end with a half-width vector `w` perpendicular
+// to the beam (the beam's "thickness").
+void emitBeamQuad(std::vector<float>& vertices,
+                  double sx, double sy, double sz,
+                  double ex, double ey, double ez,
+                  double wx, double wy, double wz) {
+    const double p[4][3] = {
+        {sx - wx, sy - wy, sz - wz}, {sx + wx, sy + wy, sz + wz},
+        {ex + wx, ey + wy, ez + wz}, {ex - wx, ey - wy, ez - wz},
+    };
+    emitQuad(vertices, p);
+}
+
+} // namespace
+
+void PassiveAnimalRenderer::renderCrystalBeam(
+    const entity::PassiveAnimalEntity& crystal,
+    const entity::PassiveAnimalEntity& dragon,
+    const std::array<float, 16>& viewProjection,
+    double cameraX, double cameraY, double cameraZ) {
+    fxVertices_.clear();
+    const double sx = crystal.getX(), sy = crystal.getY() + 1.0, sz = crystal.getZ();
+    const double ex = dragon.getX(), ey = dragon.getY() + 1.5, ez = dragon.getZ();
+    double dx = ex - sx, dy = ey - sy, dz = ez - sz;
+    const double len = std::sqrt(dx * dx + dy * dy + dz * dz);
+    if (len < 0.5) return;
+    dx /= len; dy /= len; dz /= len;
+
+    // Two crossed ribbons: one faces the camera, one is perpendicular,
+    // so the beam reads as a volume from any angle (Java draws a
+    // camera-aware beam quad strip; this is the cheap equivalent).
+    const double midX = (sx + ex) * 0.5, midY = (sy + ey) * 0.5,
+                 midZ = (sz + ez) * 0.5;
+    double vx = cameraX - midX, vy = cameraY - midY, vz = cameraZ - midZ;
+    const double vlen = std::sqrt(vx * vx + vy * vy + vz * vz);
+    if (vlen < 1.0e-6) return;
+    vx /= vlen; vy /= vlen; vz /= vlen;
+    // rightA = normalize(cross(dir, view)); degenerate when looking
+    // straight down the beam -> fall back to a fixed perpendicular.
+    double ax = dy * vz - dz * vy, ay = dz * vx - dx * vz, az = dx * vy - dy * vx;
+    double alen = std::sqrt(ax * ax + ay * ay + az * az);
+    if (alen < 1.0e-4) { ax = 0.0; ay = 1.0; az = 0.0; alen = 1.0; }
+    ax /= alen; ay /= alen; az /= alen;
+    // rightB = normalize(cross(dir, rightA)).
+    const double bx = dy * az - dz * ay, by = dz * ax - dx * az, bz = dx * ay - dy * ax;
+    constexpr double halfWidth = 0.1;
+    emitBeamQuad(fxVertices_, sx, sy, sz, ex, ey, ez,
+                 ax * halfWidth, ay * halfWidth, az * halfWidth);
+    emitBeamQuad(fxVertices_, sx, sy, sz, ex, ey, ez,
+                 bx * halfWidth, by * halfWidth, bz * halfWidth);
+    if (fxVertices_.empty()) return;
+
+    constexpr const char* beamTexture =
+        "minecraft/textures/entity/end_crystal/end_crystal_beam.png";
+    if (!textures_->getTexture(beamTexture)) {
+        textures_->loadTexture(beamTexture);
+    }
+
+    glBindBuffer(GL_ARRAY_BUFFER, dragonVertexBuffer_);
+    glBufferData(GL_ARRAY_BUFFER,
+        static_cast<GLsizeiptr>(fxVertices_.size() * sizeof(float)),
+        fxVertices_.data(), GL_STREAM_DRAW);
+    setVertexAttribs();
+    const float instance[7] = {0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f};
+    glBindBuffer(GL_ARRAY_BUFFER, instanceBuffer_);
+    glBufferData(GL_ARRAY_BUFFER, sizeof(instance), instance, GL_STREAM_DRAW);
+    setInstanceAttribs();
+    glDepthMask(GL_FALSE);
+    textures_->bindTexture(beamTexture);
+    glDrawArraysInstanced(GL_TRIANGLES, 0,
+        static_cast<GLsizei>(fxVertices_.size() / 9), 1);
+    glDepthMask(GL_TRUE);
+    (void)viewProjection;
+}
+
+void PassiveAnimalRenderer::renderFireball(
+    const entity::PassiveAnimalEntity& fireball,
+    const std::array<float, 16>& viewProjection,
+    double cameraX, double cameraY, double cameraZ) {
+    fxVertices_.clear();
+    const double cx = fireball.getX();
+    const double cy = fireball.getY() + 0.25;
+    const double cz = fireball.getZ();
+    // Camera-facing billboard: normal points at the camera.
+    double nx = cameraX - cx, ny = cameraY - cy, nz = cameraZ - cz;
+    const double nlen = std::sqrt(nx * nx + ny * ny + nz * nz);
+    if (nlen < 1.0e-6) return;
+    nx /= nlen; ny /= nlen; nz /= nlen;
+    // right = normalize(cross(normal, worldUp)) = normalize((-nz, 0, nx))
+    double rx = -nz, ry = 0.0, rz = nx;
+    const double rlen = std::sqrt(rx * rx + ry * ry + rz * rz);
+    if (rlen < 1.0e-4) return;
+    rx /= rlen; ry /= rlen; rz /= rlen;
+    // up2 = cross(right, normal)
+    const double ux = ry * nz - rz * ny;
+    const double uy = rz * nx - rx * nz;
+    const double uz = rx * ny - ry * nx;
+    constexpr double half = 0.3;
+    const double p[4][3] = {
+        {cx - rx * half - ux * half, cy - ry * half - uy * half,
+         cz - rz * half - uz * half},
+        {cx + rx * half - ux * half, cy + ry * half - uy * half,
+         cz + rz * half - uz * half},
+        {cx + rx * half + ux * half, cy + ry * half + uy * half,
+         cz + rz * half + uz * half},
+        {cx - rx * half + ux * half, cy - ry * half + uy * half,
+         cz - rz * half + uz * half},
+    };
+    emitQuad(fxVertices_, p);
+    if (fxVertices_.empty()) return;
+
+    constexpr const char* fireballTexture =
+        "minecraft/textures/entity/enderdragon/dragon_fireball.png";
+    if (!textures_->getTexture(fireballTexture)) {
+        textures_->loadTexture(fireballTexture);
+    }
+
+    glBindBuffer(GL_ARRAY_BUFFER, dragonVertexBuffer_);
+    glBufferData(GL_ARRAY_BUFFER,
+        static_cast<GLsizeiptr>(fxVertices_.size() * sizeof(float)),
+        fxVertices_.data(), GL_STREAM_DRAW);
+    setVertexAttribs();
+    const float instance[7] = {0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f};
+    glBindBuffer(GL_ARRAY_BUFFER, instanceBuffer_);
+    glBufferData(GL_ARRAY_BUFFER, sizeof(instance), instance, GL_STREAM_DRAW);
+    setInstanceAttribs();
+    glDepthMask(GL_FALSE);
+    textures_->bindTexture(fireballTexture);
+    glDrawArraysInstanced(GL_TRIANGLES, 0,
+        static_cast<GLsizei>(fxVertices_.size() / 9), 1);
+    glDepthMask(GL_TRUE);
+    (void)viewProjection;
 }
 
 void PassiveAnimalRenderer::shutdown() {
@@ -323,6 +828,10 @@ void PassiveAnimalRenderer::shutdown() {
     if (instanceBuffer_ != 0) {
         glDeleteBuffers(1, &instanceBuffer_);
         instanceBuffer_ = 0;
+    }
+    if (dragonVertexBuffer_ != 0) {
+        glDeleteBuffers(1, &dragonVertexBuffer_);
+        dragonVertexBuffer_ = 0;
     }
     if (vertexArray_ != 0) {
         glDeleteVertexArrays(1, &vertexArray_);

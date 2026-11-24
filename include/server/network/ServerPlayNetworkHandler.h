@@ -12,6 +12,10 @@
 #include "network/packet/ClientCommandC2SPacket.h"
 #include "network/packet/PlayerInteractEntityC2SPacket.h"
 #include "network/packet/SetInventorySlotC2SPacket.h"
+#include "network/packet/SetChestSlotC2SPacket.h"
+#include "network/packet/CloseContainerC2SPacket.h"
+#include "network/packet/SetCraftingSlotC2SPacket.h"
+#include "network/packet/CraftResultC2SPacket.h"
 #include "network/Packet.h"
 #include "inventory/ItemStack.h"
 #include "server/command/CommandManager.h"
@@ -40,6 +44,10 @@ public:
     using ItemUseCallback = std::function<void(const ::network::packet::c2s::play::PlayerInteractItemC2SPacket&)>;
     using SelectedSlotCallback = std::function<void(int)>;
     using InventorySlotCallback = std::function<void(int, const inventory::ItemStack&)>;
+    using ChestSlotCallback = std::function<void(int, const inventory::ItemStack&)>;
+    using CraftingSlotCallback = std::function<void(int, const inventory::ItemStack&)>;
+    using CraftResultCallback = std::function<void(const inventory::ItemStack&)>;
+    using CloseContainerCallback = std::function<void()>;
     using EntityAttackCallback = std::function<bool(int, float, float, float, bool, bool, bool)>;
     using RespawnCallback = std::function<void()>;
 
@@ -61,6 +69,10 @@ public:
     void onClientCommand(const ::network::packet::c2s::play::ClientCommandC2SPacket& packet) override;
     void onPlayerInteractEntity(const ::network::packet::c2s::play::PlayerInteractEntityC2SPacket& packet) override;
     void onSetInventorySlot(const ::network::packet::c2s::play::SetInventorySlotC2SPacket& packet);
+    void onSetChestSlot(const ::network::packet::c2s::play::SetChestSlotC2SPacket& packet);
+    void onSetCraftingSlot(const ::network::packet::c2s::play::SetCraftingSlotC2SPacket& packet);
+    void onCraftResult(const ::network::packet::c2s::play::CraftResultC2SPacket& packet);
+    void onCloseContainer(const ::network::packet::c2s::play::CloseContainerC2SPacket& packet);
 
     // Outgoing: send messages to client
     void sendChatMessage(const std::string& message);
@@ -80,6 +92,10 @@ public:
     void setItemUseCallback(ItemUseCallback callback);
     void setSelectedSlotCallback(SelectedSlotCallback callback);
     void setInventorySlotCallback(InventorySlotCallback callback);
+    void setChestSlotCallback(ChestSlotCallback callback);
+    void setCraftingSlotCallback(CraftingSlotCallback callback);
+    void setCraftResultCallback(CraftResultCallback callback);
+    void setCloseContainerCallback(CloseContainerCallback callback);
     void setEntityAttackCallback(EntityAttackCallback callback);
     void setRespawnCallback(RespawnCallback callback);
 
@@ -95,6 +111,10 @@ private:
     ItemUseCallback itemUseCallback_;
     SelectedSlotCallback selectedSlotCallback_;
     InventorySlotCallback inventorySlotCallback_;
+    ChestSlotCallback chestSlotCallback_;
+    CraftingSlotCallback craftingSlotCallback_;
+    CraftResultCallback craftResultCallback_;
+    CloseContainerCallback closeContainerCallback_;
     EntityAttackCallback entityAttackCallback_;
     RespawnCallback respawnCallback_;
     double playerX_ = 0.0;

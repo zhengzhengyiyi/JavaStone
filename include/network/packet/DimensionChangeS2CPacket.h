@@ -16,6 +16,9 @@ namespace network::packet::s2c::play {
 class DimensionChangeS2CPacket final : public Packet {
 public:
     std::string dimension;
+    // Java PlayerRespawn game mode (0 survival, 1 creative, 2 adventure,
+    // 3 spectator); -1 when the sender did not provide one.
+    std::int32_t gameMode = -1;
 
     void read(PacketByteBuf& buf) override;
     void write(PacketByteBuf& buf) const override;

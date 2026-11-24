@@ -20,6 +20,9 @@ public:
     std::int8_t maxPlayers = 0;
     std::string levelType;
     std::int32_t viewDistance = 2;
+    // world::Dimension ordinal carried by Java translators; the local codec
+    // does not serialize this field.
+    std::int32_t dimension = 0;
     bool reducedDebugInfo = false;
     bool enableRespawnScreen = true;
 

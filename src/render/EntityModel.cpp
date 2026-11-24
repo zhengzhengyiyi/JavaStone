@@ -142,6 +142,12 @@ bool EntityModels::loadJson(const std::string& name, EntityModel& out) {
             p.pivotY = static_cast<float>(pivot[1]);
             p.pivotZ = static_cast<float>(pivot[2]);
         }
+        const auto rot = vec("rot");
+        if (rot.size() >= 3) {
+            p.rotX = static_cast<float>(rot[0]);
+            p.rotY = static_cast<float>(rot[1]);
+            p.rotZ = static_cast<float>(rot[2]);
+        }
         if (p.texture < 0 || p.texture >= static_cast<int>(model.textures.size())) p.texture = 0;
         model.partsByTexture[p.texture].push_back(p);
     }

@@ -7,12 +7,14 @@
 #include <algorithm>
 #include <array>
 #include <cctype>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <mutex>
 #include <optional>
 #include <sstream>
 #include <unordered_map>
+#include <unordered_set>
 #include <utility>
 
 namespace inventory {
@@ -528,6 +530,125 @@ std::string blockShortName(block::BlockId id) {
     return name.substr(name.find(':') + 1);
 }
 
+bool endsWith(const std::string& value, const char* suffix) {
+    const std::size_t n = std::strlen(suffix);
+    return value.size() >= n && value.compare(value.size() - n, n, suffix) == 0;
+}
+
+// Java ItemGroups approximation for items registered from model JSONs:
+// the static table above carries hand-tuned tabs, this only classifies
+// the auto-registered remainder.
+std::string guessCreativeTab(const std::string& name, bool isBlock) {
+    if (endsWith(name, "_boat") || name.find("minecart") != std::string::npos ||
+        name == "rail" || name == "powered_rail" || name == "activator_rail" ||
+        name == "detector_rail") {
+        return "transport";
+    }
+    if (endsWith(name, "_helmet") || endsWith(name, "_chestplate") ||
+        endsWith(name, "_leggings") || endsWith(name, "_boots") ||
+        endsWith(name, "_horse_armor") || name == "elytra" ||
+        name == "tipped_arrow") {
+        return "combat";
+    }
+    if (endsWith(name, "_sword") || name == "bow" || name == "trident" ||
+        name == "crossbow" || name == "arrow" || name == "spectral_arrow") {
+        return "combat";
+    }
+    if (endsWith(name, "_pickaxe") || endsWith(name, "_axe") ||
+        endsWith(name, "_shovel") || endsWith(name, "_hoe") ||
+        name == "shears" || name == "fishing_rod" ||
+        name == "carrot_on_a_stick" || name == "flint_and_steel" ||
+        name == "spyglass" || name == "brush") {
+        return "tools";
+    }
+    if (name.find("potion") != std::string::npos || endsWith(name, "_dye") ||
+        name == "blaze_powder" || name == "ghast_tear" ||
+        name == "magma_cream" || name == "gunpowder" ||
+        name == "glowstone_dust" || name == "sugar" || name == "spider_eye" ||
+        name == "fermented_spider_eye" || name == "experience_bottle" ||
+        name == "glass_bottle" || name == "dragon_breath") {
+        return "brewing";
+    }
+    static const std::unordered_set<std::string> foodNames = {
+        "apple", "beef", "beetroot", "beetroot_soup", "bread", "cake",
+        "carrot", "chicken", "chorus_fruit", "cooked_beef", "cooked_chicken",
+        "cooked_mutton", "cooked_porkchop", "cooked_rabbit", "cookie",
+        "dried_kelp", "egg", "enchanted_golden_apple", "golden_apple",
+        "golden_carrot", "glistering_melon_slice", "honey_bottle",
+        "melon_slice", "mushroom_stew", "mutton", "porkchop", "potato",
+        "baked_potato", "poisonous_potato", "pufferfish", "rabbit",
+        "rabbit_stew", "rotten_flesh", "salmon", "sweet_berries",
+        "tropical_fish", "cod"};
+    if (foodNames.count(name)) return "food";
+    if (name.find("redstone") != std::string::npos || name == "tnt" ||
+        name == "observer" || name == "piston" || name == "sticky_piston" ||
+        name == "piston_head" || name == "moving_piston" ||
+        name == "hopper" || name == "dropper" || name == "dispenser" ||
+        name == "note_block" || name == "jukebox" ||
+        name == "daylight_detector" || name.find("shulker") != std::string::npos ||
+        endsWith(name, "_pressure_plate") || endsWith(name, "_button")) {
+        return "redstone";
+    }
+    static const std::unordered_set<std::string> decorationNames = {
+        "dandelion", "poppy", "blue_orchid", "allium", "azure_bluet",
+        "red_tulip", "orange_tulip", "white_tulip", "pink_tulip",
+        "oxeye_daisy", "cornflower", "lily_of_the_valley", "sunflower",
+        "peony", "wither_rose", "brown_mushroom", "red_mushroom",
+        "crimson_fungus", "warped_fungus", "bamboo", "cactus",
+        "sugar_cane", "vine", "lily_pad", "kelp", "kelp_plant",
+        "seagrass", "tall_seagrass", "flower_pot", "dead_bush",
+        "brown_mushroom_block", "red_mushroom_block", "mushroom_stem",
+        "nether_wart_block", "wart_block", "hay_block"};
+    if (decorationNames.count(name) || endsWith(name, "_sapling") ||
+        endsWith(name, "_leaves") || endsWith(name, "_mushroom") ||
+        endsWith(name, "_coral") || endsWith(name, "_coral_fan") ||
+        endsWith(name, "_coral_block") || endsWith(name, "_carpet") ||
+        endsWith(name, "_bed") || endsWith(name, "_banner") ||
+        endsWith(name, "_sign")) {
+        return "decorations";
+    }
+    return isBlock ? "building" : "misc";
+}
+
+// Registers every item model JSON that has no registry entry yet, so the
+// full vanilla item set (banners, beds, wool, ...) is craftable. Block
+// items resolve through the block registry like the static blockItem()
+// entries; everything else renders from its model JSON via iconForItem().
+void registerModelItems(const std::filesystem::path& assetRoot) {
+    const auto itemDir = assetRoot / "minecraft" / "models" / "item";
+    std::error_code error;
+    if (!std::filesystem::is_directory(itemDir, error)) return;
+
+    std::vector<std::string> names;
+    for (const auto& entry : std::filesystem::directory_iterator(itemDir, error)) {
+        if (!entry.is_regular_file(error) || entry.path().extension() != ".json")
+            continue;
+        names.push_back(entry.path().stem().string());
+    }
+    std::sort(names.begin(), names.end());
+
+    for (const std::string& name : names) {
+        // Air has an item model for technical reasons but is not an item.
+        if (name == "air" || name == "cave_air" || name == "void_air") continue;
+        const std::string identifier = "minecraft:" + name;
+        if (ItemRegistry::byIdentifier(identifier)) continue;
+
+        const bool isBlock = block::Blocks::contains(identifier);
+        static const std::unordered_set<std::string> unstackable = {
+            "crossbow", "fishing_rod", "carrot_on_a_stick",
+            "warped_fungus_on_a_stick", "end_crystal", "brush", "spyglass",
+            "recovery_compass", "echo_shard"};
+        ItemDefinition def;
+        def.identifier = identifier;
+        def.displayName = displayNameFor(identifier);
+        def.block = isBlock ? std::optional<std::string>(identifier) : std::nullopt;
+        def.itemTexture = "";
+        def.maxCount = unstackable.count(name) ? 1 : 64;
+        def.creativeTab = guessCreativeTab(name, isBlock);
+        ItemRegistry::registerItem(std::move(def));
+    }
+}
+
 std::string blockTexture(const std::string& file) {
     return "minecraft/textures/block/" + file + ".png";
 }
@@ -612,6 +733,7 @@ void ItemRegistry::initialize(const std::filesystem::path& assetRoot) {
     g_assetRoot = assetRoot;
     g_iconCache.clear();
     render::BlockModelResolver::initialize(assetRoot);
+    registerModelItems(assetRoot);
 }
 
 ItemIcon iconForItem(int itemId) {

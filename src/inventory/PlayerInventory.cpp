@@ -13,16 +13,8 @@ PlayerInventory::PlayerInventory() {
     for (auto& stack : offHand) {
         stack = ItemStack();
     }
-
-    // Add some basic items to hotbar for testing (TODO: remove when proper item system is implemented)
-    // Slot 0: Dirt
-    main[0] = ItemStack(1, 64);
-    // Slot 1: Stone
-    main[1] = ItemStack(2, 64);
-    // Slot 2: Wood
-    main[2] = ItemStack(3, 64);
-    // Slot 3: Diamond pickaxe
-    main[3] = ItemStack(4, 1);
+    // Starts empty in every mode — singleplayer worlds fill it from saved
+    // player data and remote servers from inventory-sync packets.
 }
 
 ItemStack PlayerInventory::getMainHandStack() const {
@@ -43,6 +35,13 @@ void PlayerInventory::setStack(int slot, const ItemStack& stack) {
     if (slot >= 0 && slot < MAIN_SIZE) {
         main[slot] = stack;
     }
+}
+
+void PlayerInventory::clear() {
+    for (auto& stack : main) stack = ItemStack();
+    for (auto& stack : armor) stack = ItemStack();
+    for (auto& stack : offHand) stack = ItemStack();
+    selectedSlot_ = 0;
 }
 
 ItemStack PlayerInventory::getSlotByIndex(int index) const {

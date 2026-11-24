@@ -19,6 +19,7 @@
 #include "util/text/TranslationStorage.h"
 #include "world/ChunkDistance.h"
 #include "world/LootTables.h"
+#include "world/RecipeManager.h"
 #include "world/WorldSaveHandler.h"
 #include "world/gen/BiomeRegistry.h"
 #include "world/ChunkSerializer.h"
@@ -161,6 +162,19 @@ MinecraftClient::MinecraftClient(MainArguments arguments)
     : arguments_(std::move(arguments)), gameOptions_(arguments_.gameDirectory) {
     // Load game options on startup
     gameOptions_.load();
+
+    // Mirror logs into <gameDir>/minecraft/logs/javastone.log.
+    util::Logger::setLogFile(arguments_.gameDirectory / "minecraft" / "logs" / "javastone.log");
+
+    // Keep the offline-mode name stable: prefer a value persisted in
+    // options.txt, otherwise persist the generated default once.
+    if (!arguments_.usernameFromArgs) {
+        if (!gameOptions_.playerName.empty()) {
+            arguments_.username = gameOptions_.playerName;
+        } else {
+            gameOptions_.playerName = arguments_.username;
+        }
+    }
     
     // Initialize audio system and music tracker
     auto audioSystem = std::make_shared<Audio::SimpleAudioSystem>();
@@ -192,6 +206,7 @@ void MinecraftClient::run() {
 	block::Blocks::initialize(assetRoot / "minecraft" / "blockstates");
 	inventory::ItemRegistry::initialize(assetRoot);
 	world::LootTables::initialize(assetRoot);
+	world::RecipeManager::initialize(assetRoot);
 	translationStorage_ = std::make_shared<Texts::TranslationStorage>();
 	translationStorage_->load(assetRoot, "en_us");
 	Texts::I18n::setStorage(translationStorage_);
@@ -732,7 +747,10 @@ void MinecraftClient::showMultiplayerInGameScreen(Render::Window& window,
         }
     };
     const std::string gameMode = gameModeString(join.gameMode);
-    const std::string playerUuid = world::resolvePlayerUuid(arguments_.username, arguments_.uuid.value_or(""));
+    const std::string multiplayerName = join.playerName.empty() ? arguments_.username : join.playerName;
+    const std::string playerUuid = join.playerUuid.empty()
+        ? world::resolvePlayerUuid(multiplayerName, arguments_.uuid.value_or(""))
+        : join.playerUuid;
 
     network::WorldSnapshot snapshot;
     const int radius = world::ChunkDistance::getServerWatchDistance(clientViewDistance);
@@ -756,6 +774,14 @@ void MinecraftClient::showMultiplayerInGameScreen(Render::Window& window,
     auto remoteClient = std::make_shared<client::IntegratedClient>();
     remoteClient->connectToRemote(*connection);
     multiplayerConnection_ = connection;
+    connection->setDisconnectCallback([this, &window](const std::string& reason) {
+        ::util::Logger::warn("Net", "Multiplayer connection closed: " + reason);
+        scheduleScreen([this, &window]() {
+            activeInGameScreen_.reset();
+            if (multiplayerConnection_) multiplayerConnection_.reset();
+            showTitleScreen(window);
+        });
+    });
 
     auto inGameScreen = std::make_shared<Gui::InGameScreen>(
         window,
