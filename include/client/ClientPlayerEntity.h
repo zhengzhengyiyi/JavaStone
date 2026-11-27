@@ -16,7 +16,8 @@ public:
                   bool sneaking, bool sprint);
     void tickMovement(const ClientWorld& world);
     void sendMovementPackets(IntegratedClient& network);
-    void setPositionFromServer(double x, double y, double z, float yaw, float pitch);
+    std::uint64_t movementPacketsSent() const { return movementPacketsSent_; }
+    void setPositionFromServer(double x, double y, double z, float yaw, float pitch, int flags = 0);
     void setGameMode(int gameMode);
     void setSpectator(bool spectator);
     void adjustSpectatorSpeed(double scrollAmount);
@@ -24,9 +25,18 @@ public:
     double getSpectatorSpeedMultiplier() const;
     void initializeMovementTracking();
     void resetVelocity();
+    // Java LivingEntity.setVelocityClient: server-authoritative velocity
+    // (EntityVelocityUpdateS2CPacket — knockback, fireballs, etc.).
+    void setVelocityClient(double x, double y, double z);
+    // Java ClientPlayNetworkHandler.onExplosion: explosion playerVelocity is
+    // ADDED to the current velocity, unlike setVelocityClient which replaces.
+    void addVelocity(double x, double y, double z);
     bool isOnGround() const;
     bool isSprinting() const;
     bool isSneaking() const;
+    bool isCreativeFlying() const { return creativeFlying_; }
+    bool isCreative() const { return creative_; }
+    const Math::Vec3d& getVelocity() const { return velocity_; }
     Math::Box getBoundingBox() const;
     double getStandingEyeHeight() const;
     float getLimbAngle() const;
@@ -60,6 +70,8 @@ private:
     float lastReportedPitch_ = 0.0f;
     bool lastReportedOnGround_ = false;
     int ticksSincePositionPacket_ = 0;
+    // Diagnostic: total movement packets handed to the network layer.
+    std::uint64_t movementPacketsSent_ = 0;
 
     static constexpr double kWidth = 0.6;
     static constexpr double kHeight = 1.8;
@@ -67,10 +79,15 @@ private:
     static constexpr double kSneakingHeight = 1.5;
     static constexpr double kSneakingEyeHeight = 1.27;
     static constexpr double kGravity = 0.08;  // Java uses 0.08
-    static constexpr double kJumpVelocity = 0.42;
-    static constexpr double kAirDrag = 0.98;
+    // Java LivingEntity.getJumpVelocity() returns the float 0.42f.
+    static constexpr double kJumpVelocity = 0.42f;
+    // Java LivingEntity.travel applies vertical drag as the FLOAT 0.98f.
+    static constexpr double kAirDrag = 0.98f;
     static constexpr double kHorizontalAirDrag = 0.91;
-    static constexpr double kMoveAcceleration = 0.1;
+    // Java LivingEntity.movementSpeed attribute base value for players.
+    static constexpr double kMovementSpeed = 0.1;
+    // Java LivingEntity sprint speed boost: MULTIPLY_TOTAL +0.3.
+    static constexpr double kSprintSpeedMultiplier = 1.3;
     static constexpr double kAirMoveAcceleration = 0.02;
     // Java LivingEntity.travel water branch (isTouchingWater && !flying):
     // acceleration coefficient g=0.02, post-move drag f = 0.9 sprint / 0.8

@@ -34,6 +34,13 @@ float ClientPlayerEntity::getLimbAngle() const { return limbAngle_; }
 float ClientPlayerEntity::getLimbDistance() const { return limbDistance_; }
 
 void ClientPlayerEntity::tickMovement(const ClientWorld& world) {
+    // Java LivingEntity.tickMovement: per-axis velocity components below
+    // 0.003 are zeroed every tick before travel, so residual drift decays
+    // to exactly zero instead of persisting forever.
+    if (std::abs(velocity_.x) < 0.003) velocity_.x = 0.0;
+    if (std::abs(velocity_.y) < 0.003) velocity_.y = 0.0;
+    if (std::abs(velocity_.z) < 0.003) velocity_.z = 0.0;
+
     // Toggle sprint on Control press (edge detection)
     if (sprintDown_ && !sprintWasDown_) {
         sprintToggled_ = !sprintToggled_;
@@ -55,6 +62,9 @@ void ClientPlayerEntity::tickMovement(const ClientWorld& world) {
     // Jump whenever the key is held and we're on the ground — like Java,
     // which re-jumps on every landing so holding space auto-hops. The old
     // !wasOnGround_ edge meant space did nothing while standing still.
+    // Java LivingEntity.jump SETS velocity.y = jumpVelocity unconditionally
+    // (setVelocity(x, f, z)) — it does not max() with the current vy. The
+    // jump boost effect would raise f; we have no status effects.
     if (jumpDown_ && onGround_) {
         velocity_.y = kJumpVelocity;
         // Add sprint momentum when jumping (matching Java lines 1544-1547)
@@ -117,6 +127,11 @@ void ClientPlayerEntity::tickMovement(const ClientWorld& world) {
         inputX *= 0.3;
         inputZ *= 0.3;
     }
+    // Java LivingEntity.tickMovement: sidewaysSpeed/forwardSpeed are float
+    // fields multiplied by 0.98f every tick right before travel() consumes
+    // them — effective input magnitude is the FLOAT 0.98, not 0.98 double.
+    inputX *= 0.98f;
+    inputZ *= 0.98f;
 
     // Clear sprint toggle when no movement
     const bool hasMovement = inputForward_ || inputBackward_ || inputLeft_ || inputRight_;
@@ -132,14 +147,64 @@ void ClientPlayerEntity::tickMovement(const ClientWorld& world) {
     const bool inWater = !(creative_ && creativeFlying_) &&
                          world.isTouchingWater(getBoundingBox());
 
-    // Sprint increases movement speed by 30% (matching Java line 133)
-    const double acceleration = inWater ? kWaterMoveAcceleration
-        : (onGround_ ? kMoveAcceleration : kAirMoveAcceleration);
-    const double sprintMultiplier = isSprinting ? 1.3 : 1.0;
     const bool wasOnGround = onGround_;
-    const double surfaceSlipperiness = world.getGroundSlipperiness(getBoundingBox());
-    velocity_.x += inputX * acceleration * sprintMultiplier;
-    velocity_.z += inputZ * acceleration * sprintMultiplier;
+    // p = slipperiness of the block below feet (Java BlockPos at y1-1).
+    const double slipperiness = world.getGroundSlipperiness(getBoundingBox());
+    // Friction factor f applied to XZ velocity after move():
+    // onGround ? p*0.91 : 0.91.
+    // Java computes slipperiness p, the method_18802 speed and the f
+    // friction factor in FLOAT (LivingEntity.travel locals are floats).
+    const float pF = static_cast<float>(slipperiness);
+    const float groundFactorF =
+        wasOnGround ? pF * 0.91f : 0.91f;
+    const double groundFactor = groundFactorF;
+    // Java LivingEntity.method_18802(p) divides by p^3 — the RAW
+    // slipperiness, not the friction factor. For normal blocks p=0.6 so
+    // 0.21600002/p^3 == 1.0 and ground accel is exactly movementSpeed
+    // (0.1 walk / 0.13 sprint). Ice (0.98) and slime get their own values.
+    // Air control is a flat 0.02 and is NOT affected by sprint.
+    //
+    // OLD (exact vanilla):
+    // double acceleration;
+    // if (inWater) {
+    //     acceleration = kWaterMoveAcceleration;
+    // } else if (wasOnGround) {
+    //     const double movementSpeed =
+    //         kMovementSpeed * (isSprinting ? kSprintSpeedMultiplier : 1.0);
+    //     acceleration = movementSpeed * 0.21600002 /
+    //                   (slipperiness * slipperiness * slipperiness);
+    // } else {
+    //     acceleration = kAirMoveAcceleration;
+    // }
+    // Vanilla-exact speed: anticheats (Grim/Vulcan/Intave) simulate real
+    // physics, so ANY deviation — faster OR slower — desyncs our predicted
+    // position from theirs and gets flagged. kSpeedScale stays 1.0.
+    constexpr double kSpeedScale = 1.0;
+    double acceleration;
+    if (inWater) {
+        acceleration = kWaterMoveAcceleration;
+    } else if (wasOnGround) {
+        // Java method_18802 is float math: movementSpeed(float attr) *
+        // (0.21600002f / p^3). Replicate the float rounding exactly.
+        const float speedF = static_cast<float>(
+            kMovementSpeed * (isSprinting ? kSprintSpeedMultiplier : 1.0) *
+            kSpeedScale);
+        acceleration = static_cast<double>(
+            speedF * (0.21600002f / (pF * pF * pF)));
+    } else {
+        // Java PlayerEntity.tickMovement: field_6281 = 0.02f, then
+        // field_6281 = (float)((double)field_6281 + 0.005999999865889549)
+        // while sprinting — the bonus is added in DOUBLE and cast back to
+        // float, which rounds differently than a float 0.006f literal.
+        float airAccelF = 0.02f;
+        if (isSprinting) {
+            airAccelF = static_cast<float>(
+                static_cast<double>(airAccelF) + 0.005999999865889549);
+        }
+        acceleration = airAccelF;
+    }
+    velocity_.x += inputX * acceleration;
+    velocity_.z += inputZ * acceleration;
     if (creative_ && creativeFlying_) {
         velocity_.y = ((jumpDown_ ? 1.0 : 0.0) - (sneakDown_ ? 1.0 : 0.0)) * 0.25;
     }
@@ -151,15 +216,37 @@ void ClientPlayerEntity::tickMovement(const ClientWorld& world) {
     }
     const double previousX = x_;
     const double previousZ = z_;
-    const ClientWorld::MoveResult movement = world.move(getBoundingBox(), movementVelocity);
+    // Java Entity.stepHeight = 0.6: auto-step onto slabs/stairs/carpet while
+    // on the ground — without it every step edge diverges from the server.
+    // Java Entity.stepHeight = 0.6 is constant for players; whether stepping
+    // actually applies is decided inside move() by the collision state.
+    const ClientWorld::MoveResult movement =
+        world.move(getBoundingBox(), movementVelocity, 0.6, wasOnGround);
     setPosition(x_ + movement.movement.x, y_ + movement.movement.y, z_ + movement.movement.z);
     onGround_ = movement.onGround;
+    // TEMP DEBUG: detect move() producing a penetrating position.
+    if (world.doesNotCollide(getBoundingBox())) {
+        static int clipLog = 0;
+        if (clipLog++ < 60) {
+            const Math::Box& cb = getBoundingBox();
+            std::fprintf(stderr,
+                "[ClipDbg] pos=(%.10f,%.10f,%.10f) box=(%.10f,%.10f,%.10f)-(%.10f,%.10f,%.10f) "
+                "vel=(%.3f,%.3f,%.3f) mv=(%.10f,%.10f,%.10f) og=%d vcol=%d hcol=%d\n",
+                x_, y_, z_, cb.x1, cb.y1, cb.z1, cb.x2, cb.y2, cb.z2,
+                velocity_.x, velocity_.y, velocity_.z,
+                movement.movement.x, movement.movement.y, movement.movement.z,
+                movement.onGround ? 1 : 0,
+                movement.verticalCollision ? 1 : 0,
+                movement.horizontalCollision ? 1 : 0);
+        }
+    }
+    // Java Entity.move zeroes velocity per-axis only when that axis's
+    // movement was blocked by collision; vertical velocity is NEVER zeroed
+    // on landing — gravity keeps accumulating (the vanilla quirk where
+    // standing still builds fall speed).
     if (movement.horizontalCollision) {
         if (movement.movement.x != movementVelocity.x) velocity_.x = 0.0;
         if (movement.movement.z != movementVelocity.z) velocity_.z = 0.0;
-    }
-    if (movement.verticalCollision) {
-        velocity_.y = 0.0;
     }
     if (inWater) {
         // Java updateSwimming/swimUpward: holding jump in water swims
@@ -182,21 +269,19 @@ void ClientPlayerEntity::tickMovement(const ClientWorld& world) {
         velocity_.y *= kWaterVerticalDrag;
         if (!isSprinting) velocity_.y -= kWaterSinkSpeed;
     } else {
-        const double friction = wasOnGround
-            ? surfaceSlipperiness * kHorizontalAirDrag
-            : kHorizontalAirDrag;
-        velocity_.x *= friction;
-        velocity_.z *= friction;
-        // Only apply gravity if not on ground (matching Java's logic at line 1674-1676)
-        if (creative_ && creativeFlying_) {
-            if (movement.verticalCollision) velocity_.y = 0.0;
-        } else if (!onGround_) {
-            velocity_.y = (velocity_.y - kGravity) * kAirDrag;
-            // Clamp velocity to prevent instant falling (terminal velocity)
-            if (velocity_.y < -3.0) {
-                velocity_.y = -3.0;
+        velocity_.x *= groundFactor;
+        velocity_.z *= groundFactor;
+        // Java LivingEntity.travel land branch applies gravity EVERY tick —
+        // even while standing on the ground (vy converges to ~-3.9). Only
+        // when the block below isn't loaded client-side does it fall back
+        // to a fixed -0.1 (or 0 below y=0). Creative flight is exempt.
+        if (!(creative_ && creativeFlying_)) {
+            if (world.isGroundBlockLoaded(getBoundingBox())) {
+                velocity_.y = (velocity_.y - kGravity) * kAirDrag;
+            } else {
+                velocity_.y = (y_ > 0.0 ? -0.1 : 0.0) * kAirDrag;
             }
-        } else {
+        } else if (movement.verticalCollision) {
             velocity_.y = 0.0;
         }
     }
@@ -219,15 +304,55 @@ void ClientPlayerEntity::sendMovementPackets(IntegratedClient& network) {
     const bool changeGroundState = onGround_ != lastReportedOnGround_;
     if (!changePosition && !rotated && !changeGroundState) return;
 
+    ++movementPacketsSent_;
     network.sendPlayerMovement(x_, y_, z_, yaw_, pitch_, onGround_, changePosition, rotated);
-    initializeMovementTracking();
+    // Java ClientPlayerEntity.sendMovementPackets updates its "last" fields
+    // selectively: position fields + the 20-tick counter only when a position
+    // packet went out, rotation fields only when look changed. Resetting
+    // everything on every packet (the old behavior) starved the periodic
+    // position update whenever the camera kept moving.
+    if (changePosition) {
+        lastReportedX_ = x_;
+        lastReportedY_ = y_;
+        lastReportedZ_ = z_;
+        ticksSincePositionPacket_ = 0;
+    }
+    if (rotated) {
+        lastReportedYaw_ = yaw_;
+        lastReportedPitch_ = pitch_;
+    }
+    lastReportedOnGround_ = onGround_;
 }
 
-void ClientPlayerEntity::setPositionFromServer(double x, double y, double z, float yaw, float pitch) {
-    setPosition(x, y, z, yaw, pitch);
-    resetVelocity();
-    onGround_ = false;
-    wasOnGround_ = false;
+void ClientPlayerEntity::setPositionFromServer(double x, double y, double z, float yaw, float pitch, int flags) {
+    // Position corrections still apply, but the server's yaw/pitch are
+    // ignored — otherwise every rubber-band correction snaps the camera
+    // back and it feels like you can't turn your head.
+    // (void)yaw;
+    // (void)pitch;
+    // Java ClientPlayNetworkHandler.onPlayerPositionLook + Entity.
+    // updatePositionAndAngles: flagged axes (Flag.X=1, Y=2, Z=4, Y_ROT=8,
+    // X_ROT=16) are DELTAS added to the current value; unflagged axes are
+    // absolute AND zero that velocity component. onGround is NOT reset —
+    // the old code forced airborne state after every correction, which
+    // made ground movement simulate with air physics and desynced from
+    // the server during rubber-band loops.
+    if (flags & 0x01) {
+        x += x_;
+    } else {
+        velocity_.x = 0.0;
+    }
+    if (flags & 0x02) {
+        y += y_;
+    } else {
+        velocity_.y = 0.0;
+    }
+    if (flags & 0x04) {
+        z += z_;
+    } else {
+        velocity_.z = 0.0;
+    }
+    setPosition(x, y, z);
     limbDistance_ = 0.0f;
     initializeMovementTracking();
 }
@@ -266,6 +391,16 @@ void ClientPlayerEntity::applySuccessfulSprintAttack() {
 }
 
 void ClientPlayerEntity::resetVelocity() { velocity_ = Math::Vec3d(); }
+
+void ClientPlayerEntity::setVelocityClient(double x, double y, double z) {
+    velocity_ = Math::Vec3d(x, y, z);
+}
+
+void ClientPlayerEntity::addVelocity(double x, double y, double z) {
+    velocity_.x += x;
+    velocity_.y += y;
+    velocity_.z += z;
+}
 
 bool ClientPlayerEntity::isSprinting() const {
     const bool hasMovement = inputForward_ || inputBackward_ || inputLeft_ || inputRight_;

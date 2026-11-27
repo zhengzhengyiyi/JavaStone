@@ -128,6 +128,29 @@ void ChatScreen::render(const DrawContext& context, double mouseX, double mouseY
 }
 
 bool ChatScreen::keyPressed(int key) {
+    // Ctrl+C / Ctrl+X / Ctrl+V clipboard support (whole input, no selection).
+    if (Render::Window::isControlDown()) {
+        if (key == GLFW_KEY_C || key == GLFW_KEY_X) {
+            Render::Window::setClipboardText(inputText_);
+            if (key == GLFW_KEY_X) {
+                inputText_.clear();
+                cursorPosition_ = 0;
+                updateSuggestions();
+            }
+            return true;
+        }
+        if (key == GLFW_KEY_V) {
+            std::string pasted = Render::Window::getClipboardText();
+            pasted.erase(std::remove_if(pasted.begin(), pasted.end(),
+                [](char c) { return c < 32 || c > 126; }), pasted.end());
+            if (!pasted.empty()) {
+                inputText_.insert(static_cast<std::size_t>(cursorPosition_), pasted);
+                cursorPosition_ += static_cast<int>(pasted.size());
+                updateSuggestions();
+            }
+            return true;
+        }
+    }
     if (key == GLFW_KEY_ENTER || key == GLFW_KEY_KP_ENTER) {
         sendMessage();
         return true;

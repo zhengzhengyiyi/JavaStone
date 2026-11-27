@@ -6,6 +6,10 @@
 
 namespace Render {
 
+namespace {
+GLFWwindow* g_activeWindow = nullptr;
+}
+
 Window::Window(int width, int height, const char* title, bool fullscreen) : m_window(nullptr) {
     if (glfwInit() != GLFW_TRUE) {
         throw std::runtime_error("Failed to initialize GLFW");
@@ -33,14 +37,34 @@ Window::Window(int width, int height, const char* title, bool fullscreen) : m_wi
     glfwSetKeyCallback(m_window, &Window::onKey);
     glfwSetCharCallback(m_window, &Window::onCharacter);
     glfwSetScrollCallback(m_window, &Window::onScroll);
+    g_activeWindow = m_window;
 }
 
 Window::~Window() {
     if (m_window) {
+        if (g_activeWindow == m_window) g_activeWindow = nullptr;
         setCursorLocked(false);
         glfwDestroyWindow(m_window);
     }
     glfwTerminate();
+}
+
+bool Window::isKeyDownGlobal(int key) {
+    return g_activeWindow && glfwGetKey(g_activeWindow, key) == GLFW_PRESS;
+}
+
+bool Window::isControlDown() {
+    return isKeyDownGlobal(GLFW_KEY_LEFT_CONTROL) || isKeyDownGlobal(GLFW_KEY_RIGHT_CONTROL);
+}
+
+std::string Window::getClipboardText() {
+    if (!g_activeWindow) return {};
+    const char* text = glfwGetClipboardString(g_activeWindow);
+    return text ? std::string(text) : std::string();
+}
+
+void Window::setClipboardText(const std::string& text) {
+    if (g_activeWindow) glfwSetClipboardString(g_activeWindow, text.c_str());
 }
 
 bool Window::shouldClose() const {

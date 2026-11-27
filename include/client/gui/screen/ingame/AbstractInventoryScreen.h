@@ -20,9 +20,11 @@ public:
     using SlotChangedCallback = std::function<void(int, const inventory::ItemStack&)>;
     using CloseCallback = std::function<void()>;
     // Fired after a click mutates a real slot: window slot index, mouse
-    // button and the slot's resulting stack (for server-authoritative
-    // ClickWindow packets).
-    using SlotClickCallback = std::function<void(int, int, const inventory::ItemStack&)>;
+    // button, Java SlotActionType ordinal (0 PICKUP, 1 QUICK_MOVE, 2 SWAP,
+    // 3 CLONE, 4 THROW) and the cursor (carried) stack after the click —
+    // exactly what Java's ClickWindowC2SPacket carries.
+    using SlotClickCallback =
+        std::function<void(int, int, int, const inventory::ItemStack&)>;
 
     struct SlotRect {
         int slotIndex = -1;   // unified PlayerInventory index, -1 for creative sources
@@ -42,6 +44,7 @@ public:
     void render(const DrawContext& context, double mouseX, double mouseY) override;
     // (Screen::resize routes through init(), so layout rebuilds automatically.)
     bool mouseClicked(double mouseX, double mouseY, int button) override;
+    bool mouseMoved(double mouseX, double mouseY) override;
     bool mouseScrolled(double amount) override;
     bool keyPressed(int key) override;
     bool pausesGame() const override { return false; }
@@ -98,6 +101,7 @@ protected:
     bool creative_ = false;
     inventory::ItemStack cursorStack_;
     std::vector<SlotRect> slots_;
+    int hoveredViewIndex_ = -1;
 };
 
 } // namespace Client::Gui::Screens::InGame

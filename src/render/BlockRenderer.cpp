@@ -140,6 +140,9 @@ bool isChunkVisible(const Camera::Matrix4& matrix, int chunkX, int chunkZ) {
 // Materials with the high bit set encode (blockId, face) pairs resolved from
 // the block model JSONs; plain values below it are raw block ids.
 constexpr std::uint16_t MATERIAL_FACE_BIT = 0x8000u;
+// Batch.material sentinel for the per-chunk merged opaque draw: all static
+// opaque materials share one vertex range and the block atlas texture.
+constexpr std::uint16_t MERGED_OPAQUE_MATERIAL = 0xFFFFu;
 std::vector<render::BlockModelTextures> g_blockModels;
 // Lazily-resolved models for state-variant block ids (registered after
 // initialize() by world generation / template placement).
@@ -155,6 +158,8 @@ struct FluidAnim {
     int framesPerRow = 1;
     int frameCount = 1;
     int ticksPerFrame = 1;  // .mcmeta frametime, in 20tps ticks (default 1)
+    int frameWidthPx = 0;   // frame size in source-image pixels (atlas offsets)
+    int frameHeightPx = 0;
     std::vector<int> frameList;  // explicit frames sequence, empty = linear
 };
 std::unordered_map<std::string, FluidAnim> g_fluidAnim;
@@ -213,6 +218,8 @@ FluidAnim loadFluidAnim(TextureManager* textures,
     anim.framesPerRow = imgW / frameW;
     anim.frameCount = anim.framesPerRow * (imgH / frameH);
     anim.ticksPerFrame = frametime;
+    anim.frameWidthPx = frameW;
+    anim.frameHeightPx = frameH;
     for (const Texts::JsonValue& f : frameList) anim.frameList.push_back(
         static_cast<int>(f.asNumber()));
     return anim;
@@ -228,6 +235,196 @@ std::filesystem::path g_animAssetRoot;
 std::mutex g_blockAnimMutex;
 std::unordered_map<std::string, std::unique_ptr<FluidAnim>> g_blockAnim;
 std::unordered_set<std::string> g_blockAnimMiss;
+
+// ---------------------------------------------------------------------------
+// Block texture atlas. Every "minecraft/textures/block/*.png" is packed into
+// one GL texture at initialize() so chunk meshes can merge all static opaque
+// materials into a single batch — one texture bind and ~1 draw call per chunk
+// instead of one draw per material. Mesh UVs are rewritten into atlas space
+// at build time; animated strips keep per-material batches whose uvOffset
+// uniform is expressed in atlas units.
+// ---------------------------------------------------------------------------
+
+struct AtlasRect {
+    float u0 = 0.0f, v0 = 0.0f, uw = 0.0f, vh = 0.0f;
+};
+
+struct AtlasImage {
+    std::string path;               // "minecraft/textures/block/foo.png"
+    int width = 0;
+    int height = 0;
+    std::vector<unsigned char> pixels;  // bottom-up RGBA, GL upload order
+};
+
+std::unordered_map<std::string, AtlasRect> g_atlasRects;
+AtlasRect g_fallbackAtlasRect;
+int g_atlasWidthPx = 0;
+int g_atlasHeightPx = 0;
+GLuint g_blockAtlasTexture = 0;
+
+// Minimal PNG decode (mirrors TextureManager::readPng): returns bottom-up
+// RGBA rows so pixels can be blitted into the atlas without re-flipping.
+bool readPngRgba(const std::filesystem::path& path, AtlasImage& out) {
+    png_image image{};
+    image.version = PNG_IMAGE_VERSION;
+    if (!png_image_begin_read_from_file(&image, path.string().c_str()))
+        return false;
+    image.format = PNG_FORMAT_RGBA;
+    out.width = static_cast<int>(image.width);
+    out.height = static_cast<int>(image.height);
+    out.pixels.resize(PNG_IMAGE_SIZE(image));
+    const bool ok = png_image_finish_read(&image, nullptr, out.pixels.data(),
+                                          0, nullptr) != 0;
+    const std::string message = image.message;
+    png_image_free(&image);
+    if (!ok) {
+        ::util::Logger::warn("Atlas", "PNG decode failed " + path.string() +
+                             ": " + message);
+        return false;
+    }
+    const std::size_t stride = static_cast<std::size_t>(out.width) * 4;
+    std::vector<unsigned char> row(stride);
+    for (int y = 0; y < out.height / 2; ++y) {
+        unsigned char* top = out.pixels.data() + static_cast<std::size_t>(y) * stride;
+        unsigned char* bottom = out.pixels.data() +
+            static_cast<std::size_t>(out.height - y - 1) * stride;
+        std::copy(top, top + stride, row.begin());
+        std::copy(bottom, bottom + stride, top);
+        std::copy(row.begin(), row.end(), bottom);
+    }
+    return true;
+}
+
+// Shelf-packs `images` into an atlasW x atlasH RGBA buffer (bottom-up rows).
+// Returns false when the images do not fit.
+bool packAtlasShelf(std::vector<AtlasImage>& images, int atlasW, int atlasH,
+                    std::vector<unsigned char>& atlas,
+                    std::unordered_map<std::string, AtlasRect>& rects) {
+    atlas.assign(static_cast<std::size_t>(atlasW) * atlasH * 4, 0);
+    rects.clear();
+    std::sort(images.begin(), images.end(),
+              [](const AtlasImage& a, const AtlasImage& b) {
+                  return a.height > b.height;
+              });
+    int x = 0, y = 0, shelfHeight = 0;
+    for (AtlasImage& image : images) {
+        if (image.width > atlasW || image.height > atlasH) return false;
+        if (x + image.width > atlasW) {
+            x = 0;
+            y += shelfHeight;
+            shelfHeight = 0;
+        }
+        if (y + image.height > atlasH) return false;
+        const std::size_t stride = static_cast<std::size_t>(image.width) * 4;
+        for (int row = 0; row < image.height; ++row) {
+            unsigned char* dst = atlas.data() +
+                (static_cast<std::size_t>(y + row) * atlasW + x) * 4;
+            const unsigned char* src = image.pixels.data() +
+                static_cast<std::size_t>(row) * stride;
+            std::copy(src, src + stride, dst);
+        }
+        rects[image.path] = {
+            static_cast<float>(x) / atlasW,
+            static_cast<float>(y) / atlasH,
+            static_cast<float>(image.width) / atlasW,
+            static_cast<float>(image.height) / atlasH};
+        x += image.width;
+        shelfHeight = std::max(shelfHeight, image.height);
+    }
+    return true;
+}
+
+// Scans assetRoot/minecraft/textures/block for PNGs, packs them into a single
+// texture, and fills g_atlasRects / g_atlasWidthPx / g_atlasHeightPx.
+// Called once from initialize() on the render thread before any mesh build.
+void buildBlockAtlas(const std::filesystem::path& assetRoot) {
+    g_atlasRects.clear();
+    const std::filesystem::path blockDir = assetRoot / "minecraft" / "textures" / "block";
+    std::vector<AtlasImage> images;
+    std::error_code ec;
+    if (std::filesystem::is_directory(blockDir)) {
+        for (std::filesystem::recursive_directory_iterator it(blockDir, ec), end;
+             it != end && !ec; it.increment(ec)) {
+            if (!it->is_regular_file(ec) ||
+                it->path().extension() != ".png") continue;
+            AtlasImage image;
+            image.path = "minecraft/textures/block/" +
+                it->path().lexically_relative(blockDir).generic_string();
+            // Nested dirs keep their relative subpath so lookup keys match
+            // the "minecraft/textures/block/..." ids textureForMaterial emits.
+            if (!readPngRgba(it->path(), image)) continue;
+            images.push_back(std::move(image));
+        }
+    }
+    if (images.empty()) {
+        ::util::Logger::warn("Atlas", "no block textures found under " +
+                             blockDir.string());
+        return;
+    }
+
+    std::vector<unsigned char> pixels;
+    bool packed = false;
+    for (int size : {1024, 2048, 4096, 8192}) {
+        if (packAtlasShelf(images, size, size, pixels, g_atlasRects)) {
+            g_atlasWidthPx = size;
+            g_atlasHeightPx = size;
+            packed = true;
+            break;
+        }
+    }
+    if (!packed) {
+        ::util::Logger::warn("Atlas", "block textures did not fit any atlas size");
+        return;
+    }
+
+    // glGenTextures/glTexImage2D must run on the GL thread — initialize() is
+    // called from WorldRenderer::initialize on the render thread.
+    GLuint texture = 0;
+    glGenTextures(1, &texture);
+    if (texture == 0) {
+        ::util::Logger::warn("Atlas", "glGenTextures failed");
+        return;
+    }
+    glBindTexture(GL_TEXTURE_2D, texture);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, g_atlasWidthPx, g_atlasHeightPx, 0,
+                 GL_RGBA, GL_UNSIGNED_BYTE, pixels.data());
+    g_blockAtlasTexture = texture;
+
+    if (const auto it = g_atlasRects.find("minecraft/textures/block/stone.png");
+        it != g_atlasRects.end()) {
+        g_fallbackAtlasRect = it->second;
+    } else if (!g_atlasRects.empty()) {
+        g_fallbackAtlasRect = g_atlasRects.begin()->second;
+    }
+    ::util::Logger::info("Atlas", "packed " + std::to_string(images.size()) +
+                         " block textures into " + std::to_string(g_atlasWidthPx) +
+                         "x" + std::to_string(g_atlasHeightPx));
+}
+
+// Atlas-space rect for a "minecraft/textures/block/..." path; falls back to
+// the first packed rect (stone) for paths that have no PNG on disk.
+AtlasRect atlasRectFor(const std::string& path) {
+    if (const auto it = g_atlasRects.find(path); it != g_atlasRects.end())
+        return it->second;
+    return g_fallbackAtlasRect;
+}
+
+// Rewrites a mesh vertex buffer's UVs (stride 8: pos3 uv2 tint3) from
+// per-texture [0,1] space into atlas space. Clamps to [0,1] first so
+// out-of-range model UVs cannot bleed into neighbouring atlas cells.
+void remapMeshUvsToAtlas(std::vector<float>& vertices, const AtlasRect& rect) {
+    for (std::size_t i = 3; i + 1 < vertices.size(); i += 8) {
+        const float u = std::clamp(vertices[i], 0.0f, 1.0f);
+        const float v = std::clamp(vertices[i + 1], 0.0f, 1.0f);
+        vertices[i] = rect.u0 + u * rect.uw;
+        vertices[i + 1] = rect.v0 + v * rect.vh;
+    }
+}
 
 bool pngHeaderSize(const std::filesystem::path& path, int& width, int& height) {
     std::ifstream input(path, std::ios::binary);
@@ -311,6 +508,8 @@ const FluidAnim* blockAnimForTexture(const std::string& path) {
     anim->framesPerRow = imgW / frameW;
     anim->frameCount = anim->framesPerRow * (imgH / frameH);
     anim->ticksPerFrame = frametime;
+    anim->frameWidthPx = frameW;
+    anim->frameHeightPx = frameH;
     for (const Texts::JsonValue& f : frameList)
         anim->frameList.push_back(static_cast<int>(f.asNumber()));
     const FluidAnim* result = anim.get();
@@ -794,6 +993,9 @@ void BlockRenderer::initialize(const std::filesystem::path& assetRoot) {
             g_fluidAnim[path] = loadFluidAnim(textures_.get(), assetRoot_, path);
         }
     }
+    // Pack every block texture into one atlas so chunk meshes can merge
+    // static opaque materials into a single batch (see buildBlockAtlas).
+    buildBlockAtlas(assetRoot_);
     initialized_ = true;
 }
 
@@ -805,6 +1007,7 @@ void BlockRenderer::markChunkDirty(int chunkX, int chunkZ) {
 void BlockRenderer::refreshAllChunks() {
     for (auto& [key, mesh] : chunkMeshes_) {
         if (mesh.vertexBuffer != 0) glDeleteBuffers(1, &mesh.vertexBuffer);
+        if (mesh.vertexArray != 0) glDeleteVertexArrays(1, &mesh.vertexArray);
     }
     chunkMeshes_.clear();
     requestedChunkMeshes_.clear();
@@ -1414,14 +1617,74 @@ BlockRenderer::ChunkMeshData BlockRenderer::buildChunkMesh(
         }
     }
 
-    std::size_t totalFloats = 0;
-    for (const auto& entry : materialVertices) totalFloats += entry.second.size();
+    // Atlas pass: rewrite every vertex's UV into atlas space, then fold all
+    // static opaque materials into a single merged batch. Animated materials
+    // (fluids, .mcmeta-animated blocks) and translucent materials stay
+    // per-material because uvOffset/materialOpacity are per-draw uniforms.
+    std::vector<float> mergedOpaque;
+    struct PendingBatch {
+        std::uint16_t material;
+        bool translucent;
+        std::vector<float> vertices;
+    };
+    std::vector<PendingBatch> specialMaterials;
+    static const bool meshDebug = std::getenv("JS_MESH_DEBUG") != nullptr;
+    static int meshDebugChunks = 0;
+    const bool dumpMesh = meshDebug && meshDebugChunks < 2;
+    if (dumpMesh) ++meshDebugChunks;
+    for (auto& [material, vertices] : materialVertices) {
+        if (vertices.empty()) continue;
+        const std::string texturePath = textureForMaterial(material);
+        const bool animated = g_fluidAnim.count(texturePath) != 0 ||
+                              blockAnimForTexture(texturePath) != nullptr;
+        const bool translucentPass = isTranslucentMaterial(material);
+        const AtlasRect rect = atlasRectFor(texturePath);
+        remapMeshUvsToAtlas(vertices, rect);
+        if (dumpMesh) {
+            float minU = 1e9f, maxU = -1e9f, minV = 1e9f, maxV = -1e9f;
+            for (std::size_t i = 3; i + 1 < vertices.size(); i += 8) {
+                minU = std::min(minU, vertices[i]); maxU = std::max(maxU, vertices[i]);
+                minV = std::min(minV, vertices[i + 1]); maxV = std::max(maxV, vertices[i + 1]);
+            }
+            ::util::Logger::info("MeshDbg",
+                "chunk " + std::to_string(chunkX) + "," + std::to_string(chunkZ) +
+                " material=" + std::to_string(material) +
+                " path=" + texturePath +
+                " rect=(" + std::to_string(rect.u0) + "," + std::to_string(rect.v0) +
+                "," + std::to_string(rect.uw) + "," + std::to_string(rect.vh) + ")" +
+                " uvU=[" + std::to_string(minU) + "," + std::to_string(maxU) + "]" +
+                " uvV=[" + std::to_string(minV) + "," + std::to_string(maxV) + "]");
+        }
+        if (!animated && !translucentPass) {
+            mergedOpaque.insert(mergedOpaque.end(),
+                                std::make_move_iterator(vertices.begin()),
+                                std::make_move_iterator(vertices.end()));
+        } else {
+            specialMaterials.push_back(
+                {material, translucentPass, std::move(vertices)});
+        }
+    }
+
+    std::size_t totalFloats = mergedOpaque.size();
+    for (const auto& entry : specialMaterials) totalFloats += entry.vertices.size();
     mesh.vertices.reserve(totalFloats);
     int firstVertex = 0;
-    for (const auto& [material, vertices] : materialVertices) {
-        mesh.batches.push_back({material, firstVertex, static_cast<int>(vertices.size() / 8)});
+    if (!mergedOpaque.empty()) {
+        mesh.batches.push_back({MERGED_OPAQUE_MATERIAL, firstVertex,
+                                static_cast<int>(mergedOpaque.size() / 8)});
         firstVertex += mesh.batches.back().vertexCount;
-        mesh.vertices.insert(mesh.vertices.end(), vertices.begin(), vertices.end());
+        mesh.vertices.insert(mesh.vertices.end(),
+                             std::make_move_iterator(mergedOpaque.begin()),
+                             std::make_move_iterator(mergedOpaque.end()));
+    }
+    for (auto& entry : specialMaterials) {
+        mesh.batches.push_back({entry.material, firstVertex,
+                                static_cast<int>(entry.vertices.size() / 8),
+                                entry.translucent});
+        firstVertex += mesh.batches.back().vertexCount;
+        mesh.vertices.insert(mesh.vertices.end(),
+                             std::make_move_iterator(entry.vertices.begin()),
+                             std::make_move_iterator(entry.vertices.end()));
     }
     return mesh;
 }
@@ -1463,14 +1726,29 @@ void BlockRenderer::uploadCompletedChunkMesh(
         ChunkGpuMesh gpuMesh;
         if (!mesh.vertices.empty()) {
             glGenBuffers(1, &gpuMesh.vertexBuffer);
+            glGenVertexArrays(1, &gpuMesh.vertexArray);
+            glBindVertexArray(gpuMesh.vertexArray);
             glBindBuffer(GL_ARRAY_BUFFER, gpuMesh.vertexBuffer);
             glBufferData(GL_ARRAY_BUFFER, static_cast<GLsizeiptr>(mesh.vertices.size() * sizeof(float)),
                          mesh.vertices.data(), GL_STATIC_DRAW);
+            constexpr GLsizei stride = static_cast<GLsizei>(8 * sizeof(float));
+            glEnableVertexAttribArray(0);
+            glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, stride, nullptr);
+            glEnableVertexAttribArray(1);
+            glVertexAttribPointer(1, 2, GL_FLOAT, GL_FALSE, stride,
+                                  reinterpret_cast<const void*>(3 * sizeof(float)));
+            glEnableVertexAttribArray(2);
+            glVertexAttribPointer(2, 3, GL_FLOAT, GL_FALSE, stride,
+                                  reinterpret_cast<const void*>(5 * sizeof(float)));
+            glBindVertexArray(0);
         }
         gpuMesh.batches = std::move(mesh.batches);
         auto existing = chunkMeshes_.find(key);
-        if (existing != chunkMeshes_.end() && existing->second.vertexBuffer != 0) {
-            glDeleteBuffers(1, &existing->second.vertexBuffer);
+        if (existing != chunkMeshes_.end()) {
+            if (existing->second.vertexBuffer != 0)
+                glDeleteBuffers(1, &existing->second.vertexBuffer);
+            if (existing->second.vertexArray != 0)
+                glDeleteVertexArrays(1, &existing->second.vertexArray);
         }
         chunkMeshes_[key] = std::move(gpuMesh);
         if (chunkMeshTraceEnabled()) {
@@ -1644,6 +1922,7 @@ void BlockRenderer::render(std::shared_ptr<const network::WorldSnapshot> worldSn
     for (auto iterator = chunkMeshes_.begin(); iterator != chunkMeshes_.end();) {
         if (!isChunkLoaded(world, iterator->first.first, iterator->first.second)) {
             if (iterator->second.vertexBuffer != 0) glDeleteBuffers(1, &iterator->second.vertexBuffer);
+            if (iterator->second.vertexArray != 0) glDeleteVertexArrays(1, &iterator->second.vertexArray);
             requestedChunkMeshes_.erase(iterator->first);
             iterator = chunkMeshes_.erase(iterator);
         } else {
@@ -1666,14 +1945,57 @@ void BlockRenderer::render(std::shared_ptr<const network::WorldSnapshot> worldSn
     program_->use();
     program_->setUniform("blockTexture", 0);
     program_->setUniformMatrix4("viewProjection", viewProjection.data());
-    glBindVertexArray(vertexArray_);
     glActiveTexture(GL_TEXTURE0);
-    constexpr GLsizei stride = static_cast<GLsizei>(8 * sizeof(float));
-    std::string boundTexture;
-    float lastUOffset = -1.0f, lastVOffset = -1.0f;
+    // Every chunk batch samples the block atlas — bind it once for the whole
+    // frame instead of once per material per chunk.
+    if (g_blockAtlasTexture != 0)
+        glBindTexture(GL_TEXTURE_2D, g_blockAtlasTexture);
+    // JS_DUMP_ATLAS=/path.ppm: one-shot GPU readback of the atlas texture.
+    static const char* dumpAtlasPath = std::getenv("JS_DUMP_ATLAS");
+    static bool atlasDumped = false;
+    if (dumpAtlasPath && !atlasDumped && g_blockAtlasTexture != 0) {
+        atlasDumped = true;
+        std::vector<unsigned char> px(
+            static_cast<std::size_t>(g_atlasWidthPx) * g_atlasHeightPx * 4);
+        glGetTexImage(GL_TEXTURE_2D, 0, GL_RGBA, GL_UNSIGNED_BYTE, px.data());
+        std::ofstream out(dumpAtlasPath, std::ios::binary);
+        out << "P6\n" << g_atlasWidthPx << " " << g_atlasHeightPx << "\n255\n";
+        for (int y = g_atlasHeightPx - 1; y >= 0; --y)
+            for (int x = 0; x < g_atlasWidthPx; ++x) {
+                const unsigned char* p = &px[(static_cast<std::size_t>(y) * g_atlasWidthPx + x) * 4];
+                out.put(static_cast<char>(p[0])); out.put(static_cast<char>(p[1])); out.put(static_cast<char>(p[2]));
+            }
+        ::util::Logger::info("Atlas", "dumped atlas to " + std::string(dumpAtlasPath));
+    }
+    float lastUOffset = -1.0f, lastVOffset = -1.0f, lastOpacity = -1.0f;
     static const std::chrono::steady_clock::time_point animStart =
         std::chrono::steady_clock::now();
     const auto frameNow = std::chrono::steady_clock::now();
+
+    // Per-frame memo for texture path -> animation info; the lazy loader
+    // takes a mutex, so resolving it per batch per frame was measurable.
+    std::unordered_map<std::string, const FluidAnim*> animCache;
+    const auto animForTexture = [&](const std::string& path) -> const FluidAnim* {
+        if (const auto it = animCache.find(path); it != animCache.end())
+            return it->second;
+        const FluidAnim* anim = nullptr;
+        if (const auto fit = g_fluidAnim.find(path); fit != g_fluidAnim.end())
+            anim = &fit->second;
+        else
+            anim = blockAnimForTexture(path);
+        return animCache.emplace(path, anim).first->second;
+    };
+
+    // Frustum-test each chunk once per frame instead of once per pass.
+    std::vector<const ChunkGpuMesh*> visibleMeshes;
+    visibleMeshes.reserve(chunkMeshes_.size());
+    for (const auto& [chunkPos, gpuMesh] : chunkMeshes_) {
+        if (gpuMesh.vertexBuffer == 0 ||
+            !isChunkVisible(viewProjection, chunkPos.first, chunkPos.second))
+            continue;
+        visibleMeshes.push_back(&gpuMesh);
+    }
+
     for (int transparentPass = 0; transparentPass < 2; ++transparentPass) {
         const bool drawTransparent = transparentPass != 0;
         if (drawTransparent) {
@@ -1685,78 +2007,65 @@ void BlockRenderer::render(std::shared_ptr<const network::WorldSnapshot> worldSn
             glDepthMask(GL_TRUE);
         }
 
-        for (auto& [chunkPos, gpuMesh] : chunkMeshes_) {
-            if (gpuMesh.vertexBuffer == 0 || !isChunkVisible(viewProjection, chunkPos.first, chunkPos.second)) continue;
-            glBindBuffer(GL_ARRAY_BUFFER, gpuMesh.vertexBuffer);
-            glEnableVertexAttribArray(0);
-            glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, stride, nullptr);
-            glEnableVertexAttribArray(1);
-            glVertexAttribPointer(1, 2, GL_FLOAT, GL_FALSE, stride,
-                                  reinterpret_cast<const void*>(3 * sizeof(float)));
-            glEnableVertexAttribArray(2);
-            glVertexAttribPointer(2, 3, GL_FLOAT, GL_FALSE, stride,
-                                  reinterpret_cast<const void*>(5 * sizeof(float)));
-            for (const ChunkMeshData::Batch& batch : gpuMesh.batches) {
-                if (batch.vertexCount == 0 || isTranslucentMaterial(batch.material) != drawTransparent) continue;
-                auto texture = materialTextures_.find(batch.material);
-                if (texture == materialTextures_.end()) {
-                    std::string path = textureForMaterial(batch.material);
-                    if (!std::filesystem::exists(assetRoot_ / path)) {
-                        path = "minecraft/textures/block/stone.png";
-                    }
-                    if (!textures_->getTexture(path)) textures_->loadTexture(path);
-                    texture = materialTextures_.emplace(batch.material, std::move(path)).first;
-                }
-                if (boundTexture != texture->second) {
-                    textures_->bindTexture(texture->second);
-                    boundTexture = texture->second;
-                }
-                // Fluid + animated block textures (fire, nether_portal, ...):
-                // advance the frame like Java's Sprite.tickAnimation
-                // (frametime in 20tps ticks).
+        for (const ChunkGpuMesh* gpuMesh : visibleMeshes) {
+            glBindVertexArray(gpuMesh->vertexArray);
+            for (const ChunkMeshData::Batch& batch : gpuMesh->batches) {
+                if (batch.vertexCount == 0 || batch.translucent != drawTransparent) continue;
                 float uOffset = 0.0f, vOffset = 0.0f;
-                const FluidAnim* anim = nullptr;
-                if (const auto animIt = g_fluidAnim.find(texture->second);
-                    animIt != g_fluidAnim.end()) {
-                    anim = &animIt->second;
-                } else {
-                    anim = blockAnimForTexture(texture->second);
-                }
-                if (anim && anim->frameCount > 1) {
-                    const double elapsedSec =
-                        std::chrono::duration<double>(
-                            frameNow - animStart).count();
-                    const long long tick =
-                        static_cast<long long>(elapsedSec * 20.0);
-                    const long long step = anim->ticksPerFrame > 0
-                        ? tick / anim->ticksPerFrame : tick;
-                    int frameNo;
-                    if (!anim->frameList.empty()) {
-                        frameNo = anim->frameList[static_cast<std::size_t>(
-                            step % static_cast<long long>(anim->frameList.size()))];
-                    } else {
-                        frameNo = static_cast<int>(
-                            step % anim->frameCount);
+                float opacity = 1.0f;
+                if (batch.material != MERGED_OPAQUE_MATERIAL) {
+                    auto texture = materialTextures_.find(batch.material);
+                    if (texture == materialTextures_.end()) {
+                        texture = materialTextures_.emplace(
+                            batch.material, textureForMaterial(batch.material)).first;
                     }
-                    const int col = frameNo % anim->framesPerRow;
-                    const int row = frameNo / anim->framesPerRow;
-                    uOffset = col * anim->frameU;
-                    vOffset = row * anim->frameV;
+                    // Fluid + animated block textures (fire, nether_portal, ...):
+                    // advance the frame like Java's Sprite.tickAnimation
+                    // (frametime in 20tps ticks). uvOffset is expressed in
+                    // atlas units: one frame spans frameWidthPx/atlasWidthPx.
+                    const FluidAnim* anim = animForTexture(texture->second);
+                    if (anim && anim->frameCount > 1 && g_atlasWidthPx > 0) {
+                        const double elapsedSec =
+                            std::chrono::duration<double>(
+                                frameNow - animStart).count();
+                        const long long tick =
+                            static_cast<long long>(elapsedSec * 20.0);
+                        const long long step = anim->ticksPerFrame > 0
+                            ? tick / anim->ticksPerFrame : tick;
+                        int frameNo;
+                        if (!anim->frameList.empty()) {
+                            frameNo = anim->frameList[static_cast<std::size_t>(
+                                step % static_cast<long long>(anim->frameList.size()))];
+                        } else {
+                            frameNo = static_cast<int>(
+                                step % anim->frameCount);
+                        }
+                        const int col = frameNo % anim->framesPerRow;
+                        const int row = frameNo / anim->framesPerRow;
+                        uOffset = static_cast<float>(col) * anim->frameWidthPx /
+                                  static_cast<float>(g_atlasWidthPx);
+                        vOffset = static_cast<float>(row) * anim->frameHeightPx /
+                                  static_cast<float>(g_atlasHeightPx);
+                    }
+                    if (drawTransparent)
+                        opacity = opacityForMaterial(batch.material);
                 }
                 if (uOffset != lastUOffset || vOffset != lastVOffset) {
                     program_->setUniform2("uvOffset", uOffset, vOffset);
                     lastUOffset = uOffset;
                     lastVOffset = vOffset;
                 }
-                program_->setUniform("materialOpacity",
-                                     drawTransparent ? opacityForMaterial(batch.material) : 1.0f);
+                if (opacity != lastOpacity) {
+                    program_->setUniform("materialOpacity", opacity);
+                    lastOpacity = opacity;
+                }
                 glDrawArrays(GL_TRIANGLES, batch.firstVertex, batch.vertexCount);
             }
         }
     }
+    glBindVertexArray(0);
     glDepthMask(GL_TRUE);
     glDisable(GL_BLEND);
-    glBindVertexArray(0);
     ShaderProgram::stopUsing();
     glDisable(GL_DEPTH_TEST);
     renderBreakingOverlay(viewProjection);
@@ -1827,6 +2136,7 @@ void BlockRenderer::shutdown() {
     for (auto& [position, mesh] : chunkMeshes_) {
         (void)position;
         if (mesh.vertexBuffer != 0) glDeleteBuffers(1, &mesh.vertexBuffer);
+        if (mesh.vertexArray != 0) glDeleteVertexArrays(1, &mesh.vertexArray);
     }
     if (vertexArray_ != 0) glDeleteVertexArrays(1, &vertexArray_);
     if (breakingVertexBuffer_ != 0) glDeleteBuffers(1, &breakingVertexBuffer_);

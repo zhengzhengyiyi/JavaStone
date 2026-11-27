@@ -133,6 +133,7 @@ void ConnectScreen::connect(const std::string& address, int port) {
                 data.levelName = join->levelName.empty() ? serverInfo_.name : join->levelName;
                 data.playerName = join_.playerName.empty() ? username_ : join_.playerName;
                 data.playerUuid = join_.playerUuid;
+                data.entityId = join->entityId;
                 join_ = data;
                 gameJoined_ = true;
                 return;

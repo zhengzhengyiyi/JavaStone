@@ -15,7 +15,8 @@ class CreativeInventoryScreen final : public AbstractInventoryScreen {
 public:
     CreativeInventoryScreen(std::shared_ptr<inventory::PlayerInventory> inventory,
                             SlotChangedCallback onSlotChanged,
-                            CloseCallback onClose);
+                            CloseCallback onClose,
+                            SlotClickCallback onSlotClick = {});
 
     void init(int width, int height) override;
     bool mouseClicked(double mouseX, double mouseY, int button) override;

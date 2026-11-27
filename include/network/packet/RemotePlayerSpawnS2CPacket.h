@@ -3,6 +3,7 @@
 #include "network/Packet.h"
 
 #include <cstdint>
+#include <string>
 
 namespace network::packet::s2c::play {
 
@@ -14,6 +15,7 @@ namespace network::packet::s2c::play {
 class RemotePlayerSpawnS2CPacket : public Packet {
 public:
     int entityId = 0;
+    std::string uuidHex; // 32-char hex — matches PlayerListS2CPacket entries
     double x = 0;
     double y = 0;
     double z = 0;

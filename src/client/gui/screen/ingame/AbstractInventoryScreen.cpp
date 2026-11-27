@@ -1,6 +1,8 @@
 #include "client/gui/screen/ingame/AbstractInventoryScreen.h"
+#include "client/MapTextureCache.h"
 #include "inventory/ItemRegistry.h"
 #include "item/Item.h"
+#include "render/Window.h"
 
 #include <algorithm>
 #include <cmath>
@@ -196,13 +198,35 @@ void AbstractInventoryScreen::activateSlot(int viewIndex, int button) {
 
 bool AbstractInventoryScreen::mouseClicked(double mouseX, double mouseY, int button) {
     const int viewIndex = slotAt(mouseX, mouseY);
-    activateSlot(viewIndex, button);
+    hoveredViewIndex_ = viewIndex;
+    // Java ScreenHandler.onSlotClick mapping: middle-click clones (creative),
+    // shift-click quick-moves, everything else is a pickup.
+    int actionType = 0; // PICKUP
+    int clickButton = button;
+    if (button == 2) {
+        actionType = 3; // CLONE
+        clickButton = 0;
+    } else if (Render::Window::isKeyDownGlobal(GLFW_KEY_LEFT_SHIFT) ||
+               Render::Window::isKeyDownGlobal(GLFW_KEY_RIGHT_SHIFT)) {
+        actionType = 1; // QUICK_MOVE
+        clickButton = 0;
+    }
+    // Server-authoritative clicks (Java protocol) skip local prediction for
+    // non-pickup actions — the server owns the result and corrects via slot
+    // syncs; predicting them locally would desync the inventory.
+    const bool serverAuthoritative = onSlotClick_ && actionType != 0;
+    if (!serverAuthoritative) activateSlot(viewIndex, button);
     if (onSlotClick_ && viewIndex >= 0 && viewIndex < static_cast<int>(slots_.size()) &&
         slots_[viewIndex].slotIndex >= 0) {
-        const int windowSlot = slots_[viewIndex].slotIndex;
-        onSlotClick_(windowSlot, button, getSlotStack(windowSlot));
+        // Java ClickWindowC2SPacket carries the CURSOR stack after the click.
+        onSlotClick_(slots_[viewIndex].slotIndex, clickButton, actionType, cursorStack_);
     }
     return true;
+}
+
+bool AbstractInventoryScreen::mouseMoved(double mouseX, double mouseY) {
+    hoveredViewIndex_ = slotAt(mouseX, mouseY);
+    return Screen::mouseMoved(mouseX, mouseY);
 }
 
 bool AbstractInventoryScreen::mouseScrolled(double amount) {
@@ -217,14 +241,43 @@ bool AbstractInventoryScreen::keyPressed(int key) {
         if (onClose_) onClose_();
         return true;
     }
-    // Number keys swap the cursor stack with a hotbar slot.
+    // Number keys swap the hovered slot with a hotbar slot (Java SWAP).
     if (key >= GLFW_KEY_1 && key <= GLFW_KEY_9) {
         const int idx = key - GLFW_KEY_1;
         const int wIdx = hotbarWindowIndex(idx);
+        if (onSlotClick_ && hoveredViewIndex_ >= 0 &&
+            hoveredViewIndex_ < static_cast<int>(slots_.size()) &&
+            slots_[hoveredViewIndex_].slotIndex >= 0) {
+            // Server-authoritative: Java sends ClickWindow SWAP with the
+            // hotbar index as `button` and the hovered slot as `slot`.
+            onSlotClick_(slots_[hoveredViewIndex_].slotIndex, idx, 2, cursorStack_);
+            return true;
+        }
         const inventory::ItemStack hotbar = getSlotStack(wIdx);
         setSlotStack(wIdx, cursorStack_);
         cursorStack_ = hotbar;
         syncSlot(wIdx);
+        return true;
+    }
+    // Q drops the hovered stack (Java THROW): plain Q drops one, Ctrl+Q all.
+    if (key == GLFW_KEY_Q && hoveredViewIndex_ >= 0 &&
+        hoveredViewIndex_ < static_cast<int>(slots_.size()) &&
+        slots_[hoveredViewIndex_].slotIndex >= 0) {
+        const int windowSlot = slots_[hoveredViewIndex_].slotIndex;
+        const bool dropAll = Render::Window::isKeyDownGlobal(GLFW_KEY_LEFT_CONTROL) ||
+                             Render::Window::isKeyDownGlobal(GLFW_KEY_RIGHT_CONTROL);
+        if (onSlotClick_) {
+            onSlotClick_(windowSlot, dropAll ? 1 : 0, 4, cursorStack_);
+            return true;
+        }
+        inventory::ItemStack stack = getSlotStack(windowSlot);
+        if (!stack.isEmpty()) {
+            const int dropped = dropAll ? stack.count : 1;
+            stack.count -= dropped;
+            if (stack.count <= 0) stack = inventory::ItemStack();
+            setSlotStack(windowSlot, stack);
+            syncSlot(windowSlot);
+        }
         return true;
     }
     return Screen::keyPressed(key);
@@ -233,6 +286,19 @@ bool AbstractInventoryScreen::keyPressed(int key) {
 void AbstractInventoryScreen::drawItemIcon(const DrawContext& context, const inventory::ItemStack& stack,
                                            int x, int y, int size) {
     if (stack.isEmpty()) return;
+    // filled_map renders its live map texture (Java MapRenderer), not the
+    // item's flat sprite.
+    if (stack.mapId >= 0) {
+        if (const auto* def = inventory::ItemRegistry::byId(stack.item);
+            def && def->identifier == "minecraft:filled_map") {
+            const std::string path = Client::mapIconPath(stack.mapId);
+            if (!path.empty() && context.image) {
+                context.image(path, x, y, size, size,
+                              0, 0, 128, 128, 128, 128, 0xffffffffu);
+                return;
+            }
+        }
+    }
     const inventory::ItemIcon icon = inventory::iconForItem(stack.item);
     if (icon.blockCube && context.blockItem) {
         context.blockItem(icon.block.top, icon.block.xSide, icon.block.zSide, x, y, size);

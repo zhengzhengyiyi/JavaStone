@@ -45,6 +45,9 @@ public:
     std::string readString(std::size_t maxLength = 32767);
     void readBytes(std::uint8_t* data, std::size_t length);
     std::int32_t readVarInt();
+    // Java UUID wire format: two big-endian longs -> 32-char hex (no dashes).
+    std::string readUuidHex();
+    void writeUuidHex(const std::string& hex);
 
     // Utility
     const std::vector<std::uint8_t>& getData() const { return data_; }

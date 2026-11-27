@@ -88,5 +88,8 @@ struct ItemDisplayTransform {
     bool valid = false;
 };
 ItemDisplayTransform firstPersonDisplayTransform(int itemId, bool leftHand);
+// Same lookup for display.thirdperson_righthand/lefthand (falls back to
+// "thirdperson"), used for items held by other players.
+ItemDisplayTransform thirdPersonDisplayTransform(int itemId, bool leftHand);
 
 } // namespace inventory

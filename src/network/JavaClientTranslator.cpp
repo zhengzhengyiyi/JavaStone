@@ -27,7 +27,9 @@
 #include "network/packet/DisconnectS2CPacket.h"
 #include "network/packet/DroppedItemSpawnS2CPacket.h"
 #include "network/packet/EntitiesDestroyS2CPacket.h"
+#include "network/packet/EntityEquipmentS2CPacket.h"
 #include "network/packet/EntityVelocityS2CPacket.h"
+#include "network/packet/ExplosionS2CPacket.h"
 #include "network/packet/GameJoinS2CPacket.h"
 #include "network/packet/GameStateChangeS2CPacket.h"
 #include "network/packet/HeldItemChangeS2CPacket.h"
@@ -37,11 +39,17 @@
 #include "network/packet/PlayerInteractEntityC2SPacket.h"
 #include "network/packet/PlayerPositionLookS2CPacket.h"
 #include "network/packet/OpenChestS2CPacket.h"
+#include "network/packet/PlayerListS2CPacket.h"
 #include "network/packet/RequestCommandCompletionsC2SPacket.h"
+#include "network/packet/EntitySetHeadYawS2CPacket.h"
 #include "network/packet/RemotePlayerSpawnS2CPacket.h"
+#include "network/packet/MapUpdateS2CPacket.h"
+#include "network/packet/ResourcePackSendS2CPacket.h"
+#include "network/JavaProtocolMapping.h"
 #include "network/packet/SetInventorySlotC2SPacket.h"
 #include "network/packet/SpawnEntityS2CPacket.h"
 #include "network/packet/TeleportEntityS2CPacket.h"
+#include "network/packet/UnloadChunkS2CPacket.h"
 #include "network/packet/UpdateHealthS2CPacket.h"
 #include "util/Logger.h"
 #include "util/math/BlockPos.h"
@@ -172,7 +180,7 @@ std::string readNbtUtf(PacketByteBuf& buf) {
 // Walks a compound payload looking for display.Name (TAG_String). Everything
 // is still consumed so the stream stays aligned; `out` keeps the first hit.
 void scanCompoundDisplayName(PacketByteBuf& buf, int depth, bool inDisplay,
-                             std::string& out) {
+                             std::string& out, int* color, int* mapId) {
     if (depth > 64) throw std::runtime_error("NBT too deep");
     for (;;) {
         if (buf.readableBytes() < 1) throw std::runtime_error("NBT compound truncated");
@@ -184,8 +192,16 @@ void scanCompoundDisplayName(PacketByteBuf& buf, int depth, bool inDisplay,
             out = readNbtUtf(buf);
             continue;
         }
+        if (inDisplay && type == 3 && name == "color" && color && *color < 0) {
+            *color = buf.readInt(); // dye color for leather armor
+            continue;
+        }
+        if (!inDisplay && type == 3 && name == "map" && mapId && *mapId < 0) {
+            *mapId = buf.readInt(); // filled_map id
+            continue;
+        }
         if (!inDisplay && type == 10 && name == "display") {
-            scanCompoundDisplayName(buf, depth + 1, true, out);
+            scanCompoundDisplayName(buf, depth + 1, true, out, color, mapId);
             continue;
         }
         skipNbtPayload(buf, type, depth + 1);
@@ -194,7 +210,8 @@ void scanCompoundDisplayName(PacketByteBuf& buf, int depth, bool inDisplay,
 
 // Parses the root compound tag of an item stack and returns the raw
 // display.Name string ("" when absent or malformed).
-std::string extractItemDisplayName(PacketByteBuf& buf) {
+std::string extractItemDisplayName(PacketByteBuf& buf, int* color = nullptr,
+                                   int* mapId = nullptr) {
     if (buf.readableBytes() < 1) return {};
     const std::size_t mark = buf.readerIndex();
     const int type = buf.readUnsignedByte();
@@ -206,7 +223,7 @@ std::string extractItemDisplayName(PacketByteBuf& buf) {
     }
     (void)readNbtUtf(buf); // root tag name (empty for item NBT)
     std::string out;
-    scanCompoundDisplayName(buf, 1, false, out);
+    scanCompoundDisplayName(buf, 1, false, out, color, mapId);
     return out;
 }
 
@@ -290,13 +307,16 @@ std::uint8_t javaBiomeToLocal(std::uint32_t biomeId) {
     return world::gen::BiomeRegistry::fromName(std::string(network::java::javaBiomeName(biomeId))).id;
 }
 
-inventory::ItemStack readJavaItemStack(PacketByteBuf& buf) {
+inventory::ItemStack readJavaItemStack(PacketByteBuf& buf, int* colorOut = nullptr) {
     inventory::ItemStack stack;
     if (!buf.readBoolean()) return stack;
 
     const std::uint32_t rawItemId = static_cast<std::uint32_t>(buf.readVarInt());
     stack.count = buf.readByte();
-    stack.customName = renderItemDisplayName(extractItemDisplayName(buf));
+    int mapId = -1;
+    stack.customName = renderItemDisplayName(
+        extractItemDisplayName(buf, colorOut, &mapId));
+    stack.mapId = mapId;
 
     if (const auto* def = inventory::ItemRegistry::byIdentifier(
             std::string(network::java::javaItemName(rawItemId)))) {
@@ -306,26 +326,6 @@ inventory::ItemStack readJavaItemStack(PacketByteBuf& buf) {
         stack.count = 0;
     }
     return stack;
-}
-
-int javaPlayerSlotToInternal(int javaSlot) {
-    // Java player-container layout: 0 result, 1-4 crafting, 5-8 armor
-    // (head..feet), 9-35 storage, 36-44 hotbar, 45 off-hand.
-    // JavaStone unified indices: 0-8 hotbar, 9-35 storage, 36-39 armor
-    // (head..feet), 40 off-hand.
-    if (javaSlot >= 9 && javaSlot <= 35) return javaSlot;
-    if (javaSlot >= 36 && javaSlot <= 44) return javaSlot - 36;
-    if (javaSlot == 45) return 40;
-    if (javaSlot >= 5 && javaSlot <= 8) return javaSlot + 31;
-    return -1;
-}
-
-int internalPlayerSlotToJava(int internalSlot) {
-    if (internalSlot >= 0 && internalSlot <= 8) return internalSlot + 36;
-    if (internalSlot >= 9 && internalSlot <= 35) return internalSlot;
-    if (internalSlot >= 36 && internalSlot <= 39) return internalSlot - 31;
-    if (internalSlot == 40) return 45;
-    return -1;
 }
 
 int javaRawIdForLocalItem(int localItemId) {
@@ -1192,7 +1192,7 @@ std::unique_ptr<Packet> JavaClientTranslator::decodePlayPacket(std::int32_t pack
         case 0x05: { // Player Spawn
             auto packet = std::make_unique<packet::s2c::play::RemotePlayerSpawnS2CPacket>();
             packet->entityId = buf.readVarInt();
-            skipBytes(buf, 16); // UUID (two longs)
+            packet->uuidHex = buf.readUuidHex();
             packet->x = buf.readDouble();
             packet->y = buf.readDouble();
             packet->z = buf.readDouble();
@@ -1309,6 +1309,22 @@ std::unique_ptr<Packet> JavaClientTranslator::decodePlayPacket(std::int32_t pack
             packet->read(buf);
             return packet;
         }
+        case 0x33: { // Player List (names, game modes, skin textures)
+            auto packet = std::make_unique<packet::s2c::play::PlayerListS2CPacket>();
+            packet->read(buf);
+            return packet;
+        }
+        case 0x1C: { // Explosion (knockback velocity for the local player)
+            auto packet = std::make_unique<packet::s2c::play::ExplosionS2CPacket>();
+            packet->read(buf);
+            return packet;
+        }
+        case 0x1D: { // Unload Chunk
+            auto packet = std::make_unique<packet::s2c::play::UnloadChunkS2CPacket>();
+            packet->chunkX = buf.readInt();
+            packet->chunkZ = buf.readInt();
+            return packet;
+        }
         case 0x1A: { // Disconnect
             auto packet = std::make_unique<packet::DisconnectS2CPacket>();
             packet->reason = stripJsonText(buf.readString(262144));
@@ -1356,7 +1372,7 @@ std::unique_ptr<Packet> JavaClientTranslator::decodePlayPacket(std::int32_t pack
             for (int i = 0; i < count; ++i) {
                 inventory::ItemStack stack = readJavaItemStack(buf);
                 if (syncId == 0) {
-                    const int internalSlot = javaPlayerSlotToInternal(i);
+                    const int internalSlot = java::javaPlayerSlotToInternal(i);
                     if (internalSlot >= 0) slots.emplace_back(internalSlot, stack);
                 } else {
                     // Container window: slot index is the raw window index,
@@ -1380,12 +1396,17 @@ std::unique_ptr<Packet> JavaClientTranslator::decodePlayPacket(std::int32_t pack
                 packet->stack = stack;
                 return packet;
             }
-            const int internalSlot = javaPlayerSlotToInternal(javaSlot);
+            const int internalSlot = java::javaPlayerSlotToInternal(javaSlot);
             if (internalSlot < 0) return nullptr;
             auto packet = std::make_unique<packet::s2c::play::ContainerSlotUpdateS2CPacket>();
             packet->syncId = 0;
             packet->slot = internalSlot;
             packet->stack = stack;
+            return packet;
+        }
+        case 0x3B: { // Entity Set Head Yaw
+            auto packet = std::make_unique<packet::s2c::play::EntitySetHeadYawS2CPacket>();
+            packet->read(buf);
             return packet;
         }
         case 0x45: { // Entity Velocity Update
@@ -1417,12 +1438,32 @@ std::unique_ptr<Packet> JavaClientTranslator::decodePlayPacket(std::int32_t pack
             packet->dimension = currentDimension_;
             return packet;
         }
+        case 0x46: { // Entity Equipment Update
+            auto packet = std::make_unique<packet::s2c::play::EntityEquipmentS2CPacket>();
+            packet->entityId = buf.readVarInt();
+            packet->slot = buf.readVarInt(); // EquipmentSlot ordinal
+            int tint = -1;
+            packet->stack = readJavaItemStack(buf, &tint);
+            packet->tintColor = tint;
+            return packet;
+        }
         case 0x48: { // Health Update
             auto packet = std::make_unique<packet::s2c::play::HealthUpdateS2CPacket>();
             packet->health = buf.readFloat();
             packet->food = buf.readVarInt();
             packet->saturation = buf.readFloat();
             packet->air = 300;
+            return packet;
+        }
+        case 0x26: { // Map Update
+            auto packet = std::make_unique<packet::s2c::play::MapUpdateS2CPacket>();
+            packet->read(buf);
+            return packet;
+        }
+        case 0x39: { // Resource Pack Send
+            auto packet = std::make_unique<packet::s2c::play::ResourcePackSendS2CPacket>();
+            packet->url = buf.readString(32767);
+            packet->hash = buf.readString(40);
             return packet;
         }
         case 0x3A: { // Player Respawn -> dimension change (+ game mode)
@@ -1529,7 +1570,7 @@ std::vector<std::uint8_t> JavaClientTranslator::encodeServerboundPacket(const Pa
         body.writeByte(static_cast<std::int8_t>(confirm->accepted ? 1 : 0));
     } else if (const auto* setSlot =
                    dynamic_cast<const packet::c2s::play::SetInventorySlotC2SPacket*>(&packet)) {
-        const int javaSlot = internalPlayerSlotToJava(setSlot->slot);
+        const int javaSlot = java::internalPlayerSlotToJava(setSlot->slot);
         if (javaSlot < 0) return {};
         body.writeVarInt(0x26); // CreativeInventoryAction
         body.writeShort(static_cast<std::int16_t>(javaSlot));

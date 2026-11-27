@@ -853,8 +853,31 @@ ItemDisplayTransform parseFirstPersonTransform(const Texts::JsonValue& model, bo
 
 } // namespace
 
-ItemDisplayTransform firstPersonDisplayTransform(int itemId, bool leftHand) {
-    const std::int64_t key = static_cast<std::int64_t>(itemId) * 2 + (leftHand ? 1 : 0);
+ItemDisplayTransform parseDisplayTransform(const Texts::JsonValue& model,
+                                           const char* primary,
+                                           const char* alternate) {
+    ItemDisplayTransform result;
+    if (!model.isObject() || !model.contains("display") || !model.at("display").isObject()) {
+        return result;
+    }
+    const auto& display = model.at("display");
+    for (const char* context : {primary, alternate, "thirdperson"}) {
+        if (context == nullptr) continue;
+        if (!display.contains(context) || !display.at(context).isObject()) continue;
+        const auto& transform = display.at(context);
+        readDisplayVec3(transform, "rotation", result.rotation, 0.0f);
+        readDisplayVec3(transform, "translation", result.translation, 0.0f);
+        readDisplayVec3(transform, "scale", result.scale, 1.0f);
+        result.valid = true;
+        return result;
+    }
+    return result;
+}
+
+ItemDisplayTransform lookupDisplayTransform(int itemId, bool leftHand, bool thirdPerson) {
+    const std::int64_t key =
+        (static_cast<std::int64_t>(itemId) * 2 + (leftHand ? 1 : 0)) * 2 +
+        (thirdPerson ? 1 : 0);
     if (const auto it = displayCache().transforms.find(key);
         it != displayCache().transforms.end()) {
         return it->second;
@@ -867,7 +890,13 @@ ItemDisplayTransform firstPersonDisplayTransform(int itemId, bool leftHand) {
         for (int depth = 0; depth < 8 && !ref.empty(); ++depth) {
             const auto model = readModelJson(ref);
             if (!model) break;
-            result = parseFirstPersonTransform(*model, leftHand);
+            if (thirdPerson) {
+                result = parseDisplayTransform(*model,
+                    leftHand ? "thirdperson_lefthand" : "thirdperson_righthand",
+                    leftHand ? "thirdperson_righthand" : nullptr);
+            } else {
+                result = parseFirstPersonTransform(*model, leftHand);
+            }
             if (result.valid) break;
             ref.clear();
             if (model->isObject() && model->contains("parent") &&
@@ -881,6 +910,14 @@ ItemDisplayTransform firstPersonDisplayTransform(int itemId, bool leftHand) {
     }
     displayCache().transforms[key] = result;
     return result;
+}
+
+ItemDisplayTransform firstPersonDisplayTransform(int itemId, bool leftHand) {
+    return lookupDisplayTransform(itemId, leftHand, false);
+}
+
+ItemDisplayTransform thirdPersonDisplayTransform(int itemId, bool leftHand) {
+    return lookupDisplayTransform(itemId, leftHand, true);
 }
 
 } // namespace inventory

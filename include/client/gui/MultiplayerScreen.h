@@ -1,9 +1,12 @@
 #pragma once
 
 #include "client/gui/Screen.h"
+#include "network/ServerPing.h"
 
+#include <deque>
 #include <filesystem>
 #include <functional>
+#include <mutex>
 #include <optional>
 #include <string>
 #include <vector>
@@ -21,6 +24,7 @@ struct ServerInfo {
     std::string versionString;
     long long ping;
     bool online;
+    std::string iconPath; // absolute path to the server's favicon PNG
 };
 
 class MultiplayerScreen final : public Screen {
@@ -71,10 +75,15 @@ private:
     void selectServer(int index);
     void addServer();
     void editServer();
+    void openEditServerScreen(int editIndex);
     void deleteServer();
     void refreshServers();
     void joinSelectedServer();
     void directConnect();
+    // Real status pings (Java MultiplayerServerListPinger): one detached
+    // thread per server, results applied on the next tick().
+    void startServerPings();
+    void applyPingResults();
 
     BackHandler backHandler_;
     SelectHandler selectHandler_;
@@ -86,6 +95,12 @@ private:
     std::filesystem::path serversFile_;
     bool needsReload_ = true;
     bool scanning_ = false;
+    // Ping worker results; replaced on each refresh so stale pings drop out.
+    struct PingState {
+        std::mutex mutex;
+        std::deque<network::ServerPingResult> results;
+    };
+    std::shared_ptr<PingState> pingState_;
     std::shared_ptr<ButtonWidget> selectButton_;
     std::shared_ptr<ButtonWidget> editButton_;
     std::shared_ptr<ButtonWidget> deleteButton_;

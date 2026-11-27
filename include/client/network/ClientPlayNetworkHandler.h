@@ -21,7 +21,13 @@
 #include "network/packet/CommandSuggestionsS2CPacket.h"
 #include "network/packet/CommandTreeS2CPacket.h"
 #include "network/packet/HeldItemChangeS2CPacket.h"
+#include "network/packet/PlayerListS2CPacket.h"
+#include "network/packet/EntityEquipmentS2CPacket.h"
+#include "network/packet/MapUpdateS2CPacket.h"
 #include "network/packet/EntityVelocityS2CPacket.h"
+#include "network/packet/EntitySetHeadYawS2CPacket.h"
+#include "network/packet/ExplosionS2CPacket.h"
+#include "network/packet/UnloadChunkS2CPacket.h"
 #include "network/packet/RequestCommandCompletionsC2SPacket.h"
 #include "network/packet/EntityDamageS2CPacket.h"
 #include "network/packet/EntityDespawnS2CPacket.h"
@@ -114,7 +120,7 @@ public:
     // exists) are buffered and flushed on registration — dropping them
     // left permanent holes the server never resends.
     void setChunkDataCallback(std::function<void(int, int, const std::vector<std::uint16_t>&, const std::vector<std::uint8_t>&, int dimension)> callback);
-    void setPlayerPositionCallback(std::function<void(double, double, double, float, float)> callback);
+    void setPlayerPositionCallback(std::function<void(double, double, double, float, float, int)> callback);
 
     // Last known game-join state (seed, spawn, view distance) received from
     // the server. The multiplayer client reads this when entering the world.
@@ -124,6 +130,9 @@ public:
     void setEntityDamageCallback(std::function<void(const ::network::packet::s2c::play::EntityDamageS2CPacket&)> callback);
     void setEntityPositionCallback(std::function<void(const ::network::packet::s2c::play::EntityPositionS2CPacket&)> callback);
     void setEntityVelocityCallback(std::function<void(const ::network::packet::s2c::play::EntityVelocityS2CPacket&)> callback);
+    // Entity head-yaw look direction (Java EntitySetHeadYawS2CPacket); remote
+    // player heads turn independently of the body.
+    void setEntityHeadYawCallback(std::function<void(const ::network::packet::s2c::play::EntitySetHeadYawS2CPacket&)> callback);
     void setEntitySpawnCallback(std::function<void(const ::network::packet::s2c::play::EntitySpawnS2CPacket&)> callback);
     void setEntityDespawnCallback(std::function<void(const ::network::packet::s2c::play::EntityDespawnS2CPacket&)> callback);
     void setInventorySlotUpdateCallback(std::function<void(int, const inventory::ItemStack&)> callback);
@@ -144,18 +153,29 @@ public:
     void setContainerInventoryCallback(std::function<void(int, const std::vector<std::pair<int, inventory::ItemStack>>&)> callback);
     void setContainerSlotUpdateCallback(std::function<void(int, const inventory::ItemStack&)> callback);
     void setContainerCloseCallback(std::function<void(int)> callback);
+    // Explosion knockback for the local player (added to velocity, like Java).
+    void setExplosionCallback(std::function<void(const ::network::packet::s2c::play::ExplosionS2CPacket&)> callback);
+    // Server-side chunk unload; the client drops the terrain for that chunk.
+    void setUnloadChunkCallback(std::function<void(const ::network::packet::s2c::play::UnloadChunkS2CPacket&)> callback);
+    // Player list entries: names + skin texture URLs keyed by profile UUID.
+    void setPlayerListCallback(std::function<void(const ::network::packet::s2c::play::PlayerListS2CPacket&)> callback);
+    // Per-entity equipment (armor + held items) keyed by Java EquipmentSlot ordinal.
+    void setEntityEquipmentCallback(std::function<void(const ::network::packet::s2c::play::EntityEquipmentS2CPacket&)> callback);
+    // Filled-map pixel updates (Java MapUpdateS2CPacket).
+    void setMapUpdateCallback(std::function<void(const ::network::packet::s2c::play::MapUpdateS2CPacket&)> callback);
 
 private:
     SendPacketCallback sendPacket_;
     std::function<void(const std::string&)> chatMessageCallback_;
     std::function<void(int, int, const std::vector<std::uint16_t>&, const std::vector<std::uint8_t>&, int)> chunkDataCallback_;
-    std::function<void(double, double, double, float, float)> playerPositionCallback_;
+    std::function<void(double, double, double, float, float, int)> playerPositionCallback_;
     std::function<void(const ::network::packet::s2c::play::GameJoinS2CPacket&)> gameJoinCallback_;
     std::function<void(const ::network::packet::s2c::play::BlockUpdateS2CPacket&)> blockUpdateCallback_;
     std::function<void(int)> gameModeCallback_;
     std::function<void(const ::network::packet::s2c::play::EntityDamageS2CPacket&)> entityDamageCallback_;
     std::function<void(const ::network::packet::s2c::play::EntityPositionS2CPacket&)> entityPositionCallback_;
     std::function<void(const ::network::packet::s2c::play::EntityVelocityS2CPacket&)> entityVelocityCallback_;
+    std::function<void(const ::network::packet::s2c::play::EntitySetHeadYawS2CPacket&)> entityHeadYawCallback_;
     std::function<void(const ::network::packet::s2c::play::EntitySpawnS2CPacket&)> entitySpawnCallback_;
     std::function<void(const ::network::packet::s2c::play::EntityDespawnS2CPacket&)> entityDespawnCallback_;
     std::function<void(int, const inventory::ItemStack&)> inventorySlotUpdateCallback_;
@@ -172,6 +192,11 @@ private:
     std::function<void(int, const std::vector<std::pair<int, inventory::ItemStack>>&)> containerInventoryCallback_;
     std::function<void(int, const inventory::ItemStack&)> containerSlotUpdateCallback_;
     std::function<void(int)> containerCloseCallback_;
+    std::function<void(const ::network::packet::s2c::play::ExplosionS2CPacket&)> explosionCallback_;
+    std::function<void(const ::network::packet::s2c::play::UnloadChunkS2CPacket&)> unloadChunkCallback_;
+    std::function<void(const ::network::packet::s2c::play::PlayerListS2CPacket&)> playerListCallback_;
+    std::function<void(const ::network::packet::s2c::play::EntityEquipmentS2CPacket&)> equipmentCallback_;
+    std::function<void(const ::network::packet::s2c::play::MapUpdateS2CPacket&)> mapUpdateCallback_;
     bool vanillaJavaProtocol_ = false;
 
     std::mutex commandTreeMutex_;

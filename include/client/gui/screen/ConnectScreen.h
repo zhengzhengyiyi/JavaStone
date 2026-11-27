@@ -26,6 +26,9 @@ struct MultiplayerJoinData {
     std::string levelName;
     std::string playerName;
     std::string playerUuid;
+    // Server-assigned entity id for the local player (GameJoin.entityId) —
+    // used to recognise EntityVelocityUpdate packets aimed at ourselves.
+    std::int32_t entityId = -1;
 };
 
 /**

@@ -216,6 +216,34 @@ void PacketByteBuf::writeVarInt(std::int32_t value) {
     writeUnsignedByte(static_cast<std::uint8_t>(v));
 }
 
+std::string PacketByteBuf::readUuidHex() {
+    const std::int64_t most = readLong();
+    const std::int64_t least = readLong();
+    char hex[33];
+    std::snprintf(hex, sizeof(hex), "%016llx%016llx",
+                  static_cast<unsigned long long>(most),
+                  static_cast<unsigned long long>(least));
+    return std::string(hex, 32);
+}
+
+void PacketByteBuf::writeUuidHex(const std::string& hex) {
+    if (hex.size() != 32) throw std::runtime_error("Invalid UUID hex length");
+    auto parse = [](const std::string& s, std::size_t offset) -> std::uint64_t {
+        std::uint64_t v = 0;
+        for (std::size_t i = 0; i < 16; ++i) {
+            const char c = s[offset + i];
+            const int digit = (c >= '0' && c <= '9') ? c - '0'
+                : (c >= 'a' && c <= 'f') ? c - 'a' + 10
+                : (c >= 'A' && c <= 'F') ? c - 'A' + 10 : -1;
+            if (digit < 0) throw std::runtime_error("Invalid UUID hex digit");
+            v = (v << 4) | static_cast<std::uint64_t>(digit);
+        }
+        return v;
+    };
+    writeLong(static_cast<std::int64_t>(parse(hex, 0)));
+    writeLong(static_cast<std::int64_t>(parse(hex, 16)));
+}
+
 std::int32_t PacketByteBuf::readVarInt() {
     std::int32_t value = 0;
     int i = 0;

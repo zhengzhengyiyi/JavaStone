@@ -26,6 +26,7 @@
 
 #include <cmath>
 #include <cstdint>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -34,12 +35,14 @@
 #include <vector>
 
 #if defined(__APPLE__)
+#include <OpenGL/gl3.h>
 #include <mach/mach.h>
 #elif defined(_WIN32)
 #include <windows.h>
 #include <psapi.h>
 #elif defined(__linux__)
 #include <unistd.h>
+#include <GL/glew.h>
 #endif
 
 namespace Client {
@@ -249,9 +252,11 @@ void MinecraftClient::run() {
 	// Don't show title screen here - let splash screen show it when complete
 	bool wasMouseDown = false;
 	bool wasRightMouseDown = false;
+	bool wasMiddleMouseDown = false;
 	constexpr auto tickInterval = std::chrono::milliseconds(50);
 	auto previousTickTime = std::chrono::steady_clock::now();
 	auto tickAccumulator = std::chrono::steady_clock::duration::zero();
+	auto frameDeadline = std::chrono::steady_clock::now();
 
 	while (!window.shouldClose()) {
 		// Drain any deferred screen transition from the previous frame.
@@ -259,7 +264,12 @@ void MinecraftClient::run() {
 		if (pendingScreenAction_) {
 			auto action = std::move(pendingScreenAction_);
 			pendingScreenAction_ = nullptr;
-			action();
+			try {
+				action();
+			} catch (const std::exception& e) {
+				::util::Logger::error("Client", std::string("pendingScreenAction threw: ") + e.what());
+				throw;
+			}
 		}
 
 		// TODO: MAIN LOOP
@@ -293,6 +303,10 @@ void MinecraftClient::run() {
 			if (!mouseDown && wasMouseDown) activeScreen->mouseReleased(mouseX, mouseY, 0);
 			if (rightMouseDown && !wasRightMouseDown) activeScreen->mouseClicked(mouseX, mouseY, 1);
 			if (!rightMouseDown && wasRightMouseDown) activeScreen->mouseReleased(mouseX, mouseY, 1);
+			const bool middleMouseDown = window.isMouseButtonDown(GLFW_MOUSE_BUTTON_MIDDLE);
+			if (middleMouseDown && !wasMiddleMouseDown) activeScreen->mouseClicked(mouseX, mouseY, 2);
+			if (!middleMouseDown && wasMiddleMouseDown) activeScreen->mouseReleased(mouseX, mouseY, 2);
+			wasMiddleMouseDown = middleMouseDown;
 			wasMouseDown = mouseDown;
 			wasRightMouseDown = rightMouseDown;
 			for (const int key : window.consumeKeyPresses()) activeScreen->keyPressed(key);
@@ -304,21 +318,83 @@ void MinecraftClient::run() {
 		elapsed = std::min(elapsed, std::chrono::duration_cast<decltype(elapsed)>(std::chrono::milliseconds(250)));
 		tickAccumulator += elapsed;
 		while (tickAccumulator >= tickInterval) {
-			tick();
+			try {
+				tick();
+			} catch (const std::exception& e) {
+				::util::Logger::error("Client", std::string("tick threw: ") + e.what());
+				throw;
+			}
 			tickAccumulator -= tickInterval;
 		}
 		renderer.clear();
 		renderer.beginGui(screenWidth_, screenHeight_);
-		render();
+		try {
+			render();
+		} catch (const std::exception& e) {
+			::util::Logger::error("Client", std::string("render threw: ") + e.what());
+			throw;
+		}
 		renderer.flushGui();
+
+		// JS_SCREENSHOT=<file.ppm> JS_SCREENSHOT_FRAME=<n>: dump the
+		// framebuffer on frame n for automated render debugging.
+		static int shotFrame = 0;
+		if (const char* shotPath = std::getenv("JS_SCREENSHOT")) {
+			static const int shotTarget = [] {
+				if (const char* f = std::getenv("JS_SCREENSHOT_FRAME"))
+					return std::atoi(f);
+				return 300;
+			}();
+			if (++shotFrame == shotTarget && screenWidth_ > 0 && screenHeight_ > 0) {
+				std::vector<unsigned char> pixels(
+					static_cast<std::size_t>(screenWidth_) * screenHeight_ * 4);
+				glReadPixels(0, 0, screenWidth_, screenHeight_,
+				             GL_RGBA, GL_UNSIGNED_BYTE, pixels.data());
+				std::ofstream out(shotPath, std::ios::binary);
+				out << "P6\n" << screenWidth_ << " " << screenHeight_ << "\n255\n";
+				for (int y = screenHeight_ - 1; y >= 0; --y) {
+					for (int x = 0; x < screenWidth_; ++x) {
+						const unsigned char* p = &pixels[
+							(static_cast<std::size_t>(y) * screenWidth_ + x) * 4];
+						out.put(static_cast<char>(p[0]));
+						out.put(static_cast<char>(p[1]));
+						out.put(static_cast<char>(p[2]));
+					}
+				}
+				::util::Logger::info("Client", "screenshot written to " +
+				                     std::string(shotPath));
+			}
+		}
 		window.swapBuffers();
+
+		// Frame pacing: honor gameOptions_.maxFps (<=0 means uncapped). Sleep
+		// until ~0.5ms before the deadline, then spin the remainder so the
+		// cap is accurate despite sleep granularity.
+		if (gameOptions_.maxFps > 0) {
+			const auto frameDuration =
+				std::chrono::nanoseconds(1000000000LL / gameOptions_.maxFps);
+			const auto now = std::chrono::steady_clock::now();
+			if (now < frameDeadline) {
+				std::this_thread::sleep_until(
+					frameDeadline - std::chrono::microseconds(500));
+				while (std::chrono::steady_clock::now() < frameDeadline)
+					std::this_thread::yield();
+			}
+			frameDeadline = std::max(now, frameDeadline) + frameDuration;
+		}
 
 		// Show title screen after splash completes
 		if (splashScreenCompleted_ && !currentScreen_) {
 			splashScreenCompleted_ = false;
 			// Clear overlay safely
 			overlay_ = nullptr;
-			showTitleScreen(window);
+			// JS_AUTO_WORLD=<save dir name> skips the menus and loads the
+			// world directly — used for automated render debugging.
+			if (const char* autoWorld = std::getenv("JS_AUTO_WORLD")) {
+				showInGameScreen(window, 0, 0.0, 80.0, 0.0, "", "", autoWorld);
+			} else {
+				showTitleScreen(window);
+			}
 		}
 	}
 
@@ -810,6 +886,7 @@ void MinecraftClient::showMultiplayerInGameScreen(Render::Window& window,
             openScreen(screen);
         }
     );
+    inGameScreen->setOwnEntityId(join.entityId);
     activeInGameScreen_ = inGameScreen;
     openScreen(inGameScreen);
 }
