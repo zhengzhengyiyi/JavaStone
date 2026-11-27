@@ -28,6 +28,13 @@ public:
     void swapBuffers();
     void pollEvents();
 
+    // Process-wide access for GUI screens that have no Window reference:
+    // polls the most recently created window's key state on the main thread.
+    static bool isKeyDownGlobal(int key);
+    static bool isControlDown();
+    static std::string getClipboardText();
+    static void setClipboardText(const std::string& text);
+
 private:
     static void onKey(GLFWwindow* window, int key, int scanCode, int action, int modifiers);
     static void onCharacter(GLFWwindow* window, unsigned int codepoint);

@@ -80,9 +80,11 @@ void appendPartFaces(std::vector<float>& vertices,
                u + d + w, v + d, u + d, v,
                texScaleX, texScaleY, legPhase, pivotX, pivotY, pivotZ);
     // Top / +Y face (polygon[3]): verts {v3,v4,v8,v7}, region
-    // u:[u+d+w, u+d+2w] v:[v, v+d]
+    // u:[u+d+w, u+d+2w] v:[v, v+d] — note Java's Quad args are
+    // (i=uMin, j=vAtVerts01, k=uMax, l=vAtVerts23) with j>l here, so the
+    // v-range is swapped relative to the other faces.
     appendQuad(vertices, {c[3], c[2], c[6], c[7]},
-               u + d + 2 * w, v + d, u + d + w, v,
+               u + d + 2 * w, v, u + d + w, v + d,
                texScaleX, texScaleY, legPhase, pivotX, pivotY, pivotZ);
     // -Z face (polygon[4]): verts {v2,v,v4,v3}, region
     // u:[u+d, u+d+w] v:[v+d, v+d+h]
@@ -90,7 +92,8 @@ void appendPartFaces(std::vector<float>& vertices,
                u + d + w, v + d + h, u + d, v + d,
                texScaleX, texScaleY, legPhase, pivotX, pivotY, pivotZ);
     // +Z face (polygon[5]): verts {v5,v6,v7,v8}, region
-    // u:[u+2d+w, u+2d+2w] v:[v+d, v+d+h]
+    // u:[u+2d+w, u+2d+2w] v:[v+d, v+d+h] — Java maps v5->uMax, v6->uMin,
+    // so left/right are intentionally swapped on this face.
     appendQuad(vertices, {c[4], c[5], c[7], c[6]},
                u + 2 * d + 2 * w, v + d + h, u + 2 * d + w, v + d,
                texScaleX, texScaleY, legPhase, pivotX, pivotY, pivotZ);

@@ -1,6 +1,7 @@
 #include "client/gui/MultiplayerScreen.h"
 #include "util/Logger.h"
 #include "client/gui/screen/DirectConnectScreen.h"
+#include "client/gui/screen/EditServerScreen.h"
 #include "client/gui/screen/ConnectScreen.h"
 #include "client/gui/screen/DisconnectedScreen.h"
 #include "util/text/TextPackage.h"
@@ -11,6 +12,7 @@
 #include <iostream>
 #include <sstream>
 #include <system_error>
+#include <thread>
 
 namespace Client::Gui {
 namespace {
@@ -49,6 +51,8 @@ void MultiplayerScreen::init(int width, int height) {
     uiHeight_ = static_cast<int>(std::lround(height / uiScale_));
     loadServers();
     needsReload_ = false;
+    // Java pings every server when the list opens.
+    startServerPings();
     Screen::init(width, height);
     serverSelected(selectedIndex_ >= 0);
     setScrollAmount(scrollAmount_);
@@ -99,7 +103,9 @@ void MultiplayerScreen::tick() {
     if (needsReload_) {
         loadServers();
         needsReload_ = false;
+        startServerPings();
     }
+    applyPingResults();
 }
 
 void MultiplayerScreen::render(const DrawContext& context, double mouseX, double mouseY) {
@@ -183,8 +189,17 @@ void MultiplayerScreen::renderServerEntry(const DrawContext& context, int index,
     // Java ServerEntry.render(): server icon, name, MOTD, and a status line
     // with player count / ping / version.
     if (context.image) {
-        context.image(kUnknownServerTexture, rowX, rowY, 32, 32,
-                      0, 0, 64, 64, 64, 64, 0xffffffffu);
+        // Java ServerListEntry: the server's favicon from the status ping,
+        // falling back to the unknown-server placeholder.
+        std::error_code iconEc;
+        if (!server.iconPath.empty() &&
+            std::filesystem::exists(server.iconPath, iconEc)) {
+            context.image(server.iconPath, rowX, rowY, 32, 32,
+                          0, 0, 64, 64, 64, 64, 0xffffffffu);
+        } else {
+            context.image(kUnknownServerTexture, rowX, rowY, 32, 32,
+                          0, 0, 64, 64, 64, 64, 0xffffffffu);
+        }
     }
     if (context.text) {
         std::string displayName = server.name;
@@ -468,24 +483,60 @@ void MultiplayerScreen::selectServer(int index) {
 }
 
 void MultiplayerScreen::addServer() {
-    // TODO: Implement add server dialog
-    ServerInfo info;
-    info.name = "New Server";
-    info.ip = "localhost";
-    info.port = 25565;
-    info.motd = "A Minecraft Server";
-    info.playerCount = 0;
-    info.maxPlayers = 20;
-    info.version = 0;
-    info.versionString = "Unknown";
-    info.ping = -1;
-    info.online = false;
-    servers_.push_back(info);
-    saveServers();
+    openEditServerScreen(-1);
 }
 
 void MultiplayerScreen::editServer() {
-    // TODO: Implement edit server dialog
+    if (selectedIndex_ >= 0 && selectedIndex_ < static_cast<int>(servers_.size())) {
+        openEditServerScreen(selectedIndex_);
+    }
+}
+
+void MultiplayerScreen::openEditServerScreen(int editIndex) {
+    // Java: minecraft.setScreen(new EditServerScreen(this, serverInfo, ...)).
+    // openScreen() replaces currentScreen_, which would destroy this screen —
+    // so the callback keeps it alive via a shared_ptr and reopens it when the
+    // dialog closes (same lifetime trick Java gets from the lambda capture).
+    const auto self = std::static_pointer_cast<MultiplayerScreen>(self_.lock());
+    const auto screenOpenHandler = screenOpenHandler_;
+
+    ServerInfo initial;
+    initial.port = 25565;
+    initial.motd = "A Minecraft Server";
+    initial.playerCount = 0;
+    initial.maxPlayers = 20;
+    initial.version = 0;
+    initial.versionString = "Unknown";
+    initial.ping = -1;
+    initial.online = false;
+    if (editIndex >= 0 && self) initial = self->servers_[editIndex];
+
+    auto screen = std::make_shared<EditServerScreen>(
+        [self, screenOpenHandler, editIndex](bool success, const ServerInfo& info) {
+            if (self) {
+                if (success) {
+                    if (editIndex >= 0) {
+                        if (editIndex < static_cast<int>(self->servers_.size())) {
+                            self->servers_[editIndex] = info;
+                        }
+                    } else {
+                        self->servers_.push_back(info);
+                        self->selectedIndex_ =
+                            static_cast<int>(self->servers_.size()) - 1;
+                        self->serverSelected(true);
+                        self->ensureEntryVisible(self->selectedIndex_);
+                    }
+                    self->saveServers();
+                }
+                // Return to the server list whether Done or Cancel was pressed.
+                if (screenOpenHandler) screenOpenHandler(self);
+            }
+        },
+        initial, editIndex >= 0);
+
+    if (screenOpenHandler_) {
+        screenOpenHandler_(screen);
+    }
 }
 
 void MultiplayerScreen::deleteServer() {
@@ -499,15 +550,50 @@ void MultiplayerScreen::deleteServer() {
 }
 
 void MultiplayerScreen::refreshServers() {
-    // TODO: Implement server pinging/refreshing
-    scanning_ = true;
-    for (auto& server : servers_) {
-        // Simulate ping (in real implementation, would actually ping the server)
-        server.ping = 50 + (rand() % 100);
-        server.online = true;
-        server.playerCount = rand() % 20;
+    startServerPings();
+}
+
+void MultiplayerScreen::startServerPings() {
+    if (servers_.empty()) return;
+    // Fresh result queue per round; threads from an older round write into
+    // their own (now unreferenced) state and are simply discarded.
+    pingState_ = std::make_shared<PingState>();
+    for (const auto& server : servers_) {
+        const std::string host = server.ip;
+        const int port = server.port;
+        const auto state = pingState_;
+        std::thread([state, host, port]() {
+            auto result = network::pingServerStatus(host, port);
+            std::lock_guard<std::mutex> lock(state->mutex);
+            state->results.push_back(std::move(result));
+        }).detach();
     }
-    scanning_ = false;
+}
+
+void MultiplayerScreen::applyPingResults() {
+    if (!pingState_) return;
+    std::deque<network::ServerPingResult> results;
+    {
+        std::lock_guard<std::mutex> lock(pingState_->mutex);
+        results.swap(pingState_->results);
+    }
+    for (const auto& result : results) {
+        for (auto& server : servers_) {
+            if (server.ip + ":" + std::to_string(server.port) != result.key) continue;
+            server.online = result.online;
+            server.ping = result.pingMs;
+            server.iconPath = result.iconPath;
+            if (result.online) {
+                if (!result.motd.empty()) server.motd = result.motd;
+                if (result.playersOnline >= 0) server.playerCount = result.playersOnline;
+                if (result.playersMax > 0) server.maxPlayers = result.playersMax;
+                if (!result.versionName.empty()) server.versionString = result.versionName;
+            } else {
+                server.motd = "Can't connect to server";
+            }
+            break;
+        }
+    }
 }
 
 void MultiplayerScreen::joinSelectedServer() {

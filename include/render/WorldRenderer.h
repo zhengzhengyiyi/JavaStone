@@ -9,20 +9,34 @@
 #include <array>
 #include <filesystem>
 #include <memory>
+#include <string>
 
 namespace Render {
 
 class BlockRenderer;
 
-// Minimal remote-player view state (Java PlayerSpawn + movement packets).
-// Rendered with the same player model/skin as the local player.
+// Remote-player view state (Java PlayerSpawn + movement packets).
+// name/skinTexture come from the PlayerList packet; skinTexture is an
+// absolute path to a downloaded skin PNG (empty -> default steve skin).
 struct RemotePlayerView {
     double x = 0.0;
     double y = 0.0;
     double z = 0.0;
     float yaw = 0.0f;
     float pitch = 0.0f;
+    // Java LivingEntity.headYaw: absolute look-direction yaw; the head box
+    // rotates by (headYaw - yaw) relative to the body.
+    float headYaw = 0.0f;
     bool sneaking = false;
+    float limbAngle = 0.0f;
+    float limbDistance = 0.0f;
+    std::string name;
+    std::string skinTexture;
+    // Equipped armor pieces (index = javaSlot - 2: feet, legs, chest, head).
+    std::array<ArmorPieceView, 4> armor{};
+    // Held items: internal item ids, 0 = empty (Java EquipmentSlot 0/1).
+    int mainHandItem = 0;
+    int offHandItem = 0;
 };
 
 class WorldRenderer {

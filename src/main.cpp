@@ -1,4 +1,5 @@
 #include "client/MainArguments.h"
+#include "client/MovementSimTest.h"
 #include "util/Logger.h"
 #include "client/MinecraftClient.h"
 #include "server/DedicatedServer.h"
@@ -99,6 +100,9 @@ int main(int argc, char* argv[]) {
 
         if (hasFlag(argc, argv, "server")) {
             return runDedicatedServer(argc, argv);
+        }
+        if (hasFlag(argc, argv, "movement-test")) {
+            return client::runMovementTest();
         }
 
         const Client::MainArguments arguments = Client::MainArguments::parse(argc, argv);

@@ -1,6 +1,7 @@
 #include "client/network/ClientPlayNetworkHandler.h"
 #include "network/PacketByteBuf.h"
 #include "network/packet/TeleportConfirmC2SPacket.h"
+#include "network/packet/PlayerMoveC2SPacket.h"
 #include "network/packet/SpawnEntityS2CPacket.h"
 #include "network/packet/EntityDespawnS2CPacket.h"
 #include "network/packet/EntitiesDestroyS2CPacket.h"
@@ -18,6 +19,10 @@
 #include "network/packet/OpenCraftingTableS2CPacket.h"
 #include "network/packet/CraftingResultS2CPacket.h"
 #include "network/packet/CraftingCursorS2CPacket.h"
+#include "network/packet/ResourcePackSendS2CPacket.h"
+#include "network/packet/MapUpdateS2CPacket.h"
+#include "network/packet/KeepAliveC2SPacket.h"
+#include "network/packet/AdvancementTabC2SPacket.h"
 #include "inventory/PlayerInventory.h"
 #include "util/Logger.h"
 
@@ -80,6 +85,8 @@ void ClientPlayNetworkHandler::handlePacket(const ::network::Packet& packet) {
         onEntityPosition(*entityPosition);
     } else if (auto entityVelocity = dynamic_cast<const ::network::packet::s2c::play::EntityVelocityS2CPacket*>(&packet)) {
         if (entityVelocityCallback_) entityVelocityCallback_(*entityVelocity);
+    } else if (auto entityHeadYaw = dynamic_cast<const ::network::packet::s2c::play::EntitySetHeadYawS2CPacket*>(&packet)) {
+        if (entityHeadYawCallback_) entityHeadYawCallback_(*entityHeadYaw);
     } else if (auto entitySpawn = dynamic_cast<const ::network::packet::s2c::play::EntitySpawnS2CPacket*>(&packet)) {
         onEntitySpawn(*entitySpawn);
     } else if (auto entityDespawn = dynamic_cast<const ::network::packet::s2c::play::EntityDespawnS2CPacket*>(&packet)) {
@@ -161,9 +168,34 @@ void ClientPlayNetworkHandler::handlePacket(const ::network::Packet& packet) {
         if (craftingResultCallback_) craftingResultCallback_(*craftingResult);
     } else if (auto craftingCursor = dynamic_cast<const ::network::packet::s2c::play::CraftingCursorS2CPacket*>(&packet)) {
         if (craftingCursorCallback_) craftingCursorCallback_(*craftingCursor);
+    } else if (auto explosion = dynamic_cast<const ::network::packet::s2c::play::ExplosionS2CPacket*>(&packet)) {
+        if (explosionCallback_) explosionCallback_(*explosion);
+    } else if (auto unloadChunk = dynamic_cast<const ::network::packet::s2c::play::UnloadChunkS2CPacket*>(&packet)) {
+        if (unloadChunkCallback_) unloadChunkCallback_(*unloadChunk);
+    } else if (auto playerList = dynamic_cast<const ::network::packet::s2c::play::PlayerListS2CPacket*>(&packet)) {
+        if (playerListCallback_) playerListCallback_(*playerList);
+    } else if (auto equipment = dynamic_cast<const ::network::packet::s2c::play::EntityEquipmentS2CPacket*>(&packet)) {
+        if (equipmentCallback_) equipmentCallback_(*equipment);
+    } else if (auto mapUpdate = dynamic_cast<const ::network::packet::s2c::play::MapUpdateS2CPacket*>(&packet)) {
+        if (mapUpdateCallback_) mapUpdateCallback_(*mapUpdate);
     } else if (auto keepAlive = dynamic_cast<const ::network::packet::s2c::play::KeepAliveS2CPacket*>(&packet)) {
-        // Keep-alives are handled at the connection level; ignore here.
-        (void)keepAlive;
+        // Java ClientPlayNetworkHandler.onKeepAlive: echo the id back.
+        // (Only the join-phase handler used to answer these — once InGame
+        // took over, keepalives were dropped and the server saw us stall.)
+        auto response = std::make_shared<::network::packet::c2s::play::KeepAliveC2SPacket>();
+        response->id = keepAlive->id;
+        sendPacket(response);
+    } else if (auto resourcePack = dynamic_cast<const ::network::packet::s2c::play::ResourcePackSendS2CPacket*>(&packet)) {
+        // Java opens a confirmation screen; we have no pack downloader, so
+        // answer DECLINED like pressing "No" — servers that enforce packs
+        // will disconnect us either way.
+        ::util::Logger::info("Net", "Server requested a resource pack — declining");
+        if (vanillaJavaProtocol_) {
+            auto reply = std::make_shared<::network::packet::c2s::play::ResourcePackStatusC2SPacket>();
+            reply->status = ::network::packet::c2s::play::ResourcePackStatusC2SPacket::Status::DECLINED;
+            sendPacket(reply);
+        }
+        (void)resourcePack;
     }
 }
 
@@ -190,6 +222,17 @@ void ClientPlayNetworkHandler::flushInputBuffer() {
 
 void ClientPlayNetworkHandler::onGameJoin(const ::network::packet::s2c::play::GameJoinS2CPacket& packet) {
     if (gameJoinCallback_) gameJoinCallback_(packet);
+    if (vanillaJavaProtocol_) {
+        // Java ClientPlayNetworkHandler.onGameJoin sends the client brand on
+        // the "minecraft:brand" channel; proxies/anticheats read it.
+        auto brand = std::make_shared<::network::packet::c2s::play::CustomPayloadC2SPacket>();
+        brand->channel = "minecraft:brand";
+        ::network::PacketByteBuf name;
+        name.writeString("JavaStone", 32767);
+        const auto& nameData = name.getData();
+        brand->data.assign(nameData.begin(), nameData.end());
+        sendPacket(brand);
+    }
 }
 
 void ClientPlayNetworkHandler::onChunkData(const ::network::packet::s2c::play::ChunkDataS2CPacket& packet) {
@@ -221,12 +264,24 @@ void ClientPlayNetworkHandler::onChatMessage(const ::network::packet::s2c::play:
 void ClientPlayNetworkHandler::onPlayerPositionLook(
     const ::network::packet::s2c::play::PlayerPositionLookS2CPacket& packet) {
     if (playerPositionCallback_) {
-        playerPositionCallback_(packet.x, packet.y, packet.z, packet.yaw, packet.pitch);
+        playerPositionCallback_(packet.x, packet.y, packet.z, packet.yaw, packet.pitch,
+                                static_cast<int>(packet.flags));
     }
     if (vanillaJavaProtocol_) {
         auto confirm = std::make_shared<::network::packet::c2s::play::TeleportConfirmC2SPacket>();
         confirm->teleportId = packet.teleportId;
-        sendPacket_( *confirm );
+        sendPacket_(*confirm);
+        // Java ClientPlayNetworkHandler.onPlayerPositionLook sends a
+        // PlayerMoveC2SPacket.Both (onGround=false) right after the teleport
+        // confirm so the server sees the post-teleport position immediately.
+        ::network::packet::c2s::play::PlayerMoveC2SPacket_Both move;
+        move.x = packet.x;
+        move.y = packet.y;
+        move.z = packet.z;
+        move.yaw = packet.yaw;
+        move.pitch = packet.pitch;
+        move.onGround = false;
+        sendPacket_(move);
     }
 }
 
@@ -333,7 +388,7 @@ void ClientPlayNetworkHandler::setChunkDataCallback(std::function<void(int, int,
 }
 
 void ClientPlayNetworkHandler::setPlayerPositionCallback(
-    std::function<void(double, double, double, float, float)> callback) {
+    std::function<void(double, double, double, float, float, int)> callback) {
     playerPositionCallback_ = std::move(callback);
 }
 
@@ -364,6 +419,11 @@ void ClientPlayNetworkHandler::setEntityPositionCallback(
 void ClientPlayNetworkHandler::setEntityVelocityCallback(
     std::function<void(const ::network::packet::s2c::play::EntityVelocityS2CPacket&)> callback) {
     entityVelocityCallback_ = std::move(callback);
+}
+
+void ClientPlayNetworkHandler::setEntityHeadYawCallback(
+    std::function<void(const ::network::packet::s2c::play::EntitySetHeadYawS2CPacket&)> callback) {
+    entityHeadYawCallback_ = std::move(callback);
 }
 
 void ClientPlayNetworkHandler::setEntitySpawnCallback(
@@ -408,6 +468,31 @@ void ClientPlayNetworkHandler::setContainerSlotUpdateCallback(
 void ClientPlayNetworkHandler::setContainerCloseCallback(
     std::function<void(int)> callback) {
     containerCloseCallback_ = std::move(callback);
+}
+
+void ClientPlayNetworkHandler::setExplosionCallback(
+    std::function<void(const ::network::packet::s2c::play::ExplosionS2CPacket&)> callback) {
+    explosionCallback_ = std::move(callback);
+}
+
+void ClientPlayNetworkHandler::setUnloadChunkCallback(
+    std::function<void(const ::network::packet::s2c::play::UnloadChunkS2CPacket&)> callback) {
+    unloadChunkCallback_ = std::move(callback);
+}
+
+void ClientPlayNetworkHandler::setPlayerListCallback(
+    std::function<void(const ::network::packet::s2c::play::PlayerListS2CPacket&)> callback) {
+    playerListCallback_ = std::move(callback);
+}
+
+void ClientPlayNetworkHandler::setEntityEquipmentCallback(
+    std::function<void(const ::network::packet::s2c::play::EntityEquipmentS2CPacket&)> callback) {
+    equipmentCallback_ = std::move(callback);
+}
+
+void ClientPlayNetworkHandler::setMapUpdateCallback(
+    std::function<void(const ::network::packet::s2c::play::MapUpdateS2CPacket&)> callback) {
+    mapUpdateCallback_ = std::move(callback);
 }
 
 std::vector<std::string> ClientPlayNetworkHandler::commandTreeLiteralSuggestions(

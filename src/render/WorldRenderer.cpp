@@ -112,18 +112,20 @@ void WorldRenderer::render(std::shared_ptr<const network::WorldSnapshot> world,
         glEnable(GL_DEPTH_TEST);
         glDepthFunc(GL_LEQUAL);
         playerRenderer_.render(viewProjection, playerX, playerY, playerZ, playerYaw,
-                               limbAngle, limbDistance, playerSneaking);
+                               limbAngle, limbDistance, playerSneaking,
+                               {}, {});
         glDisable(GL_DEPTH_TEST);
     }
-    // Other players (Java PlayerSpawn + entity movement): same model and
-    // skin texture as the local player — per-player skins need the
-    // PlayerInfo/skin pipeline which is not implemented yet.
+    // Other players (Java PlayerSpawn + entity movement + equipment).
     if (!remotePlayers.empty()) {
         glEnable(GL_DEPTH_TEST);
         glDepthFunc(GL_LEQUAL);
         for (const auto& remote : remotePlayers) {
             playerRenderer_.render(viewProjection, remote.x, remote.y, remote.z,
-                                   remote.yaw, 0.0f, 0.0f, remote.sneaking);
+                                   remote.yaw, remote.limbAngle, remote.limbDistance,
+                                   remote.sneaking, remote.skinTexture, remote.armor,
+                                   remote.mainHandItem, remote.offHandItem,
+                                   remote.headYaw, remote.pitch);
         }
         glDisable(GL_DEPTH_TEST);
     }

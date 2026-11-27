@@ -17,10 +17,11 @@ CraftingScreen::CraftingScreen(std::string title,
                                SlotChangedCallback onSlotChanged,
                                CraftCallback onCraft,
                                CloseCursorCallback onCloseCursor,
-                               CloseCallback onClose)
+                               CloseCallback onClose,
+                               SlotClickCallback onSlotClick)
     : AbstractInventoryScreen(std::move(title), std::move(inventory),
                               std::move(onSlotChanged), std::move(onClose),
-                              false),
+                              false, std::move(onSlotClick)),
       grid_(std::move(grid)),
       result_(std::move(result)),
       onCraft_(std::move(onCraft)),
@@ -76,6 +77,12 @@ bool CraftingScreen::mouseClicked(double mouseX, double mouseY, int button) {
     const int viewIndex = slotAt(mouseX, mouseY);
     if (viewIndex >= 0 && viewIndex < static_cast<int>(slots_.size()) &&
         slots_[viewIndex].slotIndex == 0) {
+        if (onSlotClick_) {
+            // Java protocol: the result slot is a normal ClickWindow — the
+            // server crafts and resyncs the grid/result/carried stacks.
+            onSlotClick_(0, button == 1 ? 1 : 0, 0, cursorStack_);
+            return true;
+        }
         craft();
         return true;
     }

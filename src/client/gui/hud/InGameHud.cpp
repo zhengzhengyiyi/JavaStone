@@ -1,4 +1,5 @@
 #include "client/gui/hud/InGameHud.h"
+#include "client/MapTextureCache.h"
 #include "block/Blocks.h"
 #include "inventory/ItemRegistry.h"
 #include "item/Item.h"
@@ -148,6 +149,20 @@ void InGameHud::renderHotbar(const DrawContext& context, int screenWidth, int sc
 
         inventory::ItemStack stack = playerInventory_->getStack(i);
         if (!stack.isEmpty()) {
+            // filled_map shows its live map texture like Java's MapRenderer.
+            bool drewMap = false;
+            if (stack.mapId >= 0) {
+                if (const auto* def = inventory::ItemRegistry::byId(stack.item);
+                    def && def->identifier == "minecraft:filled_map") {
+                    const std::string mapPath = Client::mapIconPath(stack.mapId);
+                    if (!mapPath.empty() && context.image) {
+                        context.image(mapPath, slotX, slotY - 8, 48, 48,
+                                      0, 0, 128, 128, 128, 128, 0xffffffffu);
+                        drewMap = true;
+                    }
+                }
+            }
+            if (!drewMap) {
             const inventory::ItemIcon icon = inventory::iconForItem(stack.item);
             if (icon.blockCube && context.blockItem) {
                 context.blockItem(icon.block.top, icon.block.xSide, icon.block.zSide,
@@ -155,6 +170,7 @@ void InGameHud::renderHotbar(const DrawContext& context, int screenWidth, int sc
             } else if (!icon.sprite.empty() && context.image) {
                 context.image(icon.sprite, slotX, slotY - 8, 48, 48,
                               0, 0, 16, 16, 16, 16, 0xffffffffu);
+            }
             }
             
             // Render item count if > 1

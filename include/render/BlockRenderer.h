@@ -45,6 +45,9 @@ public:
             std::uint16_t material = 0;
             int firstVertex = 0;
             int vertexCount = 0;
+            // Resolved at mesh-build time so the render loop never has to
+            // re-derive the render layer per batch per frame.
+            bool translucent = false;
         };
         std::vector<float> vertices;
         std::vector<Batch> batches;
@@ -59,6 +62,10 @@ public:
 
     struct ChunkGpuMesh {
         unsigned int vertexBuffer = 0;
+        // Per-chunk VAO capturing the vertex layout once at upload; the render
+        // loop binds it per chunk instead of re-issuing three
+        // glVertexAttribPointer calls per chunk per pass.
+        unsigned int vertexArray = 0;
         std::vector<ChunkMeshData::Batch> batches;
     };
 

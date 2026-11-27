@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cstdlib>
 #include <mutex>
 #include <stdexcept>
 #include <system_error>
@@ -405,16 +406,32 @@ BlockId Blocks::stateId(const std::string& name,
                         const std::unordered_map<std::string, std::string>& props) {
     const std::string resourceName =
         name.find(':') == std::string::npos ? "minecraft:" + name : name;
-    if (!contains(resourceName)) return BlockId::AIR;
     const block::BlockClass* cls = block::blockClassFor(resourceName);
     const std::string key = cls ? cls->stateKey(props) : std::string{};
-    if (key.empty()) return fromName(resourceName).id;
 
     const std::string cacheKey = resourceName + "|" + key;
     // Registering a variant appends to the shared block registry, so the
     // whole lookup+register+emplace must stay under one lock: chunk gen
     // workers run stateId concurrently.
     std::lock_guard<std::mutex> lock(g_stateMutex);
+
+    if (!contains(resourceName)) {
+        // Names missing from the base registry (carpets and any other Java
+        // block the enum doesn't cover) must not become air — that silently
+        // removes collision and desyncs the client from the server (seen as
+        // anticheat rubber-banding on carpeted floors). Register a runtime
+        // variant instead; traitsFor resolves class + material properties
+        // for any name (carpet -> DecorBlock -> non-solid, and
+        // collisionShapes gives it the Java 1px CarpetBlock shape).
+        if (registry().size() > 4095) return BlockId::AIR;
+        const block::BlockTraits traits = block::traitsFor(resourceName);
+        registerVariant(resourceName, traits.opaqueCube, traits.fluid);
+        // Fall through: contains() is now true. Stateless names resolve to
+        // this variant via fromName(); stateful ones get per-key variants.
+    }
+
+    if (key.empty()) return fromName(resourceName).id;
+
     if (auto it = g_stateIds.find(cacheKey); it != g_stateIds.end())
         return it->second;
     const BlockDefinition& base = fromName(resourceName);
@@ -472,43 +489,73 @@ std::string propOf(const std::unordered_map<std::string, std::string>& p,
     return it == p.end() ? std::string{} : it->second;
 }
 
-void stairShapes(std::vector<Shape>& out,
-                 const std::unordered_map<std::string, std::string>& p) {
-    // Java StairBlock: bottom slab + upper step on the facing half;
-    // top half mirrors vertically. shape=inner/outer approximated as
-    // straight (same as most engines without corner stair collision).
-    const std::string facing = propOf(p, "facing");
-    const bool top = propOf(p, "half") == "top";
-    const float y0 = top ? 0.5f : 0.0f, y1 = top ? 1.0f : 0.5f;
-    const float sy0 = top ? 0.0f : 0.5f, sy1 = top ? 0.5f : 1.0f;
-    out.push_back({0.0f, y0, 0.0f, 1.0f, y1, 1.0f});
-    if (facing == "north")      out.push_back({0.0f, sy0, 0.0f, 1.0f, sy1, 0.5f});
-    else if (facing == "south") out.push_back({0.0f, sy0, 0.5f, 1.0f, sy1, 1.0f});
-    else if (facing == "east")  out.push_back({0.5f, sy0, 0.0f, 1.0f, sy1, 1.0f});
-    else                        out.push_back({0.0f, sy0, 0.0f, 0.5f, sy1, 1.0f});
+bool nameEndsWith(const std::string& name, const char* suffix) {
+    const std::size_t n = std::char_traits<char>::length(suffix);
+    return name.size() >= n && name.compare(name.size() - n, n, suffix) == 0;
 }
 
-void fenceLikeShapes(std::vector<Shape>& out,
-                     const std::unordered_map<std::string, std::string>& p,
-                     float postLo, float postHi, float height) {
-    // Java FenceBlock/IronBarsBlock: centre post plus an arm to each
-    // connected side. Fence post is 4px wide and 1.5 blocks tall; bars
-    // use thin edge bars instead of wide arms.
-    const bool bars = postLo > 0.4f;
-    out.push_back({postLo, 0.0f, postLo, postHi, height, postHi});
-    const float arm = bars ? 0.1875f : 0.5f;
-    if (propTrue(p, "north"))
-        out.push_back(bars ? Shape{0.0f, 0.0f, 0.0f, 1.0f, height, arm}
-                           : Shape{0.0f, 0.0f, 0.0f, 1.0f, height, 0.5f});
-    if (propTrue(p, "south"))
-        out.push_back(bars ? Shape{0.0f, 0.0f, 1.0f - arm, 1.0f, height, 1.0f}
-                           : Shape{0.0f, 0.0f, 0.5f, 1.0f, height, 1.0f});
-    if (propTrue(p, "east"))
-        out.push_back(bars ? Shape{1.0f - arm, 0.0f, 0.0f, 1.0f, height, 1.0f}
-                           : Shape{0.5f, 0.0f, 0.0f, 1.0f, height, 1.0f});
-    if (propTrue(p, "west"))
-        out.push_back(bars ? Shape{0.0f, 0.0f, 0.0f, arm, height, 1.0f}
-                           : Shape{0.0f, 0.0f, 0.0f, 0.5f, height, 1.0f});
+void stairShapes(std::vector<Shape>& out,
+                 const std::unordered_map<std::string, std::string>& p) {
+    // Java StairsBlock.getOutlineShape: TOP_SHAPES/BOTTOM_SHAPES indexed by
+    // SHAPE_INDICES[shapeIndex], where shapeIndex = SHAPE.ordinal()*4 +
+    // FACING.getHorizontal() (south=0, west=1, east=3, north=2). Each entry
+    // is the base half-slab plus up to four 8px corner cubes (bit0=NW,
+    // bit1=NE, bit2=SW, bit3=SE). Straight stairs reduce to the old
+    // slab+half-step; inner/outer stairs get their real corner geometry —
+    // approximating them as straight desyncs collision on stair-heavy
+    // floors (e.g. BedWars arenas).
+    static const int kShapeIndices[20] = {
+        12, 5, 3, 10, 14, 13, 7, 11, 13, 7, 11, 14, 8, 4, 1, 2, 4, 1, 2, 8};
+    const std::string shape = propOf(p, "shape");
+    const int shapeOrdinal =
+        shape == "inner_left"  ? 1 :
+        shape == "inner_right" ? 2 :
+        shape == "outer_left"  ? 3 :
+        shape == "outer_right" ? 4 : 0;
+    const std::string facing = propOf(p, "facing");
+    const int facingHorizontal =
+        facing == "south" ? 0 : facing == "west" ? 1 :
+        facing == "east"  ? 3 : 2; // north (Java default)
+    const int i = kShapeIndices[shapeOrdinal * 4 + facingHorizontal];
+    const bool top = propOf(p, "half") == "top";
+    // Base: bottom slab for half=bottom, top slab for half=top.
+    out.push_back(top ? Shape{0.0f, 0.5f, 0.0f, 1.0f, 1.0f, 1.0f}
+                     : Shape{0.0f, 0.0f, 0.0f, 1.0f, 0.5f, 1.0f});
+    // Corner cubes sit on the opposite half: bottom stairs get top-half
+    // (y 0.5-1) corners, top stairs get bottom-half (y 0-0.5) corners.
+    const float cy0 = top ? 0.0f : 0.5f, cy1 = top ? 0.5f : 1.0f;
+    static const float kCorners[4][4] = {
+        {0.0f, 0.0f, 0.5f, 0.5f},   // bit0: north-west  x0-.5 z0-.5
+        {0.5f, 0.0f, 1.0f, 0.5f},   // bit1: north-east  x.5-1 z0-.5
+        {0.0f, 0.5f, 0.5f, 1.0f},   // bit2: south-west  x0-.5 z.5-1
+        {0.5f, 0.5f, 1.0f, 1.0f},   // bit3: south-east  x.5-1 z.5-1
+    };
+    for (int bit = 0; bit < 4; ++bit) {
+        if (i & (1 << bit)) {
+            const auto& c = kCorners[bit];
+            out.push_back({c[0], cy0, c[1], c[2], cy1, c[3]});
+        }
+    }
+}
+
+// Java HorizontalConnectingBlock.createShapes(radius1, radius2, height, 0,
+// height) in pixels: a centre post (8±r1 wide) plus, for each connected
+// side, an arm (8±r2 wide, reaching 8+r2 px toward the edge, full height).
+// Used by FenceBlock (2,2,24px), WallBlock (0,3,24px) and PaneBlock /
+// IronBars (1,1,16px).
+void connectingShapes(std::vector<Shape>& out,
+                      const std::unordered_map<std::string, std::string>& p,
+                      float postHalfPx, float armHalfPx, float heightPx) {
+    const float f = (8.0f - postHalfPx) * (1.0f / 16.0f);
+    const float g = (8.0f + postHalfPx) * (1.0f / 16.0f);
+    const float h = (8.0f - armHalfPx) * (1.0f / 16.0f);
+    const float i = (8.0f + armHalfPx) * (1.0f / 16.0f);
+    const float height = heightPx * (1.0f / 16.0f);
+    if (g > f) out.push_back({f, 0.0f, f, g, height, g});
+    if (propTrue(p, "north")) out.push_back({h, 0.0f, 0.0f, i, height, i});
+    if (propTrue(p, "south")) out.push_back({h, 0.0f, h, i, height, 1.0f});
+    if (propTrue(p, "west"))  out.push_back({0.0f, 0.0f, h, i, height, i});
+    if (propTrue(p, "east"))  out.push_back({h, 0.0f, h, 1.0f, height, i});
 }
 
 } // namespace
@@ -555,11 +602,67 @@ const std::vector<std::array<float, 6>>& Blocks::collisionShapes(std::uint16_t i
             else if (f == "east")  shapes.push_back({1 - t, 0, 0, 1, 1, 1});
             else if (f == "west")  shapes.push_back({0, 0, 0, t, 1, 1});
             else                   shapes.push_back({0, 0, 0.4f, 1, 1, 0.6f});
-        } else if (def.name == "minecraft:iron_bars") {
-            fenceLikeShapes(shapes, props, 0.4375f, 0.5625f, 1.0f);
-        } else if (shortName.size() >= 6 &&
-                   shortName.compare(shortName.size() - 6, 6, "_fence") == 0) {
-            fenceLikeShapes(shapes, props, 0.375f, 0.625f, 1.5f);
+        } else if (shortName == "cobweb") {
+            // Java CobwebBlock doesn't override the outline: Block's
+            // default is a full cube and it IS collidable — cobwebs block
+            // movement in vanilla.
+            shapes.push_back({0.0f, 0.0f, 0.0f, 1.0f, 1.0f, 1.0f});
+        } else if (nameEndsWith(shortName, "_trapdoor")) {
+            // Java TrapdoorBlock: closed = 3px horizontal panel (top/bottom
+            // by half), open = 3px vertical panel at the facing edge.
+            const float t = 3.0f / 16.0f;
+            if (propOf(props, "open") == "true") {
+                const std::string f = propOf(props, "facing");
+                if (f == "south")      shapes.push_back({0.0f, 0.0f, 0.0f, 1.0f, 1.0f, t});
+                else if (f == "west")  shapes.push_back({1.0f - t, 0.0f, 0.0f, 1.0f, 1.0f, 1.0f});
+                else if (f == "east")  shapes.push_back({0.0f, 0.0f, 0.0f, t, 1.0f, 1.0f});
+                else                   shapes.push_back({0.0f, 0.0f, 1.0f - t, 1.0f, 1.0f, 1.0f});
+            } else if (propOf(props, "half") == "top") {
+                shapes.push_back({0.0f, 1.0f - t, 0.0f, 1.0f, 1.0f, 1.0f});
+            } else {
+                shapes.push_back({0.0f, 0.0f, 0.0f, 1.0f, t, 1.0f});
+            }
+        } else if (nameEndsWith(shortName, "_fence_gate")) {
+            // Java FenceGateBlock: open = no collision; closed = 4px panel
+            // spanning the block on the axis perpendicular to facing.
+            if (propOf(props, "open") != "true") {
+                const float t0 = 6.0f / 16.0f, t1 = 10.0f / 16.0f;
+                const std::string f = propOf(props, "facing");
+                if (f == "east" || f == "west")
+                    shapes.push_back({t0, 0.0f, 0.0f, t1, 1.0f, 1.0f});
+                else
+                    shapes.push_back({0.0f, 0.0f, t0, 1.0f, 1.0f, t1});
+            }
+        } else if (shortName == "snow") {
+            // Java SnowBlock: collision = LAYERS_TO_SHAPE[layers - 1], i.e.
+            // (layers-1)*2 px tall — replicate exactly.
+            const int layers = std::clamp(
+                std::atoi(propOf(props, "layers").c_str()), 1, 8);
+            const float h = (layers - 1) * 2.0f / 16.0f;
+            if (h > 0.0f) shapes.push_back({0.0f, 0.0f, 0.0f, 1.0f, h, 1.0f});
+        } else if (nameEndsWith(shortName, "_carpet")) {
+            // Java CarpetBlock.SHAPE = 1px slab.
+            shapes.push_back({0.0f, 0.0f, 0.0f, 1.0f, 1.0f / 16.0f, 1.0f});
+        } else if (nameEndsWith(shortName, "_pressure_plate")) {
+            // Java AbstractPressurePlateBlock: 1px plate, 0.5px pressed.
+            if (propOf(props, "powered") == "true")
+                shapes.push_back({1.0f / 16.0f, 0.0f, 1.0f / 16.0f,
+                                  15.0f / 16.0f, 0.5f / 16.0f, 15.0f / 16.0f});
+            else
+                shapes.push_back({1.0f / 16.0f, 0.0f, 1.0f / 16.0f,
+                                  15.0f / 16.0f, 1.0f / 16.0f, 15.0f / 16.0f});
+        } else if (shortName == "iron_bars" ||
+                   nameEndsWith(shortName, "_pane")) {
+            // Java PaneBlock (glass panes, iron bars, stained glass panes):
+            // HorizontalConnectingBlock(1, 1, 16, 16, 16).
+            connectingShapes(shapes, props, 1.0f, 1.0f, 16.0f);
+        } else if (nameEndsWith(shortName, "_fence")) {
+            // Java FenceBlock: HorizontalConnectingBlock(2, 2, 16, 16, 24).
+            connectingShapes(shapes, props, 2.0f, 2.0f, 24.0f);
+        } else if (nameEndsWith(shortName, "_wall")) {
+            // Java WallBlock: HorizontalConnectingBlock(0, 3, 0, 14, 24) —
+            // degenerate (zero-width) post, 6px arms to 11px, 1.5 tall.
+            connectingShapes(shapes, props, 0.0f, 3.0f, 24.0f);
         } else if (shortName.size() >= 7 &&
                    shortName.compare(shortName.size() - 7, 7, "_stairs") == 0) {
             stairShapes(shapes, props);

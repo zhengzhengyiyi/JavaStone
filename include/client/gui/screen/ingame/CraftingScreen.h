@@ -29,7 +29,8 @@ public:
                    SlotChangedCallback onSlotChanged,
                    CraftCallback onCraft,
                    CloseCursorCallback onCloseCursor,
-                   CloseCallback onClose);
+                   CloseCallback onClose,
+                   SlotClickCallback onSlotClick = {});
 
     const std::array<inventory::ItemStack, 9>& grid() const { return grid_; }
     void setResult(const inventory::ItemStack& stack) { result_ = stack; }

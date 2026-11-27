@@ -103,7 +103,7 @@ void IntegratedClient::requestChunksAroundPlayer(double x, double z, int viewDis
 }
 
 void IntegratedClient::setPlayerPositionCallback(
-    std::function<void(double, double, double, float, float)> callback) {
+    std::function<void(double, double, double, float, float, int)> callback) {
     networkHandler_->setPlayerPositionCallback(std::move(callback));
 }
 

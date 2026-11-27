@@ -10,7 +10,8 @@ class InventoryScreen final : public AbstractInventoryScreen {
 public:
     InventoryScreen(std::shared_ptr<inventory::PlayerInventory> inventory,
                     SlotChangedCallback onSlotChanged,
-                    CloseCallback onClose);
+                    CloseCallback onClose,
+                    SlotClickCallback onSlotClick = {});
 
 protected:
     void drawBackground(const DrawContext& context) const override;

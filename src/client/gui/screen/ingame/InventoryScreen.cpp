@@ -4,9 +4,11 @@ namespace Client::Gui::Screens::InGame {
 
 InventoryScreen::InventoryScreen(std::shared_ptr<inventory::PlayerInventory> inventory,
                                  SlotChangedCallback onSlotChanged,
-                                 CloseCallback onClose)
+                                 CloseCallback onClose,
+                                 SlotClickCallback onSlotClick)
     : AbstractInventoryScreen("Crafting", std::move(inventory),
-                              std::move(onSlotChanged), std::move(onClose), false) {
+                              std::move(onSlotChanged), std::move(onClose),
+                              false, std::move(onSlotClick)) {
 }
 
 void InventoryScreen::drawBackground(const DrawContext& context) const {

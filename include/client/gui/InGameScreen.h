@@ -80,6 +80,9 @@ public:
     bool mouseReleased(double mouseX, double mouseY, int button) override;
     bool shouldCloseOnEscape() const override { return false; }
     void setClientViewDistance(int distance);
+    // Server-assigned entity id for the local player (GameJoin.entityId);
+    // needed to recognise EntityVelocityUpdate packets aimed at ourselves.
+    void setOwnEntityId(std::int32_t id) { ownEntityId_ = id; player_.setId(id); }
 
     // Called by MinecraftClient::render() so terrain stays visible behind the pause menu.
     void renderWorld();
@@ -116,6 +119,7 @@ private:
             double z = 0.0;
             float yaw = 0.0f;
             float pitch = 0.0f;
+            int flags = 0;
         };
         struct EntityDamageUpdate {
             int entityId = 0;
@@ -145,6 +149,10 @@ private:
             double x = 0.0;
             double y = 0.0;
             double z = 0.0;
+        };
+        struct EntityHeadYawUpdate {
+            int entityId = 0;
+            float headYaw = 0.0f;
         };
         struct EntitySpawnUpdate {
             int entityId = 0;
@@ -214,6 +222,7 @@ private:
         };
         struct RemotePlayerSpawnUpdate {
             int entityId = 0;
+            std::string uuidHex;
             double x = 0.0;
             double y = 0.0;
             double z = 0.0;
@@ -221,10 +230,34 @@ private:
             float pitch = 0.0f;
             int dimension = 0;
         };
+        struct PlayerListUpdate {
+            int action = 0; // same ordinals as PlayerListS2CPacket
+            std::string uuidHex;
+            std::string name;
+            std::string skinUrl;
+        };
+        struct EquipmentUpdate {
+            int entityId = 0;
+            int slot = 0;      // Java EquipmentSlot ordinal
+            int itemId = 0;    // internal item id, 0 = empty hand/air
+            int tintColor = -1; // leather dye RGB, -1 = untinted
+        };
+        struct ExplosionUpdate {
+            double x = 0.0;
+            double y = 0.0;
+            double z = 0.0;
+        };
+        struct ChunkUnloadUpdate {
+            int chunkX = 0;
+            int chunkZ = 0;
+        };
         std::deque<BlockUpdate> blockUpdates;
         std::deque<EntityDamageUpdate> entityDamageUpdates;
         std::deque<EntityPositionUpdate> entityPositionUpdates;
         std::deque<EntityVelocityUpdate> entityVelocityUpdates;
+        std::deque<EntityHeadYawUpdate> entityHeadYawUpdates;
+        std::deque<ExplosionUpdate> explosionUpdates;
+        std::deque<ChunkUnloadUpdate> chunkUnloadUpdates;
         std::deque<EntitySpawnUpdate> entitySpawnUpdates;
         // Spawns received for a dimension the client hasn't switched to
         // yet (same race as heldChunks): promoted once dimension_ matches.
@@ -242,6 +275,8 @@ private:
         std::deque<CraftingResultUpdate> craftingResultUpdates;
         std::deque<CraftingCursorUpdate> craftingCursorUpdates;
         std::deque<RemotePlayerSpawnUpdate> remotePlayerSpawns;
+        std::deque<PlayerListUpdate> playerListUpdates;
+        std::deque<EquipmentUpdate> equipmentUpdates;
         std::optional<VitalsUpdate> vitals;
         std::optional<PlayerPositionUpdate> playerPosition;
         std::optional<int> gameModeId;
@@ -278,6 +313,9 @@ private:
     void applyEntityDamageUpdates();
     void applyEntityPositionUpdates();
     void applyEntityVelocityUpdates();
+    void applyEntityHeadYawUpdates();
+    void applyExplosionUpdates();
+    void applyChunkUnloadUpdates();
     void applyEntitySpawnUpdates();
     void applyEntityDespawnUpdates();
     void applyInventorySlotUpdates();
@@ -292,6 +330,18 @@ private:
     void applyCraftingResultUpdates();
     void applyCraftingCursorUpdates();
     void applyRemotePlayerSpawns();
+    void applyPlayerListUpdates();
+    void applyEquipmentUpdates();
+    // Advances each remote player's limbAngle/limbDistance from its per-tick
+    // movement delta (Java LivingEntity.updateLimbs).
+    void updateRemotePlayerLimbs();
+    // Maps an internal item id + Java EquipmentSlot ordinal to a renderable
+    // armor piece; empty texture when the item isn't that slot's armor.
+    Render::ArmorPieceView resolveArmorPiece(int itemId, int javaSlot, int tintColor) const;
+    // Returns the absolute path of a cached skin PNG for the given Mojang
+    // skin URL, downloading it in the background on first request. Empty
+    // string while the download is in flight or after failure.
+    std::string requestSkinTexture(const std::string& url, const std::string& uuidHex);
     // Dimension travel (Java ClientPlayerEntity: on dimension change the
     // client drops its world and respawns the chunk stream).
     void applyDimensionChange();
@@ -300,6 +350,7 @@ private:
     void openChatScreen(bool commandMode);
     void markBlockAndAdjacentChunksDirty(int worldX, int worldZ);
     void markChunkAndAdjacentChunksDirty(int chunkX, int chunkZ);
+    void sendHandSwing(int hand);
     void sendBlockAction(network::packet::c2s::play::PlayerActionC2SPacket::Action action,
                          const Math::BlockPos& pos, Math::Direction side);
     struct BlockRaycastHit {
@@ -347,12 +398,16 @@ private:
     std::int64_t worldSeed_ = 0;
     // world::Dimension ordinal the client snapshot currently represents.
     int dimension_ = 0;
+    std::int32_t ownEntityId_ = -1;
     std::filesystem::path worldIconPath_;
     bool worldIconPresent_ = false;
     std::chrono::steady_clock::time_point lastWorldIconUpdate_{};
     int clientViewDistance_ = 12;
     bool viewDistanceChanged_ = false;
     int pendingSnapshotViewDistance_ = 0;
+    // Fractional scroll-wheel accumulator for hotbar cycling (Java keeps the
+    // same sub-notch remainder between events).
+    double hotbarScrollAccum_ = 0.0;
     bool initialMeshSubmitted_ = false;
     bool expandedSnapshotPrepared_ = false;
     std::vector<std::string> chatMessages_;
@@ -409,17 +464,63 @@ private:
     std::vector<std::shared_ptr<entity::PassiveAnimalEntity>> renderableAnimals_;
     std::vector<std::shared_ptr<entity::ItemEntity>> renderableItems_;
     // Other players synced from the server (Java PlayerSpawn + moves).
+    struct RemoteEquipment {
+        int itemId = 0;      // internal item id, 0 = empty
+        int tintColor = -1;  // leather dye RGB, -1 = untinted
+    };
     struct RemotePlayer {
         int entityId = 0;
+        std::string uuidHex;
+        std::string name;         // from PlayerList; empty until it arrives
+        std::string skinTexture;  // absolute path to downloaded skin PNG
         double x = 0.0;
         double y = 0.0;
         double z = 0.0;
         float yaw = 0.0f;
         float pitch = 0.0f;
         int dimension = 0;
+        // Java LivingEntity.updateTrackedPositionAndAngles: server targets
+        // eased over lerpSteps ticks (x += (target - x) / steps each tick).
+        double lerpX = 0.0;
+        double lerpY = 0.0;
+        double lerpZ = 0.0;
+        float lerpYaw = 0.0f;
+        float lerpPitch = 0.0f;
+        int lerpSteps = 0;
+        // Java LivingEntity.headYaw: look direction tracked independently of
+        // the body via EntitySetHeadYawS2CPacket (lerped over headYawSteps).
+        float headYaw = 0.0f;
+        float lerpHeadYaw = 0.0f;
+        int headYawSteps = 0;
+        // Java EquipmentSlot ordinals -> worn item; armor[] mirrors it for
+        // rendering (index = slot - 2).
+        std::array<RemoteEquipment, 6> equipment{};
+        std::array<Render::ArmorPieceView, 4> armor{};
+        // Walk-cycle state, updated once per tick like LivingEntity.updateLimbs.
+        double limbPrevX = 0.0;
+        double limbPrevZ = 0.0;
+        float limbAngle = 0.0f;
+        float limbDistance = 0.0f;
     };
+    struct PlayerListEntry {
+        std::string name;
+        std::string skinUrl;
+    };
+    std::unordered_map<std::string, PlayerListEntry> playerList_;
     std::unordered_map<int, RemotePlayer> remotePlayers_;
+    // Equipment that arrived before the entity's spawn packet — applied when
+    // the player is created, like Java's entity tracker buffering.
+    std::unordered_map<int, std::array<RemoteEquipment, 6>> pendingEquipment_;
+    // Skin download bookkeeping: uuidHex -> in-flight marker so each skin
+    // is fetched at most once per session.
+    std::mutex skinMutex_;
+    std::unordered_set<std::string> skinDownloadsInFlight_;
+    std::unordered_set<std::string> skinFailed_;
     std::vector<Render::RemotePlayerView> renderableRemotePlayers_;
+    // View-projection matrix captured during renderWorld() so nametags can
+    // project world positions to screen space in render().
+    Render::Camera::Matrix4 lastViewProjection_{};
+    bool hasViewProjection_ = false;
     // Server-authoritative health; <=0 shows the Java-style death screen.
     float playerHealth_ = 20.0f;
     bool deathScreenWasOpen_ = false;
@@ -437,6 +538,9 @@ private:
     std::weak_ptr<Client::Gui::Screens::InGame::ChestScreen> chestScreen_;
     int containerSyncId_ = -1;
     std::int16_t containerTransactionId_ = 0;
+    // Last flying state reported via UpdatePlayerAbilitiesC2SPacket.
+    bool lastReportedFlying_ = false;
+    bool abilitiesReported_ = false;
 
 };
 

@@ -21,12 +21,15 @@ namespace {
 
 using Position = std::array<float, 3>;
 
-void appendVertex(std::vector<float>& vertices, const Position& position, float u, float v) {
-    vertices.insert(vertices.end(), {position[0], position[1], position[2], u, v, 1.0f, 1.0f, 1.0f});
+void appendVertex(std::vector<float>& vertices, const Position& position, float u, float v,
+                  float tr = 1.0f, float tg = 1.0f, float tb = 1.0f) {
+    vertices.insert(vertices.end(),
+                    {position[0], position[1], position[2], u, v, tr, tg, tb});
 }
 
 void appendFace(std::vector<float>& vertices, const std::array<Position, 4>& positions,
-                float u0, float v0, float u1, float v1) {
+                float u0, float v0, float u1, float v1,
+                float tr = 1.0f, float tg = 1.0f, float tb = 1.0f) {
     constexpr float textureScale = 1.0f / 64.0f;
     const float left = u0 * textureScale;
     const float right = u1 * textureScale;
@@ -37,17 +40,18 @@ void appendFace(std::vector<float>& vertices, const std::array<Position, 4>& pos
                                 positions[2][1] == positions[3][1];
     const float firstV = horizontalFace ? top : bottom;
     const float secondV = horizontalFace ? bottom : top;
-    appendVertex(vertices, positions[0], left, firstV);
-    appendVertex(vertices, positions[1], right, firstV);
-    appendVertex(vertices, positions[2], right, secondV);
-    appendVertex(vertices, positions[0], left, firstV);
-    appendVertex(vertices, positions[2], right, secondV);
-    appendVertex(vertices, positions[3], left, secondV);
+    appendVertex(vertices, positions[0], left, firstV, tr, tg, tb);
+    appendVertex(vertices, positions[1], right, firstV, tr, tg, tb);
+    appendVertex(vertices, positions[2], right, secondV, tr, tg, tb);
+    appendVertex(vertices, positions[0], left, firstV, tr, tg, tb);
+    appendVertex(vertices, positions[2], right, secondV, tr, tg, tb);
+    appendVertex(vertices, positions[3], left, secondV, tr, tg, tb);
 }
 
 void appendBox(std::vector<float>& vertices, float minX, float minY, float minZ,
                float maxX, float maxY, float maxZ, int u, int v,
-               int width, int height, int depth) {
+               int width, int height, int depth,
+               float tr = 1.0f, float tg = 1.0f, float tb = 1.0f) {
     constexpr float pixel = 1.0f / 16.0f;
     const float x0 = minX * pixel;
     const float y0 = minY * pixel;
@@ -59,17 +63,17 @@ void appendBox(std::vector<float>& vertices, float minX, float minY, float minZ,
     const float faceBottom = faceTop + height;
 
     appendFace(vertices, {{{x0,y0,z1}, {x1,y0,z1}, {x1,y1,z1}, {x0,y1,z1}}},
-               u + depth, faceTop, u + depth + width, faceBottom);
+               u + depth, faceTop, u + depth + width, faceBottom, tr, tg, tb);
     appendFace(vertices, {{{x1,y0,z0}, {x0,y0,z0}, {x0,y1,z0}, {x1,y1,z0}}},
-               u + depth + width + depth, faceTop, u + depth + width + depth + width, faceBottom);
+               u + depth + width + depth, faceTop, u + depth + width + depth + width, faceBottom, tr, tg, tb);
     appendFace(vertices, {{{x1,y0,z1}, {x1,y0,z0}, {x1,y1,z0}, {x1,y1,z1}}},
-               u, faceTop, u + depth, faceBottom);
+               u, faceTop, u + depth, faceBottom, tr, tg, tb);
     appendFace(vertices, {{{x0,y0,z0}, {x0,y0,z1}, {x0,y1,z1}, {x0,y1,z0}}},
-               u + depth + width, faceTop, u + depth + width + depth, faceBottom);
+               u + depth + width, faceTop, u + depth + width + depth, faceBottom, tr, tg, tb);
     appendFace(vertices, {{{x0,y1,z1}, {x1,y1,z1}, {x1,y1,z0}, {x0,y1,z0}}},
-               u + depth, v, u + depth + width, v + depth);
+               u + depth, v, u + depth + width, v + depth, tr, tg, tb);
     appendFace(vertices, {{{x0,y0,z0}, {x1,y0,z0}, {x1,y0,z1}, {x0,y0,z1}}},
-               u + depth + width, v, u + depth + width + width, v + depth);
+               u + depth + width, v, u + depth + width + width, v + depth, tr, tg, tb);
 }
 
 void rotatePart(std::vector<float>& vertices, std::size_t firstVertex, float pivotX, float pivotY,
@@ -84,12 +88,44 @@ void rotatePart(std::vector<float>& vertices, std::size_t firstVertex, float piv
     }
 }
 
+// Java BipedEntityModel head: the head (and hat layer) rotate by
+// netHeadYaw around the neck pivot, then by headPitch — matching
+// ModelRenderer's rotateAngleX(pitch) -> rotateAngleY(yaw) order.
+// firstFloat/floatCount bound the vertex range in the flat vertex buffer
+// (8 floats per vertex; head + hat layer = 2 boxes = 384 floats).
+void rotateHeadVertices(std::vector<float>& vertices, std::size_t firstFloat,
+                        std::size_t floatCount, float headYawDegrees,
+                        float headPitchDegrees) {
+    constexpr float pi = 3.14159265358979323846f;
+    constexpr float pivotY = 24.0f / 16.0f; // neck pivot, model units
+    const float yawRadians = headYawDegrees * pi / 180.0f;
+    const float pitchRadians = headPitchDegrees * pi / 180.0f;
+    const float yawCos = std::cos(yawRadians);
+    const float yawSin = std::sin(yawRadians);
+    const float pitchCos = std::cos(pitchRadians);
+    const float pitchSin = std::sin(pitchRadians);
+    const std::size_t end = firstFloat + floatCount;
+    for (std::size_t index = firstFloat; index < end && index + 2 < vertices.size(); index += 8) {
+        const float localX = vertices[index];
+        const float localY = vertices[index + 1] - pivotY;
+        const float localZ = vertices[index + 2];
+        // Rx(pitch) first, then Ry(yaw) — Java ModelRenderer order.
+        const float pitchedY = localY * pitchCos - localZ * pitchSin;
+        const float pitchedZ = localY * pitchSin + localZ * pitchCos;
+        vertices[index] = localX * yawCos - pitchedZ * yawSin;
+        vertices[index + 1] = pivotY + pitchedY;
+        vertices[index + 2] = localX * yawSin + pitchedZ * yawCos;
+    }
+}
+
 void appendSwingingBox(std::vector<float>& vertices,
                        float minX, float minY, float minZ, float maxX, float maxY, float maxZ,
                        int u, int v, int width, int height, int depth,
-                       float pivotX, float pivotY, float pitch) {
+                       float pivotX, float pivotY, float pitch,
+                       float tr = 1.0f, float tg = 1.0f, float tb = 1.0f) {
     const std::size_t firstVertex = vertices.size();
-    appendBox(vertices, minX, minY, minZ, maxX, maxY, maxZ, u, v, width, height, depth);
+    appendBox(vertices, minX, minY, minZ, maxX, maxY, maxZ, u, v, width, height, depth,
+              tr, tg, tb);
     rotatePart(vertices, firstVertex, pivotX, pivotY, -pitch);
 }
 
@@ -350,6 +386,89 @@ std::vector<float> buildAnimatedPlayerModel(float limbAngle, float limbDistance)
     return vertices;
 }
 
+// Armor layer boxes, mirroring Java's ArmorFeatureRenderer + BipedEntityModel:
+// layer_1 pieces (head/chest/feet) inflate boxes by 0.5px, leggings (slot 3)
+// use layer_2 and inflate by 1.0px. UVs match the 64x32 armor textures,
+// which share the skin's layout. Limbs keep the walk swing; torso and arms
+// get the sneak crouch; the head gets the small sneak offset — same rules
+// as buildAnimatedPlayerModel.
+std::vector<float> buildArmorVertices(const ArmorPieceView& piece,
+                                      float limbAngle, float limbDistance,
+                                      bool sneaking) {
+    std::vector<float> out;
+    if (piece.slot < 2 || piece.slot > 5 || piece.texture.empty()) return out;
+    constexpr float pi = 3.14159265358979323846f;
+    const float phase = limbAngle * 0.6662f;
+    const float rightLegPitch = std::cos(phase + pi) * 1.4f * limbDistance;
+    const float leftLegPitch = std::cos(phase) * 1.4f * limbDistance;
+    const float rightArmPitch = std::cos(phase + pi) * limbDistance;
+    const float leftArmPitch = std::cos(phase) * limbDistance;
+    const float tr = piece.r, tg = piece.g, tb = piece.b;
+    const float i = piece.slot == 3 ? 1.0f : 0.5f; // leggings inflate more
+
+    auto box = [&](float x0, float y0, float z0, float x1, float y1, float z1,
+                   int u, int v, int w, int h, int d,
+                   float pivotY, float swingPitch, bool crouch, bool headPart) {
+        const std::size_t first = out.size();
+        appendBox(out, x0, y0, z0, x1, y1, z1, u, v, w, h, d, tr, tg, tb);
+        if (swingPitch != 0.0f) rotatePart(out, first, 0.0f, pivotY, -swingPitch);
+        if (crouch && sneaking) rotatePart(out, first, 0.0f, 1.5f, 0.5f);
+        if (headPart && sneaking) {
+            for (std::size_t k = first; k < out.size(); k += 8) {
+                out[k + 1] -= 0.04f;
+                out[k + 2] += 0.08f;
+            }
+        }
+    };
+
+    constexpr float hipY = 20.0f / 16.0f;
+    constexpr float shoulderY = 30.0f / 16.0f;
+    constexpr float rightHipX = -1.9f / 16.0f;
+    constexpr float leftHipX = 1.9f / 16.0f;
+    constexpr float rightShoulderX = -5.0f / 16.0f;
+    constexpr float leftShoulderX = 5.0f / 16.0f;
+
+    if (piece.slot == 5) { // HEAD: skin head + outer helmet shell
+        box(-4 - i, 24 - i, -4 - i, 4 + i, 32 + i, 4 + i,
+            0, 0, 8, 8, 8, 0.0f, 0.0f, false, true);
+        const float hi = i + 0.5f;
+        box(-4 - hi, 24 - hi, -4 - hi, 4 + hi, 32 + hi, 4 + hi,
+            32, 0, 8, 8, 8, 0.0f, 0.0f, false, true);
+    } else {
+        if (piece.slot == 4 || piece.slot == 3) { // CHEST/LEGS: torso
+            box(-4 - i, 12 - i, -2 - i, 4 + i, 24 + i, 2 + i,
+                16, 16, 8, 12, 4, 0.0f, 0.0f, true, false);
+        }
+        if (piece.slot == 4) { // CHEST: both arms
+            box(-8 - i, 12 - i, -2 - i, -4 + i, 24 + i, 2 + i,
+                40, 16, 4, 12, 4, shoulderY, rightArmPitch, true, false);
+            box(4 - i, 12 - i, -2 - i, 8 + i, 24 + i, 2 + i,
+                40, 16, 4, 12, 4, shoulderY, leftArmPitch, true, false);
+        }
+        if (piece.slot == 3 || piece.slot == 2) { // LEGS/FEET: both legs
+            box(-4 - i, -i, -2 - i, i, 12 + i, 2 + i,
+                0, 16, 4, 12, 4, hipY, rightLegPitch, false, false);
+            box(-i, -i, -2 - i, 4 + i, 12 + i, 2 + i,
+                0, 16, 4, 12, 4, hipY, leftLegPitch, false, false);
+        }
+    }
+    return out;
+}
+
+void transformModelToWorld(std::vector<float>& vertices, double x, double y, double z, float yaw) {
+    constexpr float pi = 3.14159265358979323846f;
+    const float radians = yaw * pi / 180.0f;
+    const float cosine = std::cos(radians);
+    const float sine = std::sin(radians);
+    for (std::size_t index = 0; index < vertices.size(); index += 8) {
+        const float localX = vertices[index];
+        const float localZ = vertices[index + 2];
+        vertices[index] = static_cast<float>(x) + localX * cosine - localZ * sine;
+        vertices[index + 1] += static_cast<float>(y);
+        vertices[index + 2] = static_cast<float>(z) + localX * sine + localZ * cosine;
+    }
+}
+
 }
 
 PlayerEntityRenderer::PlayerEntityRenderer() = default;
@@ -400,7 +519,11 @@ void PlayerEntityRenderer::ensureGpuResources() {
 
 void PlayerEntityRenderer::render(const Camera::Matrix4& viewProjection,
                                   double x, double y, double z, float yaw,
-                                  float limbAngle, float limbDistance, bool sneaking) {
+                                  float limbAngle, float limbDistance, bool sneaking,
+                                  const std::string& skinTexture,
+                                  const std::array<ArmorPieceView, 4>& armor,
+                                  int mainHandItem, int offHandItem,
+                                  float headYaw, float headPitch) {
     if (!program_ || !textures_) return;
     ensureGpuResources();
 
@@ -422,42 +545,153 @@ void PlayerEntityRenderer::render(const Camera::Matrix4& viewProjection,
             vertices[index + 2] += 0.08f;
         }
     }
-    constexpr float pi = 3.14159265358979323846f;
-    const float radians = yaw * pi / 180.0f;
-    const float cosine = std::cos(radians);
-    const float sine = std::sin(radians);
-    for (std::size_t index = 0; index < vertices.size(); index += 8) {
-        const float localX = vertices[index];
-        const float localZ = vertices[index + 2];
-        vertices[index] = static_cast<float>(x) + localX * cosine - localZ * sine;
-        vertices[index + 1] += static_cast<float>(y);
-        vertices[index + 2] = static_cast<float>(z) + localX * sine + localZ * cosine;
+    // Java LivingEntityRenderer: head turns by (headYaw - bodyYaw) and nods
+    // by pitch, independently of the body. Head + hat layer = first 384
+    // floats of the model vertex buffer.
+    if (headYaw != 0.0f || headPitch != 0.0f) {
+        float netHeadYaw = headYaw - yaw;
+        while (netHeadYaw > 180.0f) netHeadYaw -= 360.0f;
+        while (netHeadYaw < -180.0f) netHeadYaw += 360.0f;
+        rotateHeadVertices(vertices, 0, 384, netHeadYaw, headPitch);
     }
+    transformModelToWorld(vertices, x, y, z, yaw);
 
     program_->use();
     program_->setUniform("blockTexture", 0);
     program_->setUniformMatrix4("viewProjection", viewProjection.data());
-    constexpr const char* skin = "minecraft/textures/entity/steve.png";
+    // skinTexture is an absolute path to a downloaded skin PNG; empty falls
+    // back to the bundled steve.png.
+    const std::string& skin = skinTexture.empty()
+        ? "minecraft/textures/entity/steve.png" : skinTexture;
     if (!textures_->getTexture(skin)) textures_->loadTexture(skin);
     textures_->bindTexture(skin);
 
     glBindVertexArray(static_cast<GLuint>(vertexArray_));
     glBindBuffer(GL_ARRAY_BUFFER, static_cast<GLuint>(vertexBuffer_));
-    glBufferData(GL_ARRAY_BUFFER, static_cast<GLsizeiptr>(vertices.size() * sizeof(float)),
-                 vertices.data(), GL_STREAM_DRAW);
-    constexpr GLsizei stride = static_cast<GLsizei>(8 * sizeof(float));
-    glEnableVertexAttribArray(0);
-    glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, stride, nullptr);
-    glEnableVertexAttribArray(1);
-    glVertexAttribPointer(1, 2, GL_FLOAT, GL_FALSE, stride,
-                          reinterpret_cast<const void*>(3 * sizeof(float)));
-    glEnableVertexAttribArray(2);
-    glVertexAttribPointer(2, 3, GL_FLOAT, GL_FALSE, stride,
-                          reinterpret_cast<const void*>(5 * sizeof(float)));
-    glEnable(GL_BLEND);
-    glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
-    glDrawArrays(GL_TRIANGLES, 0, static_cast<GLsizei>(vertices.size() / 8));
-    glDisable(GL_BLEND);
+    auto drawVertices = [&](const std::vector<float>& verts) {
+        glBufferData(GL_ARRAY_BUFFER, static_cast<GLsizeiptr>(verts.size() * sizeof(float)),
+                     verts.data(), GL_STREAM_DRAW);
+        constexpr GLsizei stride = static_cast<GLsizei>(8 * sizeof(float));
+        glEnableVertexAttribArray(0);
+        glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, stride, nullptr);
+        glEnableVertexAttribArray(1);
+        glVertexAttribPointer(1, 2, GL_FLOAT, GL_FALSE, stride,
+                              reinterpret_cast<const void*>(3 * sizeof(float)));
+        glEnableVertexAttribArray(2);
+        glVertexAttribPointer(2, 3, GL_FLOAT, GL_FALSE, stride,
+                              reinterpret_cast<const void*>(5 * sizeof(float)));
+        glEnable(GL_BLEND);
+        glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+        glDrawArrays(GL_TRIANGLES, 0, static_cast<GLsizei>(verts.size() / 8));
+        glDisable(GL_BLEND);
+    };
+    drawVertices(vertices);
+
+    // Armor layers (Java ArmorFeatureRenderer): each equipped piece is a
+    // separate textured pass over the inflated armor-model boxes.
+    for (const auto& piece : armor) {
+        if (piece.texture.empty() || piece.slot < 0) continue;
+        std::vector<float> armorVertices =
+            buildArmorVertices(piece, limbAngle, limbDistance, sneaking);
+        if (armorVertices.empty()) continue;
+        // Helmet/head-layer armor is part of the head model in Java and
+        // turns with it (first two boxes = head + hat shell).
+        if (piece.slot == 5 && (headYaw != 0.0f || headPitch != 0.0f)) {
+            float netHeadYaw = headYaw - yaw;
+            while (netHeadYaw > 180.0f) netHeadYaw -= 360.0f;
+            while (netHeadYaw < -180.0f) netHeadYaw += 360.0f;
+            rotateHeadVertices(armorVertices, 0, 384, netHeadYaw, headPitch);
+        }
+        transformModelToWorld(armorVertices, x, y, z, yaw);
+        if (!textures_->getTexture(piece.texture)) {
+            if (failedTextures_.count(piece.texture)) continue;
+            try {
+                textures_->loadTexture(piece.texture);
+            } catch (...) {
+                failedTextures_.insert(piece.texture);
+                continue;
+            }
+        }
+        textures_->bindTexture(piece.texture);
+        drawVertices(armorVertices);
+    }
+
+    // Held items (Java ItemRenderer third-person): the item sits at the
+    // bottom of the swinging arm. Model space: shoulder pivot, arm-swing
+    // rotation about X, hand offset, then the model JSON's
+    // display.thirdperson_* transform — same composition the first-person
+    // path uses, in the character's model space.
+    auto drawHeldItem = [&](int itemId, bool leftHand) {
+        const HeldItemTextures texturesFor = heldItemTexturesFor(itemId);
+        if (texturesFor.top.empty() && texturesFor.side.empty()) return;
+        const inventory::ItemDisplayTransform xf =
+            inventory::thirdPersonDisplayTransform(itemId, leftHand);
+        Mat4 local;
+        if (xf.valid) {
+            float tx = xf.translation[0], ty = xf.translation[1], tz = xf.translation[2];
+            float rx = xf.rotation[0], ry = xf.rotation[1], rz = xf.rotation[2];
+            if (leftHand) {
+                tx = -tx;
+                ry = -ry;
+                rz = -rz;
+            }
+            local = matTranslate(tx / 16.0f, ty / 16.0f, tz / 16.0f);
+            const Mat4 rotation = matMultiply(
+                matMultiply(matRotateX(rx), matRotateY(ry)), matRotateZ(rz));
+            local = matMultiply(local, rotation);
+            local = matMultiply(local,
+                                matScale(xf.scale[0], xf.scale[1], xf.scale[2]));
+        } else {
+            local = matTranslate(0.0f, 0.0f, 0.02f);
+            local = matMultiply(local, matRotateX(-60.0f));
+        }
+        // Arm-swing angle matches buildAnimatedPlayerModel: rotatePart is
+        // called with -swingPitch (radians); matRotateX takes degrees.
+        constexpr float pi = 3.14159265358979323846f;
+        const float phase = limbAngle * 0.6662f;
+        const float armPitch = leftHand
+            ? std::cos(phase) * limbDistance
+            : std::cos(phase + pi) * limbDistance;
+        const float thetaDeg = -armPitch * 180.0f / pi;
+        const float shoulderX = (leftHand ? 5.0f : -5.0f) / 16.0f;
+        const float shoulderY = 30.0f / 16.0f;
+        // Hand sits at the bottom of the arm (arm box y 12..24px, pivot 30px).
+        const float handX = leftHand ? 0.0625f : -0.0625f;
+        const float handY = -1.1f;
+        Mat4 total = matTranslate(shoulderX, shoulderY, 0.0f);
+        total = matMultiply(total, matRotateX(thetaDeg));
+        total = matMultiply(total, matTranslate(handX, handY, 0.0f));
+        total = matMultiply(total, local);
+
+        auto drawItemPass = [&](std::vector<float>& verts, const std::string& tex) {
+            if (verts.empty() || tex.empty()) return;
+            transformItemVertices(verts, 0, total);
+            transformModelToWorld(verts, x, y, z, yaw);
+            if (!textures_->getTexture(tex)) {
+                if (failedTextures_.count(tex)) return;
+                try {
+                    textures_->loadTexture(tex);
+                } catch (...) {
+                    failedTextures_.insert(tex);
+                    return;
+                }
+            }
+            textures_->bindTexture(tex);
+            drawVertices(verts);
+        };
+        if (texturesFor.sprite) {
+            std::vector<float> quad;
+            if (xf.valid) appendUnitItemQuad(quad); else appendItemQuad(quad, 0.15f);
+            drawItemPass(quad, texturesFor.top);
+            return;
+        }
+        std::vector<float> caps, sides;
+        if (xf.valid) appendUnitItemCube(caps, sides); else appendItemCube(caps, sides, 0.12f);
+        drawItemPass(sides, texturesFor.side);
+        drawItemPass(caps, texturesFor.top);
+    };
+    if (mainHandItem != 0) drawHeldItem(mainHandItem, false);
+    if (offHandItem != 0) drawHeldItem(offHandItem, true);
     glBindVertexArray(0);
 }
 

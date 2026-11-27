@@ -21,6 +21,8 @@ public:
     // Custom display name decoded from the stack's NBT display.Name tag,
     // already rendered to §-format text (empty = use the registry name).
     std::string customName;
+    // filled_map's map id from the root "map" int NBT tag (-1 = none/other).
+    int mapId = -1;
 
     ItemStack() = default;
     ItemStack(int item, int count, int damage = 0)

@@ -1,4 +1,5 @@
 #include "client/gui/InGameScreen.h"
+#include "client/MapTextureCache.h"
 #include "entity/EntityType.h"
 #include "entity/EndCrystalEntity.h"
 #include "server/command/LocateCommand.h"
@@ -23,6 +24,8 @@
 #include "world/structure/VillageGenerator.h"
 #include "world/gen/BiomeRegistry.h"
 #include "network/packet/PlayerActionC2SPacket.h"
+#include "network/packet/HandSwingC2SPacket.h"
+#include "network/packet/UpdatePlayerAbilitiesC2SPacket.h"
 #include "network/packet/PlayerInteractEntityC2SPacket.h"
 #include "network/packet/PlayerInteractBlockC2CPacket.h"
 #include "network/packet/PlayerInteractItemC2SPacket.h"
@@ -34,6 +37,7 @@
 #include "network/packet/CraftResultC2SPacket.h"
 #include "network/packet/CloseContainerC2SPacket.h"
 #include "network/packet/ClickWindowC2SPacket.h"
+#include "network/JavaProtocolMapping.h"
 #include "network/packet/ClientCommandC2SPacket.h"
 #include "util/Logger.h"
 
@@ -50,6 +54,7 @@
 #include <set>
 #include <sstream>
 #include <string>
+#include <thread>
 
 namespace Client::Gui {
 namespace {
@@ -170,9 +175,9 @@ InGameScreen::InGameScreen(Render::Window& window,
     player_.initializeMovementTracking();
     const auto chunkLoadQueue = chunkLoadQueue_;
     const auto chatMessageQueue = chatMessageQueue_;
-    integratedClient_->setPlayerPositionCallback([chunkLoadQueue](double x, double y, double z, float yaw, float pitch) {
+    integratedClient_->setPlayerPositionCallback([chunkLoadQueue](double x, double y, double z, float yaw, float pitch, int flags) {
         std::lock_guard<std::mutex> lock(chunkLoadQueue->mutex);
-        chunkLoadQueue->playerPosition = ChunkLoadQueue::PlayerPositionUpdate{x, y, z, yaw, pitch};
+        chunkLoadQueue->playerPosition = ChunkLoadQueue::PlayerPositionUpdate{x, y, z, yaw, pitch, flags};
     });
 
     // Set up chat message callback
@@ -243,6 +248,20 @@ InGameScreen::InGameScreen(Render::Window& window,
         chunkLoadQueue->entityVelocityUpdates.push_back({packet.entityId, packet.velocityX,
                                                          packet.velocityY, packet.velocityZ});
     });
+    integratedClient_->getNetworkHandler()->setEntityHeadYawCallback([chunkLoadQueue](const auto& packet) {
+        std::lock_guard<std::mutex> lock(chunkLoadQueue->mutex);
+        chunkLoadQueue->entityHeadYawUpdates.push_back({packet.entityId, packet.headYaw});
+    });
+    integratedClient_->getNetworkHandler()->setExplosionCallback([chunkLoadQueue](const auto& packet) {
+        std::lock_guard<std::mutex> lock(chunkLoadQueue->mutex);
+        chunkLoadQueue->explosionUpdates.push_back({packet.playerVelocityX,
+                                                    packet.playerVelocityY,
+                                                    packet.playerVelocityZ});
+    });
+    integratedClient_->getNetworkHandler()->setUnloadChunkCallback([chunkLoadQueue](const auto& packet) {
+        std::lock_guard<std::mutex> lock(chunkLoadQueue->mutex);
+        chunkLoadQueue->chunkUnloadUpdates.push_back({packet.chunkX, packet.chunkZ});
+    });
     integratedClient_->getNetworkHandler()->setEntitySpawnCallback([chunkLoadQueue](const auto& packet) {
         std::lock_guard<std::mutex> lock(chunkLoadQueue->mutex);
         chunkLoadQueue->entitySpawnUpdates.push_back({packet.id, static_cast<int>(packet.entityData),
@@ -279,8 +298,28 @@ InGameScreen::InGameScreen(Render::Window& window,
         [chunkLoadQueue](const auto& packet) {
             std::lock_guard<std::mutex> lock(chunkLoadQueue->mutex);
             chunkLoadQueue->remotePlayerSpawns.push_back(
-                {packet.entityId, packet.x, packet.y, packet.z,
+                {packet.entityId, packet.uuidHex, packet.x, packet.y, packet.z,
                  packet.yaw, packet.pitch, packet.dimension});
+        });
+    integratedClient_->getNetworkHandler()->setPlayerListCallback(
+        [chunkLoadQueue](const auto& packet) {
+            std::lock_guard<std::mutex> lock(chunkLoadQueue->mutex);
+            for (const auto& entry : packet.entries) {
+                chunkLoadQueue->playerListUpdates.push_back(
+                    {packet.action, entry.uuidHex, entry.name, entry.skinUrl});
+            }
+        });
+    integratedClient_->getNetworkHandler()->setEntityEquipmentCallback(
+        [chunkLoadQueue](const auto& packet) {
+            std::lock_guard<std::mutex> lock(chunkLoadQueue->mutex);
+            chunkLoadQueue->equipmentUpdates.push_back(
+                {packet.entityId, packet.slot, packet.stack.item, packet.tintColor});
+        });
+    integratedClient_->getNetworkHandler()->setMapUpdateCallback(
+        [](const auto& packet) {
+            Client::applyMapUpdate(packet.mapId, packet.scale, packet.startX,
+                                   packet.startZ, packet.width, packet.height,
+                                   packet.colors.data(), packet.colors.size());
         });
     integratedClient_->getNetworkHandler()->setBossBarCallback(
         [chunkLoadQueue](const auto& packet) {
@@ -408,6 +447,8 @@ void InGameScreen::setClientViewDistance(int distance) {
 }
 
 void InGameScreen::tick() {
+    const char* tickPhase = "entry";
+    try {
     if (swingTicks_ > 0) --swingTicks_;
     // A non-pausing screen (inventory) may be open: the world keeps ticking,
     // but player input is frozen while the cursor is unlocked.
@@ -415,6 +456,7 @@ void InGameScreen::tick() {
     applyPlayerPositionUpdate();
     applyGameModeUpdate();
     applyVitalsUpdate();
+    tickPhase = "portal-death-input";
 
     // Java ClientPlayerEntity.updateNausea: standing inside a nether portal
     // raises the portal-overlay strength (+0.0125/tick); leaving decays it
@@ -486,27 +528,52 @@ void InGameScreen::tick() {
         integratedClient_->getNetworkHandler()->sendPacket(packet);
         lastSneakCommand_ = player_.isSneaking();
     }
+    tickPhase = "movement-sim";
     // After a long teleport the player can sit outside the snapshot bounds
     // while the new area's chunks are still streaming in — collision would
     // see air everywhere and the player would fall into the void (or get
     // stuck inside unloaded geometry), which looks like frozen movement.
     // Skip the movement sim until the recenter catches up; movement packets
     // still flow so the server keeps an accurate position.
+    // Only gate on horizontal bounds: the check exists so a long teleport
+    // doesn't simulate movement against not-yet-streamed chunks. Y must NOT
+    // gate — falling below minY (void) or above the world still needs the
+    // sim, otherwise velocity (knockback) never applies and the player
+    // freezes mid-air while the server keeps correcting them.
     bool playerInsideSnapshot = true;
     if (snapshot_) {
         playerInsideSnapshot =
             player_.getX() >= snapshot_->originX &&
             player_.getX() < snapshot_->originX + snapshot_->width &&
             player_.getZ() >= snapshot_->originZ &&
-            player_.getZ() < snapshot_->originZ + snapshot_->depth &&
-            player_.getY() >= snapshot_->minY &&
-            player_.getY() < snapshot_->minY + snapshot_->height;
+            player_.getZ() < snapshot_->originZ + snapshot_->depth;
     }
     if (playerInsideSnapshot) {
         player_.tickMovement(*clientWorld_);
-    } else {
-        player_.resetVelocity();
     }
+    // Out of bounds: skip the movement sim but KEEP velocity — Java keeps
+    // server velocity across teleports, and wiping it here eats knockback
+    // received while arena chunks are still streaming in.
+    tickPhase = "abilities";
+    // Java ClientPlayerEntity.sendMovementPackets: ability changes (creative
+    // fly toggle) are reported via UpdatePlayerAbilitiesC2SPacket.
+    if (integratedClient_ &&
+        integratedClient_->getNetworkHandler()->usesVanillaJavaProtocol()) {
+        const bool flying = player_.isCreativeFlying();
+        if (!abilitiesReported_ || flying != lastReportedFlying_) {
+            auto abilities = std::make_shared<
+                network::packet::c2s::play::UpdatePlayerAbilitiesC2SPacket>();
+            abilities->flying = flying;
+            abilities->allowFlying = gameMode_ == "creative" || gameMode_ == "spectator";
+            abilities->creativeMode = gameMode_ == "creative";
+            abilities->flySpeed = 0.05f;
+            abilities->walkSpeed = 0.1f;
+            integratedClient_->getNetworkHandler()->sendPacket(abilities);
+            lastReportedFlying_ = flying;
+            abilitiesReported_ = true;
+        }
+    }
+    tickPhase = "animals";
     entity::ai::AiContext animalContext;
     animalContext.collides = [this](const Math::Box& box) {
         return !clientWorld_->doesNotCollide(box);
@@ -541,6 +608,39 @@ void InGameScreen::tick() {
     animalContext.getSlipperiness = [this](const Math::Box& box) -> float {
         return clientWorld_->getGroundSlipperiness(box);
     };
+    // JS_TEST_ANIMAL=<type id> spawns one animal 3 blocks in front of the
+    // player (debug screenshot helper).
+    static bool testAnimalSpawned = false;
+    if (!testAnimalSpawned && clientWorld_) {
+        testAnimalSpawned = true;
+        if (const char* testAnimal = std::getenv("JS_TEST_ANIMAL")) {
+            const double yawRad = player_.getYaw() * (M_PI / 180.0);
+            const double fx = -std::sin(yawRad), fz = std::cos(yawRad);
+            double ax = player_.getX() + fx * 3.0;
+            double az = player_.getZ() + fz * 3.0;
+            double ay = player_.getY();
+            for (int i = 0; i < 12; ++i) {
+                const int bx = static_cast<int>(std::floor(ax));
+                const int by = static_cast<int>(std::floor(ay - i * 0.5));
+                const int bz = static_cast<int>(std::floor(az));
+                if (clientWorld_->doesNotCollide(Math::Box(
+                        ax - 0.3, static_cast<double>(by), az - 0.3,
+                        ax + 0.3, static_cast<double>(by) + 1.8,
+                        az + 0.3))) {
+                    ay = by;
+                    break;
+                }
+            }
+            auto animal = std::make_shared<entity::PassiveAnimalEntity>(
+                entity::EntityTypes::idForIdentifier(testAnimal), 987654,
+                ax, ay, az);
+            animal->setRotation(player_.getYaw() + 180.0f, 0.0f);
+            passiveAnimals_.push_back(std::move(animal));
+            util::Logger::info("[TestAnimal] spawned " + std::string(testAnimal) +
+                               " at (" + std::to_string(ax) + "," +
+                               std::to_string(ay) + "," + std::to_string(az) + ")");
+        }
+    }
     // Only simulate animals within 2 chunks of the player, matching the
     // server's ticking distance; farther animals are frozen until approached.
     const int playerChunkX = static_cast<int>(std::floor(player_.getX() / 16.0));
@@ -578,20 +678,75 @@ void InGameScreen::tick() {
     }
     passiveAnimals_.erase(std::remove_if(passiveAnimals_.begin(), passiveAnimals_.end(),
         [](const auto& animal) { return !animal || animal->isDead(); }), passiveAnimals_.end());
+    tickPhase = "send-movement-packets";
     player_.sendMovementPackets(*integratedClient_);
+    // Clip detector: fires once when the player bounding box starts
+    // intersecting a collision shape (e.g. falling into a half-block) and
+    // names every non-air block the box overlaps.
+    if (clientWorld_) {
+        const bool inside = !clientWorld_->doesNotCollide(player_.getBoundingBox());
+        static bool wasInside = false;
+        if (inside != wasInside) {
+            wasInside = inside;
+            if (inside) {
+                const Math::Box& b = player_.getBoundingBox();
+                std::string names;
+                for (int by = static_cast<int>(std::floor(b.y1));
+                     by <= static_cast<int>(std::floor(b.y2)); ++by) {
+                    for (int bz = static_cast<int>(std::floor(b.z1));
+                         bz <= static_cast<int>(std::floor(b.z2)); ++bz) {
+                        for (int bx = static_cast<int>(std::floor(b.x1));
+                             bx <= static_cast<int>(std::floor(b.x2)); ++bx) {
+                            const std::string n = clientWorld_->blockNameAt(
+                                bx + 0.5, by + 0.5, bz + 0.5);
+                            if (n != "minecraft:air" && n != "air" &&
+                                n.find("air") == std::string::npos)
+                                names += n + " ";
+                        }
+                    }
+                }
+                ::util::Logger::warn("StuckIn",
+                    "pos=(" + std::to_string(player_.getX()) + "," +
+                    std::to_string(player_.getY()) + "," +
+                    std::to_string(player_.getZ()) + ") blocks: " + names);
+            }
+        }
+    }
+    // Diagnostic heartbeat: once per second report whether the movement sim
+    // is running and how many move packets reached the network layer. Used
+    // to distinguish "server froze us" from "we never sent positions".
+    {
+        static int heartbeatTick = 0;
+        if (++heartbeatTick % 20 == 0) {
+            ::util::Logger::info("MoveDbg",
+                "pos=(" + std::to_string(player_.getX()) + "," +
+                std::to_string(player_.getY()) + "," + std::to_string(player_.getZ()) +
+                ") onGround=" + (player_.isOnGround() ? "1" : "0") +
+                " insideSnapshot=" + (playerInsideSnapshot ? "1" : "0") +
+                " sim=" + (snapshot_ ? "1" : "0") +
+                " sent=" + std::to_string(player_.movementPacketsSent()));
+        }
+    }
     // Dimension change first: packets queued behind it belong to the new
     // dimension and must not be filtered against the old one.
+    tickPhase = "apply-dimension-blocks-entities";
     applyDimensionChange();
     applyBlockUpdates();
     applyEntityDamageUpdates();
     applyEntityPositionUpdates();
     applyEntityVelocityUpdates();
+    applyEntityHeadYawUpdates();
+    updateRemotePlayerLimbs();
+    applyExplosionUpdates();
+    applyChunkUnloadUpdates();
     applyEntitySpawnUpdates();
     applyEntityDespawnUpdates();
+    tickPhase = "apply-inventory-held-dropped-bossbar";
     applyInventorySlotUpdates();
     applyHeldItemUpdate();
     applyDroppedItemSpawnUpdates();
     applyBossBarUpdates();
+    tickPhase = "apply-chest-crafting";
     applyOpenChestUpdates();
     applyContainerInventoryUpdates();
     applyContainerSlotUpdates();
@@ -599,11 +754,15 @@ void InGameScreen::tick() {
     applyOpenCraftingUpdates();
     applyCraftingResultUpdates();
     applyCraftingCursorUpdates();
+    tickPhase = "apply-players-list-equipment-chat";
     applyRemotePlayerSpawns();
+    applyPlayerListUpdates();
+    applyEquipmentUpdates();
     applyChatMessages();
 
     // Hold-to-attack: while left click is held, repeat the attack ~6 times per
     // second (0.3 progress per 50ms tick), like holding space keeps jumping.
+    tickPhase = "attack-mining";
     if (!uiOpen && window_.isMouseButtonDown(GLFW_MOUSE_BUTTON_LEFT) && gameMode_ != "spectator") {
         attackRepeatProgress_ += 0.3;
         if (attackRepeatProgress_ >= 1.0) {
@@ -666,10 +825,12 @@ void InGameScreen::tick() {
     }
 
     // Tick HUD
+    tickPhase = "hud";
     if (inGameHud_) {
         inGameHud_->tick();
     }
 
+    tickPhase = "rechunk";
     if (viewDistanceChanged_) {
         pendingSnapshotViewDistance_ = clientViewDistance_;
         maybeRechunk();
@@ -677,6 +838,11 @@ void InGameScreen::tick() {
     }
 
     maybeRechunk();
+    } catch (const std::exception& e) {
+        ::util::Logger::error("Tick",
+            std::string("phase=") + tickPhase + " threw: " + e.what());
+        throw;
+    }
 }
 
 void InGameScreen::maybeRechunk() {
@@ -1048,7 +1214,37 @@ void InGameScreen::applyPlayerPositionUpdate() {
         update.swap(chunkLoadQueue_->playerPosition);
     }
     if (update) {
-        player_.setPositionFromServer(update->x, update->y, update->z, update->yaw, update->pitch);
+        // Rubber-band diagnostic: log large corrections with the blocks
+        // under the feet so we can see what the floor actually is.
+        if (clientWorld_) {
+            const double dx = update->x - player_.getX();
+            const double dy = update->y - player_.getY();
+            const double dz = update->z - player_.getZ();
+            const double dist = std::sqrt(dx * dx + dy * dy + dz * dz);
+            if (dist > 0.5) {
+                const double bx = player_.getX();
+                const double by = player_.getY();
+                const double bz = player_.getZ();
+                const auto& vel = player_.getVelocity();
+                ::util::Logger::warn("RubberBand",
+                    "correction dist=" + std::to_string(dist) +
+                    " from=(" + std::to_string(bx) + "," + std::to_string(by) +
+                    "," + std::to_string(bz) + ") to=(" +
+                    std::to_string(update->x) + "," + std::to_string(update->y) +
+                    "," + std::to_string(update->z) + ")" +
+                    " vel=(" + std::to_string(vel.x) + "," +
+                    std::to_string(vel.y) + "," + std::to_string(vel.z) + ")" +
+                    " onGround=" + std::to_string(player_.isOnGround()) +
+                    " floor-1=" + clientWorld_->blockNameAt(bx, by - 1.0, bz) +
+                    " floor-0.05=" + clientWorld_->blockNameAt(bx, by - 0.05, bz) +
+                    " floor+0.5=" + clientWorld_->blockNameAt(bx, by + 0.5, bz));
+            }
+        }
+        // Vanilla keeps simulating through server corrections — locking
+        // input (the old movementLocked_ hack) made anticheat freezes and
+        // legit arena teleports feel like total input loss.
+        player_.setPositionFromServer(update->x, update->y, update->z, update->yaw, update->pitch,
+                                      update->flags);
     }
 }
 
@@ -1060,6 +1256,8 @@ void InGameScreen::applyGameModeUpdate() {
     }
     if (!gameModeId || *gameModeId < 0 || *gameModeId > 3) return;
     static const char* const gameModes[] = {"survival", "creative", "adventure", "spectator"};
+    ::util::Logger::info("GameMode", "server set gamemode=" + std::string(gameModes[*gameModeId]) +
+                         " (id=" + std::to_string(*gameModeId) + ")");
     gameMode_ = gameModes[*gameModeId];
     player_.setGameMode(*gameModeId);
 }
@@ -1117,11 +1315,21 @@ void InGameScreen::applyEntityPositionUpdates() {
         // their ids sit in the same small-integer range as animals.
         const auto remotePlayer = remotePlayers_.find(update.entityId);
         if (remotePlayer != remotePlayers_.end()) {
-            remotePlayer->second.x = update.x;
-            remotePlayer->second.y = update.y;
-            remotePlayer->second.z = update.z;
-            remotePlayer->second.yaw = update.yaw;
-            remotePlayer->second.pitch = update.pitch;
+            RemotePlayer& rp = remotePlayer->second;
+            // Java updateTrackedPositionAndAngles: store the target and ease
+            // toward it over 3 ticks. Large jumps (teleports) snap instead.
+            const double ldx = update.x - rp.x;
+            const double ldy = update.y - rp.y;
+            const double ldz = update.z - rp.z;
+            if (ldx * ldx + ldy * ldy + ldz * ldz > 64.0) {
+                rp.x = update.x; rp.y = update.y; rp.z = update.z;
+                rp.yaw = update.yaw; rp.pitch = update.pitch;
+                rp.lerpSteps = 0;
+            } else {
+                rp.lerpX = update.x; rp.lerpY = update.y; rp.lerpZ = update.z;
+                rp.lerpYaw = update.yaw; rp.lerpPitch = update.pitch;
+                rp.lerpSteps = 3;
+            }
             continue;
         }
         // Dropped item entities share EntityPositionS2CPacket with ids in a
@@ -1176,6 +1384,15 @@ void InGameScreen::applyEntityVelocityUpdates() {
         updates.swap(chunkLoadQueue_->entityVelocityUpdates);
     }
     for (const auto& update : updates) {
+        // The server also sends velocity for the local player (knockback,
+        // fireballs, explosions) — Java applies it via setVelocityClient.
+        // Without this our simulated position diverges and the server
+        // rubber-bands us every tick ("lag back", can't move/look).
+        if (update.entityId == ownEntityId_ ||
+            (ownEntityId_ < 0 && update.entityId == player_.getId())) {
+            player_.setVelocityClient(update.x, update.y, update.z);
+            continue;
+        }
         const auto animal = std::find_if(passiveAnimals_.begin(), passiveAnimals_.end(),
             [&](const auto& candidate) { return candidate && candidate->getId() == update.entityId; });
         if (animal != passiveAnimals_.end()) {
@@ -1188,6 +1405,62 @@ void InGameScreen::applyEntityVelocityUpdates() {
             (*item)->setVelocity(update.x, update.y, update.z);
         }
     }
+}
+
+void InGameScreen::applyEntityHeadYawUpdates() {
+    std::deque<ChunkLoadQueue::EntityHeadYawUpdate> updates;
+    {
+        std::lock_guard<std::mutex> lock(chunkLoadQueue_->mutex);
+        updates.swap(chunkLoadQueue_->entityHeadYawUpdates);
+    }
+    // Java LivingEntity.updateTrackedHeadRotation(yaw, 3): the head eases
+    // toward the new look direction over the next few ticks.
+    for (const auto& update : updates) {
+        const auto it = remotePlayers_.find(update.entityId);
+        if (it == remotePlayers_.end()) continue;
+        it->second.lerpHeadYaw = update.headYaw;
+        it->second.headYawSteps = 3;
+    }
+}
+
+void InGameScreen::applyExplosionUpdates() {
+    std::deque<ChunkLoadQueue::ExplosionUpdate> updates;
+    {
+        std::lock_guard<std::mutex> lock(chunkLoadQueue_->mutex);
+        updates.swap(chunkLoadQueue_->explosionUpdates);
+    }
+    // Java ClientPlayNetworkHandler.onExplosion: playerVelocity is ADDED
+    // to the player's current velocity (unlike EntityVelocity which sets).
+    for (const auto& update : updates) {
+        player_.addVelocity(update.x, update.y, update.z);
+    }
+}
+
+void InGameScreen::applyChunkUnloadUpdates() {
+    std::deque<ChunkLoadQueue::ChunkUnloadUpdate> updates;
+    {
+        std::lock_guard<std::mutex> lock(chunkLoadQueue_->mutex);
+        updates.swap(chunkLoadQueue_->chunkUnloadUpdates);
+    }
+    if (!snapshot_) return;
+    const int columns = snapshot_->width / 16;
+    const int rows = snapshot_->depth / 16;
+    const int originChunkX = snapshot_->originX / 16;
+    const int originChunkZ = snapshot_->originZ / 16;
+    bool changed = false;
+    for (const auto& update : updates) {
+        const int localX = update.chunkX - originChunkX;
+        const int localZ = update.chunkZ - originChunkZ;
+        if (localX < 0 || localZ < 0 || localX >= columns || localZ >= rows) continue;
+        const std::size_t index = static_cast<std::size_t>(localZ) * columns + localX;
+        if (index >= snapshot_->loadedChunks.size() || !snapshot_->loadedChunks[index]) continue;
+        // loadedChunks gates both the mesh builder and collision — clearing
+        // the flag unloads render + physics without touching block data.
+        snapshot_->loadedChunks[index] = 0;
+        markBlockAndAdjacentChunksDirty(update.chunkX * 16, update.chunkZ * 16);
+        changed = true;
+    }
+    if (changed) snapshot_->revision = nextRevision_++;
 }
 
 void InGameScreen::applyEntitySpawnUpdates() {
@@ -1262,6 +1535,7 @@ void InGameScreen::applyEntityDespawnUpdates() {
             passiveAnimals_.end());
         animalNetTargets_.erase(id);
         remotePlayers_.erase(id);
+        pendingEquipment_.erase(id);
         droppedItems_.erase(std::remove_if(droppedItems_.begin(), droppedItems_.end(),
             [&](const auto& item) { return !item || item->getId() == id; }),
             droppedItems_.end());
@@ -1278,13 +1552,214 @@ void InGameScreen::applyRemotePlayerSpawns() {
         if (update.dimension != dimension_) continue;
         RemotePlayer& player = remotePlayers_[update.entityId];
         player.entityId = update.entityId;
+        player.uuidHex = update.uuidHex;
         player.x = update.x;
         player.y = update.y;
         player.z = update.z;
         player.yaw = update.yaw;
         player.pitch = update.pitch;
         player.dimension = update.dimension;
+        player.limbPrevX = update.x;
+        player.limbPrevZ = update.z;
+        player.lerpX = update.x;
+        player.lerpY = update.y;
+        player.lerpZ = update.z;
+        player.lerpYaw = update.yaw;
+        player.lerpPitch = update.pitch;
+        player.lerpSteps = 0;
+        // Java LivingEntity: headYaw starts at the spawn yaw.
+        player.headYaw = update.yaw;
+        player.lerpHeadYaw = update.yaw;
+        player.headYawSteps = 0;
+        // Equipment that arrived before the spawn packet.
+        if (const auto pending = pendingEquipment_.find(update.entityId);
+            pending != pendingEquipment_.end()) {
+            for (int slot = 0; slot < 6; ++slot) {
+                player.equipment[slot] = pending->second[slot];
+                if (slot >= 2 && slot <= 5) {
+                    player.armor[slot - 2] = resolveArmorPiece(
+                        pending->second[slot].itemId, slot,
+                        pending->second[slot].tintColor);
+                }
+            }
+            pendingEquipment_.erase(pending);
+        }
+        // Resolve display name/skin if the player list already knows this UUID.
+        if (player.uuidHex.size() == 32) {
+            if (const auto it = playerList_.find(player.uuidHex); it != playerList_.end()) {
+                if (player.name.empty()) player.name = it->second.name;
+                if (player.skinTexture.empty() && !it->second.skinUrl.empty()) {
+                    player.skinTexture = requestSkinTexture(it->second.skinUrl, player.uuidHex);
+                }
+            }
+        }
     }
+}
+
+void InGameScreen::applyPlayerListUpdates() {
+    std::deque<ChunkLoadQueue::PlayerListUpdate> updates;
+    {
+        std::lock_guard<std::mutex> lock(chunkLoadQueue_->mutex);
+        updates.swap(chunkLoadQueue_->playerListUpdates);
+    }
+    for (const auto& update : updates) {
+        if (update.uuidHex.size() != 32) continue;
+        if (update.action == 4) { // REMOVE_PLAYER
+            playerList_.erase(update.uuidHex);
+            for (auto& [id, player] : remotePlayers_) {
+                (void)id;
+                if (player.uuidHex == update.uuidHex) player.name.clear();
+            }
+            continue;
+        }
+        auto& entry = playerList_[update.uuidHex];
+        if (update.action == 0) { // ADD_PLAYER
+            if (!update.name.empty()) entry.name = update.name;
+            if (!update.skinUrl.empty()) entry.skinUrl = update.skinUrl;
+        }
+        // Propagate to players already spawned under this UUID.
+        for (auto& [id, player] : remotePlayers_) {
+            (void)id;
+            if (player.uuidHex != update.uuidHex) continue;
+            if (player.name.empty() && !entry.name.empty()) player.name = entry.name;
+            if (player.skinTexture.empty() && !entry.skinUrl.empty()) {
+                player.skinTexture = requestSkinTexture(entry.skinUrl, player.uuidHex);
+            }
+        }
+    }
+}
+
+Render::ArmorPieceView InGameScreen::resolveArmorPiece(int itemId, int javaSlot,
+                                                     int tintColor) const {
+    Render::ArmorPieceView piece;
+    if (itemId <= 0 || javaSlot < 2 || javaSlot > 5) return piece;
+    const auto* def = inventory::ItemRegistry::byId(itemId);
+    if (!def) return piece;
+    std::string id = def->identifier;
+    constexpr std::string_view prefix = "minecraft:";
+    if (id.rfind(prefix.data(), 0) == 0) id.erase(0, prefix.size());
+    // javaSlot: 2=feet->_boots, 3=legs->_leggings, 4=chest->_chestplate, 5=head->_helmet
+    static const char* const suffixes[] = {"_boots", "_leggings", "_chestplate", "_helmet"};
+    const char* suffix = suffixes[javaSlot - 2];
+    const std::size_t suffixLen = std::strlen(suffix);
+    if (id.size() <= suffixLen ||
+        id.compare(id.size() - suffixLen, suffixLen, suffix) != 0) {
+        return piece;
+    }
+    std::string material = id.substr(0, id.size() - suffixLen);
+    if (material == "golden") material = "gold"; // texture is gold_layer_*
+    static const std::unordered_set<std::string> materials = {
+        "leather", "chainmail", "iron", "gold", "diamond", "turtle"};
+    if (!materials.count(material)) return piece;
+    piece.slot = javaSlot;
+    piece.texture = "minecraft/textures/models/armor/" + material + "_layer_" +
+                    (javaSlot == 3 ? "2" : "1") + ".png";
+    if (material == "leather" && tintColor >= 0) {
+        piece.r = static_cast<float>((tintColor >> 16) & 0xFF) / 255.0f;
+        piece.g = static_cast<float>((tintColor >> 8) & 0xFF) / 255.0f;
+        piece.b = static_cast<float>(tintColor & 0xFF) / 255.0f;
+    }
+    return piece;
+}
+
+void InGameScreen::updateRemotePlayerLimbs() {
+    // Java LivingEntity lerp block (field_6210): while steps remain, move a
+    // 1/steps fraction toward the tracked target each tick; yaw wraps.
+    for (auto& [id, player] : remotePlayers_) {
+        (void)id;
+        if (player.lerpSteps > 0) {
+            const double inv = 1.0 / player.lerpSteps;
+            player.x += (player.lerpX - player.x) * inv;
+            player.y += (player.lerpY - player.y) * inv;
+            player.z += (player.lerpZ - player.z) * inv;
+            float yawDelta = player.lerpYaw - player.yaw;
+            while (yawDelta > 180.0f) yawDelta -= 360.0f;
+            while (yawDelta < -180.0f) yawDelta += 360.0f;
+            player.yaw += yawDelta * static_cast<float>(inv);
+            player.pitch += (player.lerpPitch - player.pitch) * static_cast<float>(inv);
+            --player.lerpSteps;
+        }
+        // Java LivingEntity head-yaw lerp (updateTrackedHeadRotation):
+        // headYaw += wrapDegrees(target - headYaw) / steps each tick.
+        if (player.headYawSteps > 0) {
+            float headDelta = player.lerpHeadYaw - player.headYaw;
+            while (headDelta > 180.0f) headDelta -= 360.0f;
+            while (headDelta < -180.0f) headDelta += 360.0f;
+            player.headYaw += headDelta / player.headYawSteps;
+            if (--player.headYawSteps <= 0) player.headYaw = player.lerpHeadYaw;
+        }
+        // Java LivingEntity.updateLimbs: horizontal distance this tick * 4,
+        // clamped to 1, smoothed into limbDistance; limbAngle accumulates it.
+        const double dx = player.x - player.limbPrevX;
+        const double dz = player.z - player.limbPrevZ;
+        player.limbPrevX = player.x;
+        player.limbPrevZ = player.z;
+        const float g = std::min(1.0f, static_cast<float>(std::sqrt(dx * dx + dz * dz)) * 4.0f);
+        player.limbDistance += (g - player.limbDistance) * 0.4f;
+        player.limbAngle += player.limbDistance;
+    }
+}
+
+void InGameScreen::applyEquipmentUpdates() {
+    std::deque<ChunkLoadQueue::EquipmentUpdate> updates;
+    {
+        std::lock_guard<std::mutex> lock(chunkLoadQueue_->mutex);
+        updates.swap(chunkLoadQueue_->equipmentUpdates);
+    }
+    for (const auto& update : updates) {
+        if (update.slot < 0 || update.slot > 5) continue;
+        const auto it = remotePlayers_.find(update.entityId);
+        if (it == remotePlayers_.end()) {
+            // Equipment can beat the spawn packet — buffer like Java's
+            // entity tracker does.
+            pendingEquipment_[update.entityId][update.slot] =
+                {update.itemId, update.tintColor};
+            continue;
+        }
+        RemotePlayer& player = it->second;
+        player.equipment[update.slot] = {update.itemId, update.tintColor};
+        if (update.slot >= 2 && update.slot <= 5) {
+            player.armor[update.slot - 2] =
+                resolveArmorPiece(update.itemId, update.slot, update.tintColor);
+        }
+    }
+}
+
+std::string InGameScreen::requestSkinTexture(const std::string& url, const std::string& uuidHex) {
+    if (url.empty() || uuidHex.size() != 32) return {};
+    // The URL comes from the server and is embedded in a shell command —
+    // whitelist safe characters only (single-quoted args below).
+    static const std::string_view safeChars = "-._~:/?#@!$&*+,;=%";
+    for (const char c : url) {
+        const bool ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+                        (c >= '0' && c <= '9') || safeChars.find(c) != std::string_view::npos;
+        if (!ok) return {};
+    }
+    const std::filesystem::path dir = std::filesystem::current_path() / "minecraft" / "skins";
+    const std::filesystem::path file = dir / (uuidHex + ".png");
+    std::error_code ec;
+    if (std::filesystem::exists(file, ec) && std::filesystem::file_size(file, ec) > 64) {
+        return file.string();
+    }
+    {
+        std::lock_guard<std::mutex> lock(skinMutex_);
+        if (skinFailed_.count(uuidHex) || !skinDownloadsInFlight_.insert(uuidHex).second) {
+            return {};
+        }
+    }
+    std::filesystem::create_directories(dir, ec);
+    const std::string path = file.string();
+    const std::string cmd =
+        "curl -sfL --max-time 20 -o '" + path + "' '" + url + "'";
+    std::thread([this, uuidHex, cmd]() {
+        const int rc = std::system(cmd.c_str());
+        {
+            std::lock_guard<std::mutex> lock(skinMutex_);
+            skinDownloadsInFlight_.erase(uuidHex);
+            if (rc != 0) skinFailed_.insert(uuidHex);
+        }
+    }).detach();
+    return {};
 }
 
 void InGameScreen::applyInventorySlotUpdates() {
@@ -1412,18 +1887,19 @@ void InGameScreen::openChestScreen(const ChunkLoadQueue::OpenChestUpdate& update
         // Java protocol: clicks are sent as ClickWindow transactions; the
         // screen still predicts locally and the server corrects via
         // ContainerSlotUpdate/Inventory syncs.
-        auto onSlotClick = [this](int windowSlot, int button,
-                                  const inventory::ItemStack& resulting) {
+        auto onSlotClick = [this](int windowSlot, int button, int actionType,
+                                  const inventory::ItemStack& carried) {
             if (!integratedClient_ || windowSlot < 0) return;
             auto packet = std::make_shared<
                 network::packet::c2s::play::ClickWindowC2SPacket>();
             packet->syncId = containerSyncId_ >= 0 ? containerSyncId_ : 0;
             packet->slot = windowSlot;
             packet->button = button;
-            packet->actionType =
-                network::packet::c2s::play::ClickWindowC2SPacket::ActionType::PICKUP;
+            packet->actionType = static_cast<
+                network::packet::c2s::play::ClickWindowC2SPacket::ActionType>(actionType);
             packet->transactionId = ++containerTransactionId_;
-            packet->stack = resulting;
+            // Java ClickWindowC2SPacket carries the cursor (carried) stack.
+            packet->stack = carried;
             integratedClient_->getNetworkHandler()->sendPacket(packet);
         };
         auto screen = std::make_shared<Client::Gui::Screens::InGame::ChestScreen>(
@@ -1516,10 +1992,17 @@ void InGameScreen::openCraftingScreen(const ChunkLoadQueue::OpenCraftingUpdate& 
     window_.setCursorLocked(false);
 
     auto self = shared_from_this();
-    // Window indices: 1-9 crafting grid -> SetCraftingSlotC2SPacket;
-    // 10-36 player storage / 37-45 hotbar -> unified player index ->
-    // SetInventorySlotC2SPacket (same as the chest screen).
-    auto onSlotChanged = [this](int slot, const inventory::ItemStack& stack) {
+    const bool remoteJava = integratedClient_ &&
+        integratedClient_->getNetworkHandler()->usesVanillaJavaProtocol();
+    // Java protocol: every slot interaction is a ClickWindow transaction —
+    // the private SetCraftingSlot/SetInventorySlot/CraftResult packets must
+    // not fire (SetInventorySlot would encode as CreativeInventoryAction,
+    // which survival servers reject).
+    auto onSlotChanged = remoteJava
+        ? Client::Gui::Screens::InGame::AbstractInventoryScreen::SlotChangedCallback(
+              [](int, const inventory::ItemStack&) {})
+        : Client::Gui::Screens::InGame::AbstractInventoryScreen::SlotChangedCallback(
+              [this](int slot, const inventory::ItemStack& stack) {
         if (slot >= 1 && slot <= 9) {
             auto packet = std::make_shared<
                 network::packet::c2s::play::SetCraftingSlotC2SPacket>();
@@ -1536,16 +2019,24 @@ void InGameScreen::openCraftingScreen(const ChunkLoadQueue::OpenCraftingUpdate& 
         packet->stack = stack;
         if (integratedClient_)
             integratedClient_->getNetworkHandler()->sendPacket(packet);
-    };
-    auto onCraft = [this](const inventory::ItemStack& carried) {
+              });
+    auto onCraft = remoteJava
+        ? Client::Gui::Screens::InGame::CraftingScreen::CraftCallback(
+              [](const inventory::ItemStack&) {})
+        : Client::Gui::Screens::InGame::CraftingScreen::CraftCallback(
+              [this](const inventory::ItemStack& carried) {
         auto packet = std::make_shared<
             network::packet::c2s::play::CraftResultC2SPacket>();
         packet->carried = carried;
         if (integratedClient_)
             integratedClient_->getNetworkHandler()->sendPacket(packet);
-    };
+              });
     // Java returns the carried stack to the inventory on container close.
-    auto onCloseCursor = [this](const inventory::ItemStack& carried) {
+    auto onCloseCursor = remoteJava
+        ? Client::Gui::Screens::InGame::CraftingScreen::CloseCursorCallback(
+              [](const inventory::ItemStack&) {})
+        : Client::Gui::Screens::InGame::CraftingScreen::CloseCursorCallback(
+              [this](const inventory::ItemStack& carried) {
         if (carried.isEmpty() || !playerInventory_) return;
         inventory::ItemStack remaining = carried;
         for (int i = 0; i < inventory::PlayerInventory::MAIN_SIZE &&
@@ -1578,7 +2069,7 @@ void InGameScreen::openCraftingScreen(const ChunkLoadQueue::OpenCraftingUpdate& 
             if (integratedClient_)
                 integratedClient_->getNetworkHandler()->sendPacket(sync);
         }
-    };
+              });
     auto onClose = [this, self]() {
         auto packet = std::make_shared<
             network::packet::c2s::play::CloseContainerC2SPacket>();
@@ -1587,9 +2078,29 @@ void InGameScreen::openCraftingScreen(const ChunkLoadQueue::OpenCraftingUpdate& 
         openScreen_(self);
     };
 
+    // Java protocol: crafting-table clicks are ClickWindow on the table's
+    // sync id (slot indices already match the Java window layout).
+    Client::Gui::Screens::InGame::AbstractInventoryScreen::SlotClickCallback onCraftClick;
+    if (integratedClient_ &&
+        integratedClient_->getNetworkHandler()->usesVanillaJavaProtocol()) {
+        onCraftClick = [this](int windowSlot, int button, int actionType,
+                              const inventory::ItemStack& carried) {
+            if (!integratedClient_ || windowSlot < 0) return;
+            auto packet = std::make_shared<
+                network::packet::c2s::play::ClickWindowC2SPacket>();
+            packet->syncId = containerSyncId_ >= 0 ? containerSyncId_ : 0;
+            packet->slot = windowSlot;
+            packet->button = button;
+            packet->actionType = static_cast<
+                network::packet::c2s::play::ClickWindowC2SPacket::ActionType>(actionType);
+            packet->transactionId = ++containerTransactionId_;
+            packet->stack = carried;
+            integratedClient_->getNetworkHandler()->sendPacket(packet);
+        };
+    }
     auto screen = std::make_shared<Client::Gui::Screens::InGame::CraftingScreen>(
         "Crafting", playerInventory_, update.grid, update.result,
-        onSlotChanged, onCraft, onCloseCursor, onClose);
+        onSlotChanged, onCraft, onCloseCursor, onClose, onCraftClick);
     craftingScreen_ = screen;
     openScreen_(screen);
 }
@@ -1797,13 +2308,29 @@ void InGameScreen::renderWorld() {
         }
         renderableRemotePlayers_.clear();
         renderableRemotePlayers_.reserve(remotePlayers_.size());
-        for (const auto& [id, remote] : remotePlayers_) {
+        for (auto& [id, remote] : remotePlayers_) {
             (void)id;
-            if (remote.dimension == dimension_ &&
-                isEntityChunkReady(remote.x, remote.z)) {
-                renderableRemotePlayers_.push_back(
-                    {remote.x, remote.y, remote.z, remote.yaw, remote.pitch, false});
+            if (remote.dimension != dimension_ ||
+                !isEntityChunkReady(remote.x, remote.z)) continue;
+            // Late-arriving PlayerList entries still resolve here — the
+            // player list can beat or trail the spawn packet.
+            if (remote.uuidHex.size() == 32) {
+                if (const auto it = playerList_.find(remote.uuidHex);
+                    it != playerList_.end()) {
+                    if (remote.name.empty() && !it->second.name.empty()) {
+                        remote.name = it->second.name;
+                    }
+                    if (remote.skinTexture.empty() && !it->second.skinUrl.empty()) {
+                        remote.skinTexture =
+                            requestSkinTexture(it->second.skinUrl, remote.uuidHex);
+                    }
+                }
             }
+            renderableRemotePlayers_.push_back(
+                {remote.x, remote.y, remote.z, remote.yaw, remote.pitch, remote.headYaw,
+                 false, remote.limbAngle, remote.limbDistance,
+                 remote.name, remote.skinTexture, remote.armor,
+                 remote.equipment[0].itemId, remote.equipment[1].itemId});
         }
         gameRenderer_->render(snapshot_, width_, height_,
                       camX, camY, camZ, camYaw, camPitch,
@@ -1830,6 +2357,12 @@ void InGameScreen::renderWorld() {
                       miningPosition_ ? miningPosition_->getZ() : 0,
                       std::clamp(static_cast<int>(miningProgress_ * 10.0), 0, 9),
                       showEntityHitboxes_);
+        // Same matrix WorldRenderer used — kept for nametag projection.
+        lastViewProjection_ = Render::Camera::makeViewProjection(
+            static_cast<float>(width_) / static_cast<float>(height_),
+            camX, camY + player_.getStandingEyeHeight(), camZ,
+            camYaw, camPitch, static_cast<float>(gameOptions_.fov));
+        hasViewProjection_ = true;
         initialMeshSubmitted_ = true;
     }
 }
@@ -1866,6 +2399,44 @@ void InGameScreen::render(const DrawContext& context, double /*mouseX*/, double 
     // Render the 3-D world
     renderWorld();
     updateWorldIcon();
+
+    // Nametags above remote players (Java renders the profile name over
+    // the head within ~64 blocks). Screen-space text projected through the
+    // same view-projection matrix the world pass used.
+    if (context.text && hasViewProjection_) {
+        const auto& m = lastViewProjection_;
+        for (const auto& remote : renderableRemotePlayers_) {
+            if (remote.name.empty()) continue;
+            const double dx = remote.x - player_.getX();
+            const double dy = remote.y - player_.getY();
+            const double dz = remote.z - player_.getZ();
+            if (dx * dx + dy * dy + dz * dz > 64.0 * 64.0) continue;
+            const double px = remote.x;
+            const double py = remote.y + 2.3; // above the 1.8-block model
+            const double pz = remote.z;
+            const double cx = m[0] * px + m[4] * py + m[8] * pz + m[12];
+            const double cy = m[1] * px + m[5] * py + m[9] * pz + m[13];
+            const double cw = m[3] * px + m[7] * py + m[11] * pz + m[15];
+            if (cw <= 0.01) continue; // behind the camera
+            const double ndcX = cx / cw;
+            const double ndcY = cy / cw;
+            const int sx = static_cast<int>((ndcX + 1.0) * 0.5 * width_);
+            const int sy = static_cast<int>((1.0 - ndcY) * 0.5 * height_);
+            // Java renders nametags at a constant screen size; scale with
+            // distance instead so the tag grows as you walk up to the player.
+            const double dist = std::sqrt(dx * dx + dy * dy + dz * dz);
+            const int scale = std::clamp(
+                static_cast<int>(std::lround(14.0 / std::max(dist, 0.5))), 1, 4);
+            const int textW = context.textWidth
+                ? context.textWidth(remote.name, scale) : 0;
+            // Dark translucent plate behind the text (Java's 0x40000000 bg).
+            if (context.fill) {
+                context.fill(sx - textW / 2 - scale, sy - scale,
+                             textW + 2 * scale, 9 * scale, 0x40000000u);
+            }
+            context.text(remote.name, sx, sy, 0xffffffffu, true, scale);
+        }
+    }
 
     // --- HUD ---
     if (context.fill) {
@@ -2023,6 +2594,7 @@ bool InGameScreen::tryAttackRemotePlayer() {
         bestId = id;
     }
     if (bestId < 0) return false;
+    sendHandSwing(0);
     auto attack = std::make_shared<network::packet::c2s::play::PlayerInteractEntityC2SPacket>();
     attack->entityId = bestId;
     attack->type = network::packet::c2s::play::PlayerInteractEntityC2SPacket::InteractionType::ATTACK;
@@ -2049,6 +2621,7 @@ bool InGameScreen::tryAttackAnimal() {
     if (animalHit->distance > blockDistance) return false;
     ::util::Logger::info("Combat", "Attack raycast hit entity " + std::to_string(animalHit->animal->getId()) +
                          " dist=" + std::to_string(animalHit->distance));
+    sendHandSwing(0);
     auto attack = std::make_shared<network::packet::c2s::play::PlayerInteractEntityC2SPacket>();
     attack->entityId = animalHit->animal->getId();
     attack->type = network::packet::c2s::play::PlayerInteractEntityC2SPacket::InteractionType::ATTACK;
@@ -2086,6 +2659,7 @@ bool InGameScreen::mouseClicked(double mouseX, double mouseY, int button) {
             miningPosition_ = hit->pos;
             miningSide_ = hit->side;
             miningProgress_ = 0.0;
+            sendHandSwing(0);
             sendBlockAction(network::packet::c2s::play::PlayerActionC2SPacket::Action::START_DESTROY_BLOCK,
                             hit->pos, hit->side);
             if (gameMode_ == "creative") {
@@ -2110,6 +2684,10 @@ bool InGameScreen::mouseClicked(double mouseX, double mouseY, int button) {
             const inventory::ItemStack offStack = playerInventory_->getSlotByIndex(
                 inventory::PlayerInventory::OFFHAND_INDEX);
             const int useHand = stack.isEmpty() && !offStack.isEmpty() ? 1 : 0;
+            // Java ClientPlayerInteractionManager.interactBlock/interactItem
+            // calls player.swingHand — other players see the arm swing and
+            // anticheats expect the HandSwing packet alongside use packets.
+            sendHandSwing(useHand);
             if (hit) {
                 // Java's interactBlock: the server runs the item's
                 // useOnBlock (and use() on PASS) authoritatively. Sent even
@@ -2218,8 +2796,27 @@ bool InGameScreen::mouseClicked(double mouseX, double mouseY, int button) {
 }
 
 bool InGameScreen::mouseScrolled(double amount) {
-    if (gameMode_ != "spectator" || amount == 0.0) return false;
-    player_.adjustSpectatorSpeed(amount);
+    if (amount == 0.0) return false;
+    if (gameMode_ == "spectator") {
+        player_.adjustSpectatorSpeed(amount);
+        return true;
+    }
+    // Java MinecraftClient scroll handling: each full notch cycles the
+    // hotbar selection (scroll up = previous slot, wraps around) and the
+    // new slot is reported with UpdateSelectedSlotC2SPacket.
+    hotbarScrollAccum_ += amount;
+    const int steps = static_cast<int>(hotbarScrollAccum_);
+    if (steps == 0) return true;
+    hotbarScrollAccum_ -= steps;
+    if (playerInventory_) {
+        constexpr int count = inventory::PlayerInventory::HOTBAR_SIZE;
+        int slot = playerInventory_->getSelectedSlot() - steps;
+        slot = ((slot % count) + count) % count;
+        playerInventory_->setSelectedSlot(slot);
+        auto packet = std::make_shared<network::packet::c2s::play::UpdateSelectedSlotC2SPacket>();
+        packet->selectedSlot = slot;
+        integratedClient_->getNetworkHandler()->sendPacket(packet);
+    }
     return true;
 }
 
@@ -2241,6 +2838,13 @@ bool InGameScreen::mouseReleased(double, double, int button) {
     return true;
 }
 
+void InGameScreen::sendHandSwing(int hand) {
+    if (!integratedClient_) return;
+    auto packet = std::make_shared<network::packet::c2s::play::HandSwingC2SPacket>();
+    packet->hand = hand;
+    integratedClient_->getNetworkHandler()->sendPacket(packet);
+}
+
 void InGameScreen::sendBlockAction(
     network::packet::c2s::play::PlayerActionC2SPacket::Action action,
     const Math::BlockPos& pos, Math::Direction side) {
@@ -2250,6 +2854,11 @@ void InGameScreen::sendBlockAction(
     packet->blockY = pos.getY();
     packet->blockZ = pos.getZ();
     packet->direction = static_cast<int>(side);
+    ::util::Logger::info("Dig", "action=" + std::to_string(static_cast<int>(action)) +
+                         " pos=(" + std::to_string(pos.getX()) + "," +
+                         std::to_string(pos.getY()) + "," + std::to_string(pos.getZ()) +
+                         ") side=" + std::to_string(static_cast<int>(side)) +
+                         " gameMode=" + gameMode_);
     integratedClient_->getNetworkHandler()->sendPacket(packet);
 }
 
@@ -2498,24 +3107,54 @@ void InGameScreen::openInventoryScreen() {
     window_.setCursorLocked(false);
 
     auto self = shared_from_this();
-    auto onSlotChanged = [this](int slot, const inventory::ItemStack& stack) {
-        auto packet = std::make_shared<network::packet::c2s::play::SetInventorySlotC2SPacket>();
-        packet->slot = slot;
-        packet->stack = stack;
-        if (integratedClient_) {
-            integratedClient_->getNetworkHandler()->sendPacket(packet);
-        }
-    };
+    const bool remoteJava = integratedClient_ &&
+        integratedClient_->getNetworkHandler()->usesVanillaJavaProtocol();
+    // Java mode: slot writes go through ClickWindow only — the private
+    // SetInventorySlot path would encode as CreativeInventoryAction, which
+    // survival servers reject.
+    auto onSlotChanged = remoteJava
+        ? Client::Gui::Screens::InGame::AbstractInventoryScreen::SlotChangedCallback(
+              [](int, const inventory::ItemStack&) {})
+        : Client::Gui::Screens::InGame::AbstractInventoryScreen::SlotChangedCallback(
+              [this](int slot, const inventory::ItemStack& stack) {
+                  auto packet = std::make_shared<network::packet::c2s::play::SetInventorySlotC2SPacket>();
+                  packet->slot = slot;
+                  packet->stack = stack;
+                  if (integratedClient_) {
+                      integratedClient_->getNetworkHandler()->sendPacket(packet);
+                  }
+              });
     auto onClose = [this, self]() { openScreen_(self); };
+
+    // Java protocol: the player inventory is container 0 — clicks go out as
+    // ClickWindow with internal indices mapped to Java window slots.
+    Client::Gui::Screens::InGame::AbstractInventoryScreen::SlotClickCallback onSlotClick;
+    if (remoteJava) {
+        onSlotClick = [this](int internalSlot, int button, int actionType,
+                             const inventory::ItemStack& carried) {
+            const int javaSlot = network::java::internalPlayerSlotToJava(internalSlot);
+            if (!integratedClient_ || javaSlot < 0) return;
+            auto packet = std::make_shared<
+                network::packet::c2s::play::ClickWindowC2SPacket>();
+            packet->syncId = 0;
+            packet->slot = javaSlot;
+            packet->button = button;
+            packet->actionType = static_cast<
+                network::packet::c2s::play::ClickWindowC2SPacket::ActionType>(actionType);
+            packet->transactionId = ++containerTransactionId_;
+            packet->stack = carried;
+            integratedClient_->getNetworkHandler()->sendPacket(packet);
+        };
+    }
 
     // Like Java's InventoryScreen.tick(): creative players get the creative
     // inventory, everyone else gets the survival inventory.
     if (gameMode_ == "creative") {
         openScreen_(std::make_shared<Client::Gui::Screens::InGame::CreativeInventoryScreen>(
-            playerInventory_, onSlotChanged, onClose));
+            playerInventory_, onSlotChanged, onClose, onSlotClick));
     } else {
         openScreen_(std::make_shared<Client::Gui::Screens::InGame::InventoryScreen>(
-            playerInventory_, onSlotChanged, onClose));
+            playerInventory_, onSlotChanged, onClose, onSlotClick));
     }
 }
 

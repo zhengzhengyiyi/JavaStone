@@ -43,7 +43,7 @@ public:
     void sendPlayerMovement(double x, double y, double z, float yaw, float pitch, bool onGround,
                             bool changePosition, bool changeLook);
     void requestChunksAroundPlayer(double x, double z, int viewDistance);
-    void setPlayerPositionCallback(std::function<void(double, double, double, float, float)> callback);
+    void setPlayerPositionCallback(std::function<void(double, double, double, float, float, int)> callback);
     void setGameJoinCallback(std::function<void(const ::network::packet::s2c::play::GameJoinS2CPacket&)> callback);
 
 private:

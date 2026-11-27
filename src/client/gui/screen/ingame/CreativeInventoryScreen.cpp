@@ -75,9 +75,11 @@ std::string lowercase(std::string value) {
 CreativeInventoryScreen::CreativeInventoryScreen(
     std::shared_ptr<inventory::PlayerInventory> inventory,
     SlotChangedCallback onSlotChanged,
-    CloseCallback onClose)
+    CloseCallback onClose,
+    SlotClickCallback onSlotClick)
     : AbstractInventoryScreen("", std::move(inventory),
-                              std::move(onSlotChanged), std::move(onClose), true) {
+                              std::move(onSlotChanged), std::move(onClose),
+                              true, std::move(onSlotClick)) {
 }
 
 void CreativeInventoryScreen::init(int width, int height) {

@@ -8,6 +8,7 @@ public:
     virtual ~Entity() = default;
 
     std::int32_t getId() const;
+    void setId(std::int32_t id) { id_ = id; }
     double getX() const;
     double getY() const;
     double getZ() const;
