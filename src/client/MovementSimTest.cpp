@@ -106,6 +106,13 @@ std::shared_ptr<network::WorldSnapshot> makeFlatWorld() {
         for (std::int32_t x = kOuterX0; x < kOuterX1; ++x)
             setBlock(x, kGroundTop, z, outerStairId);
     }
+    // 1-block platform (top surface y=65) for the ledge-drop scenario:
+    // standing on it builds terminal fall speed, then walking +x off the
+    // east edge drops 1 block onto the y=64 ground.
+    for (std::int32_t z = 40; z < 62; ++z) {
+        for (std::int32_t x = 150; x < 172; ++x)
+            setBlock(x, kGroundTop, z, stone);
+    }
     return snapshot;
 }
 
@@ -128,6 +135,10 @@ struct Scenario {
     double spawnZ = kSpawnZ;
     float yaw = 0.0f;
     double spawnY = static_cast<double>(kGroundTop);
+    // Ticks with no input before the scripted input starts — lets the
+    // player settle on the ground so fall speed accumulates (vanilla
+    // gravity runs every tick, even while onGround).
+    int idleTicks = 0;
 };
 
 void runScenario(const Scenario& s) {
@@ -138,14 +149,16 @@ void runScenario(const Scenario& s) {
     // Mouse deltas scripted per tick for the look scenario: sweep right and
     // down, then back — exercises yaw wrap and pitch clamp.
     for (int tick = 0; tick < s.ticks; ++tick) {
-        if (s.look) {
-            const double phase = static_cast<double>(tick % 40);
+        const bool active = tick >= s.idleTicks;
+        if (s.look && active) {
+            const double phase = static_cast<double>((tick - s.idleTicks) % 40);
             const double dx = phase < 20 ? 13.7 : -13.7;
             const double dy = phase < 20 ? -9.3 : 9.3;
             // Java default mouseSensitivity = 0.5, no invert.
             player.look(dx, dy, 0.5, false);
         }
-        player.setInput(s.forward, false, false, false, s.jump, false, s.sprint);
+        player.setInput(active && s.forward, false, false, false,
+                        active && s.jump, false, active && s.sprint);
         player.tickMovement(world);
         printState(s.name, tick, player);
     }
@@ -181,6 +194,14 @@ int runMovementTest() {
         {"fall-topslab", false, false, false, false, 100, 130.5, 80.5, 0.0f, 68.0},
         {"fall-slab-drift", true, false, false, false, 100, 100.5, 80.5, -90.0f, 66.0},
         {"fall-stairs", false, false, false, false, 100, 145.5, 80.5, 0.0f, 68.0},
+        // Walk off a 1-block ledge after standing still: vy converges to
+        // ~-3.9 on the ground, so the drop should land in ~1 tick (vanilla).
+        {"ledge-drop", true, false, false, false, 230, 160.5, 51.5, -90.0f,
+         static_cast<double>(kGroundTop) + 1.0, 150},
+        // Same ledge but walking immediately (vy still ~0): normal
+        // accelerating fall for comparison.
+        {"ledge-drop-early", true, false, false, false, 80, 160.5, 51.5,
+         -90.0f, static_cast<double>(kGroundTop) + 1.0, 0},
     };
     for (const auto& s : scenarios) runScenario(s);
     return 0;

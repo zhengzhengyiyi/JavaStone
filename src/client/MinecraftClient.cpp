@@ -463,15 +463,20 @@ void MinecraftClient::render() {
 		memoryMegabytes_ = residentMemoryBytes() / (1024 * 1024);
 	}
 
-	const std::string fpsText = "FPS: " + std::to_string(fps_);
-	const std::string memoryText = "MEM: " + std::to_string(memoryMegabytes_) + " MB";
-	const int debugTextWidth = std::max(
-		drawContext_.textWidth ? drawContext_.textWidth(fpsText, 2) : static_cast<int>(fpsText.size()) * 12,
-		drawContext_.textWidth ? drawContext_.textWidth(memoryText, 2) : static_cast<int>(memoryText.size()) * 12);
-	if (drawContext_.fill) drawContext_.fill(8, 32, debugTextWidth + 16, 48, 0x99000000u);
-	if (drawContext_.text) {
-		drawContext_.text(fpsText, 14, 34, 0xffffffffu, false, 2);
-		drawContext_.text(memoryText, 14, 54, 0xffffffffu, false, 2);
+	// The in-game screen's F3 debug HUD carries this info itself — skip the
+	// always-on box while it's up to avoid overlapping text.
+	const bool showPerfOverlay = !currentScreen_ || currentScreen_->showsPerformanceOverlay();
+	if (showPerfOverlay) {
+		const std::string fpsText = "FPS: " + std::to_string(fps_);
+		const std::string memoryText = "MEM: " + std::to_string(memoryMegabytes_) + " MB";
+		const int debugTextWidth = std::max(
+			drawContext_.textWidth ? drawContext_.textWidth(fpsText, 2) : static_cast<int>(fpsText.size()) * 12,
+			drawContext_.textWidth ? drawContext_.textWidth(memoryText, 2) : static_cast<int>(memoryText.size()) * 12);
+		if (drawContext_.fill) drawContext_.fill(8, 32, debugTextWidth + 16, 48, 0x99000000u);
+		if (drawContext_.text) {
+			drawContext_.text(fpsText, 14, 34, 0xffffffffu, false, 2);
+			drawContext_.text(memoryText, 14, 54, 0xffffffffu, false, 2);
+		}
 	}
 }
 
@@ -767,7 +772,7 @@ void MinecraftClient::showInGameScreen(Render::Window& window,
 		static_cast<int>(std::floor(worldSpawnZ)),
 		playerX, playerY, playerZ, playerYaw, playerPitch,
 		hasSavedPosition ? &savedPosition : nullptr,
-		playerDimension);
+		playerDimension, savedWorld.difficulty);
 
     // 4. Open the in-game screen
     auto inGameScreen = std::make_shared<Gui::InGameScreen>(

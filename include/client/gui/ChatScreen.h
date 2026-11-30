@@ -1,6 +1,7 @@
 #pragma once
 
 #include "client/gui/Screen.h"
+#include "client/gui/ChatText.h"
 #include "client/network/ClientPlayNetworkHandler.h"
 
 #include <cstdint>
@@ -22,15 +23,17 @@ namespace Client::Gui {
 class ChatScreen final : public Screen {
 public:
     using CloseCallback = std::function<void()>;
-    using ChatHistoryProvider = std::function<std::vector<std::string>()>;
+    using ChatHistoryProvider = std::function<std::vector<ChatMessage>()>;
     using CommandSourceProvider = std::function<server::command::CommandSource()>;
+    using ChatLinkOpener = std::function<void(const std::string&)>;
 
     ChatScreen(std::shared_ptr<client::network::ClientPlayNetworkHandler> networkHandler,
                CloseCallback onClose,
                std::string initialText = {},
                bool autoSuggestions = true,
                ChatHistoryProvider chatHistoryProvider = {},
-               CommandSourceProvider commandSourceProvider = {});
+               CommandSourceProvider commandSourceProvider = {},
+               ChatLinkOpener chatLinkOpener = {});
 
     void init(int width, int height) override;
     void tick() override;
@@ -49,6 +52,7 @@ private:
     CloseCallback onClose_;
     ChatHistoryProvider chatHistoryProvider_;
     CommandSourceProvider commandSourceProvider_;
+    ChatLinkOpener chatLinkOpener_;
     std::string inputText_;
     int cursorPosition_ = 0;
     bool autoSuggestions_ = true;
@@ -61,6 +65,7 @@ private:
     int suggestionPanelY_ = 0;
     int suggestionPanelHeight_ = 0;
     int suggestionPanelWidth_ = 0;
+    std::vector<ChatLinkRect> chatLinkRects_;
 };
 
 } // namespace Client::Gui

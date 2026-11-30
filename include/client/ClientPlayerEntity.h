@@ -20,6 +20,9 @@ public:
     void setPositionFromServer(double x, double y, double z, float yaw, float pitch, int flags = 0);
     void setGameMode(int gameMode);
     void setSpectator(bool spectator);
+    // Java ClientPlayerEntity hunger gate: sprint requires foodLevel > 6
+    // (or allowFlying — creative/spectator). Synced via HealthUpdate.
+    void setFoodLevel(int foodLevel) { foodLevel_ = foodLevel; }
     void adjustSpectatorSpeed(double scrollAmount);
     void applySuccessfulSprintAttack();
     double getSpectatorSpeedMultiplier() const;
@@ -34,6 +37,16 @@ public:
     bool isOnGround() const;
     bool isSprinting() const;
     bool isSneaking() const;
+    // Java LivingEntity.hurtTime: red damage flash while > 0. Set by
+    // EntityStatusS2CPacket hurt statuses or a HealthUpdate health drop;
+    // tickHurtTime counts it down once per client tick.
+    void triggerHurt() { hurtTime_ = 10; }
+    bool isHurt() const { return hurtTime_ > 0; }
+    void tickHurtTime() { if (hurtTime_ > 0) --hurtTime_; }
+    // Java LivingEntity.swingHand / handSwingTicks: arm-swing animation
+    // state, triggered by the interaction manager on attacks/item use.
+    void swingHand();
+    float getHandSwingProgress() const;
     bool isCreativeFlying() const { return creativeFlying_; }
     bool isCreative() const { return creative_; }
     const Math::Vec3d& getVelocity() const { return velocity_; }
@@ -55,12 +68,17 @@ private:
     bool sprintWasDown_ = false;
     bool spectator_ = false;
     bool creative_ = false;
+    int foodLevel_ = 20;
     bool creativeFlying_ = false;
     bool jumpWasDown_ = false;
     int ticksSinceJumpPress_ = 100;
     double spectatorSpeedMultiplier_ = 1.0;
     bool onGround_ = false;
     bool wasOnGround_ = false;
+    // Java LivingEntity.hurtTime (damage flash timer).
+    int hurtTime_ = 0;
+    // Java LivingEntity.handSwingTicks: >0 while the arm swing anim plays.
+    int handSwingTicks_ = 0;
     float limbAngle_ = 0.0f;
     float limbDistance_ = 0.0f;
     double lastReportedX_ = 0.0;

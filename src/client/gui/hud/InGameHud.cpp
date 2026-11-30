@@ -5,29 +5,98 @@
 #include "item/Item.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 
 namespace Client::Gui::Hud {
+namespace {
+
+std::int64_t nowMs() {
+    return std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::steady_clock::now().time_since_epoch()).count();
+}
+
+} // namespace
 
 InGameHud::InGameHud(std::shared_ptr<inventory::PlayerInventory> playerInventory)
     : playerInventory_(playerInventory) {
 }
 
 void InGameHud::setVitals(float health, int food, float saturation, int air) {
+    const int oldHealth = static_cast<int>(std::ceil(health_));
+    const int newHealth = static_cast<int>(std::ceil(health));
+    if (newHealth != oldHealth) {
+        // Java: damage keeps the old health flashing longer (20 ticks),
+        // healing blinks the containers for 10 ticks.
+        healthFlashEndTick_ = ticks_ + (newHealth < oldHealth ? 20 : 10);
+        healthCatchUpPending_ = true;
+        lastHealthChangeMs_ = nowMs();
+    }
     health_ = health;
     food_ = food;
     saturation_ = saturation;
     air_ = air;
 }
 
+void InGameHud::setExperience(float progress, int level, int totalExperience) {
+    experienceProgress_ = progress;
+    experienceLevel_ = level;
+    totalExperience_ = totalExperience;
+}
+
 void InGameHud::render(const DrawContext& context, int screenWidth, int screenHeight) {
-    // Render hotbar
-    renderHotbar(context, screenWidth, screenHeight);
+    // Java InGameHud.render: spectator mode renders the SpectatorHud bar
+    // instead of the item hotbar.
+    if (spectator_) {
+        renderSpectatorBar(context, screenWidth, screenHeight);
+    } else {
+        renderHotbar(context, screenWidth, screenHeight);
+    }
     // Java InGameHud.renderBossBar — boss bars stack at the top center.
     renderBossBars(context, screenWidth, screenHeight);
     // Java InGameHud.renderStatusBars — survival/adventure only.
     if (statusBarsVisible_) {
         renderStatusBars(context, screenWidth, screenHeight);
+        // Java hasExperienceBar = isSurvivalLike. Vanilla only draws once
+        // XP data exists; we keep the empty bar visible so the element is
+        // always present in survival/adventure.
+        renderExperienceBar(context, screenWidth, screenHeight);
+    }
+}
+
+void InGameHud::renderExperienceBar(const DrawContext& context, int screenWidth, int screenHeight) {
+    // Port of Java InGameHud.renderExperienceBar. Java draws at
+    // i = scaledWidth/2 - 91, m = scaledHeight - 32 + 3 with sprites
+    // icons.png (0,64) bg 182x5 and (0,69) progress; level text is green
+    // (8453920) with a black outline, centered above the bar.
+    if (!context.image) return;
+
+    constexpr const char* kIcons = "minecraft/textures/gui/icons.png";
+    constexpr int kScale = 3;
+    const int barX = screenWidth / 2 - 91 * kScale;
+    const int barY = screenHeight - (32 - 3) * kScale;
+
+    const int progressPx = static_cast<int>(experienceProgress_ * 183.0f);
+    context.image(kIcons, barX, barY, 182 * kScale, 5 * kScale,
+                  0, 64, 182, 5, 256, 256, 0xffffffffu);
+    if (progressPx > 0) {
+        context.image(kIcons, barX, barY, progressPx * kScale, 5 * kScale,
+                      0, 69, progressPx, 5, 256, 256, 0xffffffffu);
+    }
+
+    if (experienceLevel_ > 0 && context.text) {
+        const std::string levelText = std::to_string(experienceLevel_);
+        constexpr int kTextScale = 2;
+        // Approximate text width at 2x scale for centering (Java measures the
+        // font precisely; this matches the ~4px-per-char average at this size).
+        const int textWidth = static_cast<int>(levelText.size()) * 8 * kTextScale;
+        const int textX = screenWidth / 2 - textWidth / 2;
+        const int textY = screenHeight - (31 + 4) * kScale;
+        for (const auto [dx, dy] : {std::pair{-2, 0}, {2, 0}, {0, -2}, {0, 2}}) {
+            context.text(levelText, textX + dx * kTextScale, textY + dy * kTextScale,
+                         0x000000u, false, kTextScale);
+        }
+        context.text(levelText, textX, textY, 0x80FF20u, false, kTextScale);
     }
 }
 
@@ -107,7 +176,14 @@ void InGameHud::renderBossBars(const DrawContext& context, int screenWidth, int 
 }
 
 void InGameHud::tick() {
-    // Tick animations and cooldowns
+    ++ticks_;
+    // Java catches field_2033 up to the live health ~1s after the last change;
+    // until then flashHealth_ keeps drawing the pre-change hearts.
+    if (healthCatchUpPending_ && nowMs() - lastHealthChangeMs_ > 1000) {
+        flashHealth_ = static_cast<int>(std::ceil(health_));
+        healthCatchUpPending_ = false;
+        lastHealthChangeMs_ = nowMs();
+    }
 }
 
 void InGameHud::renderHotbar(const DrawContext& context, int screenWidth, int screenHeight) {
@@ -181,6 +257,29 @@ void InGameHud::renderHotbar(const DrawContext& context, int screenWidth, int sc
     }
 }
 
+void InGameHud::renderSpectatorBar(const DrawContext& context, int screenWidth, int screenHeight) {
+    // Port of Java SpectatorHud.renderSpectatorMenu: same widgets.png
+    // background (0,0,182,22) and selection sprite (0,22,24,22) as the
+    // hotbar, but the slots hold spectator commands — we have no spectator
+    // menu yet, so the bar renders empty like Java's blank commands.
+    int hotbarX = screenWidth / 2 - 273;
+    int hotbarY = screenHeight - 66;
+
+    if (context.image) {
+        context.image("minecraft/textures/gui/widgets.png",
+                      hotbarX, hotbarY, 546, 66,
+                      0, 0, 182, 22,
+                      256, 256,
+                      0xffffffffu);
+        int selectedSlotX = hotbarX - 3 + playerInventory_->getSelectedSlot() * 60;
+        context.image("minecraft/textures/gui/widgets.png",
+                      selectedSlotX, hotbarY - 3, 72, 66,
+                      0, 22, 24, 22,
+                      256, 256,
+                      0xffffffffu);
+    }
+}
+
 void InGameHud::renderStatusBars(const DrawContext& context, int screenWidth, int screenHeight) {
     // Port of Java InGameHud.renderStatusBars (health + food rows).
     // widgets.png sprites (256x256): heart bg (16,0), full (52,0), half (61,0);
@@ -199,10 +298,23 @@ void InGameHud::renderStatusBars(const DrawContext& context, int screenWidth, in
     const int food = food_ < 0 ? 0 : (food_ > 20 ? 20 : food_);
 
     // Hearts: left group starting at scaledWidth/2 - 91 (Java m), 3x.
+    // Java blinks the empty-heart sprite and draws the transition health
+    // (field_2033) with the flash sprites while field_2032 is active.
     const int heartX0 = screenWidth / 2 - 273;
+    const int flashHealth = std::clamp(flashHealth_, 0, 20);
+    const bool healthFlash = healthFlashEndTick_ > ticks_ &&
+        ((healthFlashEndTick_ - ticks_) / 3) % 2 == 1;
     for (int i = 0; i < 10; ++i) {
         const int x = heartX0 + i * step;
-        context.image(kIcons, x, rowY, icon, icon, 16, 0, 9, 9, 256, 256, 0xffffffffu);
+        context.image(kIcons, x, rowY, icon, icon, healthFlash ? 25 : 16, 0, 9, 9, 256, 256, 0xffffffffu);
+        if (healthFlash) {
+            if (i * 2 + 1 < flashHealth) {
+                context.image(kIcons, x, rowY, icon, icon, 70, 0, 9, 9, 256, 256, 0xffffffffu);
+            }
+            if (i * 2 + 1 == flashHealth) {
+                context.image(kIcons, x, rowY, icon, icon, 79, 0, 9, 9, 256, 256, 0xffffffffu);
+            }
+        }
         if (i * 2 + 1 < health) {
             context.image(kIcons, x, rowY, icon, icon, 52, 0, 9, 9, 256, 256, 0xffffffffu);
         }

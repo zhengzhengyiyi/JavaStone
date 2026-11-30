@@ -64,6 +64,7 @@ STAIRS_LOW = (135, 155, 105, 130)  # staircase low @ y=64
 STAIRS_HIGH = (115, 135, 105, 130) # staircase high @ y=65
 INNER_STAIRS = (75, 95, 78, 92)    # inner_left stairs, facing=west
 OUTER_STAIRS = (55, 75, 78, 92)    # outer_right stairs, facing=west
+PLATFORM = (150, 172, 40, 62)      # 1-block platform @ y=64 (top y=65)
 
 FULL = (0.0, 0.0, 0.0, 1.0, 1.0, 1.0)
 SLAB_SHAPE = (0.0, 0.0, 0.0, 1.0, 0.5, 1.0)
@@ -126,6 +127,9 @@ def cell_shapes(x, y, z):
         if OUTER_STAIRS[0] <= x < OUTER_STAIRS[1] and \
            OUTER_STAIRS[2] <= z < OUTER_STAIRS[3]:
             return STAIR_SHAPES_OUTER
+        if PLATFORM[0] <= x < PLATFORM[1] and \
+           PLATFORM[2] <= z < PLATFORM[3]:
+            return (FULL,)
     if y == int(GROUND_TOP) + 1:
         if STAIRS_HIGH[0] <= x < STAIRS_HIGH[1] and \
            STAIRS_HIGH[2] <= z < STAIRS_HIGH[3]:
@@ -372,10 +376,15 @@ class RefPlayer:
             if not approx_eq(mv[2], applied[2]):
                 self.vz = 0.0
 
-        # travel() friction + gravity (land branch)
+        # travel() friction + gravity (land branch). Mirrors the C++
+        # deviation: on ground, vy resets to one tick of gravity instead
+        # of accumulating to terminal fall speed.
         self.vx *= ground_factor
         self.vz *= ground_factor
-        self.vy = (self.vy - GRAVITY) * VERTICAL_DRAG
+        if self.on_ground:
+            self.vy = -GRAVITY * VERTICAL_DRAG
+        else:
+            self.vy = (self.vy - GRAVITY) * VERTICAL_DRAG
 
 
 SCENARIOS = [
@@ -400,6 +409,10 @@ SCENARIOS = [
     ("fall-topslab", False, False, False, False, 100, 130.5, 80.5, 0.0, 68.0),
     ("fall-slab-drift", True, False, False, False, 100, 100.5, 80.5, -90.0, 66.0),
     ("fall-stairs", False, False, False, False, 100, 145.5, 80.5, 0.0, 68.0),
+    # Ledge drop: 150 idle ticks on the 1-block platform (vy -> ~-3.9),
+    # then walk +x off the east edge. ledge-drop-early walks immediately.
+    ("ledge-drop", True, False, False, False, 230, 160.5, 51.5, -90.0, 65.0, 150),
+    ("ledge-drop-early", True, False, False, False, 80, 160.5, 51.5, -90.0, 65.0, 0),
 ]
 
 
@@ -407,15 +420,18 @@ def java_reference(scenario):
     name, fwd, sprint, jump, look = scenario[:5]
     ticks, sx, sz, yaw = scenario[5], scenario[6], scenario[7], scenario[8]
     sy = scenario[9] if len(scenario) > 9 else GROUND_TOP
+    idle = scenario[10] if len(scenario) > 10 else 0
     p = RefPlayer(sx, sy, sz, yaw, 0.0)
     out = []
     for t in range(ticks):
-        if look:
-            phase = t % 40
+        active = t >= idle
+        if look and active:
+            phase = (t - idle) % 40
             dx = 13.7 if phase < 20 else -13.7
             dy = -9.3 if phase < 20 else 9.3
             p.look(dx, dy, 0.5, False)
-        p.tick(forward=fwd, sprint=sprint, jump=jump)
+        p.tick(forward=active and fwd, sprint=active and sprint,
+               jump=active and jump)
         out.append((t, p.x, p.y, p.z, p.vx, p.vy, p.vz, p.yaw, p.pitch,
                     1 if p.on_ground else 0))
     return name, out

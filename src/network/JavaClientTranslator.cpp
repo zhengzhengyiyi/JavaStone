@@ -5,6 +5,7 @@
 #include "inventory/ItemRegistry.h"
 #include "inventory/ItemStack.h"
 #include "network/JavaBiomeMap.h"
+#include "network/JavaBlockMap.h"
 #include "network/JavaBlockStateMap.h"
 #include "network/JavaEntityMap.h"
 #include "network/JavaItemMap.h"
@@ -42,7 +43,10 @@
 #include "network/packet/PlayerListS2CPacket.h"
 #include "network/packet/RequestCommandCompletionsC2SPacket.h"
 #include "network/packet/EntitySetHeadYawS2CPacket.h"
+#include "network/packet/EntityStatusS2CPacket.h"
 #include "network/packet/RemotePlayerSpawnS2CPacket.h"
+#include "network/packet/StatisticsS2CPacket.h"
+#include "stat/Stats.h"
 #include "network/packet/MapUpdateS2CPacket.h"
 #include "network/packet/ResourcePackSendS2CPacket.h"
 #include "network/JavaProtocolMapping.h"
@@ -51,6 +55,7 @@
 #include "network/packet/TeleportEntityS2CPacket.h"
 #include "network/packet/UnloadChunkS2CPacket.h"
 #include "network/packet/UpdateHealthS2CPacket.h"
+#include "network/packet/ExperienceBarUpdateS2CPacket.h"
 #include "util/Logger.h"
 #include "util/math/BlockPos.h"
 #include "world/Dimension.h"
@@ -837,16 +842,20 @@ std::string renderTextComponent(const JsonValue& node, const std::string& styleP
     }
 }
 
+bool parseJsonComponent(std::string_view json, JsonValue& root) {
+    JsonParser parser{json.data(), json.data() + json.size()};
+    if (!parser.parse(root)) return false;
+    JsonParser trailing = parser;
+    trailing.skipWs();
+    return trailing.p == trailing.end;
+}
+
 std::string stripJsonText(std::string_view json) {
     JsonValue root;
-    JsonParser parser{json.data(), json.data() + json.size()};
-    if (!parser.parse(root)) {
+    if (!parseJsonComponent(json, root)) {
         // Not JSON (plain text or legacy formatting): pass through.
         return std::string(json);
     }
-    JsonParser trailing = parser;
-    trailing.skipWs();
-    if (trailing.p != trailing.end) return std::string(json);
     // A successfully parsed component may legitimately render to "" (Java
     // servers use empty text components as chat spacers) — do not fall back
     // to the raw JSON in that case.
@@ -1212,6 +1221,56 @@ std::unique_ptr<Packet> JavaClientTranslator::decodePlayPacket(std::int32_t pack
             entityStates_[packet->entityId] = state;
             return packet;
         }
+        case 0x07: { // Statistics (reply to ClientStatus REQUEST_STATS)
+            // Java StatisticsS2CPacket: VarInt count, then per entry
+            // VarInt statTypeId, VarInt registryValueId, VarInt count.
+            // StatType registry order = Stats.java declaration order:
+            // 0 mined(block), 1 crafted/2 used/3 broken/4 picked_up/5 dropped
+            // (item), 6 killed/7 killed_by(entity), 8 custom.
+            auto packet = std::make_unique<packet::s2c::play::StatisticsS2CPacket>();
+            const int count = buf.readVarInt();
+            for (int i = 0; i < count; ++i) {
+                const int typeId = buf.readVarInt();
+                const int valueId = buf.readVarInt();
+                const int statValue = buf.readVarInt();
+                std::string type;
+                std::string statKey;
+                switch (typeId) {
+                    case 0:
+                        type = "mined";
+                        statKey = std::string(java::javaBlockName(
+                            static_cast<std::uint32_t>(valueId)));
+                        break;
+                    case 1: case 2: case 3: case 4: case 5: {
+                        static const char* kItemTypes[] = {
+                            "crafted", "used", "broken", "picked_up", "dropped"};
+                        type = kItemTypes[typeId - 1];
+                        statKey = std::string(java::javaItemName(
+                            static_cast<std::uint32_t>(valueId)));
+                        break;
+                    }
+                    case 6: case 7:
+                        type = typeId == 6 ? "killed" : "killed_by";
+                        statKey = std::string(java::javaEntityName(
+                            static_cast<std::uint32_t>(valueId)));
+                        break;
+                    case 8: {
+                        type = "custom";
+                        const auto& customs = stat::customStats();
+                        if (valueId < 0 ||
+                            static_cast<std::size_t>(valueId) >= customs.size())
+                            continue;
+                        statKey = customs[static_cast<std::size_t>(valueId)].id;
+                        break;
+                    }
+                    default:
+                        continue;
+                }
+                if (statKey.empty() || statKey == "minecraft:air") continue;
+                packet->entries.push_back({std::move(type), std::move(statKey), statValue});
+            }
+            return packet;
+        }
         case 0x03: { // Mob Spawn
             auto packet = std::make_unique<packet::s2c::play::EntitySpawnS2CPacket>();
             packet->id = buf.readVarInt();
@@ -1295,7 +1354,14 @@ std::unique_ptr<Packet> JavaClientTranslator::decodePlayPacket(std::int32_t pack
         }
         case 0x0E: { // Chat Message
             auto packet = std::make_unique<packet::s2c::play::ChatMessageS2CPacket>();
-            packet->message = stripJsonText(buf.readString(262144));
+            const std::string raw = buf.readString(262144);
+            JsonValue component;
+            if (parseJsonComponent(raw, component)) {
+                packet->message = renderTextComponent(component, "");
+                packet->componentJson = raw;
+            } else {
+                packet->message = raw;
+            }
             packet->type = static_cast<std::int32_t>(buf.readByte());
             return packet;
         }
@@ -1404,6 +1470,11 @@ std::unique_ptr<Packet> JavaClientTranslator::decodePlayPacket(std::int32_t pack
             packet->stack = stack;
             return packet;
         }
+        case 0x1B: { // Entity Status (hurt flash, death, etc.)
+            auto packet = std::make_unique<packet::s2c::play::EntityStatusS2CPacket>();
+            packet->read(buf);
+            return packet;
+        }
         case 0x3B: { // Entity Set Head Yaw
             auto packet = std::make_unique<packet::s2c::play::EntitySetHeadYawS2CPacket>();
             packet->read(buf);
@@ -1445,6 +1516,13 @@ std::unique_ptr<Packet> JavaClientTranslator::decodePlayPacket(std::int32_t pack
             int tint = -1;
             packet->stack = readJavaItemStack(buf, &tint);
             packet->tintColor = tint;
+            return packet;
+        }
+        case 0x47: { // Experience Bar Update
+            auto packet = std::make_unique<packet::s2c::play::ExperienceBarUpdateS2CPacket>();
+            packet->barProgress = buf.readFloat();
+            packet->totalExperience = buf.readVarInt();
+            packet->experienceLevel = buf.readVarInt();
             return packet;
         }
         case 0x48: { // Health Update
@@ -1530,11 +1608,12 @@ std::vector<std::uint8_t> JavaClientTranslator::encodeServerboundPacket(const Pa
     } else if (const auto* clientCommand =
                    dynamic_cast<const packet::c2s::play::ClientCommandC2SPacket*>(&packet)) {
         using Mode = packet::c2s::play::ClientCommandC2SPacket::Mode;
-        if (clientCommand->mode == Mode::PERFORM_RESPAWN) {
-            // Java moved respawn requests to ClientStatusC2SPacket (id 0x04,
-            // mode PERFORM_RESPAWN = 0). ClientCommand has no respawn mode.
+        if (clientCommand->mode == Mode::PERFORM_RESPAWN ||
+            clientCommand->mode == Mode::REQUEST_STATS) {
+            // Java ClientStatusC2SPacket (id 0x04): mode PERFORM_RESPAWN = 0,
+            // REQUEST_STATS = 1. ClientCommand has neither mode.
             body.writeVarInt(0x04);
-            body.writeVarInt(0);
+            body.writeVarInt(clientCommand->mode == Mode::REQUEST_STATS ? 1 : 0);
         } else {
             if (static_cast<std::int32_t>(clientCommand->mode) >
                 static_cast<std::int32_t>(Mode::START_FALL_FLYING)) {

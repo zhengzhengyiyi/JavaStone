@@ -477,6 +477,10 @@ private:
                 std::uint8_t value = 0;
                 if (!readByte(value)) return false;
                 metadata.allowCommands = value != 0;
+            } else if (type == 1 && name == "Difficulty") {
+                std::uint8_t value = 0;
+                if (!readByte(value)) return false;
+                metadata.difficulty = std::clamp<int>(value, 0, 3);
             } else if (!skipPayload(type)) {
                 return false;
             }
@@ -968,8 +972,16 @@ void WorldSaveHandler::saveWorld(LevelProperties* levelProperties) {
 
 bool WorldSaveHandler::saveWorld(std::int64_t worldSeed, const std::string& gameMode,
                                  const std::string& levelName, int spawnX, int spawnY, int spawnZ,
-                                 const std::string& playerUuid, const SavedPlayerPosition* player) {
+                                 const std::string& playerUuid, const SavedPlayerPosition* player,
+                                 int difficulty) {
     std::lock_guard<std::mutex> lock(ioMutex_);
+    if (difficulty < 0 || difficulty > 3) {
+        // Preserve the Difficulty already stored in level.dat (callers
+        // that don't track it, e.g. the client's quit-save, shouldn't
+        // reset a /difficulty change back to normal).
+        SavedWorldMetadata existing;
+        difficulty = loadWorldMetadata(existing) ? existing.difficulty : 2;
+    }
     NbtWriter writer;
     writer.tag(10, "");
     writer.tag(10, "Data");
@@ -1047,7 +1059,7 @@ bool WorldSaveHandler::saveWorld(std::int64_t worldSeed, const std::string& game
     writer.tag(6, "BorderWarningTime");
     writer.doubleValue(15.0);
     writer.tag(1, "Difficulty");
-    writer.byte(2);
+    writer.byte(static_cast<std::uint8_t>(std::clamp(difficulty, 0, 3)));
     writer.tag(1, "DifficultyLocked");
     writer.byte(0);
     writer.emptyCompound("GameRules");

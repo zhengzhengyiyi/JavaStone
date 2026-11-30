@@ -30,8 +30,8 @@ public:
     // Get the network handler for UI integration
     std::shared_ptr<network::ClientPlayNetworkHandler> getNetworkHandler() { return networkHandler_; }
 
-    // Set callback for received chat messages
-    void setChatMessageCallback(std::function<void(const std::string&)> callback);
+    // Set callback for received chat messages (componentJson preserves Java text components)
+    void setChatMessageCallback(std::function<void(const std::string&, const std::string&)> callback);
 
     // Set callback for received chunk data (dimension = world::Dimension
     // ordinal so the client can drop stale chunks from other dimensions)

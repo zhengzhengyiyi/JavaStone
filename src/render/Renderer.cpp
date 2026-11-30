@@ -279,10 +279,31 @@ Client::Gui::DrawContext Renderer::createDrawContext() {
         glDisable(GL_SCISSOR_TEST);
     };
     context.panorama = [this] { renderPanorama(); };
+    context.crosshair = [this](int cx, int cy) { drawCrosshair(cx, cy); };
     return context;
 }
 
+void Renderer::drawCrosshair(int cx, int cy) {
+    // Java InGameHud.renderCrosshair: the plus sprite is icons.png region
+    // (0,0,15,15) drawn 15 GUI px at screen center, blended with
+    // ONE_MINUS_DST_COLOR/ONE_MINUS_SRC_COLOR so it inverts against the
+    // world behind it (dark on bright sky, light on dark ground).
+    flushGui();
+    constexpr int kSpan = 45;  // 15 GUI px * 3x HUD scale
+    addImage("minecraft/textures/gui/icons.png",
+             cx - kSpan / 2, cy - kSpan / 2, kSpan, kSpan,
+             0, 0, 15, 15, 256, 256, 0xffffffffu);
+    flushGuiImpl(GL_ONE_MINUS_DST_COLOR, GL_ONE_MINUS_SRC_COLOR,
+                 GL_ONE, GL_ZERO);
+}
+
 void Renderer::flushGui() {
+    flushGuiImpl(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA,
+                 GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+}
+
+void Renderer::flushGuiImpl(unsigned int srcRGB, unsigned int dstRGB,
+                            unsigned int srcA, unsigned int dstA) {
     if (guiVertices_.empty() || !guiProgram_ || guiWidth_ <= 0 || guiHeight_ <= 0) return;
     guiProgram_->use();
     guiProgram_->setUniform2("screenSize", static_cast<float>(guiWidth_), static_cast<float>(guiHeight_));
@@ -294,7 +315,7 @@ void Renderer::flushGui() {
         guiProgram_->setUniform("guiTexture", 0);
     }
     glEnable(GL_BLEND);
-    glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+    glBlendFuncSeparate(srcRGB, dstRGB, srcA, dstA);
     glBindVertexArray(guiVertexArray_);
     glBindBuffer(GL_ARRAY_BUFFER, guiVertexBuffer_);
     glBufferData(GL_ARRAY_BUFFER, static_cast<GLsizeiptr>(guiVertices_.size() * sizeof(float)),

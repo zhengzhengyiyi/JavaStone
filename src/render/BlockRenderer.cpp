@@ -261,6 +261,7 @@ AtlasRect g_fallbackAtlasRect;
 int g_atlasWidthPx = 0;
 int g_atlasHeightPx = 0;
 GLuint g_blockAtlasTexture = 0;
+int g_blockAtlasMipmaps = 0;
 
 // Minimal PNG decode (mirrors TextureManager::readPng): returns bottom-up
 // RGBA rows so pixels can be blitted into the atlas without re-flipping.
@@ -334,6 +335,25 @@ bool packAtlasShelf(std::vector<AtlasImage>& images, int atlasW, int atlasH,
     return true;
 }
 
+// Java AbstractTexture.setFilter(false, mipmap): nearest magnification, and
+// nearest mipmapped minification when mipmaps are enabled.
+void applyBlockAtlasTextureParams() {
+    if (g_blockAtlasTexture == 0) return;
+    glBindTexture(GL_TEXTURE_2D, g_blockAtlasTexture);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+    if (g_blockAtlasMipmaps > 0) {
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, g_blockAtlasMipmaps);
+        glGenerateMipmap(GL_TEXTURE_2D);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST_MIPMAP_NEAREST);
+    } else {
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, 0);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+    }
+    glBindTexture(GL_TEXTURE_2D, 0);
+}
+
 // Scans assetRoot/minecraft/textures/block for PNGs, packs them into a single
 // texture, and fills g_atlasRects / g_atlasWidthPx / g_atlasHeightPx.
 // Called once from initialize() on the render thread before any mesh build.
@@ -394,6 +414,7 @@ void buildBlockAtlas(const std::filesystem::path& assetRoot) {
     glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, g_atlasWidthPx, g_atlasHeightPx, 0,
                  GL_RGBA, GL_UNSIGNED_BYTE, pixels.data());
     g_blockAtlasTexture = texture;
+    applyBlockAtlasTextureParams();
 
     if (const auto it = g_atlasRects.find("minecraft/textures/block/stone.png");
         it != g_atlasRects.end()) {
@@ -595,8 +616,12 @@ std::string fluidTexturePath(std::uint16_t block, int face) {
     const std::string& name =
         block::Blocks::get(static_cast<block::BlockId>(block)).name;
     const bool lava = name.find("lava") != std::string::npos;
-    const bool stillBlock = block::Blocks::stateKeyOf(
-        static_cast<block::BlockId>(block)).empty();
+    // Java FluidBlock.getFluidState: blockstate level==0 is the still
+    // source (statesByLevel[0]); level 1-15 are flowing/falling variants.
+    const std::string stateKey = block::Blocks::stateKeyOf(
+        static_cast<block::BlockId>(block));
+    const bool stillBlock = stateKey.empty() ||
+        stateKey.find("level=0") != std::string::npos;
     const bool useStill = face == 1 || (face == 0 && stillBlock);
     return "minecraft/textures/block/" + std::string(lava ? "lava_" : "water_") +
            (useStill ? "still" : "flow") + ".png";
@@ -660,8 +685,10 @@ std::string textureForMaterial(std::uint16_t material) {
         const block::BlockDefinition& def =
             block::Blocks::fromRawId(material);
         if (def.fluid) {
-            const bool still = block::Blocks::stateKeyOf(
-                static_cast<block::BlockId>(material)).empty();
+            const std::string fluidKey = block::Blocks::stateKeyOf(
+                static_cast<block::BlockId>(material));
+            const bool still = fluidKey.empty() ||
+                fluidKey.find("level=0") != std::string::npos;
             const std::string suffix = still ? "still" : "flow";
             if (def.name.find("lava") != std::string::npos)
                 return "minecraft/textures/block/lava_" + suffix + ".png";
@@ -1017,6 +1044,12 @@ void BlockRenderer::refreshAllChunks() {
     // because requestedChunkMeshes_ no longer contains their keys.
 }
 
+void BlockRenderer::setMipmaps(int levels) {
+    mipmapLevels_ = std::clamp(levels, 0, 4);
+    g_blockAtlasMipmaps = mipmapLevels_;
+    applyBlockAtlasTextureParams();
+}
+
 void BlockRenderer::setBreakingOverlay(int x, int y, int z, int stage) {
     breakingX_ = x;
     breakingY_ = y;
@@ -1067,9 +1100,17 @@ BlockRenderer::ChunkMeshData BlockRenderer::buildChunkMesh(
                 if (key.find("falling=true") != std::string::npos)
                     info.falling = true;
                 if (const auto p = key.find("level=");
-                    p != std::string::npos)
-                    info.level = std::atoi(key.c_str() + p + 6);
-                if (info.falling) info.level = 9;
+                    p != std::string::npos) {
+                    // Java FluidBlock.LEVEL blockstate encoding differs from
+                    // FluidState.getLevel(): 0 = still source, 1-7 = flowing,
+                    // 8-15 = falling variants (method_15741). Still fluids
+                    // report getLevel()=8 to the renderer, so remap 0 -> 8
+                    // and clamp falling-encoded levels (>=8) to full height.
+                    const int raw = std::atoi(key.c_str() + p + 6);
+                    info.level = raw == 0 ? 8 : std::min(raw, 9);
+                }
+                // Falling variants already carry their height in the raw
+                // level (8-15 -> clamped to 9); no extra override needed.
             }
         } else {
             // Java Waterloggable.getFluidState: blocks containing water
@@ -1170,6 +1211,13 @@ BlockRenderer::ChunkMeshData BlockRenderer::buildChunkMesh(
                     const std::string& airName = defFor(block).name;
                     if (airName == "minecraft:cave_air" ||
                         airName == "minecraft:void_air")
+                        continue;
+                    // Java BlockRenderType.INVISIBLE: barrier and
+                    // structure_void never draw in the chunk mesh. The
+                    // barrier "grid" players see in Java is a Creative-only
+                    // BarrierParticle effect, not block geometry.
+                    if (airName == "minecraft:barrier" ||
+                        airName == "minecraft:structure_void")
                         continue;
                 }
                 const bool isGlassPane = block == static_cast<std::uint16_t>(block::BlockId::GLASS_PANE);
@@ -1510,7 +1558,7 @@ BlockRenderer::ChunkMeshData BlockRenderer::buildChunkMesh(
                             if (sameFluidAt(sx, y + 1, sz)) return 1.0f;
                             const FluidRenderInfo& fi = fluidInfoFor(blockAt(sx, y, sz));
                             if (fi.kind == fluidKind) {
-                                const float h = fi.falling ? 1.0f : fi.level / 9.0f;
+                                const float h = fi.level / 9.0f;
                                 if (h >= 0.8f) { f += h * 10.0f; i += 10; }
                                 else { f += h; ++i; }
                             } else if (!solidAt(sx, y, sz)) {

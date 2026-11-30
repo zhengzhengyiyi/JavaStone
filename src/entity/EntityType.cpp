@@ -92,6 +92,17 @@ util::Registry<EntityTypeDefinition>& EntityTypes::registry() {
             {"minecraft:ender_crystal", PassiveAnimalKind::COW, "Ender Crystal",
              Category::Monster, Group::None,
              1.0f, 2.0f, 1.0f, false, true, "ender_crystal"});
+        // Java VILLAGER / ZOMBIE_VILLAGER — 1.14 village NPCs. SpawnGroup::None:
+        // villages aren't generated yet, so they only arrive via server spawns
+        // (or future /summon). 20 HP, villager dimensions 0.6x1.95.
+        reg.registerObject("minecraft:villager",
+            {"minecraft:villager", PassiveAnimalKind::PIG, "Villager",
+             Category::Animal, Group::None,
+             0.6f, 1.95f, 20.0f, false, false, "villager"});
+        reg.registerObject("minecraft:zombie_villager",
+            {"minecraft:zombie_villager", PassiveAnimalKind::PIG, "Zombie Villager",
+             Category::Monster, Group::None,
+             0.6f, 1.95f, 20.0f, false, false, "zombie_villager"});
     });
     return reg;
 }

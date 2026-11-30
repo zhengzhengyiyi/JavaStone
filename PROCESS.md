@@ -1,8 +1,97 @@
 # Java to C++ Implementation Status - Complete File List
 
 **Total Java Files:** 3159
-**Total C++ Header Files (.h):** 255
-**Total C++ Source Files (.cpp):** 219
+**Total C++ Header Files (.h):** 334
+**Total C++ Source Files (.cpp):** 293
+
+---
+
+## Improvements over the Java implementation
+
+The port is deliberately vanilla-faithful (packet order, physics, timing), but
+the C++ side improves on Java in a number of places. Verified against the code:
+
+### Rendering & chunk streaming
+
+- **Async chunk-mesh pool.** Up to 8 chunk meshes build concurrently on
+  background threads (`kMaxPendingChunkMeshes` in `include/render/BlockRenderer.h`);
+  block edits queue as priority rebuilds so placing/breaking a block doesn't
+  wait behind streaming terrain.
+- **Neighbour-tolerant meshing.** Java only meshes a chunk once all edge
+  neighbours have arrived, which forced a full rebuild per adjacent chunk
+  during streaming. The C++ mesher prioritises chunks whose neighbours are
+  ready but falls back for view-edge chunks that can never get them
+  (`src/render/BlockRenderer.cpp`, `neighborsReady`).
+- **Per-chunk mesh-build caches.** Block-definition, translucency and fluid
+  lookups are cached in local maps during a mesh build instead of hitting the
+  mutex'd global registries tens of thousands of times per chunk — noted in
+  code as the single biggest mesh-build speedup.
+- **Per-chunk VAOs and material batching.** The vertex layout is captured once
+  at upload and batches are drawn per material/texture, avoiding per-frame
+  `glVertexAttribPointer` re-issue and redundant state changes
+  (`include/render/BlockRenderer.h`, `src/render/BlockRenderer.cpp`).
+- **Multiple chunks applied per tick.** Up to 16 queued chunks are applied per
+  tick instead of one per 50 ms tick, so a fresh view distance fills in ~16x
+  faster (`src/client/gui/InGameScreen.cpp`, `applyLoadedChunks`).
+- **No client-side structure re-stamping.** Structures are baked into the
+  chunks the server sends; re-running generators per applied chunk used to
+  dominate chunk-load time and was removed (`src/client/gui/InGameScreen.cpp`).
+
+### Movement, entities & netcode
+
+- **Collider pre-gathering.** `ClientWorld::MoveCollider` collects each
+  overlapped block cell's collision shapes once per move instead of ~10k block
+  registry lookups per tick (`include/client/ClientWorld.h`).
+- **Diff-based inventory sync.** The integrated server only sends slots that
+  actually changed — important because the in-memory bridge round-trips every
+  packet synchronously (`src/server/IntegratedServer.cpp`, `sendInventorySync`).
+- **Held-chunks queue.** Chunks that arrive out of snapshot bounds or for the
+  wrong dimension are held and re-checked each tick instead of dropped, fixing
+  permanently holey views during snapshot recentering and dimension changes
+  (`src/client/gui/InGameScreen.cpp`, `ChunkLoadQueue::heldChunks`).
+- **Dimension-travel warmup.** Arrival chunks are pre-generated with a small
+  radius before the crossing so heavy Nether generation doesn't freeze the
+  client; the rest streams afterwards (`src/server/IntegratedServer.cpp`).
+- **Chunk-gated entity rendering.** Animals, dropped items and remote players
+  are only ticked/rendered once their chunk's block data has arrived, which
+  removes ghost entities floating over ungenerated terrain
+  (`isEntityChunkReady` in `src/client/gui/InGameScreen.cpp`).
+- **Server-authoritative animal transforms.** Remote animals ease toward the
+  latest server transform and local AI is suppressed while server-driven, so
+  the two simulations can't fight (`src/client/gui/InGameScreen.cpp`).
+- **Look-angle preservation on corrections.** Position corrections from
+  `PlayerPositionLook` no longer snap the camera — flagged axes still apply as
+  deltas/absolute per Java, but yaw/pitch are not force-applied
+  (`src/client/ClientPlayerEntity.cpp`, `setPositionFromServer`).
+
+### Architecture additions Java doesn't have
+
+- **`JavaClientTranslator`.** A full protocol-translation layer lets this
+  client join real Java servers while internally using a simplified
+  C++<->C++ packet format (`src/network/JavaClientTranslator.cpp` plus the
+  `Java*Map` registries).
+- **Movement parity harness.** `--movement-test` runs scripted scenarios
+  headlessly and `tools/verify_movement.py` diffs every tick against an
+  independent re-implementation of the Java 1.14.4 physics — continuous
+  regression coverage vanilla doesn't have (`include/client/MovementSimTest.h`).
+
+### Deliberate simplifications (deviations, not improvements)
+
+- `Heightmap` stores the actual topmost Y; Java stores height+1
+  (`include/world/Heightmap.h`).
+- Several subsystems are simplified relative to Java: EnderDragonEntity
+  behaviour, NetherPortalSizer, fire burn-out ticks, monster spawner NBT,
+  structure rule tests, and the C++<->C++ wire format for
+  `GameJoin`/`ChunkData` packets (real Java protocol only crosses the
+  translator).
+- Movement physics deviates from vanilla in one deliberate way:
+  `ClientPlayerEntity::tickMovement` resets `velocity.y` to a single tick
+  of gravity while `onGround_` instead of letting it accumulate to the
+  vanilla ~-3.9 terminal fall speed. Walking off a ledge therefore starts
+  the fall from ~0 and accelerates normally rather than dropping instantly.
+  `tools/verify_movement.py` mirrors the same rule. Note this can cause
+  minor server corrections in multiplayer, where servers simulate the
+  vanilla accumulation.
 
 ---
 
@@ -231,7 +320,7 @@
 | `net/minecraft/client/network/ClientLoginNetworkHandler.java` | `-` | `-` | NOT_STARTED |
 | `net/minecraft/client/network/ClientPlayNetworkHandler.java` | `client/network/ClientPlayNetworkHandler.h` | `client/network/ClientPlayNetworkHandler.cpp` | COMPLETE |
 | `net/minecraft/client/network/ClientPlayerEntity.java` | `client/ClientPlayerEntity.h` | `client/ClientPlayerEntity.cpp` | COMPLETE |
-| `net/minecraft/client/network/ClientPlayerInteractionManager.java` | `-` | `-` | NOT_STARTED |
+| `net/minecraft/client/network/ClientPlayerInteractionManager.java` | `client/network/ClientPlayerInteractionManager.h` | `client/network/ClientPlayerInteractionManager.cpp` | COMPLETE |
 | `net/minecraft/client/network/DataQueryHandler.java` | `-` | `-` | NOT_STARTED |
 | `net/minecraft/client/network/LanServerInfo.java` | `-` | `-` | NOT_STARTED |
 | `net/minecraft/client/network/LanServerQueryManager.java` | `-` | `-` | NOT_STARTED |
@@ -598,7 +687,7 @@
 | `net/minecraft/client/render/entity/model/TropicalFishEntityModelB.java` | `-` | `-` | NOT_STARTED |
 | `net/minecraft/client/render/entity/model/TurtleEntityModel.java` | `-` | `-` | NOT_STARTED |
 | `net/minecraft/client/render/entity/model/VexEntityModel.java` | `-` | `-` | NOT_STARTED |
-| `net/minecraft/client/render/entity/model/VillagerResemblingModel.java` | `-` | `-` | NOT_STARTED |
+| `net/minecraft/client/render/entity/model/VillagerResemblingModel.java` | `assets/minecraft/entities/villager.json` + `zombie_villager.json` | `-` (data-driven via EntityModels) | COMPLETE |
 | `net/minecraft/client/render/entity/model/WitchEntityModel.java` | `-` | `-` | NOT_STARTED |
 | `net/minecraft/client/render/entity/model/WitherEntityModel.java` | `-` | `-` | NOT_STARTED |
 | `net/minecraft/client/render/entity/model/WolfEntityModel.java` | `-` | `-` | NOT_STARTED |
@@ -828,7 +917,7 @@
 | `net/minecraft/server/command/DatapackCommand.java` | `-` | `-` | NOT_STARTED |
 | `net/minecraft/server/command/DebugCommand.java` | `-` | `-` | NOT_STARTED |
 | `net/minecraft/server/command/DefaultGameModeCommand.java` | `-` | `-` | NOT_STARTED |
-| `net/minecraft/server/command/DifficultyCommand.java` | `-` | `-` | NOT_STARTED |
+| `net/minecraft/server/command/DifficultyCommand.java` | `server/command/DifficultyCommand.h` | `server/command/DifficultyCommand.cpp` | COMPLETE |
 | `net/minecraft/server/command/EffectCommand.java` | `-` | `-` | NOT_STARTED |
 | `net/minecraft/server/command/EnchantCommand.java` | `-` | `-` | NOT_STARTED |
 | `net/minecraft/server/command/ExecuteCommand.java` | `-` | `-` | NOT_STARTED |
@@ -2498,7 +2587,7 @@ Structure-generation notes:
 | `net/minecraft/network/packet/s2c/play/EntityStatusS2CPacket.java` | `-` | `-` | NOT_STARTED |
 | `net/minecraft/network/packet/s2c/play/EntityTrackerUpdateS2CPacket.java` | `-` | `-` | NOT_STARTED |
 | `net/minecraft/network/packet/s2c/play/EntityVelocityUpdateS2CPacket.java` | `-` | `-` | NOT_STARTED |
-| `net/minecraft/network/packet/s2c/play/ExperienceBarUpdateS2CPacket.java` | `-` | `-` | NOT_STARTED |
+| `net/minecraft/network/packet/s2c/play/ExperienceBarUpdateS2CPacket.java` | `network/packet/ExperienceBarUpdateS2CPacket.h` | `network/packet/ExperienceBarUpdateS2CPacket.cpp` | COMPLETE |
 | `net/minecraft/network/packet/s2c/play/ExperienceOrbSpawnS2CPacket.java` | `-` | `-` | NOT_STARTED |
 | `net/minecraft/network/packet/s2c/play/ExplosionS2CPacket.java` | `-` | `-` | NOT_STARTED |
 | `net/minecraft/network/packet/s2c/play/GameJoinS2CPacket.java` | `network/packet/GameJoinS2CPacket.h` | `network/packet/GameJoinS2CPacket.cpp` | COMPLETE |

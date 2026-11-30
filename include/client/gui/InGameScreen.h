@@ -2,14 +2,17 @@
 
 #include "client/gui/Screen.h"
 #include "client/gui/ChatScreen.h"
+#include "client/gui/ChatText.h"
 #include "client/ClientPlayerEntity.h"
 #include "client/ClientWorld.h"
+#include "client/network/ClientPlayerInteractionManager.h"
 #include "entity/PassiveAnimalEntity.h"
 #include "entity/ItemEntity.h"
 #include "client/GameOptions.h"
 #include "network/Packets.h"
 #include "world/Dimension.h"
 #include "network/packet/PlayerActionC2SPacket.h"
+#include "network/packet/StatisticsS2CPacket.h"
 #include "render/GameRenderer.h"
 #include "render/WorldRenderer.h"
 #include "inventory/PlayerInventory.h"
@@ -68,6 +71,7 @@ public:
                  const ::world::SavedPlayerPosition* savedPlayer = nullptr,
                  std::filesystem::path worldIconPath = {},
                  bool hardcore = false);
+    ~InGameScreen() override;
 
     void init(int width, int height) override;
     void removed() override;
@@ -79,6 +83,9 @@ public:
     bool mouseScrolled(double amount) override;
     bool mouseReleased(double mouseX, double mouseY, int button) override;
     bool shouldCloseOnEscape() const override { return false; }
+    // Hides MinecraftClient's always-on FPS/MEM box while the F3 debug HUD
+    // is up — the overlay carries the same info plus much more.
+    bool showsPerformanceOverlay() const override { return !debugOverlay_; }
     void setClientViewDistance(int distance);
     // Server-assigned entity id for the local player (GameJoin.entityId);
     // needed to recognise EntityVelocityUpdate packets aimed at ourselves.
@@ -154,6 +161,10 @@ private:
             int entityId = 0;
             float headYaw = 0.0f;
         };
+        struct EntityStatusUpdate {
+            int entityId = 0;
+            int status = 0;
+        };
         struct EntitySpawnUpdate {
             int entityId = 0;
             int kind = 0;
@@ -181,6 +192,11 @@ private:
             int food = 20;
             float saturation = 5.0f;
             int air = 300;
+        };
+        struct ExperienceUpdate {
+            float progress = 0.0f;
+            int level = 0;
+            int total = 0;
         };
         struct BossBarUpdate {
             std::int64_t uuid = 0;
@@ -235,6 +251,8 @@ private:
             std::string uuidHex;
             std::string name;
             std::string skinUrl;
+            int gameMode = -1;
+            int latency = 0;
         };
         struct EquipmentUpdate {
             int entityId = 0;
@@ -256,6 +274,10 @@ private:
         std::deque<EntityPositionUpdate> entityPositionUpdates;
         std::deque<EntityVelocityUpdate> entityVelocityUpdates;
         std::deque<EntityHeadYawUpdate> entityHeadYawUpdates;
+        std::deque<EntityStatusUpdate> entityStatusUpdates;
+        // Server-pushed stats (StatisticsS2CPacket) awaiting merge into
+        // stat::handler() on the UI thread.
+        std::deque<network::packet::s2c::play::StatisticsS2CPacket::Entry> statUpdates;
         std::deque<ExplosionUpdate> explosionUpdates;
         std::deque<ChunkUnloadUpdate> chunkUnloadUpdates;
         std::deque<EntitySpawnUpdate> entitySpawnUpdates;
@@ -278,6 +300,7 @@ private:
         std::deque<PlayerListUpdate> playerListUpdates;
         std::deque<EquipmentUpdate> equipmentUpdates;
         std::optional<VitalsUpdate> vitals;
+        std::optional<ExperienceUpdate> experience;
         std::optional<PlayerPositionUpdate> playerPosition;
         std::optional<int> gameModeId;
         std::optional<int> heldItemSlot;
@@ -287,7 +310,7 @@ private:
 
     struct ChatMessageQueue {
         std::mutex mutex;
-        std::deque<std::string> messages;
+        std::deque<ChatMessage> messages;
     };
 
     void openPauseMenu();
@@ -308,12 +331,15 @@ private:
     void applyPlayerPositionUpdate();
     void applyGameModeUpdate();
     void applyVitalsUpdate();
+    void applyExperienceUpdate();
     void spawnPassiveAnimals();
     void spawnPassiveAnimalsForChunk(int chunkX, int chunkZ, const std::vector<std::uint16_t>& blocks);
     void applyEntityDamageUpdates();
     void applyEntityPositionUpdates();
     void applyEntityVelocityUpdates();
     void applyEntityHeadYawUpdates();
+    void applyEntityStatusUpdates();
+    void applyStatUpdates();
     void applyExplosionUpdates();
     void applyChunkUnloadUpdates();
     void applyEntitySpawnUpdates();
@@ -332,6 +358,10 @@ private:
     void applyRemotePlayerSpawns();
     void applyPlayerListUpdates();
     void applyEquipmentUpdates();
+    // Java PlayerListHud: hold-Tab overlay listing every player in columns.
+    void renderPlayerList(const DrawContext& context);
+    // Java DebugHud (F3): two-column debug text over the world.
+    void renderDebugOverlay(const DrawContext& context);
     // Advances each remote player's limbAngle/limbDistance from its per-tick
     // movement delta (Java LivingEntity.updateLimbs).
     void updateRemotePlayerLimbs();
@@ -350,28 +380,15 @@ private:
     void openChatScreen(bool commandMode);
     void markBlockAndAdjacentChunksDirty(int worldX, int worldZ);
     void markChunkAndAdjacentChunksDirty(int chunkX, int chunkZ);
-    void sendHandSwing(int hand);
-    void sendBlockAction(network::packet::c2s::play::PlayerActionC2SPacket::Action action,
-                         const Math::BlockPos& pos, Math::Direction side);
-    struct BlockRaycastHit {
-        Math::BlockPos pos;
-        Math::Direction side;
-        float hitX = 0.5f;
-        float hitY = 0.5f;
-        float hitZ = 0.5f;
-    };
-    std::optional<BlockRaycastHit> raycastBlock(double maxDistance) const;
-    struct AnimalRaycastHit {
-        std::shared_ptr<entity::PassiveAnimalEntity> animal;
-        double distance = 0.0;
-    };
-    std::optional<AnimalRaycastHit> raycastAnimal(double maxDistance) const;
+    // Java GameRenderer.updateTargetedEntity's entity half: nearest
+    // attackable entity within reach (animals + remote players), resolved
+    // to its network id for the interaction manager.
+    std::optional<client::network::ClientPlayerInteractionManager::EntityHitResult>
+        pickEntityTarget(double reach) const;
     // Entities only exist visually once their chunk's blocks have arrived —
     // spawn packets can beat the chunk data, which used to leave animals
     // floating over ungenerated terrain (and made them un-hittable ghosts).
     bool isEntityChunkReady(double x, double z) const;
-    bool tryAttackAnimal();
-    bool tryAttackRemotePlayer();
 
     Render::Window& window_;
     std::shared_ptr<Render::GameRenderer> gameRenderer_;
@@ -382,7 +399,6 @@ private:
     std::string playerUuid_;
     std::string gameMode_;
     std::string levelName_;
-    Math::Vec3d blockRayOffset_{0.0, 0.0, 0.0};
     int spawnX_ = 0;
     int spawnY_ = 64;
     int spawnZ_ = 0;
@@ -392,6 +408,19 @@ private:
     std::shared_ptr<world::WorldSaveHandler> saveHandler_;
     int    cameraPerspective_ = 0; // 0=first, 1=third-back, 2=third-front (following Java)
     bool   showEntityHitboxes_ = false; // F3+B debug hitboxes
+    bool   debugOverlay_ = false;       // F3 debug HUD toggle
+    // Java Keyboard.switchF3State: F3 toggles the debug HUD on release, and
+    // only when no F3+key combo fired during the hold. Combo keys are added
+    // to f3SwallowedKeys_ so the movement poll treats them as unpressed
+    // until they are physically released (Java consumes the press event).
+    bool f3WasDown_ = false;
+    bool f3ComboUsed_ = false;
+    std::unordered_set<int> f3SwallowedKeys_;
+    // Local FPS sampler for the debug overlay (the client's own counter is
+    // private to MinecraftClient).
+    double debugFps_ = 0.0;
+    std::uint64_t debugFrames_ = 0;
+    std::chrono::steady_clock::time_point debugFpsSampleTime_{};
     double mouseSensitivity_ = 0.5;
     bool invertYMouse_ = false;
 
@@ -410,7 +439,7 @@ private:
     double hotbarScrollAccum_ = 0.0;
     bool initialMeshSubmitted_ = false;
     bool expandedSnapshotPrepared_ = false;
-    std::vector<std::string> chatMessages_;
+    std::vector<ChatMessage> chatMessages_;
     std::vector<std::shared_ptr<entity::PassiveAnimalEntity>> passiveAnimals_;
     std::set<std::pair<int, int>> spawnedAnimalChunks_;
     // Latest server-reported animal transform; animals ease toward it instead
@@ -427,19 +456,31 @@ private:
     bool receivedEntityPositions_ = false;
     bool receivedEntitySpawns_ = false;
     std::unordered_set<int> serverSpawnedAnimalIds_;
-    bool miningHeld_ = false;
+    // Java ClientPlayerInteractionManager: owns item use, block breaking and
+    // entity attacks. The screen only forwards raw mouse input to it.
+    std::unique_ptr<client::network::ClientPlayerInteractionManager> interactionManager_;
     bool lastSneakCommand_ = false;
     bool lastSprintCommand_ = false;
-    std::optional<Math::BlockPos> miningPosition_;
-    Math::Direction miningSide_ = Math::Direction::DOWN;
-    double miningProgress_ = 0.0;
-    int swingTicks_ = 0;
-    double attackRepeatProgress_ = 0.0;
     // Java ClientPlayerEntity.nextNauseaStrength: portal overlay strength,
     // +0.0125/tick inside a nether portal, -0.05/tick outside.
     float portalNausea_ = 0.0f;
 
+    // Stat recording (stat::StatHandler): stats are loaded from
+    // minecraft/stats/<player>.json on world entry and saved on leave +
+    // every ~5 minutes. recentAttacks_ timestamps the local player's entity
+    // attacks so kills/damage dealt can be attributed like Java's server
+    // stat handler does.
+    std::filesystem::path statsFilePath_;
+    std::unordered_map<int, std::chrono::steady_clock::time_point> recentAttacks_;
+    double statPrevX_ = 0.0;
+    double statPrevY_ = 0.0;
+    double statPrevZ_ = 0.0;
+    bool statPrevPosInit_ = false;
+    bool statPrevJump_ = false;
+    int statTicks_ = 0;
+
     GameOptions& gameOptions_;
+    int appliedMipmaps_ = -1;
 
     ReturnToTitleCallback returnToTitle_;
     OpenScreenCallback    openScreen_;
@@ -501,10 +542,15 @@ private:
         double limbPrevZ = 0.0;
         float limbAngle = 0.0f;
         float limbDistance = 0.0f;
+        // Java LivingEntity.hurtTime: red damage flash while > 0
+        // (EntityStatusS2CPacket statuses 2/33/36/37/44).
+        int hurtTime = 0;
     };
     struct PlayerListEntry {
         std::string name;
         std::string skinUrl;
+        int gameMode = -1;  // Java GameMode ordinal, -1 unknown
+        int latency = 0;    // ms, from UPDATE_LATENCY
     };
     std::unordered_map<std::string, PlayerListEntry> playerList_;
     std::unordered_map<int, RemotePlayer> remotePlayers_;

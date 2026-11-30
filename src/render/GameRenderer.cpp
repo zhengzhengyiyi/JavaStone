@@ -33,6 +33,10 @@ void GameRenderer::refreshAllChunks() {
     if (worldRenderer_) worldRenderer_->refreshAllChunks();
 }
 
+void GameRenderer::setMipmaps(int levels) {
+    if (worldRenderer_) worldRenderer_->setMipmaps(levels);
+}
+
 void GameRenderer::render(std::shared_ptr<const network::WorldSnapshot> world, int width, int height,
                           double cameraX, double cameraY, double cameraZ, float cameraYaw, float cameraPitch,
                           float fieldOfView,
@@ -43,6 +47,7 @@ void GameRenderer::render(std::shared_ptr<const network::WorldSnapshot> world, i
                           const std::vector<std::shared_ptr<entity::PassiveAnimalEntity>>& animals,
                           const std::vector<std::shared_ptr<entity::ItemEntity>>& droppedItems,
                           const std::vector<RemotePlayerView>& remotePlayers,
+                          const RemotePlayerView* selfView,
                           bool hasBlockTarget, int targetX, int targetY, int targetZ,
                           bool hasBreakingTarget, int breakingX, int breakingY, int breakingZ,
                           int breakingStage, bool showEntityHitboxes) {
@@ -52,7 +57,7 @@ void GameRenderer::render(std::shared_ptr<const network::WorldSnapshot> world, i
                                playerX, playerY, playerZ, playerYaw,
                                limbAngle, limbDistance, renderPlayer, playerSneaking, renderHand,
                                mainHandItem, offHandItem, handSwing,
-                               animals, droppedItems, remotePlayers,
+                               animals, droppedItems, remotePlayers, selfView,
                                hasBlockTarget, targetX, targetY, targetZ,
                                hasBreakingTarget, breakingX, breakingY, breakingZ, breakingStage,
                                showEntityHitboxes);

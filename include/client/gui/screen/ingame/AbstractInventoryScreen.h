@@ -25,6 +25,12 @@ public:
     // exactly what Java's ClickWindowC2SPacket carries.
     using SlotClickCallback =
         std::function<void(int, int, int, const inventory::ItemStack&)>;
+    // Fired when a stack leaves the cursor/screen as a dropped item entity
+    // (Java's Container.close drop and SlotActionType.THROW). On the private
+    // singleplayer protocol the host turns it into a DropItemStack packet;
+    // on the Java protocol the server tracks the cursor itself and this is
+    // left empty.
+    using DropStackCallback = std::function<void(const inventory::ItemStack&)>;
 
     struct SlotRect {
         int slotIndex = -1;   // unified PlayerInventory index, -1 for creative sources
@@ -38,7 +44,8 @@ public:
                             SlotChangedCallback onSlotChanged,
                             CloseCallback onClose,
                             bool creative,
-                            SlotClickCallback onSlotClick = {});
+                            SlotClickCallback onSlotClick = {},
+                            DropStackCallback onDropStack = {});
 
     void init(int width, int height) override;
     void render(const DrawContext& context, double mouseX, double mouseY) override;
@@ -87,6 +94,9 @@ protected:
     virtual bool autoEquipOnClick() const { return true; }
     // Window index of hotbar slot i for the number-key swap.
     virtual int hotbarWindowIndex(int hotbar) const { return hotbar; }
+    // Closes the screen like Java's ContainerScreen.removed(): a stack held
+    // on the cursor is dropped via onDropStack_ before onClose_ fires.
+    void requestClose();
 
     int scale_ = 3;
     int panelX_ = 0;
@@ -98,6 +108,7 @@ protected:
     SlotChangedCallback onSlotChanged_;
     CloseCallback onClose_;
     SlotClickCallback onSlotClick_;
+    DropStackCallback onDropStack_;
     bool creative_ = false;
     inventory::ItemStack cursorStack_;
     std::vector<SlotRect> slots_;

@@ -30,6 +30,9 @@ public:
     void flushGui();
 
 private:
+    void flushGuiImpl(unsigned int srcRGB, unsigned int dstRGB,
+                      unsigned int srcA, unsigned int dstA);
+    void drawCrosshair(int cx, int cy);
     void addRectangle(float x, float y, float width, float height, unsigned int color);
     void addImage(const std::string& asset, int x, int y, int width, int height,
                   int u, int v, int sourceWidth, int sourceHeight,

@@ -20,6 +20,7 @@ public:
     void initialize(const std::filesystem::path& assetRoot = "assets");
     void markChunkDirty(int chunkX, int chunkZ);
     void refreshAllChunks();
+    void setMipmaps(int levels);
     void render(std::shared_ptr<const network::WorldSnapshot> world, int width, int height,
                 double cameraX, double cameraY, double cameraZ, float cameraYaw, float cameraPitch,
                 float fieldOfView,
@@ -30,6 +31,7 @@ public:
                 const std::vector<std::shared_ptr<entity::PassiveAnimalEntity>>& animals,
                 const std::vector<std::shared_ptr<entity::ItemEntity>>& droppedItems,
                 const std::vector<RemotePlayerView>& remotePlayers,
+                const RemotePlayerView* selfView,
                 bool hasBlockTarget, int targetX, int targetY, int targetZ,
                 bool hasBreakingTarget, int breakingX, int breakingY, int breakingZ,
                 int breakingStage, bool showEntityHitboxes);

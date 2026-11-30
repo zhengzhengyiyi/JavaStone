@@ -87,6 +87,10 @@ void ClientPlayNetworkHandler::handlePacket(const ::network::Packet& packet) {
         if (entityVelocityCallback_) entityVelocityCallback_(*entityVelocity);
     } else if (auto entityHeadYaw = dynamic_cast<const ::network::packet::s2c::play::EntitySetHeadYawS2CPacket*>(&packet)) {
         if (entityHeadYawCallback_) entityHeadYawCallback_(*entityHeadYaw);
+    } else if (auto entityStatus = dynamic_cast<const ::network::packet::s2c::play::EntityStatusS2CPacket*>(&packet)) {
+        if (entityStatusCallback_) entityStatusCallback_(*entityStatus);
+    } else if (auto statistics = dynamic_cast<const ::network::packet::s2c::play::StatisticsS2CPacket*>(&packet)) {
+        if (statisticsCallback_) statisticsCallback_(*statistics);
     } else if (auto entitySpawn = dynamic_cast<const ::network::packet::s2c::play::EntitySpawnS2CPacket*>(&packet)) {
         onEntitySpawn(*entitySpawn);
     } else if (auto entityDespawn = dynamic_cast<const ::network::packet::s2c::play::EntityDespawnS2CPacket*>(&packet)) {
@@ -152,6 +156,8 @@ void ClientPlayNetworkHandler::handlePacket(const ::network::Packet& packet) {
         }
     } else if (auto healthUpdate = dynamic_cast<const ::network::packet::s2c::play::HealthUpdateS2CPacket*>(&packet)) {
         onHealthUpdate(*healthUpdate);
+    } else if (auto xpUpdate = dynamic_cast<const ::network::packet::s2c::play::ExperienceBarUpdateS2CPacket*>(&packet)) {
+        onExperienceUpdate(*xpUpdate);
     } else if (auto remotePlayer = dynamic_cast<const ::network::packet::s2c::play::RemotePlayerSpawnS2CPacket*>(&packet)) {
         if (remotePlayerSpawnCallback_) remotePlayerSpawnCallback_(*remotePlayer);
     } else if (auto itemSpawn = dynamic_cast<const ::network::packet::s2c::play::DroppedItemSpawnS2CPacket*>(&packet)) {
@@ -257,7 +263,7 @@ void ClientPlayNetworkHandler::onChunkData(const ::network::packet::s2c::play::C
 void ClientPlayNetworkHandler::onChatMessage(const ::network::packet::s2c::play::ChatMessageS2CPacket& packet) {
     ::util::Logger::info("Chat", packet.message);
     if (chatMessageCallback_) {
-        chatMessageCallback_(packet.message);
+        chatMessageCallback_(packet.message, packet.componentJson);
     }
 }
 
@@ -324,6 +330,13 @@ void ClientPlayNetworkHandler::onHealthUpdate(
     }
 }
 
+void ClientPlayNetworkHandler::onExperienceUpdate(
+    const ::network::packet::s2c::play::ExperienceBarUpdateS2CPacket& packet) {
+    if (experienceUpdateCallback_) {
+        experienceUpdateCallback_(packet.barProgress, packet.experienceLevel, packet.totalExperience);
+    }
+}
+
 void ClientPlayNetworkHandler::onDroppedItemSpawn(
     const ::network::packet::s2c::play::DroppedItemSpawnS2CPacket& packet) {
     if (droppedItemSpawnCallback_) droppedItemSpawnCallback_(packet);
@@ -369,7 +382,7 @@ void ClientPlayNetworkHandler::setCraftingCursorCallback(
     craftingCursorCallback_ = std::move(callback);
 }
 
-void ClientPlayNetworkHandler::setChatMessageCallback(std::function<void(const std::string&)> callback) {
+void ClientPlayNetworkHandler::setChatMessageCallback(std::function<void(const std::string&, const std::string&)> callback) {
     chatMessageCallback_ = std::move(callback);
 }
 
@@ -426,6 +439,16 @@ void ClientPlayNetworkHandler::setEntityHeadYawCallback(
     entityHeadYawCallback_ = std::move(callback);
 }
 
+void ClientPlayNetworkHandler::setEntityStatusCallback(
+    std::function<void(const ::network::packet::s2c::play::EntityStatusS2CPacket&)> callback) {
+    entityStatusCallback_ = std::move(callback);
+}
+
+void ClientPlayNetworkHandler::setStatisticsCallback(
+    std::function<void(const ::network::packet::s2c::play::StatisticsS2CPacket&)> callback) {
+    statisticsCallback_ = std::move(callback);
+}
+
 void ClientPlayNetworkHandler::setEntitySpawnCallback(
     std::function<void(const ::network::packet::s2c::play::EntitySpawnS2CPacket&)> callback) {
     entitySpawnCallback_ = std::move(callback);
@@ -448,6 +471,11 @@ void ClientPlayNetworkHandler::setHeldItemChangeCallback(std::function<void(int)
 void ClientPlayNetworkHandler::setHealthUpdateCallback(
     std::function<void(float, int, float, int)> callback) {
     healthUpdateCallback_ = std::move(callback);
+}
+
+void ClientPlayNetworkHandler::setExperienceUpdateCallback(
+    std::function<void(float, int, int)> callback) {
+    experienceUpdateCallback_ = std::move(callback);
 }
 
 void ClientPlayNetworkHandler::setDimensionChangeCallback(

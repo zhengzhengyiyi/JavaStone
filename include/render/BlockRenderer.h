@@ -32,6 +32,9 @@ public:
     // Drops every baked chunk mesh so the next frames rebuild them all from
     // the current snapshot — client-side only, no world data is touched.
     void refreshAllChunks();
+    // Java SpriteAtlasTexture.setMipLevel/setFilter: 0 disables mipmaps,
+    // 1-4 enables mipmapped minification for the packed block atlas.
+    void setMipmaps(int levels);
     void setBreakingOverlay(int x, int y, int z, int stage);
     void render(std::shared_ptr<const network::WorldSnapshot> world, int width, int height,
                 float cameraPitch, const Camera::Matrix4& viewProjection);
@@ -110,6 +113,7 @@ private:
     static constexpr std::size_t kMaxPendingChunkMeshes = 8;
     std::vector<std::future<ChunkMeshData>> pendingChunkMeshes_;
     bool initialized_ = false;
+    int mipmapLevels_ = 0;
 };
 
 }

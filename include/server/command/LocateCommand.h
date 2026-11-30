@@ -43,6 +43,10 @@ struct CommandSource {
     // player's current dimension (server -> animals_ + spawn packet). Null
     // on the client suggestion path. Returns false when the type can't spawn.
     std::function<bool(int typeId, double x, double y, double z)> spawnEntity;
+    // World difficulty (Java Difficulty ordinal: 0=peaceful 1=easy 2=normal
+    // 3=hard). Null on the client suggestion path.
+    std::function<void(int difficulty)> setDifficulty;
+    std::function<int()> getDifficulty;
 };
 
 struct CommandResult {

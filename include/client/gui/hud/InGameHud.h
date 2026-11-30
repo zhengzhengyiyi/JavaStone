@@ -26,9 +26,14 @@ public:
 
     // Server-synced vitals (HealthUpdateS2CPacket).
     void setVitals(float health, int food, float saturation, int air);
+    // Server-synced experience (ExperienceBarUpdateS2CPacket).
+    void setExperience(float progress, int level, int totalExperience);
     // Java: renderStatusBars only runs when the interaction manager reports
     // status bars (survival/adventure), never in creative/spectator.
     void setStatusBarsVisible(bool visible) { statusBarsVisible_ = visible; }
+    // Java InGameHud.render: spectator mode swaps the item hotbar for the
+    // SpectatorHud bar (same widgets.png sprites, empty command slots).
+    void setSpectator(bool spectator) { spectator_ = spectator; }
 
     // Java ClientBossBar: one entry per boss-bar uuid received via
     // BossBarS2CPacket. applyBossBar mirrors the packet actions.
@@ -38,7 +43,9 @@ public:
 
 private:
     void renderHotbar(const DrawContext& context, int screenWidth, int screenHeight);
+    void renderSpectatorBar(const DrawContext& context, int screenWidth, int screenHeight);
     void renderStatusBars(const DrawContext& context, int screenWidth, int screenHeight);
+    void renderExperienceBar(const DrawContext& context, int screenWidth, int screenHeight);
     void renderBossBars(const DrawContext& context, int screenWidth, int screenHeight);
 
     struct BossBarEntry {
@@ -54,7 +61,19 @@ private:
     int food_ = 20;
     float saturation_ = 5.0f;
     int air_ = 300;
+    float experienceProgress_ = 0.0f;
+    int experienceLevel_ = 0;
+    int totalExperience_ = 0;
     bool statusBarsVisible_ = true;
+    bool spectator_ = false;
+    // Java InGameHud field_2014/field_2033/field_2032: health shown through the
+    // flash pass lags the server value briefly so lost hearts linger, and the
+    // row blinks while the transition timer is active.
+    int ticks_ = 0;
+    int flashHealth_ = 20;
+    int healthFlashEndTick_ = -1;
+    bool healthCatchUpPending_ = false;
+    std::int64_t lastHealthChangeMs_ = 0;
 };
 
 } // namespace Client::Gui::Hud

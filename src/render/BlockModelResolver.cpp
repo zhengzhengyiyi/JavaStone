@@ -405,7 +405,7 @@ std::vector<ModelApply> appliesFromVariantValue(const Texts::JsonValue& variant)
     if (variant.isArray()) {
         for (const auto& item : variant.asArray()) {
             if (item.isString()) {
-                out.push_back(ModelApply{item.asString(), 0, 0, false});
+                out.push_back(ModelApply{item.asString()});
                 continue;
             }
             ModelApply a = applyModel(item);
@@ -413,10 +413,26 @@ std::vector<ModelApply> appliesFromVariantValue(const Texts::JsonValue& variant)
         }
         return out;
     }
-    if (variant.isString()) return {ModelApply{variant.asString(), 0, 0, false}};
+    if (variant.isString()) return {ModelApply{variant.asString()}};
     ModelApply a = applyModel(variant);
     if (!a.ref.empty()) out.push_back(a);
     return out;
+}
+
+// "variants" arrays are Java WeightedUnbakedModel alternatives: one model is
+// picked per block at render time, not merged. Our baked-model cache is
+// per-block-id, so keep the first (unrotated) alternative instead of stacking
+// every rotation — stacking is what made netherrack/grass render wrong.
+std::vector<ModelApply> appliesFromVariantValuePick(const Texts::JsonValue& variant) {
+    if (variant.isArray()) {
+        for (const auto& item : variant.asArray()) {
+            if (item.isString()) return {ModelApply{item.asString()}};
+            ModelApply a = applyModel(item);
+            if (!a.ref.empty()) return {a};
+        }
+        return {};
+    }
+    return appliesFromVariantValue(variant);
 }
 
 // Returns every model a blockstate can bake: one for "variants" blocks, all
@@ -430,7 +446,7 @@ std::vector<ModelApply> modelAppliesFromBlockstate(const Texts::JsonValue& block
         // states (lit=true, ...) and with "bottom" (bottom slabs/stairs).
         const auto emptyIt = variants.find("");
         if (emptyIt != variants.end()) {
-            auto applies = appliesFromVariantValue(emptyIt->second);
+            auto applies = appliesFromVariantValuePick(emptyIt->second);
             if (!applies.empty()) return applies;
         }
         // Snow layers have no sensible default: pick a mid-height layer so
@@ -438,7 +454,7 @@ std::vector<ModelApply> modelAppliesFromBlockstate(const Texts::JsonValue& block
         if (shortName == "snow") {
             const auto midIt = variants.find("layers=4");
             if (midIt != variants.end()) {
-                auto applies = appliesFromVariantValue(midIt->second);
+                auto applies = appliesFromVariantValuePick(midIt->second);
                 if (!applies.empty()) return applies;
             }
         }
@@ -457,7 +473,7 @@ std::vector<ModelApply> modelAppliesFromBlockstate(const Texts::JsonValue& block
         if (!best && !variants.empty()) best = &variants.begin()->second;
         if (bottom) best = bottom;
         if (axisY) best = axisY;
-        if (best) return appliesFromVariantValue(*best);
+        if (best) return appliesFromVariantValuePick(*best);
         return {};
     }
     if (blockstate.contains("multipart") && blockstate.at("multipart").isArray()) {
@@ -465,9 +481,18 @@ std::vector<ModelApply> modelAppliesFromBlockstate(const Texts::JsonValue& block
         // is what Java's unmodified state looks like (floor fire, unconnected
         // fence post). Only if nothing matches do we fall back to the
         // "treat every connection as present" heuristic for fences/walls.
+        // MushroomBlock is the exception: its Java default state sets all
+        // six exposure booleans true (isolated block = outer texture on
+        // every face); false means "same mushroom block next door" -> the
+        // mushroom_block_inside skin, which an unmodified block never uses.
+        const bool mushroomBlock =
+            shortName == "brown_mushroom_block" ||
+            shortName == "red_mushroom_block" ||
+            shortName == "mushroom_stem";
+        const char* defaultValue = mushroomBlock ? "true" : "false";
         std::unordered_map<std::string, std::string> defaultProps;
         for (const char* dir : {"north", "east", "south", "west", "up", "down"})
-            defaultProps[dir] = "false";
+            defaultProps[dir] = defaultValue;
         std::vector<ModelApply> defaultApplies;
         for (const auto& part : blockstate.at("multipart").asArray()) {
             if (!part.isObject() || !part.contains("apply")) continue;
@@ -617,7 +642,7 @@ modelAppliesFromBlockstateState(const Texts::JsonValue& blockstate,
                 best = &value;
             }
         }
-        if (best) return appliesFromVariantValue(*best);
+        if (best) return appliesFromVariantValuePick(*best);
         return {};
     }
     if (blockstate.contains("multipart") && blockstate.at("multipart").isArray()) {
@@ -641,8 +666,11 @@ modelAppliesFromBlockstateState(const Texts::JsonValue& blockstate,
 
 // Rotates an x/z box footprint by quarter turns about the y axis at (ox, oz),
 // like Java's element/apply y-rotation (fence/wall/bar side pieces).
+// Java's positive y angle rotates clockwise seen from above (+x -> +z for
+// y=90); negate the turn count to match — the raw formula below turns the
+// other way, which mirrored every rotated stair/fence variant.
 void rotateXZBounds(float& x0, float& x1, float& z0, float& z1, float ox, float oz, int turns) {
-    turns &= 3;
+    turns = (-turns) & 3;
     if (turns == 0) return;
     float xs[4], zs[4];
     int i = 0;
@@ -671,7 +699,11 @@ void rotateXZBounds(float& x0, float& x1, float& z0, float& z1, float ox, float 
 // one turn cycles west->south->east->north->west; up/down unchanged.
 void rotateFacesYawQuarter(ModelElementData& element, int turns) {
     static const int kYawCycle[6] = {0, 1, 5, 4, 2, 3}; // newDir[oldDir]
-    for (int turn = 0; turn < (turns & 3); ++turn) {
+    // Same inversion as rotateXZBounds: Java y angles run clockwise from
+    // above, so the face cycle must be applied (-turns) times to stay in
+    // sync with the bounds rotation.
+    const int steps = (-turns) & 3;
+    for (int turn = 0; turn < steps; ++turn) {
         std::array<std::optional<ModelElementFace>, 6> next;
         for (int d = 0; d < 6; ++d) {
             next[kYawCycle[d]] = element.faces[d];
@@ -845,17 +877,26 @@ void rotateElementQuarter(ModelElementData& e, int axis, int turns) {
         const float delta = voR[0]*vn[0] + voR[1]*vn[1] + voR[2]*vn[2];
 
         ModelElementFace nf = f;
+        // A negative direction cosine means the new param axis runs opposite
+        // the old one (s' = 1 - s): swap the UV endpoints so the texture
+        // stays glued. Multiplying by the sign instead yields negative UVs
+        // ([-1,0]) that sample outside the atlas — mushroom blocks lost
+        // their top/bottom faces this way.
+        auto remapAxis = [](float lo, float hi, float dir) {
+            return dir < 0.0f ? std::pair<float, float>{hi, lo}
+                              : std::pair<float, float>{lo, hi};
+        };
         if (std::fabs(beta) > 0.5f || std::fabs(gamma) > 0.5f) {
             // Transposed: new u comes from old v, new v from old u.
-            const float bu0 = beta * f.v0, bu1 = beta * f.v1;
-            const float gv0 = gamma * f.u0, gv1 = gamma * f.u1;
-            nf.u0 = std::min(bu0, bu1); nf.u1 = std::max(bu0, bu1);
-            nf.v0 = std::min(gv0, gv1); nf.v1 = std::max(gv0, gv1);
+            const auto bu = remapAxis(f.v0, f.v1, beta);
+            const auto gv = remapAxis(f.u0, f.u1, gamma);
+            nf.u0 = bu.first;  nf.u1 = bu.second;
+            nf.v0 = gv.first;  nf.v1 = gv.second;
         } else {
-            const float au0 = alpha * f.u0, au1 = alpha * f.u1;
-            const float dv0 = delta * f.v0, dv1 = delta * f.v1;
-            nf.u0 = std::min(au0, au1); nf.u1 = std::max(au0, au1);
-            nf.v0 = std::min(dv0, dv1); nf.v1 = std::max(dv0, dv1);
+            const auto au = remapAxis(f.u0, f.u1, alpha);
+            const auto dv = remapAxis(f.v0, f.v1, delta);
+            nf.u0 = au.first;  nf.u1 = au.second;
+            nf.v0 = dv.first;  nf.v1 = dv.second;
         }
         // cullface rotates with the face normal.
         if (f.cullDir >= 0 && f.cullDir < 6) {

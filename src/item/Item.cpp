@@ -7,6 +7,7 @@
 #include "item/ArmorItem.h"
 #include "item/FlintAndSteelItem.h"
 #include "item/EyeOfEnderItem.h"
+#include "item/ToolItem.h"
 
 #include <algorithm>
 
@@ -84,6 +85,38 @@ std::unique_ptr<Item> Item::forDefinition(
             if (shortName == std::string(mat.prefix) + "_" + kArmorSuffixes[slot]) {
                 return std::make_unique<ArmorItem>(
                     def.id, slot, mat.protection[slot], mat.toughness);
+            }
+        }
+    }
+    // Java ToolMaterials + PickaxeItem/AxeItem/ShovelItem/SwordItem/ShearsItem.
+    // Hoes stay plain Item: HoeItem does not override mining speed/effectiveness.
+    static const struct ToolMaterialInfo {
+        const char* prefix;
+        float speed;
+        int level;
+    } kToolMaterials[] = {
+        {"wooden", 2.0f, 0}, {"stone", 4.0f, 1}, {"iron", 6.0f, 2},
+        {"golden", 12.0f, 0}, {"diamond", 8.0f, 3},
+    };
+    static const struct ToolSuffixInfo {
+        const char* suffix;
+        ToolItem::Kind kind;
+    } kToolSuffixes[] = {
+        {"pickaxe", ToolItem::Kind::PICKAXE},
+        {"axe", ToolItem::Kind::AXE},
+        {"shovel", ToolItem::Kind::SHOVEL},
+        {"sword", ToolItem::Kind::SWORD},
+    };
+    if (shortName == "shears") {
+        return std::make_unique<ToolItem>(def.id, ToolItem::Kind::SHEARS,
+                                          1.0f, 0);
+    }
+    for (const auto& mat : kToolMaterials) {
+        for (const auto& tool : kToolSuffixes) {
+            if (shortName ==
+                std::string(mat.prefix) + "_" + tool.suffix) {
+                return std::make_unique<ToolItem>(def.id, tool.kind,
+                                                  mat.speed, mat.level);
             }
         }
     }

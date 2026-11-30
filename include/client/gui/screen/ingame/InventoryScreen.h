@@ -11,7 +11,8 @@ public:
     InventoryScreen(std::shared_ptr<inventory::PlayerInventory> inventory,
                     SlotChangedCallback onSlotChanged,
                     CloseCallback onClose,
-                    SlotClickCallback onSlotClick = {});
+                    SlotClickCallback onSlotClick = {},
+                    DropStackCallback onDropStack = {});
 
 protected:
     void drawBackground(const DrawContext& context) const override;

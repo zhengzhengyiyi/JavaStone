@@ -87,6 +87,8 @@ struct SavedWorldMetadata {
     long long lastPlayed = 0;
     bool hardcore = false;
     bool allowCommands = false;
+    // Java level.dat Difficulty: 0=peaceful 1=easy 2=normal 3=hard.
+    int difficulty = 2;
 };
 
 std::string resolvePlayerUuid(const std::string& username, const std::string& suppliedUuid = {});
@@ -107,7 +109,9 @@ public:
     void saveWorld(LevelProperties* levelProperties);
     bool saveWorld(std::int64_t worldSeed, const std::string& gameMode,
                    const std::string& levelName, int spawnX, int spawnY, int spawnZ,
-                   const std::string& playerUuid = {}, const SavedPlayerPosition* player = nullptr);
+                   const std::string& playerUuid = {}, const SavedPlayerPosition* player = nullptr,
+                   // -1 preserves whatever Difficulty level.dat already has.
+                   int difficulty = -1);
     // Chunk storage is per-dimension like Java's LevelStorage: the
     // overworld uses <world>/region, the Nether <world>/DIM-1/region.
     bool saveChunks(const network::WorldSnapshot& snapshot, std::int64_t lastUpdate = 0,
