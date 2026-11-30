@@ -18,7 +18,12 @@ public:
         STOP_RIDING_JUMP,
         OPEN_INVENTORY,
         START_FALL_FLYING,
-        PERFORM_RESPAWN
+        PERFORM_RESPAWN,
+        // Java moved respawn AND stats requests to ClientStatusC2SPacket
+        // (0x04): PERFORM_RESPAWN=0, REQUEST_STATS=1. Private-protocol only
+        // uses the sneak/sprint/fly modes; REQUEST_STATS is translated to
+        // the Java packet by JavaClientTranslator.
+        REQUEST_STATS
     };
 
     std::int32_t entityId = 1;

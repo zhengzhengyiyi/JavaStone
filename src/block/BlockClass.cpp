@@ -320,6 +320,7 @@ BlockTraits nonSolid() {
 } // namespace
 
 BlockTraits HorizontalBlock::traits() const { return nonSolid(); }
+BlockTraits MushroomBlock::traits() const { return {}; }
 BlockTraits WallBlock::traits() const { return nonSolid(); }
 BlockTraits PaneBlock::traits() const { return nonSolid(); }
 BlockTraits RailBlock::traits() const { return nonSolid(); }
@@ -362,6 +363,7 @@ const BlockClass& pick(const std::string& shortName) {
     static const FenceGateBlock kFenceGate;
     static const WallBlock kWall;
     static const FenceBlock kFence;
+    static const MushroomBlock kMushroom;
     static const PaneBlock kPane;
     static const SnowLayerBlock kSnow;
     static const FluidBlock kFluid;
@@ -381,6 +383,12 @@ const BlockClass& pick(const std::string& shortName) {
     // mark them opaqueCube, which made every face adjacent to cave_air
     // (stronghold interiors) get culled as if against a full cube.
     if (shortName == "cave_air" || shortName == "void_air") return kDecor;
+    // Java MushroomBlock (Material.WOOD): six exposure booleans drive the
+    // multipart blockstate; must win over the "_stem" pillar rule and the
+    // "brown_mushroom"/"red_mushroom" plant prefixes below.
+    if (shortName == "brown_mushroom_block" || shortName == "red_mushroom_block" ||
+        shortName == "mushroom_stem")
+        return kMushroom;
     if (shortName == "snow") return kSnow;
     if (shortName == "rail" || nameEndsWith(shortName, "_rail")) return kRail;
     if (shortName == "wall_torch" || nameEndsWith(shortName, "_wall_torch"))

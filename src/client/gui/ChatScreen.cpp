@@ -14,12 +14,14 @@ ChatScreen::ChatScreen(std::shared_ptr<client::network::ClientPlayNetworkHandler
                        std::string initialText,
                        bool autoSuggestions,
                        ChatHistoryProvider chatHistoryProvider,
-                       CommandSourceProvider commandSourceProvider)
+                       CommandSourceProvider commandSourceProvider,
+                       ChatLinkOpener chatLinkOpener)
     : Screen("chat")
     , networkHandler_(std::move(networkHandler))
     , onClose_(std::move(onClose))
     , chatHistoryProvider_(std::move(chatHistoryProvider))
     , commandSourceProvider_(std::move(commandSourceProvider))
+    , chatLinkOpener_(std::move(chatLinkOpener))
     , inputText_(std::move(initialText))
     , cursorPosition_(static_cast<int>(inputText_.size()))
     , autoSuggestions_(autoSuggestions) {
@@ -64,6 +66,7 @@ void ChatScreen::render(const DrawContext& context, double mouseX, double mouseY
     constexpr int maxVisibleSuggestions = 5;
     const int inputY = height_ - inputHeight - 4;
 
+    chatLinkRects_.clear();
     if (context.fill && context.text && chatHistoryProvider_) {
         const auto messages = chatHistoryProvider_();
         constexpr int historyFontScale = 2;
@@ -73,8 +76,14 @@ void ChatScreen::render(const DrawContext& context, double mouseX, double mouseY
         int displayed = 0;
         for (auto message = messages.rbegin(); message != messages.rend() && displayed < maxHistoryMessages;
              ++message, ++displayed, chatY -= historyRowHeight) {
-            context.fill(2, chatY - 2, width_ - 4, historyRowHeight, 0x80000000u);
-            context.text(*message, 4, chatY, 0xffffffffu, false, historyFontScale);
+            const std::string display = chatMessageDisplay(*message);
+            const int textWidth = context.textWidth
+                ? context.textWidth(display, historyFontScale)
+                : static_cast<int>(display.size()) * 6 * historyFontScale;
+            context.fill(2, chatY - 2, std::min(width_ - 4, textWidth + 6), historyRowHeight, 0x80000000u);
+            context.text(display, 4, chatY, 0xffffffffu, false, historyFontScale);
+            collectChatLinks(*message, 4, chatY - 2, historyRowHeight,
+                             historyFontScale, context, chatLinkRects_);
         }
     }
 
@@ -227,6 +236,43 @@ bool ChatScreen::charTyped(char character) {
 }
 
 bool ChatScreen::mouseClicked(double mouseX, double mouseY, int button) {
+    if (button == 0) {
+        const bool shiftDown = Render::Window::isKeyDownGlobal(GLFW_KEY_LEFT_SHIFT) ||
+                               Render::Window::isKeyDownGlobal(GLFW_KEY_RIGHT_SHIFT);
+        for (const ChatLinkRect& rect : chatLinkRects_) {
+            if (mouseX < rect.x || mouseX >= rect.x + rect.width ||
+                mouseY < rect.y || mouseY >= rect.y + rect.height) {
+                continue;
+            }
+            if (shiftDown) {
+                if (rect.insertion) {
+                    inputText_.insert(static_cast<std::size_t>(cursorPosition_), *rect.insertion);
+                    cursorPosition_ += static_cast<int>(rect.insertion->size());
+                    updateSuggestions();
+                }
+                return true;
+            }
+            if (!rect.clickable) continue;
+            switch (rect.action) {
+            case Texts::ClickEvent::Action::SUGGEST_COMMAND:
+                inputText_ = rect.value;
+                cursorPosition_ = static_cast<int>(inputText_.size());
+                updateSuggestions();
+                break;
+            case Texts::ClickEvent::Action::RUN_COMMAND:
+                if (networkHandler_) networkHandler_->sendChatMessage(rect.value);
+                break;
+            case Texts::ClickEvent::Action::OPEN_URL:
+                if (chatLinkOpener_) chatLinkOpener_(rect.value);
+                else openChatUrl(rect.value);
+                break;
+            case Texts::ClickEvent::Action::CHANGE_PAGE:
+            case Texts::ClickEvent::Action::OPEN_FILE:
+                break;
+            }
+            return true;
+        }
+    }
     if (button != 0 || suggestions_.empty() || mouseX < 4 || mouseX >= 4 + suggestionPanelWidth_ ||
         mouseY < suggestionPanelY_ || mouseY >= suggestionPanelY_ + suggestionPanelHeight_) {
         return false;

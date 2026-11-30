@@ -75,7 +75,10 @@ public:
     
     void load();
     void save();
-    
+
+    // gameDir/minecraft — where options.txt and per-player stats live.
+    std::filesystem::path dataDirectory() const { return optionsFile_.parent_path(); }
+
 private:
     std::filesystem::path optionsFile_;
     

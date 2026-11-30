@@ -61,6 +61,13 @@ void CommandManager::init() {
         [](const std::string& command, int cursorPos, const CommandSource& source) {
             return SummonCommand::suggest(command, cursorPos, source);
         }});
+    commands.push_back({"difficulty", {}, "Sets the world difficulty",
+        [](const CommandSource& source, const std::vector<std::string>& arguments) {
+            return DifficultyCommand::execute(source, arguments);
+        },
+        [](const std::string& command, int cursorPos, const CommandSource& source) {
+            return DifficultyCommand::suggest(command, cursorPos, source);
+        }});
 }
 
 CommandResult CommandManager::execute(const std::string& commandLine,

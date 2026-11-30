@@ -28,10 +28,12 @@ ChestScreen::ChestScreen(std::string title,
                          SlotChangedCallback onSlotChanged,
                          CloseCallback onClose,
                          int containerSlots,
-                         SlotClickCallback onSlotClick)
+                         SlotClickCallback onSlotClick,
+                         DropStackCallback onDropStack)
     : AbstractInventoryScreen(std::move(title), std::move(inventory),
                               std::move(onSlotChanged), std::move(onClose),
-                              false, std::move(onSlotClick)),
+                              false, std::move(onSlotClick),
+                              std::move(onDropStack)),
       chestItems_(std::move(chestItems)),
       containerSlots_(std::max(1, std::min(containerSlots, 54))),
       containerRows_((containerSlots_ + 8) / 9) {

@@ -67,6 +67,10 @@ void WorldRenderer::refreshAllChunks() {
     if (blockRenderer_) blockRenderer_->refreshAllChunks();
 }
 
+void WorldRenderer::setMipmaps(int levels) {
+    if (blockRenderer_) blockRenderer_->setMipmaps(levels);
+}
+
 void WorldRenderer::render(std::shared_ptr<const network::WorldSnapshot> world,
                            int width, int height,
                            double cameraX, double cameraY, double cameraZ, double cameraEyeHeight,
@@ -77,6 +81,7 @@ void WorldRenderer::render(std::shared_ptr<const network::WorldSnapshot> world,
                            const std::vector<std::shared_ptr<entity::PassiveAnimalEntity>>& animals,
                            const std::vector<std::shared_ptr<entity::ItemEntity>>& droppedItems,
                            const std::vector<RemotePlayerView>& remotePlayers,
+                           const RemotePlayerView* selfView,
                            bool hasBlockTarget, int targetX, int targetY, int targetZ,
                            bool hasBreakingTarget, int breakingX, int breakingY, int breakingZ,
                            int breakingStage, bool showEntityHitboxes) {
@@ -111,9 +116,18 @@ void WorldRenderer::render(std::shared_ptr<const network::WorldSnapshot> world,
     if (renderPlayer) {
         glEnable(GL_DEPTH_TEST);
         glDepthFunc(GL_LEQUAL);
+        // Third-person self: skin/armor/held items/head rotation come from
+        // the local inventory when the caller supplies a self view.
         playerRenderer_.render(viewProjection, playerX, playerY, playerZ, playerYaw,
                                limbAngle, limbDistance, playerSneaking,
-                               {}, {});
+                               selfView ? selfView->skinTexture : std::string{},
+                               selfView ? selfView->armor
+                                        : std::array<ArmorPieceView, 4>{},
+                               selfView ? selfView->mainHandItem : 0,
+                               selfView ? selfView->offHandItem : 0,
+                               selfView ? selfView->headYaw : 0.0f,
+                               selfView ? selfView->pitch : 0.0f,
+                               selfView ? selfView->hurtFlash : 0.0f);
         glDisable(GL_DEPTH_TEST);
     }
     // Other players (Java PlayerSpawn + entity movement + equipment).
@@ -125,7 +139,7 @@ void WorldRenderer::render(std::shared_ptr<const network::WorldSnapshot> world,
                                    remote.yaw, remote.limbAngle, remote.limbDistance,
                                    remote.sneaking, remote.skinTexture, remote.armor,
                                    remote.mainHandItem, remote.offHandItem,
-                                   remote.headYaw, remote.pitch);
+                                   remote.headYaw, remote.pitch, remote.hurtFlash);
         }
         glDisable(GL_DEPTH_TEST);
     }
@@ -216,9 +230,19 @@ void WorldRenderer::render(std::shared_ptr<const network::WorldSnapshot> world,
             appendBox(whiteVertices, item->getX() - half, item->getY() - half, item->getZ() - half,
                       item->getX() + half, item->getY() + half, item->getZ() + half);
         }
-        {
-            // Player hitbox: 0.6 wide, 1.8 tall (1.5 sneaking) — Java's
-            // PlayerEntity dimensions; eye height 1.62 standing.
+        for (const auto& remote : remotePlayers) {
+            // Java PlayerEntity dimensions: 0.6 wide, 1.8 tall (1.5
+            // sneaking); the look line follows headYaw/pitch.
+            constexpr double half = 0.3;
+            const double height = remote.sneaking ? 1.5 : 1.8;
+            appendBox(whiteVertices, remote.x - half, remote.y, remote.z - half,
+                      remote.x + half, remote.y + height, remote.z + half);
+            appendLivingMarkers(remote.x, remote.y, remote.z, remote.headYaw,
+                                remote.pitch, 0.6, 1.62);
+        }
+        // Own hitbox only when the body is actually rendered — in first
+        // person the camera sits inside it and the box just clutters the view.
+        if (renderPlayer) {
             constexpr double halfWidth = 0.3;
             const double height = playerSneaking ? 1.5 : 1.8;
             appendBox(whiteVertices, playerX - halfWidth, playerY, playerZ - halfWidth,

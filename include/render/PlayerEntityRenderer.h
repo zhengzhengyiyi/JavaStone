@@ -40,7 +40,8 @@ public:
                 const std::string& skinTexture = {},
                 const std::array<ArmorPieceView, 4>& armor = {},
                 int mainHandItem = 0, int offHandItem = 0,
-                float headYaw = 0.0f, float headPitch = 0.0f);
+                float headYaw = 0.0f, float headPitch = 0.0f,
+                float hurtFlash = 0.0f);
     void renderFirstPersonHand(const Camera::Matrix4& projection,
                                int mainHandItem, int offHandItem, float swingProgress);
     void shutdown();

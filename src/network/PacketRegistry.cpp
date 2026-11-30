@@ -16,6 +16,7 @@
 #include "network/packet/SpawnEntityS2CPacket.h"
 #include "network/packet/TeleportEntityS2CPacket.h"
 #include "network/packet/UpdateHealthS2CPacket.h"
+#include "network/packet/ExperienceBarUpdateS2CPacket.h"
 #include "network/packet/KeepAliveS2CPacket.h"
 #include "network/packet/KeepAliveC2SPacket.h"
 #include "network/packet/PlayerInteractBlockC2CPacket.h"
@@ -43,6 +44,7 @@
 #include "network/packet/CraftingCursorS2CPacket.h"
 #include "network/packet/SetCraftingSlotC2SPacket.h"
 #include "network/packet/CraftResultC2SPacket.h"
+#include "network/packet/DropItemStackC2SPacket.h"
 
 namespace network {
 
@@ -103,6 +105,11 @@ void initializePacketRegistry() {
     registry.registerPacket(NetworkState::PLAY, NetworkSide::CLIENTBOUND, 0x7C,
         []() -> std::unique_ptr<Packet> {
             return std::make_unique<packet::s2c::play::EntityPositionS2CPacket>();
+        });
+
+    registry.registerPacket(NetworkState::PLAY, NetworkSide::CLIENTBOUND, 0x47,
+        []() -> std::unique_ptr<Packet> {
+            return std::make_unique<packet::s2c::play::ExperienceBarUpdateS2CPacket>();
         });
 
     registry.registerPacket(NetworkState::PLAY, NetworkSide::CLIENTBOUND, 0x48,
@@ -280,6 +287,12 @@ void initializePacketRegistry() {
     registry.registerPacket(NetworkState::PLAY, NetworkSide::SERVERBOUND, 0x83,
         []() -> std::unique_ptr<Packet> {
             return std::make_unique<packet::c2s::play::CraftResultC2SPacket>();
+        });
+
+    // Private C++ extension: drop a cursor/slot stack as an item entity.
+    registry.registerPacket(NetworkState::PLAY, NetworkSide::SERVERBOUND, 0x84,
+        []() -> std::unique_ptr<Packet> {
+            return std::make_unique<packet::c2s::play::DropItemStackC2SPacket>();
         });
 
     // Bundled Java NetworkState reference catalog. Entries below are comments

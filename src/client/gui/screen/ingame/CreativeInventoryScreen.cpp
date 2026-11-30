@@ -76,10 +76,12 @@ CreativeInventoryScreen::CreativeInventoryScreen(
     std::shared_ptr<inventory::PlayerInventory> inventory,
     SlotChangedCallback onSlotChanged,
     CloseCallback onClose,
-    SlotClickCallback onSlotClick)
+    SlotClickCallback onSlotClick,
+    DropStackCallback onDropStack)
     : AbstractInventoryScreen("", std::move(inventory),
                               std::move(onSlotChanged), std::move(onClose),
-                              true, std::move(onSlotClick)) {
+                              true, std::move(onSlotClick),
+                              std::move(onDropStack)) {
 }
 
 void CreativeInventoryScreen::init(int width, int height) {
@@ -264,7 +266,7 @@ bool CreativeInventoryScreen::keyPressed(int key) {
         // TextFieldWidget): ESC closes, Backspace edits, everything else is
         // typed through charTyped.
         if (key == GLFW_KEY_ESCAPE) {
-            if (onClose_) onClose_();
+            requestClose();
         } else if (key == GLFW_KEY_BACKSPACE && !searchText_.empty()) {
             searchText_.pop_back();
             slots_ = buildSlots();

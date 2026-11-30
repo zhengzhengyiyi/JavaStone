@@ -13,6 +13,9 @@ namespace network::packet::s2c::play {
 class ChatMessageS2CPacket final : public Packet {
 public:
     std::string message;
+    // Original Java text-component JSON, when the server sent one. Kept so
+    // the client can preserve click events instead of only flattened text.
+    std::string componentJson;
     std::int32_t type = 0;
 
     void read(PacketByteBuf& buf) override;

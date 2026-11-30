@@ -1,5 +1,7 @@
 #include "client/gui/screen/ingame/CraftingScreen.h"
 
+#include "inventory/ItemRegistry.h"
+#include "stat/Stats.h"
 #include "world/RecipeManager.h"
 
 #include <GLFW/glfw3.h>
@@ -18,10 +20,12 @@ CraftingScreen::CraftingScreen(std::string title,
                                CraftCallback onCraft,
                                CloseCursorCallback onCloseCursor,
                                CloseCallback onClose,
-                               SlotClickCallback onSlotClick)
+                               SlotClickCallback onSlotClick,
+                               DropStackCallback onDropStack)
     : AbstractInventoryScreen(std::move(title), std::move(inventory),
                               std::move(onSlotChanged), std::move(onClose),
-                              false, std::move(onSlotClick)),
+                              false, std::move(onSlotClick),
+                              std::move(onDropStack)),
       grid_(std::move(grid)),
       result_(std::move(result)),
       onCraft_(std::move(onCraft)),
@@ -114,6 +118,10 @@ void CraftingScreen::craft() {
     }
     const world::CraftingMatch match = world::RecipeManager::matchCrafting(grid_);
     if (!match.valid || match.result.item != result_.item) return;
+
+    // Java StatType.CRAFTED counts result items (stack size) per craft.
+    if (const auto* def = inventory::ItemRegistry::byId(match.result.item))
+        stat::record("crafted", def->identifier, match.result.count);
 
     inventory::ItemStack carried = cursorStack_.isEmpty()
         ? match.result

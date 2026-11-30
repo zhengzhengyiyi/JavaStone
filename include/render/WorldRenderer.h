@@ -37,6 +37,8 @@ struct RemotePlayerView {
     // Held items: internal item ids, 0 = empty (Java EquipmentSlot 0/1).
     int mainHandItem = 0;
     int offHandItem = 0;
+    // Java LivingEntityRenderer hurt overlay: 1.0 while hurtTime > 0.
+    float hurtFlash = 0.0f;
 };
 
 class WorldRenderer {
@@ -47,6 +49,7 @@ public:
     void initialize(const std::filesystem::path& assetRoot);
     void markChunkDirty(int chunkX, int chunkZ);
     void refreshAllChunks();
+    void setMipmaps(int levels);
     void render(std::shared_ptr<const network::WorldSnapshot> world, int width, int height,
                 double cameraX, double cameraY, double cameraZ, double cameraEyeHeight,
                 float cameraYaw, float cameraPitch, float fieldOfView,
@@ -56,6 +59,7 @@ public:
                 const std::vector<std::shared_ptr<entity::PassiveAnimalEntity>>& animals,
                 const std::vector<std::shared_ptr<entity::ItemEntity>>& droppedItems,
                 const std::vector<RemotePlayerView>& remotePlayers,
+                const RemotePlayerView* selfView,
                 bool hasBlockTarget, int targetX, int targetY, int targetZ,
                 bool hasBreakingTarget, int breakingX, int breakingY, int breakingZ,
                 int breakingStage, bool showEntityHitboxes);

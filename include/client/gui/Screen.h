@@ -18,6 +18,9 @@ struct DrawContext {
     std::function<int(const std::string&, int)> textWidth;
     std::function<void(const std::string&, int, int, int, int, int, int, int, int, int, int, unsigned int)> image;
     std::function<void(const std::string&, const std::string&, const std::string&, int, int, int)> blockItem;
+    // Vanilla crosshair: icons.png (0,0,15,15) at 3x with inverted blending.
+    // Args: screen center x, y.
+    std::function<void(int, int)> crosshair;
     // Renders the 3D player model into a screen-space rect (inventory preview).
     // Args: x, y, width, height (pixels), yawDegrees.
     std::function<void(int, int, int, int, float)> playerModel;
@@ -184,6 +187,9 @@ public:
     // Mirrors Java's Screen.shouldPause(): when false the world keeps
     // simulating while this screen is open (e.g. inventory screens).
     virtual bool pausesGame() const { return true; }
+    // When false MinecraftClient skips its always-on FPS/MEM overlay — the
+    // in-game screen uses this to avoid doubling up with the F3 debug HUD.
+    virtual bool showsPerformanceOverlay() const { return true; }
 
     virtual bool mouseClicked(double mouseX, double mouseY, int button);
     virtual bool mouseMoved(double mouseX, double mouseY);

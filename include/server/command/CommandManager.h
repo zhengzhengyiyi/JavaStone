@@ -6,6 +6,7 @@
 #include "server/command/GameModeCommand.h"
 #include "server/command/GiveCommand.h"
 #include "server/command/KillCommand.h"
+#include "server/command/DifficultyCommand.h"
 
 #include <string>
 #include <vector>

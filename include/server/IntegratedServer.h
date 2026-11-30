@@ -56,7 +56,8 @@ public:
     void attachHandler(std::shared_ptr<::server::network::ServerPlayNetworkHandler> handler);
     void configureAutosave(std::shared_ptr<::world::WorldSaveHandler> saveHandler,
                            std::string playerUuid, std::string gameMode,
-                           std::string levelName, int spawnX, int spawnY, int spawnZ);
+                           std::string levelName, int spawnX, int spawnY, int spawnZ,
+                           int difficulty = 2);
 
     // Update player position (for command source and chunk sending)
     void updatePlayerPosition(double x, double y, double z,
@@ -177,6 +178,13 @@ private:
     void handleSetCraftingSlot(int slot, const inventory::ItemStack& stack);
     void handleCraftResult(const inventory::ItemStack& carried);
     void handleCloseContainer();
+    // Java PlayerEntity.dropSelectedItem (Q key): remove from the held
+    // hotbar slot and spawn the item entity.
+    void dropSelectedItem(bool dropAll);
+    // Private-protocol DropItemStackC2SPacket: spawn an item entity for a
+    // stack the client dropped from a cursor/screen (Java Container.close /
+    // SlotActionType.THROW).
+    void handleDropItemStack(const inventory::ItemStack& stack);
     void savePersistedChests();
     void loadPersistedChests();
     std::mutex chestMutex_;
@@ -283,6 +291,18 @@ private:
     // Java: LivingEntity food stats — health/food/saturation synced via
     // HealthUpdateS2CPacket. Guarded by playerStateMutex_.
     item::PlayerVitals playerVitals_;
+    // Java HungerManager state + world difficulty (level.dat Difficulty).
+    // difficulty_: 0=peaceful 1=easy 2=normal 3=hard (atomic — the command
+    // source lambda can run on the network thread while animalLoop ticks).
+    // exhaustionLevel_/foodStarvationTimer_/hunger positions are only
+    // touched inside tickPlayerVitals on the animal thread.
+    std::atomic<int> difficulty_{2};
+    float exhaustionLevel_ = 0.0f;
+    int foodStarvationTimer_ = 0;
+    int peacefulTickCounter_ = 0;
+    double hungerLastX_ = 0.0;
+    double hungerLastZ_ = 0.0;
+    bool hungerPosInit_ = false;
     // Item currently being "used" (eat/drink timer), like Java's
     // itemUseTimeLeft / activeItemStack.
     int usingItemId_ = 0;

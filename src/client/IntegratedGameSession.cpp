@@ -34,11 +34,12 @@ void IntegratedGameSession::start(
     double playerX, double playerY, double playerZ,
     float playerYaw, float playerPitch,
     const ::world::SavedPlayerPosition* savedPlayer,
-    ::world::Dimension dimension) {
+    ::world::Dimension dimension, int difficulty) {
     ::network::initializePacketRegistry();
     state_->server->initialize(worldSeed, std::move(biomeLookup));
     state_->server->configureAutosave(std::move(saveHandler), playerUuid,
-        std::move(gameMode), std::move(levelName), worldSpawnX, worldSpawnY, worldSpawnZ);
+        std::move(gameMode), std::move(levelName), worldSpawnX, worldSpawnY, worldSpawnZ,
+        difficulty);
     state_->server->setSavedPlayer(playerUuid, playerX, playerY, playerZ,
                                    playerYaw, playerPitch, true, dimension);
     if (savedPlayer) state_->server->loadSavedInventory(*savedPlayer);

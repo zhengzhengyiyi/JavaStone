@@ -10,6 +10,7 @@
 #include "network/packet/BlockUpdateS2CPacket.h"
 #include "network/packet/GameStateChangeS2CPacket.h"
 #include "network/packet/UpdateHealthS2CPacket.h"
+#include "network/packet/ExperienceBarUpdateS2CPacket.h"
 #include "network/packet/DroppedItemSpawnS2CPacket.h"
 #include "network/packet/RemotePlayerSpawnS2CPacket.h"
 #include "network/packet/DimensionChangeS2CPacket.h"
@@ -26,6 +27,8 @@
 #include "network/packet/MapUpdateS2CPacket.h"
 #include "network/packet/EntityVelocityS2CPacket.h"
 #include "network/packet/EntitySetHeadYawS2CPacket.h"
+#include "network/packet/EntityStatusS2CPacket.h"
+#include "network/packet/StatisticsS2CPacket.h"
 #include "network/packet/ExplosionS2CPacket.h"
 #include "network/packet/UnloadChunkS2CPacket.h"
 #include "network/packet/RequestCommandCompletionsC2SPacket.h"
@@ -107,11 +110,13 @@ public:
     void onEntitySpawn(const ::network::packet::s2c::play::EntitySpawnS2CPacket& packet);
     void onEntityDespawn(const ::network::packet::s2c::play::EntityDespawnS2CPacket& packet);
     void onHealthUpdate(const ::network::packet::s2c::play::HealthUpdateS2CPacket& packet);
+    void onExperienceUpdate(const ::network::packet::s2c::play::ExperienceBarUpdateS2CPacket& packet);
     void onDroppedItemSpawn(const ::network::packet::s2c::play::DroppedItemSpawnS2CPacket& packet);
     void onBossBar(const ::network::packet::s2c::play::BossBarS2CPacket& packet);
 
-    // Callback for UI to receive chat messages
-    void setChatMessageCallback(std::function<void(const std::string&)> callback);
+    // Callback for UI to receive chat messages. componentJson carries the
+    // original Java text component when available (empty for plain text).
+    void setChatMessageCallback(std::function<void(const std::string&, const std::string&)> callback);
 
     // Callback for UI to receive chunk data (dimension is the world::Dimension
     // ordinal carried by ChunkDataS2CPacket so stale chunks can be dropped).
@@ -133,11 +138,15 @@ public:
     // Entity head-yaw look direction (Java EntitySetHeadYawS2CPacket); remote
     // player heads turn independently of the body.
     void setEntityHeadYawCallback(std::function<void(const ::network::packet::s2c::play::EntitySetHeadYawS2CPacket&)> callback);
+    // Entity status events (Java EntityStatusS2CPacket 0x1B); statuses
+    // 2/33/36/37/44 mark the entity as hurt for the red damage flash.
+    void setEntityStatusCallback(std::function<void(const ::network::packet::s2c::play::EntityStatusS2CPacket&)> callback);
     void setEntitySpawnCallback(std::function<void(const ::network::packet::s2c::play::EntitySpawnS2CPacket&)> callback);
     void setEntityDespawnCallback(std::function<void(const ::network::packet::s2c::play::EntityDespawnS2CPacket&)> callback);
     void setInventorySlotUpdateCallback(std::function<void(int, const inventory::ItemStack&)> callback);
     void setHeldItemChangeCallback(std::function<void(int)> callback);
     void setHealthUpdateCallback(std::function<void(float, int, float, int)> callback);
+    void setExperienceUpdateCallback(std::function<void(float, int, int)> callback);
     void setDroppedItemSpawnCallback(std::function<void(const ::network::packet::s2c::play::DroppedItemSpawnS2CPacket&)> callback);
     void setRemotePlayerSpawnCallback(std::function<void(const ::network::packet::s2c::play::RemotePlayerSpawnS2CPacket&)> callback);
     void setBossBarCallback(std::function<void(const ::network::packet::s2c::play::BossBarS2CPacket&)> callback);
@@ -163,10 +172,13 @@ public:
     void setEntityEquipmentCallback(std::function<void(const ::network::packet::s2c::play::EntityEquipmentS2CPacket&)> callback);
     // Filled-map pixel updates (Java MapUpdateS2CPacket).
     void setMapUpdateCallback(std::function<void(const ::network::packet::s2c::play::MapUpdateS2CPacket&)> callback);
+    // Server-pushed player statistics (Java StatisticsS2CPacket 0x07, the
+    // reply to ClientStatusC2SPacket REQUEST_STATS).
+    void setStatisticsCallback(std::function<void(const ::network::packet::s2c::play::StatisticsS2CPacket&)> callback);
 
 private:
     SendPacketCallback sendPacket_;
-    std::function<void(const std::string&)> chatMessageCallback_;
+    std::function<void(const std::string&, const std::string&)> chatMessageCallback_;
     std::function<void(int, int, const std::vector<std::uint16_t>&, const std::vector<std::uint8_t>&, int)> chunkDataCallback_;
     std::function<void(double, double, double, float, float, int)> playerPositionCallback_;
     std::function<void(const ::network::packet::s2c::play::GameJoinS2CPacket&)> gameJoinCallback_;
@@ -176,11 +188,14 @@ private:
     std::function<void(const ::network::packet::s2c::play::EntityPositionS2CPacket&)> entityPositionCallback_;
     std::function<void(const ::network::packet::s2c::play::EntityVelocityS2CPacket&)> entityVelocityCallback_;
     std::function<void(const ::network::packet::s2c::play::EntitySetHeadYawS2CPacket&)> entityHeadYawCallback_;
+    std::function<void(const ::network::packet::s2c::play::EntityStatusS2CPacket&)> entityStatusCallback_;
+    std::function<void(const ::network::packet::s2c::play::StatisticsS2CPacket&)> statisticsCallback_;
     std::function<void(const ::network::packet::s2c::play::EntitySpawnS2CPacket&)> entitySpawnCallback_;
     std::function<void(const ::network::packet::s2c::play::EntityDespawnS2CPacket&)> entityDespawnCallback_;
     std::function<void(int, const inventory::ItemStack&)> inventorySlotUpdateCallback_;
     std::function<void(int)> heldItemChangeCallback_;
     std::function<void(float, int, float, int)> healthUpdateCallback_;
+    std::function<void(float, int, int)> experienceUpdateCallback_;
     std::function<void(const ::network::packet::s2c::play::DroppedItemSpawnS2CPacket&)> droppedItemSpawnCallback_;
     std::function<void(const ::network::packet::s2c::play::RemotePlayerSpawnS2CPacket&)> remotePlayerSpawnCallback_;
     std::function<void(const ::network::packet::s2c::play::DimensionChangeS2CPacket&)> dimensionChangeCallback_;

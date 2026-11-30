@@ -28,7 +28,8 @@ public:
                double playerX, double playerY, double playerZ,
                float playerYaw = 0.0f, float playerPitch = 0.0f,
                const ::world::SavedPlayerPosition* savedPlayer = nullptr,
-               ::world::Dimension dimension = ::world::Dimension::Overworld);
+               ::world::Dimension dimension = ::world::Dimension::Overworld,
+               int difficulty = 2);
     std::shared_ptr<IntegratedClient> getClient() const;
 
 private:

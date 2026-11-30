@@ -33,7 +33,17 @@ bool ClientPlayerEntity::isOnGround() const { return onGround_; }
 float ClientPlayerEntity::getLimbAngle() const { return limbAngle_; }
 float ClientPlayerEntity::getLimbDistance() const { return limbDistance_; }
 
+// Java LivingEntity.swingHand: starts the arm-swing animation.
+void ClientPlayerEntity::swingHand() { handSwingTicks_ = 8; }
+// Same progress curve the renderer used when the counter lived in the
+// screen: 0 at swing start rising toward 1 as the ticks run out.
+float ClientPlayerEntity::getHandSwingProgress() const {
+    return handSwingTicks_ > 0
+        ? 1.0f - static_cast<float>(handSwingTicks_) / 8.0f : 0.0f;
+}
+
 void ClientPlayerEntity::tickMovement(const ClientWorld& world) {
+    if (handSwingTicks_ > 0) --handSwingTicks_;
     // Java LivingEntity.tickMovement: per-axis velocity components below
     // 0.003 are zeroed every tick before travel, so residual drift decays
     // to exactly zero instead of persisting forever.
@@ -139,8 +149,11 @@ void ClientPlayerEntity::tickMovement(const ClientWorld& world) {
         sprintToggled_ = false;
     }
 
-    // Sprint when toggled AND there's movement
-    const bool isSprinting = sprintToggled_ && hasMovement && !sneakDown_;
+    // Sprint when toggled AND there's movement. Java gates sprinting on
+    // hungerManager.getFoodLevel() > 6 (or allowFlying in creative/
+    // spectator) — dropping to 6 shanks or fewer stops the sprint.
+    const bool canSprint = foodLevel_ > 6 || creative_ || spectator_;
+    const bool isSprinting = sprintToggled_ && hasMovement && !sneakDown_ && canSprint;
 
     // Java LivingEntity.travel: water gets its own movement branch — much
     // weaker acceleration than land/air, and creative flight is exempt.
@@ -225,25 +238,26 @@ void ClientPlayerEntity::tickMovement(const ClientWorld& world) {
     setPosition(x_ + movement.movement.x, y_ + movement.movement.y, z_ + movement.movement.z);
     onGround_ = movement.onGround;
     // TEMP DEBUG: detect move() producing a penetrating position.
-    if (world.doesNotCollide(getBoundingBox())) {
-        static int clipLog = 0;
-        if (clipLog++ < 60) {
-            const Math::Box& cb = getBoundingBox();
-            std::fprintf(stderr,
-                "[ClipDbg] pos=(%.10f,%.10f,%.10f) box=(%.10f,%.10f,%.10f)-(%.10f,%.10f,%.10f) "
-                "vel=(%.3f,%.3f,%.3f) mv=(%.10f,%.10f,%.10f) og=%d vcol=%d hcol=%d\n",
-                x_, y_, z_, cb.x1, cb.y1, cb.z1, cb.x2, cb.y2, cb.z2,
-                velocity_.x, velocity_.y, velocity_.z,
-                movement.movement.x, movement.movement.y, movement.movement.z,
-                movement.onGround ? 1 : 0,
-                movement.verticalCollision ? 1 : 0,
-                movement.horizontalCollision ? 1 : 0);
-        }
-    }
+    // if (world.doesNotCollide(getBoundingBox())) {
+    //     static int clipLog = 0;
+    //     if (clipLog++ < 60) {
+    //         const Math::Box& cb = getBoundingBox();
+    //         std::fprintf(stderr,
+    //             "[ClipDbg] pos=(%.10f,%.10f,%.10f) box=(%.10f,%.10f,%.10f)-(%.10f,%.10f,%.10f) "
+    //             "vel=(%.3f,%.3f,%.3f) mv=(%.10f,%.10f,%.10f) og=%d vcol=%d hcol=%d\n",
+    //             x_, y_, z_, cb.x1, cb.y1, cb.z1, cb.x2, cb.y2, cb.z2,
+    //             velocity_.x, velocity_.y, velocity_.z,
+    //             movement.movement.x, movement.movement.y, movement.movement.z,
+    //             movement.onGround ? 1 : 0,
+    //             movement.verticalCollision ? 1 : 0,
+    //             movement.horizontalCollision ? 1 : 0);
+    //     }
+    // }
     // Java Entity.move zeroes velocity per-axis only when that axis's
-    // movement was blocked by collision; vertical velocity is NEVER zeroed
-    // on landing — gravity keeps accumulating (the vanilla quirk where
-    // standing still builds fall speed).
+    // movement was blocked by collision; vanilla never zeroes Y on landing,
+    // so fall speed accumulates while standing. We deliberately deviate:
+    // velocity.y is reset while onGround_ (see the gravity step below) so
+    // walking off a ledge starts the fall from ~0 instead of terminal speed.
     if (movement.horizontalCollision) {
         if (movement.movement.x != movementVelocity.x) velocity_.x = 0.0;
         if (movement.movement.z != movementVelocity.z) velocity_.z = 0.0;
@@ -271,12 +285,18 @@ void ClientPlayerEntity::tickMovement(const ClientWorld& world) {
     } else {
         velocity_.x *= groundFactor;
         velocity_.z *= groundFactor;
-        // Java LivingEntity.travel land branch applies gravity EVERY tick —
-        // even while standing on the ground (vy converges to ~-3.9). Only
-        // when the block below isn't loaded client-side does it fall back
-        // to a fixed -0.1 (or 0 below y=0). Creative flight is exempt.
+        // Java LivingEntity.travel applies gravity every tick — even while
+        // standing on the ground — and Entity.move never clears Y on
+        // landing, so vanilla vy converges to ~-3.9 and a walk-off drops at
+        // terminal speed on the first tick. Deviation: while onGround_ we
+        // reset vy to a single tick of gravity so falls start slow and
+        // accelerate normally. The reset value must stay < 0 —
+        // ClientWorld::move only reports onGround when the downward move
+        // is blocked by collision. Creative flight is exempt.
         if (!(creative_ && creativeFlying_)) {
-            if (world.isGroundBlockLoaded(getBoundingBox())) {
+            if (onGround_) {
+                velocity_.y = -kGravity * kAirDrag;
+            } else if (world.isGroundBlockLoaded(getBoundingBox())) {
                 velocity_.y = (velocity_.y - kGravity) * kAirDrag;
             } else {
                 velocity_.y = (y_ > 0.0 ? -0.1 : 0.0) * kAirDrag;
@@ -404,7 +424,8 @@ void ClientPlayerEntity::addVelocity(double x, double y, double z) {
 
 bool ClientPlayerEntity::isSprinting() const {
     const bool hasMovement = inputForward_ || inputBackward_ || inputLeft_ || inputRight_;
-    return sprintToggled_ && hasMovement && !sneakDown_;
+    const bool canSprint = foodLevel_ > 6 || creative_ || spectator_;
+    return sprintToggled_ && hasMovement && !sneakDown_ && canSprint;
 }
 bool ClientPlayerEntity::isSneaking() const { return sneakDown_; }
 

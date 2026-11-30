@@ -30,12 +30,14 @@ AbstractInventoryScreen::AbstractInventoryScreen(
     SlotChangedCallback onSlotChanged,
     CloseCallback onClose,
     bool creative,
-    SlotClickCallback onSlotClick)
+    SlotClickCallback onSlotClick,
+    DropStackCallback onDropStack)
     : Screen(std::move(title))
     , inventory_(std::move(inventory))
     , onSlotChanged_(std::move(onSlotChanged))
     , onClose_(std::move(onClose))
     , onSlotClick_(std::move(onSlotClick))
+    , onDropStack_(std::move(onDropStack))
     , creative_(creative) {
 }
 
@@ -236,31 +238,51 @@ bool AbstractInventoryScreen::mouseScrolled(double amount) {
     return true;
 }
 
+void AbstractInventoryScreen::requestClose() {
+    // Java ContainerScreen.removed -> Container.close: a stack still held on
+    // the cursor is dropped as an item entity instead of being lost.
+    if (!cursorStack_.isEmpty() && onDropStack_) {
+        onDropStack_(cursorStack_);
+        cursorStack_ = inventory::ItemStack();
+    }
+    if (onClose_) onClose_();
+}
+
 bool AbstractInventoryScreen::keyPressed(int key) {
     if (key == GLFW_KEY_E || key == GLFW_KEY_ESCAPE) {
-        if (onClose_) onClose_();
+        requestClose();
         return true;
     }
     // Number keys swap the hovered slot with a hotbar slot (Java SWAP).
-    if (key >= GLFW_KEY_1 && key <= GLFW_KEY_9) {
+    // Java's handleHotbarKeyPressed ignores the keys while the cursor
+    // holds a stack or no slot is focused.
+    if (cursorStack_.isEmpty() && hoveredViewIndex_ >= 0 &&
+        hoveredViewIndex_ < static_cast<int>(slots_.size()) &&
+        slots_[hoveredViewIndex_].slotIndex >= 0 &&
+        key >= GLFW_KEY_1 && key <= GLFW_KEY_9) {
         const int idx = key - GLFW_KEY_1;
         const int wIdx = hotbarWindowIndex(idx);
-        if (onSlotClick_ && hoveredViewIndex_ >= 0 &&
-            hoveredViewIndex_ < static_cast<int>(slots_.size()) &&
-            slots_[hoveredViewIndex_].slotIndex >= 0) {
+        if (onSlotClick_) {
             // Server-authoritative: Java sends ClickWindow SWAP with the
             // hotbar index as `button` and the hovered slot as `slot`.
             onSlotClick_(slots_[hoveredViewIndex_].slotIndex, idx, 2, cursorStack_);
             return true;
         }
-        const inventory::ItemStack hotbar = getSlotStack(wIdx);
-        setSlotStack(wIdx, cursorStack_);
-        cursorStack_ = hotbar;
+        // Java SWAP exchanges the focused slot's stack with the hotbar slot;
+        // the cursor is empty here so it stays untouched.
+        const int hoveredSlot = slots_[hoveredViewIndex_].slotIndex;
+        const inventory::ItemStack hoveredStack = getSlotStack(hoveredSlot);
+        const inventory::ItemStack hotbarStack = getSlotStack(wIdx);
+        setSlotStack(wIdx, hoveredStack);
+        setSlotStack(hoveredSlot, hotbarStack);
         syncSlot(wIdx);
+        syncSlot(hoveredSlot);
         return true;
     }
     // Q drops the hovered stack (Java THROW): plain Q drops one, Ctrl+Q all.
-    if (key == GLFW_KEY_Q && hoveredViewIndex_ >= 0 &&
+    // Java's server ignores THROW while the cursor holds a stack, and the
+    // local prediction below would desync — skip the key entirely then.
+    if (key == GLFW_KEY_Q && cursorStack_.isEmpty() && hoveredViewIndex_ >= 0 &&
         hoveredViewIndex_ < static_cast<int>(slots_.size()) &&
         slots_[hoveredViewIndex_].slotIndex >= 0) {
         const int windowSlot = slots_[hoveredViewIndex_].slotIndex;
@@ -273,6 +295,9 @@ bool AbstractInventoryScreen::keyPressed(int key) {
         inventory::ItemStack stack = getSlotStack(windowSlot);
         if (!stack.isEmpty()) {
             const int dropped = dropAll ? stack.count : 1;
+            if (onDropStack_) {
+                onDropStack_(inventory::ItemStack(stack.item, dropped, stack.damage));
+            }
             stack.count -= dropped;
             if (stack.count <= 0) stack = inventory::ItemStack();
             setSlotStack(windowSlot, stack);

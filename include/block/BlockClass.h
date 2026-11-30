@@ -136,6 +136,14 @@ public:
 // Java: FenceBlock — same connection mask as a wall.
 class FenceBlock : public WallBlock {};
 
+// Java: MushroomBlock — the same six neighbour booleans as a wall
+// (north/east/south/west/up/down, true = face exposed), but a solid
+// full cube for collision like Material.WOOD blocks.
+class MushroomBlock : public WallBlock {
+public:
+    BlockTraits traits() const override;
+};
+
 // Java: PaneBlock (glass_pane, iron_bars, ...) — connections + waterlogged.
 class PaneBlock : public BlockClass {
 public:

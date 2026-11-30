@@ -22,7 +22,8 @@ public:
                 SlotChangedCallback onSlotChanged,
                 CloseCallback onClose,
                 int containerSlots = 27,
-                SlotClickCallback onSlotClick = {});
+                SlotClickCallback onSlotClick = {},
+                DropStackCallback onDropStack = {});
 
     // Live chest contents (server is authoritative; local edits mirror them).
     const ChestItems& chestItems() const { return chestItems_; }

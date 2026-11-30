@@ -71,6 +71,9 @@ public:
                         double velocityX, double velocityY, double velocityZ);
     bool isDead() const { return dead_; }
     bool isHurt() const { return hurtTime_ > 0; }
+    // Java LivingEntity.handleStatus hurt events (EntityStatusS2CPacket):
+    // sets the red-flash timer without touching health.
+    void triggerHurtFlash() { if (!dead_) hurtTime_ = 10; }
     bool isOnGround() const { return onGround_; }
     double getVelocityX() const { return velocityX_; }
     double getVelocityY() const { return velocityY_; }

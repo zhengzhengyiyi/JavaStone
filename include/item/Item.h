@@ -17,6 +17,10 @@ namespace server::world {
 class ServerWorld;
 }
 
+namespace block {
+struct BlockDefinition;
+}
+
 namespace item {
 
 // Java: ActionResult — PASS lets other hands/logic try, FAIL stops,
@@ -120,6 +124,15 @@ public:
     // Java: Item.finishUsing — called when maxUseTime elapses.
     // Default consumes one item and applies the food component.
     virtual void finishUsing(ItemUsageContext& context);
+
+    // Java: Item.getMiningSpeed / Item.isEffectiveOn — tool-dependent block
+    // breaking speed and the 30-vs-100 break-progress divisor.
+    virtual float getMiningSpeed(const block::BlockDefinition& /*block*/) const {
+        return 1.0f;
+    }
+    virtual bool isEffectiveOn(const block::BlockDefinition& /*block*/) const {
+        return false;
+    }
 
     // Java ArmorItem: which armor slot this equips into (-1 = not armor),
     // plus protection points and toughness for damage reduction.

@@ -40,6 +40,8 @@ void ServerPlayNetworkHandler::handlePacket(const ::network::Packet& packet) {
         onCraftResult(*craftResult);
     } else if (auto closeContainer = dynamic_cast<const ::network::packet::c2s::play::CloseContainerC2SPacket*>(&packet)) {
         onCloseContainer(*closeContainer);
+    } else if (auto dropStack = dynamic_cast<const ::network::packet::c2s::play::DropItemStackC2SPacket*>(&packet)) {
+        onDropItemStack(*dropStack);
     } else if (auto command = dynamic_cast<const ::network::packet::c2s::play::ClientCommandC2SPacket*>(&packet)) {
         onClientCommand(*command);
     } else if (auto interactEntity = dynamic_cast<const ::network::packet::c2s::play::PlayerInteractEntityC2SPacket*>(&packet)) {
@@ -124,7 +126,23 @@ void ServerPlayNetworkHandler::onRequestChunks(
 void ServerPlayNetworkHandler::onPlayerAction(
     const ::network::packet::c2s::play::PlayerActionC2SPacket& packet) {
     using Action = ::network::packet::c2s::play::PlayerActionC2SPacket::Action;
-    if (!hasPlayerPosition_ || gameModeId_ == 2 || gameModeId_ == 3) return;
+    if (!hasPlayerPosition_ || gameModeId_ == 3) return;
+
+    // Non-positional actions (drop/swap/release) carry BlockPos.ORIGIN —
+    // the block-distance check below only applies to destroy actions.
+    // Adventure mode may drop, swap and release but not break blocks.
+    switch (packet.action) {
+    case Action::DROP_ALL_ITEMS:
+    case Action::DROP_ITEM:
+    case Action::SWAP_HELD_ITEMS:
+    case Action::RELEASE_USE_ITEM:
+        if (playerActionCallback_) playerActionCallback_(packet);
+        return;
+    default:
+        break;
+    }
+    if (gameModeId_ == 2) return;
+
     const double dx = playerX_ - (packet.blockX + 0.5);
     const double dy = playerY_ - (packet.blockY + 0.5) + 1.5;
     const double dz = playerZ_ - (packet.blockZ + 0.5);
@@ -230,6 +248,15 @@ void ServerPlayNetworkHandler::onCloseContainer(
     if (closeContainerCallback_) closeContainerCallback_();
 }
 
+void ServerPlayNetworkHandler::onDropItemStack(
+    const ::network::packet::c2s::play::DropItemStackC2SPacket& packet) {
+    // Spectators can't drop items (Java ServerPlayerEntity.isSpectator).
+    if (gameModeId_ == 3) return;
+    const inventory::ItemStack& stack = packet.stack;
+    if (stack.item < 0 || stack.count <= 0 || stack.count > 64) return;
+    if (dropItemStackCallback_) dropItemStackCallback_(stack);
+}
+
 void ServerPlayNetworkHandler::onClientCommand(
     const ::network::packet::c2s::play::ClientCommandC2SPacket& packet) {
     using Mode = ::network::packet::c2s::play::ClientCommandC2SPacket::Mode;
@@ -245,11 +272,11 @@ void ServerPlayNetworkHandler::onClientCommand(
 void ServerPlayNetworkHandler::onPlayerInteractEntity(
     const ::network::packet::c2s::play::PlayerInteractEntityC2SPacket& packet) {
     using InteractionType = ::network::packet::c2s::play::PlayerInteractEntityC2SPacket::InteractionType;
-    ::util::Logger::info("Net", "InteractEntity id=" + std::to_string(packet.entityId) +
-        " type=" + std::to_string(static_cast<int>(packet.type)) +
-        " hasPos=" + std::string(hasPlayerPosition_ ? "1" : "0") +
-        " gm=" + std::to_string(gameModeId_) +
-        " cb=" + std::string(entityAttackCallback_ ? "1" : "0"));
+    // ::util::Logger::info("Net", "InteractEntity id=" + std::to_string(packet.entityId) +
+    //     " type=" + std::to_string(static_cast<int>(packet.type)) +
+    //     " hasPos=" + std::string(hasPlayerPosition_ ? "1" : "0") +
+    //     " gm=" + std::to_string(gameModeId_) +
+    //     " cb=" + std::string(entityAttackCallback_ ? "1" : "0"));
     if (!hasPlayerPosition_ || gameModeId_ == 3 || packet.type != InteractionType::ATTACK ||
         !entityAttackCallback_) return;
 
@@ -349,6 +376,10 @@ void ServerPlayNetworkHandler::setCraftResultCallback(CraftResultCallback callba
 
 void ServerPlayNetworkHandler::setCloseContainerCallback(CloseContainerCallback callback) {
     closeContainerCallback_ = std::move(callback);
+}
+
+void ServerPlayNetworkHandler::setDropItemStackCallback(DropItemStackCallback callback) {
+    dropItemStackCallback_ = std::move(callback);
 }
 
 void ServerPlayNetworkHandler::setEntityAttackCallback(EntityAttackCallback callback) {

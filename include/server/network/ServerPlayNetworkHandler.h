@@ -16,12 +16,14 @@
 #include "network/packet/CloseContainerC2SPacket.h"
 #include "network/packet/SetCraftingSlotC2SPacket.h"
 #include "network/packet/CraftResultC2SPacket.h"
+#include "network/packet/DropItemStackC2SPacket.h"
 #include "network/Packet.h"
 #include "inventory/ItemStack.h"
 #include "server/command/CommandManager.h"
 
 #include <functional>
 #include <array>
+#include <atomic>
 #include <chrono>
 #include <optional>
 #include <string>
@@ -48,6 +50,7 @@ public:
     using CraftingSlotCallback = std::function<void(int, const inventory::ItemStack&)>;
     using CraftResultCallback = std::function<void(const inventory::ItemStack&)>;
     using CloseContainerCallback = std::function<void()>;
+    using DropItemStackCallback = std::function<void(const inventory::ItemStack&)>;
     using EntityAttackCallback = std::function<bool(int, float, float, float, bool, bool, bool)>;
     using RespawnCallback = std::function<void()>;
 
@@ -73,12 +76,16 @@ public:
     void onSetCraftingSlot(const ::network::packet::c2s::play::SetCraftingSlotC2SPacket& packet);
     void onCraftResult(const ::network::packet::c2s::play::CraftResultC2SPacket& packet);
     void onCloseContainer(const ::network::packet::c2s::play::CloseContainerC2SPacket& packet);
+    void onDropItemStack(const ::network::packet::c2s::play::DropItemStackC2SPacket& packet);
 
     // Outgoing: send messages to client
     void sendChatMessage(const std::string& message);
     void setPlayerName(std::string playerName);
     void setGameModeId(int gameModeId);
     int gameModeId() const { return gameModeId_; }
+    // ClientCommandC2SPacket START/STOP_SPRINTING state — read by
+    // IntegratedServer's hunger tick for movement exhaustion.
+    bool isSprinting() const { return sprinting_; }
 
     // Send any packet to client
     void sendPacket(std::shared_ptr<::network::Packet> packet);
@@ -96,6 +103,7 @@ public:
     void setCraftingSlotCallback(CraftingSlotCallback callback);
     void setCraftResultCallback(CraftResultCallback callback);
     void setCloseContainerCallback(CloseContainerCallback callback);
+    void setDropItemStackCallback(DropItemStackCallback callback);
     void setEntityAttackCallback(EntityAttackCallback callback);
     void setRespawnCallback(RespawnCallback callback);
 
@@ -115,6 +123,7 @@ private:
     CraftingSlotCallback craftingSlotCallback_;
     CraftResultCallback craftResultCallback_;
     CloseContainerCallback closeContainerCallback_;
+    DropItemStackCallback dropItemStackCallback_;
     EntityAttackCallback entityAttackCallback_;
     RespawnCallback respawnCallback_;
     double playerX_ = 0.0;
@@ -125,7 +134,9 @@ private:
     bool hasPlayerPosition_ = false;
     int gameModeId_ = 0;
     bool sneaking_ = false;
-    bool sprinting_ = false;
+    // Written on the packet-dispatch thread, read by the animal/vitals
+    // thread — atomic to avoid a data race.
+    std::atomic<bool> sprinting_{false};
     bool onGround_ = false;
     double fallDistance_ = 0.0;
     std::chrono::steady_clock::time_point lastAttackTime_{};

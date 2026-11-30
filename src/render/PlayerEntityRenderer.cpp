@@ -76,6 +76,74 @@ void appendBox(std::vector<float>& vertices, float minX, float minY, float minZ,
                u + depth + width, v, u + depth + width + width, v + depth, tr, tg, tb);
 }
 
+// Emits one quad with Java model Box/Quad's exact UV assignment: corner i
+// gets (k,j), j gets (i,j), k gets (i,l), l gets (k,l) in texture pixels.
+// Java's v counts skin rows from the top; our texcoords count from the
+// bottom (1 - v/64) because TextureManager flips the image on upload.
+void appendJavaFace(std::vector<float>& vertices,
+                    const std::array<Position, 4>& positions,
+                    float u0, float v0, float u1, float v1,
+                    float tr = 1.0f, float tg = 1.0f, float tb = 1.0f) {
+    constexpr float textureScale = 1.0f / 64.0f;
+    const float left = u0 * textureScale;
+    const float right = u1 * textureScale;
+    const float firstV = 1.0f - v0 * textureScale;
+    const float secondV = 1.0f - v1 * textureScale;
+    appendVertex(vertices, positions[0], right, firstV, tr, tg, tb);
+    appendVertex(vertices, positions[1], left, firstV, tr, tg, tb);
+    appendVertex(vertices, positions[2], left, secondV, tr, tg, tb);
+    appendVertex(vertices, positions[0], right, firstV, tr, tg, tb);
+    appendVertex(vertices, positions[2], left, secondV, tr, tg, tb);
+    appendVertex(vertices, positions[3], right, secondV, tr, tg, tb);
+}
+
+// Port of Java's model Box: the six polygons with their exact vertex order
+// and texture rects. Needed for the first-person arm, whose cuboid uses
+// Java's raw y-down model coordinates — appendBox assumes our y-up body
+// convention and would flip the arm skin vertically.
+void appendArmBox(std::vector<float>& vertices,
+                  float minX, float minY, float minZ,
+                  float maxX, float maxY, float maxZ,
+                  int u, int v, int width, int height, int depth,
+                  float tr = 1.0f, float tg = 1.0f, float tb = 1.0f) {
+    constexpr float pixel = 1.0f / 16.0f;
+    const auto corner = [&](float x, float y, float z) {
+        return Position{x * pixel, y * pixel, z * pixel};
+    };
+    const Position a = corner(minX, minY, minZ);
+    const Position b = corner(maxX, minY, minZ);
+    const Position c = corner(maxX, maxY, minZ);
+    const Position d = corner(minX, maxY, minZ);
+    const Position e = corner(minX, minY, maxZ);
+    const Position f = corner(maxX, minY, maxZ);
+    const Position g = corner(maxX, maxY, maxZ);
+    const Position h = corner(minX, maxY, maxZ);
+    const int xSize = width, ySize = height, zSize = depth;
+    // +x face
+    appendJavaFace(vertices, {f, b, c, g},
+                   u + zSize + xSize, v + zSize,
+                   u + zSize + xSize + zSize, v + zSize + ySize, tr, tg, tb);
+    // -x face
+    appendJavaFace(vertices, {a, e, h, d},
+                   u, v + zSize, u + zSize, v + zSize + ySize, tr, tg, tb);
+    // yMin face
+    appendJavaFace(vertices, {f, e, a, b},
+                   u + zSize, v, u + zSize + xSize, v + zSize, tr, tg, tb);
+    // yMax face (Java authors this cap with reversed v)
+    appendJavaFace(vertices, {c, d, h, g},
+                   u + zSize + xSize, v + zSize,
+                   u + zSize + xSize + xSize, v, tr, tg, tb);
+    // zMin face
+    appendJavaFace(vertices, {b, a, d, c},
+                   u + zSize, v + zSize, u + zSize + xSize, v + zSize + ySize,
+                   tr, tg, tb);
+    // zMax face
+    appendJavaFace(vertices, {e, f, g, h},
+                   u + zSize + xSize + zSize, v + zSize,
+                   u + zSize + xSize + zSize + xSize, v + zSize + ySize,
+                   tr, tg, tb);
+}
+
 void rotatePart(std::vector<float>& vertices, std::size_t firstVertex, float pivotX, float pivotY,
                 float pitch) {
     const float cosine = std::cos(pitch);
@@ -237,11 +305,11 @@ void appendArmInto(std::vector<float>& vertices, bool leftHand,
                    const Mat4& total) {
     const std::size_t firstVertex = vertices.size();
     if (leftHand) {
-        appendBox(vertices, -1.0f, -2.0f, -2.0f, 3.0f, 10.0f, 2.0f,
-                  32, 48, 4, 12, 4);
+        appendArmBox(vertices, -1.0f, -2.0f, -2.0f, 3.0f, 10.0f, 2.0f,
+                     32, 48, 4, 12, 4);
     } else {
-        appendBox(vertices, -3.0f, -2.0f, -2.0f, 1.0f, 10.0f, 2.0f,
-                  40, 16, 4, 12, 4);
+        appendArmBox(vertices, -3.0f, -2.0f, -2.0f, 1.0f, 10.0f, 2.0f,
+                     40, 16, 4, 12, 4);
     }
     transformHandVertices(vertices, firstVertex, total);
 }
@@ -481,6 +549,7 @@ layout (location = 0) in vec3 position;
 layout (location = 1) in vec2 textureCoordinate;
 layout (location = 2) in vec3 blockTint;
 uniform mat4 viewProjection;
+uniform float hurtFlash;
 out vec2 uv;
 out vec3 tint;
 void main() {
@@ -493,10 +562,14 @@ void main() {
 in vec2 uv;
 in vec3 tint;
 uniform sampler2D blockTexture;
+uniform float hurtFlash;
 out vec4 fragmentColor;
 void main() {
     vec4 texel = texture(blockTexture, uv);
     if (texel.a < 0.1) discard;
+    // Java LivingEntityRenderer hurt overlay: red tint at 30% while
+    // hurtTime > 0 (same mix as PassiveAnimalRenderer).
+    texel.rgb = mix(texel.rgb, vec3(1.0, 0.0, 0.0), 0.3 * hurtFlash);
     fragmentColor = vec4(texel.rgb * tint, texel.a);
 }
 )glsl";
@@ -523,7 +596,8 @@ void PlayerEntityRenderer::render(const Camera::Matrix4& viewProjection,
                                   const std::string& skinTexture,
                                   const std::array<ArmorPieceView, 4>& armor,
                                   int mainHandItem, int offHandItem,
-                                  float headYaw, float headPitch) {
+                                  float headYaw, float headPitch,
+                                  float hurtFlash) {
     if (!program_ || !textures_) return;
     ensureGpuResources();
 
@@ -546,18 +620,19 @@ void PlayerEntityRenderer::render(const Camera::Matrix4& viewProjection,
         }
     }
     // Java LivingEntityRenderer: head turns by (headYaw - bodyYaw) and nods
-    // by pitch, independently of the body. Head + hat layer = first 384
-    // floats of the model vertex buffer.
+    // by pitch, independently of the body. Head + hat layer = first 576
+    // floats of the model vertex buffer (2 boxes x 288 floats).
     if (headYaw != 0.0f || headPitch != 0.0f) {
         float netHeadYaw = headYaw - yaw;
         while (netHeadYaw > 180.0f) netHeadYaw -= 360.0f;
         while (netHeadYaw < -180.0f) netHeadYaw += 360.0f;
-        rotateHeadVertices(vertices, 0, 384, netHeadYaw, headPitch);
+        rotateHeadVertices(vertices, 0, 576, netHeadYaw, headPitch);
     }
     transformModelToWorld(vertices, x, y, z, yaw);
 
     program_->use();
     program_->setUniform("blockTexture", 0);
+    program_->setUniform("hurtFlash", hurtFlash);
     program_->setUniformMatrix4("viewProjection", viewProjection.data());
     // skinTexture is an absolute path to a downloaded skin PNG; empty falls
     // back to the bundled steve.png.
@@ -595,12 +670,12 @@ void PlayerEntityRenderer::render(const Camera::Matrix4& viewProjection,
             buildArmorVertices(piece, limbAngle, limbDistance, sneaking);
         if (armorVertices.empty()) continue;
         // Helmet/head-layer armor is part of the head model in Java and
-        // turns with it (first two boxes = head + hat shell).
+        // turns with it (first two boxes = head + hat shell, 576 floats).
         if (piece.slot == 5 && (headYaw != 0.0f || headPitch != 0.0f)) {
             float netHeadYaw = headYaw - yaw;
             while (netHeadYaw > 180.0f) netHeadYaw -= 360.0f;
             while (netHeadYaw < -180.0f) netHeadYaw += 360.0f;
-            rotateHeadVertices(armorVertices, 0, 384, netHeadYaw, headPitch);
+            rotateHeadVertices(armorVertices, 0, 576, netHeadYaw, headPitch);
         }
         transformModelToWorld(armorVertices, x, y, z, yaw);
         if (!textures_->getTexture(piece.texture)) {
@@ -616,17 +691,22 @@ void PlayerEntityRenderer::render(const Camera::Matrix4& viewProjection,
         drawVertices(armorVertices);
     }
 
-    // Held items (Java ItemRenderer third-person): the item sits at the
-    // bottom of the swinging arm. Model space: shoulder pivot, arm-swing
-    // rotation about X, hand offset, then the model JSON's
-    // display.thirdperson_* transform — same composition the first-person
-    // path uses, in the character's model space.
+    // Held items (Java HeldItemFeatureRenderer + ItemRenderer): after the
+    // arm swing the item gets rotateX(-90) * rotateY(180) *
+    // translate(±1/16, 0.125, -0.625), then the model JSON's
+    // display.thirdperson_* transform (ModelTransformation.applyGl) and
+    // finally translate(-0.5,-0.5,-0.5) which centers the [0,1] baked item
+    // model (ItemRenderer.renderItemAndGlow). Sneaking drops the item by
+    // 0.2 first. The tail maps item space -> arm space. Our model space
+    // mirrors Java's in Y about the neck line (y = 1.5), but our shoulder
+    // pivot sits 0.5 blocks higher than Java's mapped pivot, so arm-frame
+    // coords map as q' = (x, -y, z) + (0, -0.5, 0).
     auto drawHeldItem = [&](int itemId, bool leftHand) {
         const HeldItemTextures texturesFor = heldItemTexturesFor(itemId);
         if (texturesFor.top.empty() && texturesFor.side.empty()) return;
         const inventory::ItemDisplayTransform xf =
             inventory::thirdPersonDisplayTransform(itemId, leftHand);
-        Mat4 local;
+        Mat4 display = matTranslate(0.0f, 0.0f, 0.0f);
         if (xf.valid) {
             float tx = xf.translation[0], ty = xf.translation[1], tz = xf.translation[2];
             float rx = xf.rotation[0], ry = xf.rotation[1], rz = xf.rotation[2];
@@ -635,16 +715,27 @@ void PlayerEntityRenderer::render(const Camera::Matrix4& viewProjection,
                 ry = -ry;
                 rz = -rz;
             }
-            local = matTranslate(tx / 16.0f, ty / 16.0f, tz / 16.0f);
+            display = matTranslate(tx / 16.0f, ty / 16.0f, tz / 16.0f);
             const Mat4 rotation = matMultiply(
                 matMultiply(matRotateX(rx), matRotateY(ry)), matRotateZ(rz));
-            local = matMultiply(local, rotation);
-            local = matMultiply(local,
-                                matScale(xf.scale[0], xf.scale[1], xf.scale[2]));
-        } else {
-            local = matTranslate(0.0f, 0.0f, 0.02f);
-            local = matMultiply(local, matRotateX(-60.0f));
+            display = matMultiply(display, rotation);
+            display = matMultiply(display,
+                                  matScale(xf.scale[0], xf.scale[1], xf.scale[2]));
         }
+        // Java op order (each post-multiplied op applies earlier to the
+        // vertex): sneak translate, Rx(-90), Ry(180), hand offset, display
+        // transform, then the -0.5 item-model centering.
+        Mat4 tail = matTranslate(0.0f, 0.0f, 0.0f);
+        if (sneaking) tail = matMultiply(tail, matTranslate(0.0f, 0.2f, 0.0f));
+        tail = matMultiply(tail, matRotateX(-90.0f));
+        tail = matMultiply(tail, matRotateY(180.0f));
+        tail = matMultiply(tail,
+            matTranslate(leftHand ? -1.0f / 16.0f : 1.0f / 16.0f, 0.125f, -0.625f));
+        tail = matMultiply(tail, display);
+        tail = matMultiply(tail, matTranslate(-0.5f, -0.5f, -0.5f));
+        const Mat4 mirror = matMultiply(matTranslate(0.0f, -0.5f, 0.0f),
+                                        matScale(1.0f, -1.0f, 1.0f));
+        tail = matMultiply(mirror, tail);
         // Arm-swing angle matches buildAnimatedPlayerModel: rotatePart is
         // called with -swingPitch (radians); matRotateX takes degrees.
         constexpr float pi = 3.14159265358979323846f;
@@ -655,13 +746,9 @@ void PlayerEntityRenderer::render(const Camera::Matrix4& viewProjection,
         const float thetaDeg = -armPitch * 180.0f / pi;
         const float shoulderX = (leftHand ? 5.0f : -5.0f) / 16.0f;
         const float shoulderY = 30.0f / 16.0f;
-        // Hand sits at the bottom of the arm (arm box y 12..24px, pivot 30px).
-        const float handX = leftHand ? 0.0625f : -0.0625f;
-        const float handY = -1.1f;
         Mat4 total = matTranslate(shoulderX, shoulderY, 0.0f);
         total = matMultiply(total, matRotateX(thetaDeg));
-        total = matMultiply(total, matTranslate(handX, handY, 0.0f));
-        total = matMultiply(total, local);
+        total = matMultiply(total, tail);
 
         auto drawItemPass = [&](std::vector<float>& verts, const std::string& tex) {
             if (verts.empty() || tex.empty()) return;
@@ -681,12 +768,12 @@ void PlayerEntityRenderer::render(const Camera::Matrix4& viewProjection,
         };
         if (texturesFor.sprite) {
             std::vector<float> quad;
-            if (xf.valid) appendUnitItemQuad(quad); else appendItemQuad(quad, 0.15f);
+            appendUnitItemQuad(quad);
             drawItemPass(quad, texturesFor.top);
             return;
         }
         std::vector<float> caps, sides;
-        if (xf.valid) appendUnitItemCube(caps, sides); else appendItemCube(caps, sides, 0.12f);
+        appendUnitItemCube(caps, sides);
         drawItemPass(sides, texturesFor.side);
         drawItemPass(caps, texturesFor.top);
     };
@@ -706,6 +793,8 @@ void PlayerEntityRenderer::renderFirstPersonHand(const Camera::Matrix4& projecti
 
     program_->use();
     program_->setUniform("blockTexture", 0);
+    // The first-person hand is not part of the hurt overlay in Java.
+    program_->setUniform("hurtFlash", 0.0f);
     program_->setUniformMatrix4("viewProjection", projection.data());
 
     auto drawVertices = [&](const std::vector<float>& verts, const char* texture) {

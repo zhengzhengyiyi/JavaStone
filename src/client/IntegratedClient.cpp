@@ -63,7 +63,7 @@ void IntegratedClient::connectToRemote(::network::ClientConnection& connection) 
     }
 }
 
-void IntegratedClient::setChatMessageCallback(std::function<void(const std::string&)> callback) {
+void IntegratedClient::setChatMessageCallback(std::function<void(const std::string&, const std::string&)> callback) {
     networkHandler_->setChatMessageCallback(std::move(callback));
 }
 
