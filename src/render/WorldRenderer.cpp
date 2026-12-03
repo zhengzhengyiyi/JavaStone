@@ -36,6 +36,28 @@ void main() {
 }
 )glsl";
 
+// Sphere-vs-frustum test matching PassiveAnimalRenderer's per-entity cull:
+// projects the sphere centre into clip space and inflates the box by the
+// sphere radius projected onto each clip axis.
+bool isSphereVisible(const Camera::Matrix4& matrix,
+                     double cx, double cy, double cz, double radius) {
+    const auto& m = matrix;
+    const float px = static_cast<float>(cx), py = static_cast<float>(cy),
+                pz = static_cast<float>(cz);
+    const float clipX = m[0] * px + m[4] * py + m[8] * pz + m[12];
+    const float clipY = m[1] * px + m[5] * py + m[9] * pz + m[13];
+    const float clipZ = m[2] * px + m[6] * py + m[10] * pz + m[14];
+    const float clipW = m[3] * px + m[7] * py + m[11] * pz + m[15];
+    if (clipW <= 0.0f) return false;
+    const float r = static_cast<float>(radius);
+    const float marginX = r * std::sqrt(m[0] * m[0] + m[4] * m[4] + m[8] * m[8]);
+    const float marginY = r * std::sqrt(m[1] * m[1] + m[5] * m[5] + m[9] * m[9]);
+    const float marginZ = r * std::sqrt(m[2] * m[2] + m[6] * m[6] + m[10] * m[10]);
+    return !(clipX < -clipW - marginX || clipX > clipW + marginX ||
+             clipY < -clipW - marginY || clipY > clipW + marginY ||
+             clipZ < -clipW - marginZ || clipZ > clipW + marginZ);
+}
+
 }
 
 WorldRenderer::WorldRenderer() = default;
@@ -56,6 +78,7 @@ void WorldRenderer::initialize(const std::filesystem::path& assetRoot) {
     playerRenderer_.initialize(assetRoot);
     passiveAnimalRenderer_.initialize(assetRoot);
     itemEntityRenderer_.initialize(assetRoot);
+    itemFrameRenderer_.initialize(assetRoot);
     initialized_ = true;
 }
 
@@ -73,6 +96,7 @@ void WorldRenderer::setMipmaps(int levels) {
 
 void WorldRenderer::render(std::shared_ptr<const network::WorldSnapshot> world,
                            int width, int height,
+                           const Render::RenderEnvironment& renderEnv,
                            double cameraX, double cameraY, double cameraZ, double cameraEyeHeight,
                            float cameraYaw, float cameraPitch, float fieldOfView,
                            double playerX, double playerY, double playerZ, float playerYaw,
@@ -92,9 +116,11 @@ void WorldRenderer::render(std::shared_ptr<const network::WorldSnapshot> world,
     blockRenderer_->setBreakingOverlay(hasBreakingTarget ? breakingX : 0,
         hasBreakingTarget ? breakingY : 0, hasBreakingTarget ? breakingZ : 0,
         hasBreakingTarget ? breakingStage : -1);
-    blockRenderer_->render(world, width, height, cameraPitch, viewProjection);
+    blockRenderer_->render(world, width, height, renderEnv, cameraPitch, viewProjection);
     passiveAnimalRenderer_.render(viewProjection, cameraX, cameraY + cameraEyeHeight,
                                   cameraZ, animals);
+    itemFrameRenderer_.render(viewProjection, cameraX, cameraY + cameraEyeHeight,
+                              cameraZ, animals);
     if (!droppedItems.empty()) {
         // Billboard basis from the same yaw/pitch convention as Camera.
         constexpr float pi = 3.14159265358979323846f;
@@ -111,7 +137,9 @@ void WorldRenderer::render(std::shared_ptr<const network::WorldSnapshot> world,
             right[1] * forward[2] - right[2] * forward[1],
             right[2] * forward[0] - right[0] * forward[2],
             right[0] * forward[1] - right[1] * forward[0]};
-        itemEntityRenderer_.render(viewProjection, right, up, droppedItems);
+        const double itemCamY = cameraY + cameraEyeHeight;
+        itemEntityRenderer_.render(viewProjection, right, up,
+                                   cameraX, itemCamY, cameraZ, droppedItems);
     }
     if (renderPlayer) {
         glEnable(GL_DEPTH_TEST);
@@ -127,19 +155,35 @@ void WorldRenderer::render(std::shared_ptr<const network::WorldSnapshot> world,
                                selfView ? selfView->offHandItem : 0,
                                selfView ? selfView->headYaw : 0.0f,
                                selfView ? selfView->pitch : 0.0f,
-                               selfView ? selfView->hurtFlash : 0.0f);
+                               selfView ? selfView->hurtFlash : 0.0f,
+                               true);
         glDisable(GL_DEPTH_TEST);
     }
     // Other players (Java PlayerSpawn + entity movement + equipment).
     if (!remotePlayers.empty()) {
         glEnable(GL_DEPTH_TEST);
         glDepthFunc(GL_LEQUAL);
+        const double camY = cameraY + cameraEyeHeight;
         for (const auto& remote : remotePlayers) {
+            // Frustum cull: entity-dense servers track hundreds of players;
+            // off-screen ones cost a full model rebuild + several draw
+            // calls each otherwise. Sphere covers the 0.6x1.8 player box.
+            if (!isSphereVisible(viewProjection, remote.x, remote.y + 0.9,
+                                 remote.z, 1.0)) continue;
+            // Distance LOD: past ~64 blocks (the nametag cutoff) armor and
+            // held items are sub-pixel anyway — body only.
+            const double ddx = remote.x - cameraX;
+            const double ddy = remote.y - camY;
+            const double ddz = remote.z - cameraZ;
+            const bool fullDetail =
+                ddx * ddx + ddy * ddy + ddz * ddz <= 64.0 * 64.0;
             playerRenderer_.render(viewProjection, remote.x, remote.y, remote.z,
                                    remote.yaw, remote.limbAngle, remote.limbDistance,
                                    remote.sneaking, remote.skinTexture, remote.armor,
-                                   remote.mainHandItem, remote.offHandItem,
-                                   remote.headYaw, remote.pitch, remote.hurtFlash);
+                                   fullDetail ? remote.mainHandItem : 0,
+                                   fullDetail ? remote.offHandItem : 0,
+                                   remote.headYaw, remote.pitch, remote.hurtFlash,
+                                   fullDetail);
         }
         glDisable(GL_DEPTH_TEST);
     }
@@ -331,6 +375,7 @@ void WorldRenderer::render(std::shared_ptr<const network::WorldSnapshot> world,
 void WorldRenderer::shutdown() {
     passiveAnimalRenderer_.shutdown();
     itemEntityRenderer_.shutdown();
+    itemFrameRenderer_.shutdown();
     playerRenderer_.shutdown();
     if (blockRenderer_) blockRenderer_->shutdown();
     blockRenderer_.reset();

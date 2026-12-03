@@ -7,6 +7,7 @@
 #include "network/packet/EntitiesDestroyS2CPacket.h"
 #include "network/packet/InventoryS2CPacket.h"
 #include "network/packet/ContainerSlotUpdateS2CPacket.h"
+#include "network/packet/ContainerPropertyUpdateS2CPacket.h"
 #include "network/packet/DroppedItemSpawnS2CPacket.h"
 #include "network/packet/RemotePlayerSpawnS2CPacket.h"
 #include "network/packet/CloseContainerS2CPacket.h"
@@ -19,6 +20,8 @@
 #include "network/packet/OpenCraftingTableS2CPacket.h"
 #include "network/packet/CraftingResultS2CPacket.h"
 #include "network/packet/CraftingCursorS2CPacket.h"
+#include "network/packet/OpenMerchantS2CPacket.h"
+#include "network/packet/EntityVariantS2CPacket.h"
 #include "network/packet/ResourcePackSendS2CPacket.h"
 #include "network/packet/MapUpdateS2CPacket.h"
 #include "network/packet/KeepAliveC2SPacket.h"
@@ -91,6 +94,8 @@ void ClientPlayNetworkHandler::handlePacket(const ::network::Packet& packet) {
         if (entityStatusCallback_) entityStatusCallback_(*entityStatus);
     } else if (auto statistics = dynamic_cast<const ::network::packet::s2c::play::StatisticsS2CPacket*>(&packet)) {
         if (statisticsCallback_) statisticsCallback_(*statistics);
+    } else if (auto worldTime = dynamic_cast<const ::network::packet::s2c::play::WorldTimeUpdateS2CPacket*>(&packet)) {
+        if (worldTimeCallback_) worldTimeCallback_(worldTime->time, worldTime->timeOfDay);
     } else if (auto entitySpawn = dynamic_cast<const ::network::packet::s2c::play::EntitySpawnS2CPacket*>(&packet)) {
         onEntitySpawn(*entitySpawn);
     } else if (auto entityDespawn = dynamic_cast<const ::network::packet::s2c::play::EntityDespawnS2CPacket*>(&packet)) {
@@ -108,7 +113,9 @@ void ClientPlayNetworkHandler::handlePacket(const ::network::Packet& packet) {
             containerInventoryCallback_(inventory->syncId, inventory->slots);
         } else if (inventorySlotUpdateCallback_) {
             for (const auto& entry : inventory->slots) {
-                if (entry.first >= 0 && entry.first < inventory::PlayerInventory::SLOT_COUNT &&
+                // SLOT_COUNT..SLOT_COUNT+4 are the player container's 2x2
+                // crafting pseudo-slots (Java window slots 0-4).
+                if (entry.first >= 0 && entry.first < inventory::PlayerInventory::SLOT_COUNT + 5 &&
                     entry.second.count >= 0 && entry.second.count <= 64) {
                     inventorySlotUpdateCallback_(entry.first, entry.second);
                 }
@@ -117,15 +124,19 @@ void ClientPlayNetworkHandler::handlePacket(const ::network::Packet& packet) {
     } else if (auto slotUpdate = dynamic_cast<const ::network::packet::s2c::play::ContainerSlotUpdateS2CPacket*>(&packet)) {
         if (slotUpdate->syncId != 0 && containerSlotUpdateCallback_ &&
             slotUpdate->stack.count >= 0 && slotUpdate->stack.count <= 64) {
-            containerSlotUpdateCallback_(slotUpdate->slot, slotUpdate->stack);
+            containerSlotUpdateCallback_(slotUpdate->syncId, slotUpdate->slot,
+                                         slotUpdate->stack);
         } else if (slotUpdate->syncId == 0 &&
-                   slotUpdate->slot >= 0 && slotUpdate->slot < inventory::PlayerInventory::SLOT_COUNT &&
+                   slotUpdate->slot >= 0 && slotUpdate->slot < inventory::PlayerInventory::SLOT_COUNT + 5 &&
                    slotUpdate->stack.count >= 0 && slotUpdate->stack.count <= 64 &&
                    inventorySlotUpdateCallback_) {
             inventorySlotUpdateCallback_(slotUpdate->slot, slotUpdate->stack);
         }
     } else if (auto containerClose = dynamic_cast<const ::network::packet::s2c::play::CloseContainerS2CPacket*>(&packet)) {
         if (containerCloseCallback_) containerCloseCallback_(containerClose->syncId);
+    } else if (auto propertyUpdate = dynamic_cast<const ::network::packet::s2c::play::ContainerPropertyUpdateS2CPacket*>(&packet)) {
+        if (containerPropertyUpdateCallback_)
+            containerPropertyUpdateCallback_(*propertyUpdate);
     } else if (auto guiConfirm = dynamic_cast<const ::network::packet::s2c::play::ConfirmGuiActionS2CPacket*>(&packet)) {
         // Java locks container input until the client echoes this confirm.
         auto reply = std::make_shared<::network::packet::c2s::play::ConfirmGuiActionC2SPacket>();
@@ -162,10 +173,20 @@ void ClientPlayNetworkHandler::handlePacket(const ::network::Packet& packet) {
         if (remotePlayerSpawnCallback_) remotePlayerSpawnCallback_(*remotePlayer);
     } else if (auto itemSpawn = dynamic_cast<const ::network::packet::s2c::play::DroppedItemSpawnS2CPacket*>(&packet)) {
         onDroppedItemSpawn(*itemSpawn);
+    } else if (auto frameUpdate = dynamic_cast<const ::network::packet::s2c::play::ItemFrameUpdateS2CPacket*>(&packet)) {
+        onItemFrameUpdate(*frameUpdate);
     } else if (auto dimensionChange = dynamic_cast<const ::network::packet::s2c::play::DimensionChangeS2CPacket*>(&packet)) {
         if (dimensionChangeCallback_) dimensionChangeCallback_(*dimensionChange);
     } else if (auto bossBar = dynamic_cast<const ::network::packet::s2c::play::BossBarS2CPacket*>(&packet)) {
         onBossBar(*bossBar);
+    } else if (auto display = dynamic_cast<const ::network::packet::s2c::play::ScoreboardDisplayS2CPacket*>(&packet)) {
+        if (scoreboardDisplayCallback_) scoreboardDisplayCallback_(*display);
+    } else if (auto objective = dynamic_cast<const ::network::packet::s2c::play::ScoreboardObjectiveS2CPacket*>(&packet)) {
+        if (scoreboardObjectiveCallback_) scoreboardObjectiveCallback_(*objective);
+    } else if (auto score = dynamic_cast<const ::network::packet::s2c::play::ScoreboardScoreS2CPacket*>(&packet)) {
+        if (scoreboardScoreCallback_) scoreboardScoreCallback_(*score);
+    } else if (auto team = dynamic_cast<const ::network::packet::s2c::play::TeamsS2CPacket*>(&packet)) {
+        if (teamsCallback_) teamsCallback_(*team);
     } else if (auto openChest = dynamic_cast<const ::network::packet::s2c::play::OpenChestS2CPacket*>(&packet)) {
         if (openChestCallback_) openChestCallback_(*openChest);
     } else if (auto openCrafting = dynamic_cast<const ::network::packet::s2c::play::OpenCraftingTableS2CPacket*>(&packet)) {
@@ -174,6 +195,10 @@ void ClientPlayNetworkHandler::handlePacket(const ::network::Packet& packet) {
         if (craftingResultCallback_) craftingResultCallback_(*craftingResult);
     } else if (auto craftingCursor = dynamic_cast<const ::network::packet::s2c::play::CraftingCursorS2CPacket*>(&packet)) {
         if (craftingCursorCallback_) craftingCursorCallback_(*craftingCursor);
+    } else if (auto openMerchant = dynamic_cast<const ::network::packet::s2c::play::OpenMerchantS2CPacket*>(&packet)) {
+        if (openMerchantCallback_) openMerchantCallback_(*openMerchant);
+    } else if (auto entityVariant = dynamic_cast<const ::network::packet::s2c::play::EntityVariantS2CPacket*>(&packet)) {
+        if (entityVariantCallback_) entityVariantCallback_(*entityVariant);
     } else if (auto explosion = dynamic_cast<const ::network::packet::s2c::play::ExplosionS2CPacket*>(&packet)) {
         if (explosionCallback_) explosionCallback_(*explosion);
     } else if (auto unloadChunk = dynamic_cast<const ::network::packet::s2c::play::UnloadChunkS2CPacket*>(&packet)) {
@@ -184,6 +209,10 @@ void ClientPlayNetworkHandler::handlePacket(const ::network::Packet& packet) {
         if (equipmentCallback_) equipmentCallback_(*equipment);
     } else if (auto mapUpdate = dynamic_cast<const ::network::packet::s2c::play::MapUpdateS2CPacket*>(&packet)) {
         if (mapUpdateCallback_) mapUpdateCallback_(*mapUpdate);
+    } else if (auto advancements = dynamic_cast<const ::network::packet::s2c::play::AdvancementsS2CPacket*>(&packet)) {
+        if (advancementsCallback_) advancementsCallback_(*advancements);
+    } else if (auto selectTab = dynamic_cast<const ::network::packet::s2c::play::SelectAdvancementTabS2CPacket*>(&packet)) {
+        if (selectAdvancementTabCallback_) selectAdvancementTabCallback_(selectTab->hasTab, selectTab->tabId);
     } else if (auto keepAlive = dynamic_cast<const ::network::packet::s2c::play::KeepAliveS2CPacket*>(&packet)) {
         // Java ClientPlayNetworkHandler.onKeepAlive: echo the id back.
         // (Only the join-phase handler used to answer these — once InGame
@@ -273,10 +302,15 @@ void ClientPlayNetworkHandler::onPlayerPositionLook(
         playerPositionCallback_(packet.x, packet.y, packet.z, packet.yaw, packet.pitch,
                                 static_cast<int>(packet.flags));
     }
-    if (vanillaJavaProtocol_) {
+    // Java ClientPlayNetworkHandler.onPlayerPositionLook sends
+    // TeleportConfirm on every protocol — the integrated server gates
+    // movement packets on it, so it must not be vanilla-only.
+    {
         auto confirm = std::make_shared<::network::packet::c2s::play::TeleportConfirmC2SPacket>();
         confirm->teleportId = packet.teleportId;
         sendPacket_(*confirm);
+    }
+    if (vanillaJavaProtocol_) {
         // Java ClientPlayNetworkHandler.onPlayerPositionLook sends a
         // PlayerMoveC2SPacket.Both (onGround=false) right after the teleport
         // confirm so the server sees the post-teleport position immediately.
@@ -300,6 +334,12 @@ void ClientPlayNetworkHandler::onGameStateChange(
     const ::network::packet::s2c::play::GameStateChangeS2CPacket& packet) {
     if (packet.reason == 3 && gameModeCallback_) {
         gameModeCallback_(static_cast<int>(packet.value));
+    }
+    // Java ClientPlayNetworkHandler.onGameStateChange weather events:
+    // 1=start raining, 2=stop raining, 7=rain gradient, 8=thunder gradient.
+    if ((packet.reason == 1 || packet.reason == 2 || packet.reason == 7 ||
+         packet.reason == 8) && weatherCallback_) {
+        weatherCallback_(packet.reason, packet.value);
     }
 }
 
@@ -347,6 +387,16 @@ void ClientPlayNetworkHandler::setDroppedItemSpawnCallback(
     droppedItemSpawnCallback_ = std::move(callback);
 }
 
+void ClientPlayNetworkHandler::onItemFrameUpdate(
+    const ::network::packet::s2c::play::ItemFrameUpdateS2CPacket& packet) {
+    if (itemFrameUpdateCallback_) itemFrameUpdateCallback_(packet);
+}
+
+void ClientPlayNetworkHandler::setItemFrameUpdateCallback(
+    std::function<void(const ::network::packet::s2c::play::ItemFrameUpdateS2CPacket&)> callback) {
+    itemFrameUpdateCallback_ = std::move(callback);
+}
+
 void ClientPlayNetworkHandler::setRemotePlayerSpawnCallback(
     std::function<void(const ::network::packet::s2c::play::RemotePlayerSpawnS2CPacket&)> callback) {
     remotePlayerSpawnCallback_ = std::move(callback);
@@ -360,6 +410,26 @@ void ClientPlayNetworkHandler::onBossBar(
 void ClientPlayNetworkHandler::setBossBarCallback(
     std::function<void(const ::network::packet::s2c::play::BossBarS2CPacket&)> callback) {
     bossBarCallback_ = std::move(callback);
+}
+
+void ClientPlayNetworkHandler::setScoreboardDisplayCallback(
+    std::function<void(const ::network::packet::s2c::play::ScoreboardDisplayS2CPacket&)> callback) {
+    scoreboardDisplayCallback_ = std::move(callback);
+}
+
+void ClientPlayNetworkHandler::setScoreboardObjectiveCallback(
+    std::function<void(const ::network::packet::s2c::play::ScoreboardObjectiveS2CPacket&)> callback) {
+    scoreboardObjectiveCallback_ = std::move(callback);
+}
+
+void ClientPlayNetworkHandler::setScoreboardScoreCallback(
+    std::function<void(const ::network::packet::s2c::play::ScoreboardScoreS2CPacket&)> callback) {
+    scoreboardScoreCallback_ = std::move(callback);
+}
+
+void ClientPlayNetworkHandler::setTeamsCallback(
+    std::function<void(const ::network::packet::s2c::play::TeamsS2CPacket&)> callback) {
+    teamsCallback_ = std::move(callback);
 }
 
 void ClientPlayNetworkHandler::setOpenChestCallback(
@@ -380,6 +450,16 @@ void ClientPlayNetworkHandler::setCraftingResultCallback(
 void ClientPlayNetworkHandler::setCraftingCursorCallback(
     std::function<void(const ::network::packet::s2c::play::CraftingCursorS2CPacket&)> callback) {
     craftingCursorCallback_ = std::move(callback);
+}
+
+void ClientPlayNetworkHandler::setOpenMerchantCallback(
+    std::function<void(const ::network::packet::s2c::play::OpenMerchantS2CPacket&)> callback) {
+    openMerchantCallback_ = std::move(callback);
+}
+
+void ClientPlayNetworkHandler::setEntityVariantCallback(
+    std::function<void(const ::network::packet::s2c::play::EntityVariantS2CPacket&)> callback) {
+    entityVariantCallback_ = std::move(callback);
 }
 
 void ClientPlayNetworkHandler::setChatMessageCallback(std::function<void(const std::string&, const std::string&)> callback) {
@@ -449,6 +529,16 @@ void ClientPlayNetworkHandler::setStatisticsCallback(
     statisticsCallback_ = std::move(callback);
 }
 
+void ClientPlayNetworkHandler::setWorldTimeCallback(
+    std::function<void(std::int64_t, std::int64_t)> callback) {
+    worldTimeCallback_ = std::move(callback);
+}
+
+void ClientPlayNetworkHandler::setWeatherCallback(
+    std::function<void(int, float)> callback) {
+    weatherCallback_ = std::move(callback);
+}
+
 void ClientPlayNetworkHandler::setEntitySpawnCallback(
     std::function<void(const ::network::packet::s2c::play::EntitySpawnS2CPacket&)> callback) {
     entitySpawnCallback_ = std::move(callback);
@@ -489,8 +579,13 @@ void ClientPlayNetworkHandler::setContainerInventoryCallback(
 }
 
 void ClientPlayNetworkHandler::setContainerSlotUpdateCallback(
-    std::function<void(int, const inventory::ItemStack&)> callback) {
+    std::function<void(int, int, const inventory::ItemStack&)> callback) {
     containerSlotUpdateCallback_ = std::move(callback);
+}
+
+void ClientPlayNetworkHandler::setContainerPropertyUpdateCallback(
+    std::function<void(const ::network::packet::s2c::play::ContainerPropertyUpdateS2CPacket&)> callback) {
+    containerPropertyUpdateCallback_ = std::move(callback);
 }
 
 void ClientPlayNetworkHandler::setContainerCloseCallback(
@@ -521,6 +616,16 @@ void ClientPlayNetworkHandler::setEntityEquipmentCallback(
 void ClientPlayNetworkHandler::setMapUpdateCallback(
     std::function<void(const ::network::packet::s2c::play::MapUpdateS2CPacket&)> callback) {
     mapUpdateCallback_ = std::move(callback);
+}
+
+void ClientPlayNetworkHandler::setAdvancementsCallback(
+    std::function<void(const ::network::packet::s2c::play::AdvancementsS2CPacket&)> callback) {
+    advancementsCallback_ = std::move(callback);
+}
+
+void ClientPlayNetworkHandler::setSelectAdvancementTabCallback(
+    std::function<void(bool, const std::string&)> callback) {
+    selectAdvancementTabCallback_ = std::move(callback);
 }
 
 std::vector<std::string> ClientPlayNetworkHandler::commandTreeLiteralSuggestions(

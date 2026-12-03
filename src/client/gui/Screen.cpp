@@ -310,9 +310,13 @@ bool TextFieldWidget::keyPressed(int key) {
         }
         if (key == GLFW_KEY_V) {
             std::string pasted = Render::Window::getClipboardText();
-            // Keep only printable ASCII — same range charTyped accepts.
+            // Keep printable bytes (incl. UTF-8 high bytes) — same range
+            // charTyped accepts.
             pasted.erase(std::remove_if(pasted.begin(), pasted.end(),
-                [](char c) { return c < 32 || c > 126; }), pasted.end());
+                [](char c) {
+                    const auto b = static_cast<unsigned char>(c);
+                    return b < 32 || b == 127;
+                }), pasted.end());
             if (!pasted.empty()) {
                 text_.insert(static_cast<std::size_t>(cursorPosition_), pasted);
                 cursorPosition_ += static_cast<int>(pasted.size());
@@ -322,30 +326,51 @@ bool TextFieldWidget::keyPressed(int key) {
         }
     }
 
-    if (key == 259) { // Backspace
+    // UTF-8 helpers: cursor positions must land on character boundaries,
+    // never inside a multi-byte sequence.
+    const auto isCont = [this](int i) {
+        return i >= 0 && i < static_cast<int>(text_.size()) &&
+               (static_cast<unsigned char>(text_[i]) & 0xC0) == 0x80;
+    };
+
+    if (key == 259) { // Backspace: delete the whole char before cursor
         if (cursorPosition_ > 0) {
-            text_.erase(cursorPosition_ - 1, 1);
-            cursorPosition_--;
+            int start = cursorPosition_ - 1;
+            while (start > 0 && isCont(start)) --start;
+            text_.erase(static_cast<std::size_t>(start),
+                        static_cast<std::size_t>(cursorPosition_ - start));
+            cursorPosition_ = start;
             if (onChange_) onChange_(text_);
         }
         return true;
     }
-    
-    if (key == 261) { // Delete
+
+    if (key == 261) { // Delete: delete the whole char at cursor
         if (cursorPosition_ < static_cast<int>(text_.size())) {
-            text_.erase(cursorPosition_, 1);
+            int end = cursorPosition_ + 1;
+            while (end < static_cast<int>(text_.size()) && isCont(end)) ++end;
+            text_.erase(static_cast<std::size_t>(cursorPosition_),
+                        static_cast<std::size_t>(end - cursorPosition_));
             if (onChange_) onChange_(text_);
         }
         return true;
     }
-    
-    if (key == 263) { // Left arrow
-        if (cursorPosition_ > 0) cursorPosition_--;
+
+    if (key == 263) { // Left arrow: to the start of the previous char
+        if (cursorPosition_ > 0) {
+            int start = cursorPosition_ - 1;
+            while (start > 0 && isCont(start)) --start;
+            cursorPosition_ = start;
+        }
         return true;
     }
-    
-    if (key == 262) { // Right arrow
-        if (cursorPosition_ < static_cast<int>(text_.size())) cursorPosition_++;
+
+    if (key == 262) { // Right arrow: past the next char
+        if (cursorPosition_ < static_cast<int>(text_.size())) {
+            int end = cursorPosition_ + 1;
+            while (end < static_cast<int>(text_.size()) && isCont(end)) ++end;
+            cursorPosition_ = end;
+        }
         return true;
     }
     
@@ -370,19 +395,16 @@ bool TextFieldWidget::changeFocus(bool focused) {
 
 bool TextFieldWidget::charTyped(char character) {
     if (!active_ || !visible_ || !focused_) return false;
-    
-    // Don't handle backspace or other control characters here
-    if (character < 32) return false;
-    
-    // Handle printable characters
-    if (character <= 126) {
-        text_.insert(cursorPosition_, 1, character);
-        cursorPosition_++;
-        if (onChange_) onChange_(text_);
-        return true;
-    }
-    
-    return false;
+
+    // Don't handle backspace or other control characters here. Bytes
+    // >= 128 pass through so pasted/typed UTF-8 isn't dropped.
+    const auto byte = static_cast<unsigned char>(character);
+    if (byte < 32 || byte == 127) return false;
+
+    text_.insert(cursorPosition_, 1, character);
+    cursorPosition_++;
+    if (onChange_) onChange_(text_);
+    return true;
 }
 
 const std::string& TextFieldWidget::getText() const { return text_; }

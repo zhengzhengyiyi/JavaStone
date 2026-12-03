@@ -8,11 +8,13 @@ void readStack(PacketByteBuf& buf, inventory::ItemStack& stack) {
     stack.item = buf.readVarInt();
     stack.count = buf.readVarInt();
     stack.damage = buf.readVarInt();
+    stack.customName = buf.readString(32767);
 }
 void writeStack(PacketByteBuf& buf, const inventory::ItemStack& stack) {
     buf.writeVarInt(stack.item);
     buf.writeVarInt(stack.count);
     buf.writeVarInt(stack.damage);
+    buf.writeString(stack.customName, 32767);
 }
 } // namespace
 

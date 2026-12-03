@@ -26,7 +26,7 @@ void VideoOptionsScreen::initWidgets() {
     const int left = center - COLUMN_CENTER_OFFSET - OPTION_WIDTH / 2;
     const int right = center + COLUMN_CENTER_OFFSET - OPTION_WIDTH / 2;
     const int rowStep = 68;
-    const int top = std::max(0, (height_ - (rowStep * 4 + OPTION_HEIGHT)) / 2);
+    const int top = std::max(0, (height_ - (rowStep * 5 + OPTION_HEIGHT)) / 2);
 
     // Graphics options
     addWidget(std::make_shared<SliderWidget>(left, top, OPTION_WIDTH, OPTION_HEIGHT,
@@ -56,9 +56,18 @@ void VideoOptionsScreen::initWidgets() {
     addWidget(std::make_shared<SliderWidget>(right, top + rowStep * 3, OPTION_WIDTH, OPTION_HEIGHT,
         translated("options.gamma"), 0.0f, 1.0f, options_.gamma,
         [this](float value) { options_.gamma = value; }));
+    addWidget(std::make_shared<ToggleWidget>(left, top + rowStep * 4, OPTION_WIDTH, OPTION_HEIGHT,
+        translated("options.dynamicLighting"), options_.dynamicLighting,
+        [this](bool enabled) { options_.dynamicLighting = enabled; }));
+    addWidget(std::make_shared<ToggleWidget>(right, top + rowStep * 4, OPTION_WIDTH, OPTION_HEIGHT,
+        translated("options.smoothLighting"), options_.smoothLighting,
+        [this](bool enabled) { options_.smoothLighting = enabled; }));
+    addWidget(std::make_shared<ToggleWidget>(left, top + rowStep * 5, OPTION_WIDTH, OPTION_HEIGHT,
+        translated("options.skyTimeEffects"), options_.skyTimeEffects,
+        [this](bool enabled) { options_.skyTimeEffects = enabled; }));
 
-    auto doneButton = std::make_shared<ButtonWidget>(center - OPTION_WIDTH / 2,
-        top + rowStep * 4, OPTION_WIDTH, OPTION_HEIGHT, translated("gui.done"),
+    auto doneButton = std::make_shared<ButtonWidget>(right,
+        top + rowStep * 5, OPTION_WIDTH, OPTION_HEIGHT, translated("gui.done"),
         [this] { if (onDone_) onDone_(); });
     doneButton->setTextScale(2);
     addButton(std::move(doneButton));

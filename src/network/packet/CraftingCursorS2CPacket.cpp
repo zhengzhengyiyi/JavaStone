@@ -7,12 +7,14 @@ void CraftingCursorS2CPacket::read(PacketByteBuf& buf) {
     carried.item = buf.readVarInt();
     carried.count = buf.readVarInt();
     carried.damage = buf.readVarInt();
+    carried.customName = buf.readString(32767);
 }
 
 void CraftingCursorS2CPacket::write(PacketByteBuf& buf) const {
     buf.writeVarInt(carried.item);
     buf.writeVarInt(carried.count);
     buf.writeVarInt(carried.damage);
+    buf.writeString(carried.customName, 32767);
 }
 
 } // namespace network::packet::s2c::play

@@ -57,12 +57,22 @@ public:
      */
     static const EntityModel* forModelId(std::string_view modelId);
 
+    /**
+     * Like forModelId, but with texture slot 0 swapped for texturePath —
+     * used for per-entity skins (villager professions). Results are
+     * cached under a derived key; only single-texture models are
+     * meaningful here.
+     */
+    static const EntityModel* forModelIdWithTexture(std::string_view modelId,
+                                                    const std::string& texturePath);
+
 private:
     static bool loadJson(const std::string& name, EntityModel& out);
     static const EntityModel* builtin(std::string_view modelId);
     static EntityModel cowModel();
     static EntityModel sheepModel();
     static EntityModel pigModel();
+    static EntityModel ironGolemModel();
 
     static std::filesystem::path assetRoot_;
     static std::unordered_map<std::string, EntityModel> cache_;

@@ -4,11 +4,14 @@
 #include "entity/EntityType.h"
 #include "entity/ai/goal/BlazeGoal.h"
 #include "entity/ai/goal/EndermanGoal.h"
+#include "entity/ai/goal/AcquireJobSiteGoal.h"
+#include "entity/ai/goal/GolemGoal.h"
 #include "entity/ai/goal/EatGrassGoal.h"
 #include "entity/ai/goal/EscapeDangerGoal.h"
 #include "entity/ai/goal/LookAroundGoal.h"
 #include "entity/ai/goal/LookAtEntityGoal.h"
 #include "entity/ai/goal/WanderAroundFarGoal.h"
+#include "world/structure/StructureFeature.h"
 
 #include <algorithm>
 #include <array>
@@ -206,6 +209,102 @@ std::vector<PassiveAnimalSpawn> generateEndMobSpawns(
     return spawns;
 }
 
+std::vector<PassiveAnimalSpawn> generateVillageSpawns(
+    std::int64_t worldSeed, int chunkX, int chunkZ,
+    const std::vector<std::uint16_t>& chunkBlocks) {
+    constexpr std::size_t expectedSize = 16u * 16u * 256u;
+    if (chunkBlocks.size() != expectedSize) return {};
+
+    const auto villagerId = EntityTypes::registry().getId("minecraft:villager");
+    const auto golemId = EntityTypes::registry().getId("minecraft:iron_golem");
+    if (villagerId < 0) return {};
+
+    std::uint32_t seed = static_cast<std::uint32_t>(worldSeed) ^
+        static_cast<std::uint32_t>(static_cast<std::uint64_t>(worldSeed) >> 32) ^
+        static_cast<std::uint32_t>(chunkX * 0x9e3779b9u) ^
+        static_cast<std::uint32_t>(chunkZ * 0x85ebca6bu);
+    std::mt19937 random(seed);
+
+    // Village structure starts use Java's spaced grid: spacing 32,
+    // separation 8, salt 10387312 (same as StructureManager/TemplateFeature).
+    // A chunk belongs to a village when it sits within ~2 chunks (32
+    // blocks) of any neighbouring region's start chunk.
+    int bestDist = 100;
+    for (int rz = -1; rz <= 1; ++rz) {
+        for (int rx = -1; rx <= 1; ++rx) {
+            const auto start = ::world::structure::StructureFeature::
+                getSpacedStartChunk(worldSeed, chunkX + rx * 32, chunkZ + rz * 32,
+                                    32, 8, 10387312);
+            const int dx = std::abs(chunkX - start.first);
+            const int dz = std::abs(chunkZ - start.second);
+            bestDist = std::min(bestDist, std::max(dx, dz));
+        }
+    }
+    if (bestDist > 2) return {};
+
+    // Surface columns: topmost solid block with 3 air blocks above
+    // (covers the 2.7-block golem). Village paths/gravel/grass all count.
+    std::vector<std::array<int, 3>> surfaceColumns;
+    const std::uint16_t air = static_cast<std::uint16_t>(block::BlockId::AIR);
+    for (int z = 1; z < 15; ++z) {
+        for (int x = 1; x < 15; ++x) {
+            for (int y = 200; y >= 1; --y) {
+                const std::uint16_t block =
+                    chunkBlocks[(static_cast<std::size_t>(y) * 16 + z) * 16 + x];
+                if (block == air) continue;
+                const std::string& name = block::Blocks::fromRawId(block).name;
+                if (name == "minecraft:water" || name == "minecraft:lava" ||
+                    name == "minecraft:leaves" || name == "minecraft:leaves2")
+                    break;
+                if (y + 3 <= 200 &&
+                    chunkBlocks[(static_cast<std::size_t>(y + 1) * 16 + z) * 16 + x] == air &&
+                    chunkBlocks[(static_cast<std::size_t>(y + 2) * 16 + z) * 16 + x] == air &&
+                    chunkBlocks[(static_cast<std::size_t>(y + 3) * 16 + z) * 16 + x] == air) {
+                    surfaceColumns.push_back({x, z, y});
+                }
+                break;
+            }
+        }
+    }
+    if (surfaceColumns.empty()) return {};
+    std::shuffle(surfaceColumns.begin(), surfaceColumns.end(), random);
+
+    std::vector<PassiveAnimalSpawn> spawns;
+    auto nextId = [&](int wx, int wz) {
+        std::uint32_t idHash = seed ^ static_cast<std::uint32_t>(wx * 0x45d9f3b) ^
+                               static_cast<std::uint32_t>(wz * 0x119de1f3);
+        idHash ^= idHash >> 16;
+        idHash *= 0x7feb352d;
+        idHash ^= idHash >> 15;
+        return 1000000000 + static_cast<std::int32_t>(idHash & 0x3fffffff);
+    };
+
+    // Villagers: ~1-2 per village chunk, deterministic per chunk.
+    const int villagerCount = 1 + static_cast<int>(random() % 2);
+    for (int i = 0; i < villagerCount &&
+                    i < static_cast<int>(surfaceColumns.size()); ++i) {
+        const auto& col = surfaceColumns[static_cast<std::size_t>(i)];
+        const int wx = chunkX * 16 + col[0];
+        const int wz = chunkZ * 16 + col[1];
+        spawns.push_back({nextId(wx, wz), villagerId, wx + 0.5,
+                          static_cast<double>(col[2]) + 1.0, wz + 0.5});
+    }
+
+    // Iron golem: only near the village centre — Java spawns them at the
+    // village heart, so gate on bestDist and a per-chunk roll.
+    if (golemId >= 0 && !surfaceColumns.empty()) {
+        const int golemChance = bestDist == 0 ? 35 : (bestDist == 1 ? 12 : 0);
+        if (golemChance > 0 && static_cast<int>(random() % 100) < golemChance) {
+            const auto& col = surfaceColumns.back();
+            const int wx = chunkX * 16 + col[0];
+            const int wz = chunkZ * 16 + col[1];
+            spawns.push_back({nextId(wx ^ 0x5bd1e995, wz), golemId, wx + 0.5,
+                              static_cast<double>(col[2]) + 1.0, wz + 0.5});
+        }
+    }
+    return spawns;
+}
+
 const EntityTypeDefinition* PassiveAnimalEntity::getType() const {
     return EntityTypes::byId(typeId_);
 }
@@ -267,6 +366,26 @@ void PassiveAnimalEntity::initGoals() {
     }
     if (id == "minecraft:small_fireball") {
         // Projectile: FireballEntity::tickWithCollision drives motion.
+        return;
+    }
+    if (id == "minecraft:iron_golem") {
+        // Java IronGolemEntity: hunts hostile mobs; otherwise wanders.
+        goalSelector_.add(1, std::make_unique<ai::GolemGoal>(*this));
+        goalSelector_.add(6, std::make_unique<ai::WanderAroundFarGoal>(*this, 1.0));
+        goalSelector_.add(7, std::make_unique<ai::LookAtEntityGoal>(*this, 6.0f));
+        goalSelector_.add(8, std::make_unique<ai::LookAroundGoal>(*this));
+        return;
+    }
+    if (id == "minecraft:villager" || id == "minecraft:zombie_villager") {
+        // Java VillagerEntity brain: work-seeking outranks wandering —
+        // unemployed villagers walk to an unclaimed job site (POI) and
+        // claim it. Zombie villagers never had professions.
+        if (id == "minecraft:villager") {
+            goalSelector_.add(2, std::make_unique<ai::AcquireJobSiteGoal>(*this));
+        }
+        goalSelector_.add(6, std::make_unique<ai::WanderAroundFarGoal>(*this, 0.6));
+        goalSelector_.add(7, std::make_unique<ai::LookAtEntityGoal>(*this, 6.0f));
+        goalSelector_.add(8, std::make_unique<ai::LookAroundGoal>(*this));
         return;
     }
     goalSelector_.add(1, std::make_unique<ai::EscapeDangerGoal>(*this, 1.25));

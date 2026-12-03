@@ -57,6 +57,42 @@ PngData readPng(const std::filesystem::path& path) {
     return result;
 }
 
+// Alpha-composites PNG layers source-over (Java renders villager skins
+// as stacked translucent passes: base + type + profession + level badge).
+PngData compositeLayers(const std::vector<std::string>& layerIds,
+                       const std::filesystem::path& assetRoot) {
+    PngData out = readPng(assetRoot / layerIds.front());
+    for (std::size_t i = 1; i < layerIds.size(); ++i) {
+        PngData layer;
+        try {
+            layer = readPng(assetRoot / layerIds[i]);
+        } catch (...) {
+            continue; // missing overlay layer — keep what we have
+        }
+        if (layer.width != out.width || layer.height != out.height) continue;
+        const std::size_t count =
+            static_cast<std::size_t>(out.width) * out.height;
+        for (std::size_t p = 0; p < count; ++p) {
+            png_byte* d = out.pixels.data() + p * 4;
+            const png_byte* s = layer.pixels.data() + p * 4;
+            const float sa = s[3] / 255.0f;
+            const float da = d[3] / 255.0f;
+            const float oa = sa + da * (1.0f - sa);
+            if (oa <= 0.0f) {
+                d[0] = d[1] = d[2] = d[3] = 0;
+                continue;
+            }
+            for (int c = 0; c < 3; ++c) {
+                d[c] = static_cast<png_byte>(std::clamp(
+                    (s[c] * sa + d[c] * da * (1.0f - sa)) / oa,
+                    0.0f, 255.0f));
+            }
+            d[3] = static_cast<png_byte>(std::clamp(oa * 255.0f, 0.0f, 255.0f));
+        }
+    }
+    return out;
+}
+
 }
 
 TextureManager::Texture::Texture(std::uint32_t id, int width, int height, Kind kind)
@@ -104,6 +140,37 @@ const TextureManager::Texture& TextureManager::loadTexture(const std::string& re
             throw std::logic_error("Resource is already registered as a cubemap: " + resourceId);
         }
         return found->second;
+    }
+
+    // "composite:id1|id2|..." — alpha-composite PNG layers under one id
+    // (villager type/profession/level skins are separate overlay PNGs in
+    // Java; compositing once per combo keeps the single-pass renderer).
+    if (resourceId.rfind("composite:", 0) == 0) {
+        std::vector<std::string> layerIds;
+        std::size_t start = std::string("composite:").size();
+        while (start <= resourceId.size()) {
+            const std::size_t bar = resourceId.find('|', start);
+            layerIds.push_back(resourceId.substr(
+                start, bar == std::string::npos ? std::string::npos : bar - start));
+            if (bar == std::string::npos) break;
+            start = bar + 1;
+        }
+        if (layerIds.empty()) {
+            throw std::invalid_argument("Empty composite texture: " + resourceId);
+        }
+        const PngData image = compositeLayers(layerIds, assetRoot_);
+        GLuint id = 0;
+        glGenTextures(1, &id);
+        if (id == 0) throw std::runtime_error("OpenGL failed to create texture " + resourceId);
+        glBindTexture(GL_TEXTURE_2D, id);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+        glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, image.width, image.height, 0,
+                     GL_RGBA, GL_UNSIGNED_BYTE, image.pixels.data());
+        return textures_.emplace(resourceId, Texture(id, image.width, image.height, Kind::Texture2D)).first->second;
     }
 
     // Absolute or on-disk paths (e.g. a world's icon.png) bypass the asset root.

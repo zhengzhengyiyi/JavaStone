@@ -37,7 +37,18 @@ public:
     void setResult(const inventory::ItemStack& stack) { result_ = stack; }
     void setCarried(const inventory::ItemStack& stack) { cursorStack_ = stack; }
 
+    // Write a server-synced stack into a Java crafting-table window slot
+    // (0 = result, 1-9 = grid, 10-36 = storage, 37-45 = hotbar).
+    void setWindowStack(int windowIndex, const inventory::ItemStack& stack) {
+        if (windowIndex == 0) {
+            result_ = stack;
+            return;
+        }
+        if (windowIndex >= 1 && windowIndex <= 45) setSlotStack(windowIndex, stack);
+    }
+
 protected:
+    void drawBackground(const DrawContext& context) const override;
     std::vector<SlotRect> buildSlots() const override;
     int panelHeight() const override { return 166; }
     bool hasArmorSlots() const override { return false; }
@@ -48,6 +59,7 @@ protected:
     inventory::ItemStack getSlotStack(int slotIndex) const override;
     void setSlotStack(int slotIndex,
                       const inventory::ItemStack& stack) override;
+    void quickMoveSlot(int slotIndex) override;
     bool mouseClicked(double mouseX, double mouseY, int button) override;
     bool keyPressed(int key) override;
 

@@ -22,6 +22,9 @@ public:
     int blockZ = 0;
     int syncId = 0;
     int containerSlots = 27;
+    // Registry.CONTAINER id (1.14.4) — lets the client pick the right screen
+    // (furnace family, crafting table) instead of always opening a chest.
+    int containerType = -1;
     std::string title;
     // Container contents, index 0 = top-left (size == containerSlots).
     std::vector<inventory::ItemStack> items;

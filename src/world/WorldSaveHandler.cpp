@@ -186,6 +186,12 @@ public:
                 std::int32_t value = 0;
                 if (!readInt(value)) return false;
                 position.selectedSlot = value;
+            } else if (type == 5 && name == "XpP") {
+                if (!readFloat(position.experienceProgress)) return false;
+            } else if (type == 3 && name == "XpLevel") {
+                if (!readInt(position.experienceLevel)) return false;
+            } else if (type == 3 && name == "XpTotal") {
+                if (!readInt(position.totalExperience)) return false;
             } else if (type == 3 && name == "Dimension") {
                 std::int32_t value = 0;
                 if (!readInt(value)) return false;
@@ -293,6 +299,35 @@ public:
                             }
                             if (itemType != 0) return false;
                             entity.item = true;
+                        } else if (childType == 10 && field == "VillagerData") {
+                            entity.villager = true;
+                            std::uint8_t vType = 0;
+                            while (readByte(vType) && vType != 0) {
+                                std::string vField;
+                                if (!readString(vField)) return false;
+                                if (vType == 3 && vField == "Type") {
+                                    if (!readInt(entity.villagerType)) return false;
+                                } else if (vType == 3 && vField == "Profession") {
+                                    if (!readInt(entity.villagerProfession)) return false;
+                                } else if (vType == 3 && vField == "Level") {
+                                    if (!readInt(entity.villagerLevel)) return false;
+                                } else if (vType == 3 && vField == "Xp") {
+                                    if (!readInt(entity.villagerExperience)) return false;
+                                } else if (vType == 9 && vField == "Uses") {
+                                    std::uint8_t elem = 0;
+                                    std::int32_t len = 0;
+                                    if (!readByte(elem) || !readInt(len) ||
+                                        elem != 3 || len < 0 || len > 1000)
+                                        return false;
+                                    entity.villagerOfferUses.resize(len);
+                                    for (int i = 0; i < len; ++i)
+                                        if (!readInt(entity.villagerOfferUses[i]))
+                                            return false;
+                                } else if (!skipPayload(vType)) {
+                                    return false;
+                                }
+                            }
+                            if (vType != 0) return false;
                         } else if (!skipPayload(childType)) {
                             return false;
                         }
@@ -355,6 +390,59 @@ public:
         return type == 0;
     }
 
+    // Parses furnaces.dat: root compound with a "Furnaces" list of
+    // {x,y,z,Type,LitTime,LitTotal,CookTime,CookTotal,Items}.
+    bool readFurnacesFile(std::vector<SavedFurnace>& furnaces) {
+        std::uint8_t type = 0;
+        std::string rootName;
+        if (!readByte(type) || type != 10 || !readString(rootName)) return false;
+        while (readByte(type) && type != 0) {
+            std::string name;
+            if (!readString(name)) return false;
+            if (type == 9 && name == "Furnaces") {
+                std::uint8_t elementType = 0;
+                std::int32_t length = 0;
+                if (!readByte(elementType) || !readInt(length) ||
+                    elementType != 10 || length < 0 || length > 100000)
+                    return false;
+                for (int i = 0; i < length; ++i) {
+                    SavedFurnace furnace;
+                    std::uint8_t childType = 0;
+                    while (readByte(childType) && childType != 0) {
+                        std::string field;
+                        if (!readString(field)) return false;
+                        if (childType == 3 && field == "x") {
+                            if (!readInt(furnace.x)) return false;
+                        } else if (childType == 3 && field == "y") {
+                            if (!readInt(furnace.y)) return false;
+                        } else if (childType == 3 && field == "z") {
+                            if (!readInt(furnace.z)) return false;
+                        } else if (childType == 3 && field == "Type") {
+                            if (!readInt(furnace.type)) return false;
+                        } else if (childType == 3 && field == "LitTime") {
+                            if (!readInt(furnace.litTimeRemaining)) return false;
+                        } else if (childType == 3 && field == "LitTotal") {
+                            if (!readInt(furnace.litTotalTime)) return false;
+                        } else if (childType == 3 && field == "CookTime") {
+                            if (!readInt(furnace.cookTime)) return false;
+                        } else if (childType == 3 && field == "CookTotal") {
+                            if (!readInt(furnace.cookTimeTotal)) return false;
+                        } else if (childType == 9 && field == "Items") {
+                            if (!readChestItems(furnace.items)) return false;
+                        } else if (!skipPayload(childType)) {
+                            return false;
+                        }
+                    }
+                    if (childType != 0) return false;
+                    furnaces.push_back(std::move(furnace));
+                }
+            } else if (!skipPayload(type)) {
+                return false;
+            }
+        }
+        return type == 0;
+    }
+
 private:
     bool readChestItems(std::vector<SavedChestItem>& items) {
         std::uint8_t elementType = 0;
@@ -382,6 +470,8 @@ private:
                     if (!readInt(item.count)) return false;
                 } else if (childType == 3 && field == "damage") {
                     if (!readInt(item.damage)) return false;
+                } else if (childType == 8 && field == "customName") {
+                    if (!readString(item.customName)) return false;
                 } else if (!skipPayload(childType)) {
                     return false;
                 }
@@ -428,8 +518,14 @@ private:
                     std::int16_t value = 0;
                     if (!readShort(value)) return false;
                     item.itemId = value;
+                } else if (childType == 2 && field == "Damage") {
+                    std::int16_t value = 0;
+                    if (!readShort(value)) return false;
+                    item.damage = value;
                 } else if (childType == 8 && field == "item") {
                     if (!readString(item.identifier)) return false;
+                } else if (childType == 8 && field == "customName") {
+                    if (!readString(item.customName)) return false;
                 } else if (!skipPayload(childType)) {
                     return false;
                 }
@@ -894,6 +990,13 @@ void writePlayerNbt(NbtWriter& writer, const std::string& playerUuid,
     writer.shortValue(0);
     writer.tag(3, "SelectedItemSlot");
     writer.intValue(position.selectedSlot);
+    // Java player NBT experience fields.
+    writer.tag(5, "XpP");
+    writer.floatValue(position.experienceProgress);
+    writer.tag(3, "XpLevel");
+    writer.intValue(position.experienceLevel);
+    writer.tag(3, "XpTotal");
+    writer.intValue(position.totalExperience);
     // Java-style Inventory list: compounds with Slot/id/Count (+ our item tag).
     writer.tag(9, "Inventory");
     writer.byte(10);
@@ -905,9 +1008,17 @@ void writePlayerNbt(NbtWriter& writer, const std::string& playerUuid,
         writer.shortValue(static_cast<std::int16_t>(item.itemId));
         writer.tag(1, "Count");
         writer.byte(static_cast<std::uint8_t>(item.count));
+        if (item.damage > 0) {
+            writer.tag(2, "Damage");
+            writer.shortValue(static_cast<std::int16_t>(item.damage));
+        }
         if (!item.identifier.empty()) {
             writer.tag(8, "item");
             writer.string(item.identifier);
+        }
+        if (!item.customName.empty()) {
+            writer.tag(8, "customName");
+            writer.string(item.customName);
         }
         writer.endCompound();
     }
@@ -1222,6 +1333,19 @@ std::vector<std::uint8_t> writeEntityChunkNbt(int chunkX, int chunkZ,
         nbt.byte(e.onGround ? 1 : 0);
         nbt.tag(3, "EntityId");
         nbt.intValue(e.id);
+        if (e.villager) {
+            // Java VillagerData + TraderOfferList.Uses, flattened to ints.
+            nbt.tag(10, "VillagerData");
+            nbt.tag(3, "Type"); nbt.intValue(e.villagerType);
+            nbt.tag(3, "Profession"); nbt.intValue(e.villagerProfession);
+            nbt.tag(3, "Level"); nbt.intValue(e.villagerLevel);
+            nbt.tag(3, "Xp"); nbt.intValue(e.villagerExperience);
+            nbt.tag(9, "Uses");
+            nbt.byte(3);
+            nbt.intValue(static_cast<std::int32_t>(e.villagerOfferUses.size()));
+            for (int uses : e.villagerOfferUses) nbt.intValue(uses);
+            nbt.endCompound();
+        }
         if (e.item) {
             nbt.tag(10, "Item");
             nbt.tag(2, "id");
@@ -1268,6 +1392,46 @@ std::vector<std::uint8_t> writeChestsNbt(const std::vector<SavedChest>& chests) 
             nbt.tag(3, "item"); nbt.intValue(item.item);
             nbt.tag(3, "count"); nbt.intValue(item.count);
             nbt.tag(3, "damage"); nbt.intValue(item.damage);
+            if (!item.customName.empty()) {
+                nbt.tag(8, "customName"); nbt.string(item.customName);
+            }
+            nbt.endCompound();
+        }
+        nbt.endCompound();
+    }
+    nbt.endCompound();
+    return nbt.data();
+}
+
+// furnaces.dat payload: root compound with a "Furnaces" list of compounds
+// — {x,y,z,Type ints, LitTime, LitTotal, CookTime, CookTotal ints,
+// Items list of {Slot,item,count,damage}}.
+std::vector<std::uint8_t> writeFurnacesNbt(const std::vector<SavedFurnace>& furnaces) {
+    NbtWriter nbt;
+    nbt.tag(10, "");
+    nbt.tag(9, "Furnaces");
+    nbt.byte(10);
+    nbt.intValue(static_cast<std::int32_t>(furnaces.size()));
+    for (const SavedFurnace& f : furnaces) {
+        nbt.tag(3, "x"); nbt.intValue(f.x);
+        nbt.tag(3, "y"); nbt.intValue(f.y);
+        nbt.tag(3, "z"); nbt.intValue(f.z);
+        nbt.tag(3, "Type"); nbt.intValue(f.type);
+        nbt.tag(3, "LitTime"); nbt.intValue(f.litTimeRemaining);
+        nbt.tag(3, "LitTotal"); nbt.intValue(f.litTotalTime);
+        nbt.tag(3, "CookTime"); nbt.intValue(f.cookTime);
+        nbt.tag(3, "CookTotal"); nbt.intValue(f.cookTimeTotal);
+        nbt.tag(9, "Items");
+        nbt.byte(10);
+        nbt.intValue(static_cast<std::int32_t>(f.items.size()));
+        for (const SavedChestItem& item : f.items) {
+            nbt.tag(1, "Slot"); nbt.byte(static_cast<std::uint8_t>(item.slot));
+            nbt.tag(3, "item"); nbt.intValue(item.item);
+            nbt.tag(3, "count"); nbt.intValue(item.count);
+            nbt.tag(3, "damage"); nbt.intValue(item.damage);
+            if (!item.customName.empty()) {
+                nbt.tag(8, "customName"); nbt.string(item.customName);
+            }
             nbt.endCompound();
         }
         nbt.endCompound();
@@ -1392,6 +1556,31 @@ std::vector<SavedChest> WorldSaveHandler::loadChests(
     NbtReader reader(uncompressed);
     reader.readChestsFile(chests);
     return chests;
+}
+
+bool WorldSaveHandler::saveFurnaces(::world::Dimension dimension,
+                                    const std::vector<SavedFurnace>& furnaces) {
+    std::lock_guard<std::mutex> lock(ioMutex_);
+    const std::filesystem::path path =
+        dimensionDirectory(worldName_, dimension) / "furnaces.dat";
+    return writeCompressedNbt(path, writeFurnacesNbt(furnaces));
+}
+
+std::vector<SavedFurnace> WorldSaveHandler::loadFurnaces(
+        ::world::Dimension dimension) const {
+    std::lock_guard<std::mutex> lock(ioMutex_);
+    std::vector<SavedFurnace> furnaces;
+    const std::filesystem::path path =
+        dimensionDirectory(worldName_, dimension) / "furnaces.dat";
+    std::ifstream input(path, std::ios::binary);
+    if (!input) return furnaces;
+    const std::vector<std::uint8_t> compressed(
+        (std::istreambuf_iterator<char>(input)), std::istreambuf_iterator<char>());
+    std::vector<std::uint8_t> uncompressed;
+    if (!gzipDecompress(compressed, uncompressed)) return furnaces;
+    NbtReader reader(uncompressed);
+    reader.readFurnacesFile(furnaces);
+    return furnaces;
 }
 
 std::vector<std::uint8_t> WorldSaveHandler::emptyRegionBytes_;

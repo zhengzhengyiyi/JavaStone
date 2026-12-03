@@ -42,6 +42,10 @@ void ServerPlayNetworkHandler::handlePacket(const ::network::Packet& packet) {
         onCloseContainer(*closeContainer);
     } else if (auto dropStack = dynamic_cast<const ::network::packet::c2s::play::DropItemStackC2SPacket*>(&packet)) {
         onDropItemStack(*dropStack);
+    } else if (auto renameItem = dynamic_cast<const ::network::packet::c2s::play::RenameItemC2SPacket*>(&packet)) {
+        onRenameItem(*renameItem);
+    } else if (auto merchantTrade = dynamic_cast<const ::network::packet::c2s::play::MerchantTradeC2SPacket*>(&packet)) {
+        onMerchantTrade(*merchantTrade);
     } else if (auto command = dynamic_cast<const ::network::packet::c2s::play::ClientCommandC2SPacket*>(&packet)) {
         onClientCommand(*command);
     } else if (auto interactEntity = dynamic_cast<const ::network::packet::c2s::play::PlayerInteractEntityC2SPacket*>(&packet)) {
@@ -49,6 +53,8 @@ void ServerPlayNetworkHandler::handlePacket(const ::network::Packet& packet) {
     } else if (auto keepAlive = dynamic_cast<const ::network::packet::c2s::play::KeepAliveC2SPacket*>(&packet)) {
         // Client responded to a keep-alive; nothing to do for now.
         (void)keepAlive;
+    } else if (auto confirm = dynamic_cast<const ::network::packet::c2s::play::TeleportConfirmC2SPacket*>(&packet)) {
+        onTeleportConfirm(*confirm);
     }
 }
 
@@ -170,24 +176,10 @@ void ServerPlayNetworkHandler::onPlayerInteractBlock(
     const double dz = playerZ_ - (packet.blockZ + 0.5);
     if (dx * dx + dy * dy + dz * dz >= 64.0) return;
 
-    int placeOffsetX = 0;
-    int placeOffsetY = 0;
-    int placeOffsetZ = 0;
-    switch (packet.face) {
-    case 0: placeOffsetY = -1; break;
-    case 1: placeOffsetY = 1; break;
-    case 2: placeOffsetZ = -1; break;
-    case 3: placeOffsetZ = 1; break;
-    case 4: placeOffsetX = -1; break;
-    case 5: placeOffsetX = 1; break;
-    default: return;
-    }
-    const Math::Box playerBounds(playerX_ - 0.3, playerY_, playerZ_ - 0.3,
-                                 playerX_ + 0.3, playerY_ + 1.8, playerZ_ + 0.3);
-    if (playerBounds.intersects(packet.blockX + placeOffsetX, packet.blockY + placeOffsetY,
-                                packet.blockZ + placeOffsetZ,
-                                packet.blockX + placeOffsetX + 1.0, packet.blockY + placeOffsetY + 1.0,
-                                packet.blockZ + placeOffsetZ + 1.0)) return;
+    // Java has no player-bounds gate on interact: activation (doors,
+    // chests, crafting tables, furnaces) must work even when the
+    // face-adjacent cell overlaps the player. Placement collision is
+    // enforced inside BlockItem::useOnBlock instead.
     if (blockInteractCallback_) blockInteractCallback_(packet, selectedSlot_);
 }
 
@@ -225,7 +217,9 @@ void ServerPlayNetworkHandler::onSetChestSlot(
 
 void ServerPlayNetworkHandler::onSetCraftingSlot(
     const ::network::packet::c2s::play::SetCraftingSlotC2SPacket& packet) {
-    if (packet.slot < 0 || packet.slot >= 9) return;
+    // Slots 0-8 are the crafting-table grid; 9-12 are the player
+    // inventory's 2x2 crafting grid.
+    if (packet.slot < 0 || packet.slot >= 13) return;
     if (packet.stack.count < 0 || packet.stack.count > 64) return;
     if (packet.stack.item < 0) return;
     if (packet.stack.count == 0) {
@@ -257,6 +251,19 @@ void ServerPlayNetworkHandler::onDropItemStack(
     if (dropItemStackCallback_) dropItemStackCallback_(stack);
 }
 
+void ServerPlayNetworkHandler::onRenameItem(
+    const ::network::packet::c2s::play::RenameItemC2SPacket& packet) {
+    // Java RenameItemC2SPacket feeds AnvilContainer.setNewItemName.
+    if (renameItemCallback_ && packet.itemName.size() <= 32767)
+        renameItemCallback_(packet.itemName);
+}
+
+void ServerPlayNetworkHandler::onMerchantTrade(
+    const ::network::packet::c2s::play::MerchantTradeC2SPacket& packet) {
+    if (merchantTradeCallback_ && packet.offerIndex >= 0)
+        merchantTradeCallback_(packet.entityId, packet.offerIndex);
+}
+
 void ServerPlayNetworkHandler::onClientCommand(
     const ::network::packet::c2s::play::ClientCommandC2SPacket& packet) {
     using Mode = ::network::packet::c2s::play::ClientCommandC2SPacket::Mode;
@@ -277,8 +284,18 @@ void ServerPlayNetworkHandler::onPlayerInteractEntity(
     //     " hasPos=" + std::string(hasPlayerPosition_ ? "1" : "0") +
     //     " gm=" + std::to_string(gameModeId_) +
     //     " cb=" + std::string(entityAttackCallback_ ? "1" : "0"));
-    if (!hasPlayerPosition_ || gameModeId_ == 3 || packet.type != InteractionType::ATTACK ||
-        !entityAttackCallback_) return;
+    if (!hasPlayerPosition_ || gameModeId_ == 3) return;
+    if (packet.type == InteractionType::ATTACK) {
+        if (!entityAttackCallback_) return;
+    } else if (packet.type == InteractionType::INTERACT ||
+               packet.type == InteractionType::INTERACT_AT) {
+        // Java ServerPlayNetworkHandler.onPlayerInteractEntity INTERACT:
+        // right-click use (villager trade, etc.).
+        if (entityInteractCallback_) entityInteractCallback_(packet.entityId);
+        return;
+    } else {
+        return;
+    }
 
     constexpr auto cooldownPeriod = std::chrono::milliseconds(250);
     const auto now = std::chrono::steady_clock::now();
@@ -382,12 +399,33 @@ void ServerPlayNetworkHandler::setDropItemStackCallback(DropItemStackCallback ca
     dropItemStackCallback_ = std::move(callback);
 }
 
+void ServerPlayNetworkHandler::setRenameItemCallback(RenameItemCallback callback) {
+    renameItemCallback_ = std::move(callback);
+}
+
 void ServerPlayNetworkHandler::setEntityAttackCallback(EntityAttackCallback callback) {
     entityAttackCallback_ = std::move(callback);
 }
 
+void ServerPlayNetworkHandler::setEntityInteractCallback(EntityInteractCallback callback) {
+    entityInteractCallback_ = std::move(callback);
+}
+
+void ServerPlayNetworkHandler::setMerchantTradeCallback(MerchantTradeCallback callback) {
+    merchantTradeCallback_ = std::move(callback);
+}
+
 void ServerPlayNetworkHandler::setRespawnCallback(RespawnCallback callback) {
     respawnCallback_ = std::move(callback);
+}
+
+void ServerPlayNetworkHandler::setTeleportConfirmCallback(TeleportConfirmCallback callback) {
+    teleportConfirmCallback_ = std::move(callback);
+}
+
+void ServerPlayNetworkHandler::onTeleportConfirm(
+    const ::network::packet::c2s::play::TeleportConfirmC2SPacket& packet) {
+    if (teleportConfirmCallback_) teleportConfirmCallback_(packet.teleportId);
 }
 
 } // namespace server::network

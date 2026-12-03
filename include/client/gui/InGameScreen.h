@@ -16,7 +16,10 @@
 #include "render/GameRenderer.h"
 #include "render/WorldRenderer.h"
 #include "inventory/PlayerInventory.h"
+#include "village/VillagerData.h"
 #include "client/gui/hud/InGameHud.h"
+#include "client/gui/AdvancementStore.h"
+#include "client/gui/screen/ingame/InventoryScreen.h"
 #include "util/math/BlockPos.h"
 
 #include <array>
@@ -41,7 +44,7 @@ namespace util { namespace math { class BlockPos; } }
 namespace client { class IntegratedClient; }
 namespace Client::Gui {
 
-namespace Screens::InGame { class CraftingScreen; class ChestScreen; }
+namespace Screens::InGame { class CraftingScreen; class ChestScreen; class FurnaceScreen; class AnvilScreen; class MerchantScreen; class AbstractInventoryScreen; }
 
 /**
  * The main in-game screen. Owns the GameRenderer and world snapshot, handles
@@ -173,6 +176,14 @@ private:
             double z = 0.0;
             int dimension = 0;
             bool showBottom = true;
+            // Raw Java spawn yaw/pitch bytes — item frames recover their
+            // facing direction from these (all other types ignore them).
+            int yaw = 0;
+            int pitch = 0;
+        };
+        struct EntityVariantUpdate {
+            int entityId = 0;
+            std::string variant;
         };
         struct InventorySlotUpdate {
             int slot = 0;
@@ -186,6 +197,14 @@ private:
             double y = 0.0;
             double z = 0.0;
             int dimension = 0;
+        };
+        struct ItemFrameUpdate {
+            int entityId = 0;
+            // -1 = field absent from this tracker update (keep previous).
+            int itemId = -1;
+            int count = 0;
+            int mapId = -1;
+            int rotation = -1;
         };
         struct VitalsUpdate {
             float health = 20.0f;
@@ -206,12 +225,41 @@ private:
             std::uint8_t color = 0;
             std::uint8_t style = 0;
         };
+        struct ScoreboardDisplayUpdate {
+            std::int32_t position = 0;
+            std::string objectiveName;
+        };
+        struct ScoreboardObjectiveUpdate {
+            std::string name;
+            std::int32_t action = 0;
+            std::string displayTextJson;
+            std::int32_t type = 0;
+        };
+        struct ScoreboardScoreUpdate {
+            std::string entityName;
+            std::int32_t action = 0;
+            std::string objectiveName;
+            std::int32_t value = 0;
+            bool hasValue = false;
+        };
+        struct TeamsUpdate {
+            std::string teamName;
+            std::int32_t action = 0;
+            std::string displayNameJson;
+            std::string prefixJson;
+            std::string suffixJson;
+            std::int32_t flags = 0;
+            std::int32_t nameTagVisibility = 0;
+            std::int32_t color = 16;
+            std::vector<std::string> players;
+        };
         struct OpenChestUpdate {
             int x = 0;
             int y = 0;
             int z = 0;
             int syncId = 0;
             int containerSlots = 27;
+            int containerType = -1;
             std::string title;
             std::vector<inventory::ItemStack> items;
         };
@@ -220,8 +268,14 @@ private:
             std::vector<std::pair<int, inventory::ItemStack>> slots;
         };
         struct ContainerSlotUpdate {
+            int syncId = 0;
             int windowSlot = 0;
             inventory::ItemStack stack;
+        };
+        struct ContainerPropertyUpdate {
+            int syncId = 0;
+            int propertyId = 0;
+            int value = 0;
         };
         struct OpenCraftingUpdate {
             int x = 0;
@@ -235,6 +289,13 @@ private:
         };
         struct CraftingCursorUpdate {
             inventory::ItemStack carried;
+        };
+        struct MerchantUpdate {
+            int entityId = 0;
+            std::string title;
+            int level = 1;
+            int experience = 0;
+            std::vector<village::TradeOffer> offers;
         };
         struct RemotePlayerSpawnUpdate {
             int entityId = 0;
@@ -286,16 +347,31 @@ private:
         std::deque<EntitySpawnUpdate> heldEntitySpawns;
         std::deque<DroppedItemSpawnUpdate> heldDroppedItemSpawns;
         std::deque<int> entityDespawnIds;
+        std::deque<EntityVariantUpdate> entityVariantUpdates;
         std::deque<InventorySlotUpdate> inventorySlotUpdates;
         std::deque<DroppedItemSpawnUpdate> droppedItemSpawns;
+        std::deque<ItemFrameUpdate> itemFrameUpdates;
         std::deque<BossBarUpdate> bossBarUpdates;
+        std::deque<ScoreboardDisplayUpdate> scoreboardDisplayUpdates;
+        std::deque<ScoreboardObjectiveUpdate> scoreboardObjectiveUpdates;
+        std::deque<ScoreboardScoreUpdate> scoreboardScoreUpdates;
+        std::deque<TeamsUpdate> teamsUpdates;
+        // Advancement registry packets applied wholesale on the main thread.
+        std::deque<network::packet::s2c::play::AdvancementsS2CPacket> advancementPackets;
+        struct AdvancementTabSelect {
+            bool hasTab = false;
+            std::string tabId;
+        };
+        std::deque<AdvancementTabSelect> advancementTabSelects;
         std::deque<OpenChestUpdate> openChestUpdates;
         std::deque<ContainerInventoryUpdate> containerInventoryUpdates;
         std::deque<ContainerSlotUpdate> containerSlotUpdates;
+        std::deque<ContainerPropertyUpdate> containerPropertyUpdates;
         std::deque<int> containerCloseSyncIds;
         std::deque<OpenCraftingUpdate> openCraftingUpdates;
         std::deque<CraftingResultUpdate> craftingResultUpdates;
         std::deque<CraftingCursorUpdate> craftingCursorUpdates;
+        std::deque<MerchantUpdate> merchantUpdates;
         std::deque<RemotePlayerSpawnUpdate> remotePlayerSpawns;
         std::deque<PlayerListUpdate> playerListUpdates;
         std::deque<EquipmentUpdate> equipmentUpdates;
@@ -306,6 +382,10 @@ private:
         std::optional<int> heldItemSlot;
         // world::Dimension ordinal reported by DimensionChangeS2CPacket.
         std::optional<int> pendingDimension;
+        // WorldTimeUpdateS2CPacket (latest wins) and GameStateChange weather
+        // reasons, queued from the network thread and applied on tick.
+        std::optional<double> worldTimeOfDay;
+        std::deque<std::pair<int, float>> weatherUpdates;
     };
 
     struct ChatMessageQueue {
@@ -314,9 +394,13 @@ private:
     };
 
     void openPauseMenu();
+    // Java keyAdvancements (default L) + the pause-menu button share this.
+    // backHandler runs when the screen closes (ESC or L).
+    void openAdvancementsScreen(std::function<void()> backHandler);
     void openInventoryScreen();
     void openChestScreen(const ChunkLoadQueue::OpenChestUpdate& update);
     void openCraftingScreen(const ChunkLoadQueue::OpenCraftingUpdate& update);
+    void openMerchantScreen(const ChunkLoadQueue::MerchantUpdate& update);
     void openDeathScreen();
     void maybeRechunk();
     void prepareSnapshot(int centerChunkX, int centerChunkZ, int radius);
@@ -344,17 +428,40 @@ private:
     void applyChunkUnloadUpdates();
     void applyEntitySpawnUpdates();
     void applyEntityDespawnUpdates();
+    void applyEntityVariantUpdates();
     void applyInventorySlotUpdates();
     void applyHeldItemUpdate();
     void applyDroppedItemSpawnUpdates();
+    void applyItemFrameUpdates();
+    void applyWorldTimeUpdate();
+    void applyWeatherUpdates();
     void applyBossBarUpdates();
+    void applyScoreboardUpdates();
+    // Applies queued ClientboundUpdateAdvancementsPacket payloads to
+    // advancementStore_ and queues HUD toasts for newly-completed
+    // advancements; also applies server tab selections.
+    void applyAdvancementUpdates();
+    // Rebuilds the HUD sidebar snapshot (title + sorted entries) and pushes
+    // it to InGameHud after any scoreboard/team change.
+    void refreshScoreboardHud();
+    // Team-aware nametag text: "prefix<name>suffix" in the team color as a
+    // §-formatted string. Returns remote.name unchanged when unteamed.
+    std::string teamFormattedName(const std::string& playerName) const;
     void applyOpenChestUpdates();
     void applyContainerInventoryUpdates();
     void applyContainerSlotUpdates();
+    void applyContainerPropertyUpdates();
     void applyContainerCloseUpdates();
     void applyOpenCraftingUpdates();
     void applyCraftingResultUpdates();
     void applyCraftingCursorUpdates();
+    void applyMerchantUpdates();
+    // Drains the screen-facing network queues (inventory slots, container
+    // slots/properties/close, crafting result/cursor) once per rendered
+    // frame instead of once per 20 TPS tick, so GUIs react immediately.
+    // Safe to call from both tick() and renderWorld() — each apply swaps
+    // its deque, so the second call is a no-op.
+    void drainScreenSync();
     void applyRemotePlayerSpawns();
     void applyPlayerListUpdates();
     void applyEquipmentUpdates();
@@ -427,6 +534,12 @@ private:
     std::int64_t worldSeed_ = 0;
     // world::Dimension ordinal the client snapshot currently represents.
     int dimension_ = 0;
+    // World clock + weather for sky/lighting (Java WorldInfo). timeOfDay
+    // advances locally each tick (20 TPS) and is re-synced by
+    // WorldTimeUpdateS2CPacket on real servers.
+    double worldTimeTicks_ = 6000.0;
+    float rainLevel_ = 0.0f, rainTarget_ = 0.0f;
+    float thunderLevel_ = 0.0f, thunderTarget_ = 0.0f;
     std::int32_t ownEntityId_ = -1;
     std::filesystem::path worldIconPath_;
     bool worldIconPresent_ = false;
@@ -456,6 +569,9 @@ private:
     bool receivedEntityPositions_ = false;
     bool receivedEntitySpawns_ = false;
     std::unordered_set<int> serverSpawnedAnimalIds_;
+    // Variants that arrived before their entity's spawn packet (ordering
+    // edge): applied when the animal is created.
+    std::unordered_map<int, std::string> pendingEntityVariants_;
     // Java ClientPlayerInteractionManager: owns item use, block breaking and
     // entity attacks. The screen only forwards raw mouse input to it.
     std::unique_ptr<client::network::ClientPlayerInteractionManager> interactionManager_;
@@ -500,6 +616,9 @@ private:
 
     // Dropped item entities (loot) synced from the server.
     std::vector<std::shared_ptr<entity::ItemEntity>> droppedItems_;
+    // Item-frame tracker updates whose entity hasn't spawned yet — retried
+    // each tick in applyItemFrameUpdates (bounded).
+    std::deque<ChunkLoadQueue::ItemFrameUpdate> pendingItemFrameUpdates_;
     // Per-frame render subsets: only entities in loaded chunks (see
     // isEntityChunkReady). Rebuilt each frame before gameRenderer_->render.
     std::vector<std::shared_ptr<entity::PassiveAnimalEntity>> renderableAnimals_;
@@ -563,6 +682,32 @@ private:
     std::unordered_set<std::string> skinDownloadsInFlight_;
     std::unordered_set<std::string> skinFailed_;
     std::vector<Render::RemotePlayerView> renderableRemotePlayers_;
+
+    // Scoreboard state (Java ServerScoreboard/ScoreboardObjective): display
+    // slots hold objective names ("" = none); objectives map name -> display
+    // text (already §-formatted) + hearts flag; scores nest objective ->
+    // entityName -> value. Teams map teamName -> TeamInfo; playerTeams maps
+    // player name -> team name.
+    std::string scoreboardDisplay_[3];
+    struct ScoreboardObjective {
+        std::string displayText; // §-formatted
+        bool hearts = false;
+    };
+    std::unordered_map<std::string, ScoreboardObjective> scoreboardObjectives_;
+    std::unordered_map<std::string,
+                       std::unordered_map<std::string, std::int32_t>> scoreboardScores_;
+    struct TeamInfo {
+        std::string displayName; // §-formatted
+        std::string prefix;      // §-formatted
+        std::string suffix;      // §-formatted
+        std::int32_t color = 16; // 0-15, 16 = reset
+    };
+    std::unordered_map<std::string, TeamInfo> scoreboardTeams_;
+    std::unordered_map<std::string, std::string> playerTeams_;
+    // Advancement registry + progress (Java ClientAdvancements), shared with
+    // the AdvancementsScreen. Written only on the main thread.
+    std::shared_ptr<AdvancementStore> advancementStore_ =
+        std::make_shared<AdvancementStore>();
     // View-projection matrix captured during renderWorld() so nametags can
     // project world positions to screen space in render().
     Render::Camera::Matrix4 lastViewProjection_{};
@@ -582,8 +727,22 @@ private:
     // Live container (chest GUI) screen and its Java window sync id, used to
     // route ContainerSlotUpdate/Inventory packets and ClickWindow replies.
     std::weak_ptr<Client::Gui::Screens::InGame::ChestScreen> chestScreen_;
+    std::weak_ptr<Client::Gui::Screens::InGame::FurnaceScreen> furnaceScreen_;
+    // Live anvil screen (private protocol) — receives container property
+    // 0 (level cost) updates like furnaceScreen_.
+    std::weak_ptr<Client::Gui::Screens::InGame::AnvilScreen> anvilScreen_;
+    // Any open Java-protocol container screen (chest/furnace/crafting) —
+    // slot/inventory/property syncs route here by syncId.
+    std::weak_ptr<Client::Gui::Screens::InGame::AbstractInventoryScreen> containerScreen_;
+    // Live villager trading screen — server offer refreshes (level-ups,
+    // used offers) update it in place via setOffers().
+    std::weak_ptr<Client::Gui::Screens::InGame::MerchantScreen> merchantScreen_;
     int containerSyncId_ = -1;
     std::int16_t containerTransactionId_ = 0;
+    // Player container's 2x2 crafting grid (Java protocol, syncId 0 slots
+    // 0-4). Owned here so contents survive inventory-screen close/reopen,
+    // like Java's PlayerContainer.craftingInventory.
+    Client::Gui::Screens::InGame::InventoryScreen::CraftState playerCraftState_;
     // Last flying state reported via UpdatePlayerAbilitiesC2SPacket.
     bool lastReportedFlying_ = false;
     bool abilitiesReported_ = false;

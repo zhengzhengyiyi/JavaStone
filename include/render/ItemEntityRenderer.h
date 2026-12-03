@@ -27,6 +27,7 @@ public:
     void render(const std::array<float, 16>& viewProjection,
                 const std::array<float, 3>& billboardRight,
                 const std::array<float, 3>& billboardUp,
+                double cameraX, double cameraY, double cameraZ,
                 const std::vector<std::shared_ptr<entity::ItemEntity>>& items);
     void shutdown();
 

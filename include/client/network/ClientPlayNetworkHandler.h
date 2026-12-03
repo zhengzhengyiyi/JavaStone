@@ -9,14 +9,21 @@
 #include "network/packet/PlayerPositionLookS2CPacket.h"
 #include "network/packet/BlockUpdateS2CPacket.h"
 #include "network/packet/GameStateChangeS2CPacket.h"
+#include "network/packet/WorldTimeUpdateS2CPacket.h"
 #include "network/packet/UpdateHealthS2CPacket.h"
 #include "network/packet/ExperienceBarUpdateS2CPacket.h"
 #include "network/packet/DroppedItemSpawnS2CPacket.h"
+#include "network/packet/ItemFrameUpdateS2CPacket.h"
 #include "network/packet/RemotePlayerSpawnS2CPacket.h"
 #include "network/packet/DimensionChangeS2CPacket.h"
 #include "network/packet/BossBarS2CPacket.h"
+#include "network/packet/ScoreboardPackets.h"
+#include "network/packet/AdvancementPackets.h"
 #include "network/packet/OpenChestS2CPacket.h"
+#include "network/packet/ContainerPropertyUpdateS2CPacket.h"
 #include "network/packet/OpenCraftingTableS2CPacket.h"
+#include "network/packet/OpenMerchantS2CPacket.h"
+#include "network/packet/EntityVariantS2CPacket.h"
 #include "network/packet/CraftingResultS2CPacket.h"
 #include "network/packet/CraftingCursorS2CPacket.h"
 #include "network/packet/CommandSuggestionsS2CPacket.h"
@@ -112,6 +119,7 @@ public:
     void onHealthUpdate(const ::network::packet::s2c::play::HealthUpdateS2CPacket& packet);
     void onExperienceUpdate(const ::network::packet::s2c::play::ExperienceBarUpdateS2CPacket& packet);
     void onDroppedItemSpawn(const ::network::packet::s2c::play::DroppedItemSpawnS2CPacket& packet);
+    void onItemFrameUpdate(const ::network::packet::s2c::play::ItemFrameUpdateS2CPacket& packet);
     void onBossBar(const ::network::packet::s2c::play::BossBarS2CPacket& packet);
 
     // Callback for UI to receive chat messages. componentJson carries the
@@ -148,20 +156,39 @@ public:
     void setHealthUpdateCallback(std::function<void(float, int, float, int)> callback);
     void setExperienceUpdateCallback(std::function<void(float, int, int)> callback);
     void setDroppedItemSpawnCallback(std::function<void(const ::network::packet::s2c::play::DroppedItemSpawnS2CPacket&)> callback);
+    // ItemFrameEntity tracked data (held item + rotation) decoded from
+    // Java's EntityTrackerUpdateS2CPacket.
+    void setItemFrameUpdateCallback(std::function<void(const ::network::packet::s2c::play::ItemFrameUpdateS2CPacket&)> callback);
     void setRemotePlayerSpawnCallback(std::function<void(const ::network::packet::s2c::play::RemotePlayerSpawnS2CPacket&)> callback);
     void setBossBarCallback(std::function<void(const ::network::packet::s2c::play::BossBarS2CPacket&)> callback);
+    // Scoreboard + teams (Java ClientboundSetDisplayObjective/SetObjective/
+    // SetScore/SetPlayerTeam packets).
+    void setScoreboardDisplayCallback(std::function<void(const ::network::packet::s2c::play::ScoreboardDisplayS2CPacket&)> callback);
+    void setScoreboardObjectiveCallback(std::function<void(const ::network::packet::s2c::play::ScoreboardObjectiveS2CPacket&)> callback);
+    void setScoreboardScoreCallback(std::function<void(const ::network::packet::s2c::play::ScoreboardScoreS2CPacket&)> callback);
+    void setTeamsCallback(std::function<void(const ::network::packet::s2c::play::TeamsS2CPacket&)> callback);
     void setOpenChestCallback(std::function<void(const ::network::packet::s2c::play::OpenChestS2CPacket&)> callback);
     void setOpenCraftingCallback(std::function<void(const ::network::packet::s2c::play::OpenCraftingTableS2CPacket&)> callback);
     void setCraftingResultCallback(std::function<void(const ::network::packet::s2c::play::CraftingResultS2CPacket&)> callback);
     void setCraftingCursorCallback(std::function<void(const ::network::packet::s2c::play::CraftingCursorS2CPacket&)> callback);
+    // Villager trading (private protocol): merchant offer list + level.
+    void setOpenMerchantCallback(std::function<void(const ::network::packet::s2c::play::OpenMerchantS2CPacket&)> callback);
+    // Per-entity visual variant (private protocol): villager profession
+    // skin suffix, sent on spawn and on profession change.
+    void setEntityVariantCallback(std::function<void(const ::network::packet::s2c::play::EntityVariantS2CPacket&)> callback);
     // Fired when the server switches the player's dimension (portal travel);
     // the client must swap its world snapshot before later packets arrive.
     void setDimensionChangeCallback(std::function<void(const ::network::packet::s2c::play::DimensionChangeS2CPacket&)> callback);
     // Container GUI sync: Inventory/ContainerSlotUpdate packets with a
     // non-zero syncId carry raw window slot indices.
     void setContainerInventoryCallback(std::function<void(int, const std::vector<std::pair<int, inventory::ItemStack>>&)> callback);
-    void setContainerSlotUpdateCallback(std::function<void(int, const inventory::ItemStack&)> callback);
+    // (syncId, windowSlot, stack) — syncId lets the screen route updates
+    // when several containers could be open.
+    void setContainerSlotUpdateCallback(std::function<void(int, int, const inventory::ItemStack&)> callback);
     void setContainerCloseCallback(std::function<void(int)> callback);
+    // Java ContainerPropertyUpdateS2CPacket (0x15): furnace progress etc.
+    void setContainerPropertyUpdateCallback(
+        std::function<void(const ::network::packet::s2c::play::ContainerPropertyUpdateS2CPacket&)> callback);
     // Explosion knockback for the local player (added to velocity, like Java).
     void setExplosionCallback(std::function<void(const ::network::packet::s2c::play::ExplosionS2CPacket&)> callback);
     // Server-side chunk unload; the client drops the terrain for that chunk.
@@ -175,6 +202,15 @@ public:
     // Server-pushed player statistics (Java StatisticsS2CPacket 0x07, the
     // reply to ClientStatusC2SPacket REQUEST_STATS).
     void setStatisticsCallback(std::function<void(const ::network::packet::s2c::play::StatisticsS2CPacket&)> callback);
+    // World time sync (Java WorldTimeUpdateS2CPacket 0x4B).
+    void setWorldTimeCallback(std::function<void(std::int64_t time, std::int64_t timeOfDay)> callback);
+    // Weather game events (Java GameStateChange reasons 1/2/7/8): reason is
+    // the raw event id, value the float payload (rain/thunder gradient).
+    void setWeatherCallback(std::function<void(int reason, float value)> callback);
+    // Advancement registry sync (Java ClientboundUpdateAdvancementsPacket
+    // 0x57) and server-driven tab selection (0x3C).
+    void setAdvancementsCallback(std::function<void(const ::network::packet::s2c::play::AdvancementsS2CPacket&)> callback);
+    void setSelectAdvancementTabCallback(std::function<void(bool hasTab, const std::string& tabId)> callback);
 
 private:
     SendPacketCallback sendPacket_;
@@ -190,6 +226,8 @@ private:
     std::function<void(const ::network::packet::s2c::play::EntitySetHeadYawS2CPacket&)> entityHeadYawCallback_;
     std::function<void(const ::network::packet::s2c::play::EntityStatusS2CPacket&)> entityStatusCallback_;
     std::function<void(const ::network::packet::s2c::play::StatisticsS2CPacket&)> statisticsCallback_;
+    std::function<void(std::int64_t, std::int64_t)> worldTimeCallback_;
+    std::function<void(int, float)> weatherCallback_;
     std::function<void(const ::network::packet::s2c::play::EntitySpawnS2CPacket&)> entitySpawnCallback_;
     std::function<void(const ::network::packet::s2c::play::EntityDespawnS2CPacket&)> entityDespawnCallback_;
     std::function<void(int, const inventory::ItemStack&)> inventorySlotUpdateCallback_;
@@ -197,21 +235,31 @@ private:
     std::function<void(float, int, float, int)> healthUpdateCallback_;
     std::function<void(float, int, int)> experienceUpdateCallback_;
     std::function<void(const ::network::packet::s2c::play::DroppedItemSpawnS2CPacket&)> droppedItemSpawnCallback_;
+    std::function<void(const ::network::packet::s2c::play::ItemFrameUpdateS2CPacket&)> itemFrameUpdateCallback_;
     std::function<void(const ::network::packet::s2c::play::RemotePlayerSpawnS2CPacket&)> remotePlayerSpawnCallback_;
     std::function<void(const ::network::packet::s2c::play::DimensionChangeS2CPacket&)> dimensionChangeCallback_;
     std::function<void(const ::network::packet::s2c::play::BossBarS2CPacket&)> bossBarCallback_;
+    std::function<void(const ::network::packet::s2c::play::ScoreboardDisplayS2CPacket&)> scoreboardDisplayCallback_;
+    std::function<void(const ::network::packet::s2c::play::ScoreboardObjectiveS2CPacket&)> scoreboardObjectiveCallback_;
+    std::function<void(const ::network::packet::s2c::play::ScoreboardScoreS2CPacket&)> scoreboardScoreCallback_;
+    std::function<void(const ::network::packet::s2c::play::TeamsS2CPacket&)> teamsCallback_;
     std::function<void(const ::network::packet::s2c::play::OpenChestS2CPacket&)> openChestCallback_;
     std::function<void(const ::network::packet::s2c::play::OpenCraftingTableS2CPacket&)> openCraftingCallback_;
     std::function<void(const ::network::packet::s2c::play::CraftingResultS2CPacket&)> craftingResultCallback_;
     std::function<void(const ::network::packet::s2c::play::CraftingCursorS2CPacket&)> craftingCursorCallback_;
+    std::function<void(const ::network::packet::s2c::play::OpenMerchantS2CPacket&)> openMerchantCallback_;
+    std::function<void(const ::network::packet::s2c::play::EntityVariantS2CPacket&)> entityVariantCallback_;
     std::function<void(int, const std::vector<std::pair<int, inventory::ItemStack>>&)> containerInventoryCallback_;
-    std::function<void(int, const inventory::ItemStack&)> containerSlotUpdateCallback_;
+    std::function<void(int, int, const inventory::ItemStack&)> containerSlotUpdateCallback_;
     std::function<void(int)> containerCloseCallback_;
+    std::function<void(const ::network::packet::s2c::play::ContainerPropertyUpdateS2CPacket&)> containerPropertyUpdateCallback_;
     std::function<void(const ::network::packet::s2c::play::ExplosionS2CPacket&)> explosionCallback_;
     std::function<void(const ::network::packet::s2c::play::UnloadChunkS2CPacket&)> unloadChunkCallback_;
     std::function<void(const ::network::packet::s2c::play::PlayerListS2CPacket&)> playerListCallback_;
     std::function<void(const ::network::packet::s2c::play::EntityEquipmentS2CPacket&)> equipmentCallback_;
     std::function<void(const ::network::packet::s2c::play::MapUpdateS2CPacket&)> mapUpdateCallback_;
+    std::function<void(const ::network::packet::s2c::play::AdvancementsS2CPacket&)> advancementsCallback_;
+    std::function<void(bool, const std::string&)> selectAdvancementTabCallback_;
     bool vanillaJavaProtocol_ = false;
 
     std::mutex commandTreeMutex_;

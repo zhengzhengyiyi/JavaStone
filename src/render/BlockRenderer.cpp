@@ -7,6 +7,7 @@
 #include "render/TextureManager.h"
 #include "util/Logger.h"
 #include "util/text/JsonValue.h"
+#include "world/LightEngine.h"
 #include "world/gen/BiomeRegistry.h"
 
 #if defined(__APPLE__)
@@ -48,27 +49,38 @@ constexpr const char* BLOCK_VERTEX_SHADER = R"glsl(#version 330 core
 layout (location = 0) in vec3 position;
 layout (location = 1) in vec2 textureCoordinate;
 layout (location = 2) in vec3 blockTint;
+layout (location = 3) in vec2 lightLevel;
 uniform mat4 viewProjection;
 uniform vec2 uvOffset;
 out vec2 uv;
 out vec3 tint;
+out vec2 light;
 void main() {
     gl_Position = viewProjection * vec4(position, 1.0);
     uv = textureCoordinate + uvOffset;
     tint = blockTint;
+    light = lightLevel;
 }
 )glsl";
 
 constexpr const char* BLOCK_FRAGMENT_SHADER = R"glsl(#version 330 core
 in vec2 uv;
 in vec3 tint;
+in vec2 light;
 uniform sampler2D blockTexture;
 uniform float materialOpacity;
+uniform float useLighting;
+uniform float skyAmbient;
 out vec4 fragmentColor;
 void main() {
     vec4 texel = texture(blockTexture, uv);
     if (texel.a < 0.1) discard;
-    fragmentColor = vec4(texel.rgb * tint, texel.a * materialOpacity);
+    // Baked lightLevel = (skyLight, blockLight) normalized 0..1. Sky light
+    // is scaled by the per-frame ambient (time-of-day/weather); block light
+    // (torches, lava) stays bright regardless, like Java's lightmap.
+    float bright = max(skyAmbient * light.x, light.y);
+    bright = mix(1.0, max(bright, 0.035), useLighting);
+    fragmentColor = vec4(texel.rgb * tint * bright, texel.a * materialOpacity);
 }
 )glsl";
 
@@ -85,6 +97,7 @@ void main() {
 constexpr const char* SKY_FRAGMENT_SHADER = R"glsl(#version 330 core
 in vec2 screenUv;
 uniform float cameraPitch;
+uniform vec3 skyTint;
 out vec4 fragmentColor;
 void main() {
     float elevation = (screenUv.y - 0.5) * 1.32 - cameraPitch;
@@ -98,7 +111,7 @@ void main() {
     skyColor = mix(groundHaze, skyColor, horizon);
     float horizonGlow = exp(-abs(elevation) * 18.0);
     skyColor = mix(skyColor, horizonColor, horizonGlow * 0.42);
-    fragmentColor = vec4(skyColor, 1.0);
+    fragmentColor = vec4(skyColor * skyTint, 1.0);
 }
 )glsl";
 
@@ -445,6 +458,68 @@ void remapMeshUvsToAtlas(std::vector<float>& vertices, const AtlasRect& rect) {
         vertices[i] = rect.u0 + u * rect.uw;
         vertices[i + 1] = rect.v0 + v * rect.vh;
     }
+}
+
+// Expands a stride-8 vertex buffer (pos3 uv2 tint3) to stride 10 by
+// appending (skyLight, blockLight) in 0..1 sampled from the chunk's
+// LightField. Every emitted primitive is a quad of 6 consecutive verts;
+// the geometric face normal pushes each sample point half a block into the
+// air cell the face borders so floor() reads the lit neighbour rather than
+// the solid block itself. smooth=true gives every vertex its own level
+// (Java "Smooth Lighting: ON"); false gives all 6 verts of a quad the
+// face-centre level ("OFF" = one light level per face). field==nullptr
+// writes full light (used when dynamic lighting is disabled).
+void bakeMeshLight(std::vector<float>& vertices,
+                   const world::LightField* field, bool smooth) {
+    if (vertices.empty()) return;
+    std::vector<float> out;
+    out.reserve(vertices.size() / 8 * 10);
+    constexpr std::size_t kQuadFloats = 6 * 8;
+    std::size_t q = 0;
+    for (; q + kQuadFloats <= vertices.size(); q += kQuadFloats) {
+        const float* v = vertices.data() + q;
+        const float e1x = v[8] - v[0], e1y = v[9] - v[1], e1z = v[10] - v[2];
+        const float e2x = v[16] - v[0], e2y = v[17] - v[1], e2z = v[18] - v[2];
+        float nx = e1y * e2z - e1z * e2y;
+        float ny = e1z * e2x - e1x * e2z;
+        float nz = e1x * e2y - e1y * e2x;
+        const float len = std::sqrt(nx * nx + ny * ny + nz * nz);
+        if (len > 1e-6f) { nx /= len; ny /= len; nz /= len; }
+        else { nx = ny = nz = 0.0f; }
+        float flatSky = 1.0f, flatBlock = 1.0f;
+        if (!smooth && field != nullptr) {
+            // Quad corners sit at vertex indices 0,1,2 and 5 (order 0,1,2,0,2,3).
+            const float cx = (v[0] + v[8] + v[16] + v[40]) * 0.25f;
+            const float cy = (v[1] + v[9] + v[17] + v[41]) * 0.25f;
+            const float cz = (v[2] + v[10] + v[18] + v[42]) * 0.25f;
+            field->sample(cx + nx * 0.5, cy + ny * 0.5, cz + nz * 0.5,
+                          flatSky, flatBlock);
+        }
+        for (int k = 0; k < 6; ++k) {
+            const float* vert = v + k * 8;
+            out.insert(out.end(), vert, vert + 8);
+            float sky = 1.0f, blockLight = 1.0f;
+            if (field != nullptr) {
+                if (smooth) {
+                    field->sample(vert[0] + nx * 0.5, vert[1] + ny * 0.5,
+                                  vert[2] + nz * 0.5, sky, blockLight);
+                } else {
+                    sky = flatSky;
+                    blockLight = flatBlock;
+                }
+            }
+            out.push_back(sky);
+            out.push_back(blockLight);
+        }
+    }
+    // Non-quad tail (shouldn't happen): pass through with full light.
+    for (; q < vertices.size(); q += 8) {
+        const float* vert = vertices.data() + q;
+        const std::size_t remaining = std::min<std::size_t>(8, vertices.size() - q);
+        out.insert(out.end(), vert, vert + remaining);
+        if (remaining == 8) { out.push_back(1.0f); out.push_back(1.0f); }
+    }
+    vertices = std::move(out);
 }
 
 bool pngHeaderSize(const std::filesystem::path& path, int& width, int& height) {
@@ -1779,7 +1854,7 @@ void BlockRenderer::uploadCompletedChunkMesh(
             glBindBuffer(GL_ARRAY_BUFFER, gpuMesh.vertexBuffer);
             glBufferData(GL_ARRAY_BUFFER, static_cast<GLsizeiptr>(mesh.vertices.size() * sizeof(float)),
                          mesh.vertices.data(), GL_STATIC_DRAW);
-            constexpr GLsizei stride = static_cast<GLsizei>(8 * sizeof(float));
+            constexpr GLsizei stride = static_cast<GLsizei>(10 * sizeof(float));
             glEnableVertexAttribArray(0);
             glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, stride, nullptr);
             glEnableVertexAttribArray(1);
@@ -1788,6 +1863,9 @@ void BlockRenderer::uploadCompletedChunkMesh(
             glEnableVertexAttribArray(2);
             glVertexAttribPointer(2, 3, GL_FLOAT, GL_FALSE, stride,
                                   reinterpret_cast<const void*>(5 * sizeof(float)));
+            glEnableVertexAttribArray(3);
+            glVertexAttribPointer(3, 2, GL_FLOAT, GL_FALSE, stride,
+                                  reinterpret_cast<const void*>(8 * sizeof(float)));
             glBindVertexArray(0);
         }
         gpuMesh.batches = std::move(mesh.batches);
@@ -1914,7 +1992,8 @@ void BlockRenderer::requestNextChunkMesh(
     // async task so the render thread only submits work, never scans.
     pendingChunkMeshes_.push_back(std::async(std::launch::async,
         [worldSnapshot, selectedX, selectedZ,
-         foliageColors = foliageColors_, grassColors = grassColors_]() {
+         foliageColors = foliageColors_, grassColors = grassColors_,
+         lightMode = lightBakeMode_]() {
             const network::WorldSnapshot& world = *worldSnapshot;
             std::vector<std::uint16_t> blocks(18 * 18 * 256);
             std::vector<std::uint8_t> biomes(18 * 18, 1);
@@ -1950,6 +2029,40 @@ void BlockRenderer::requestNextChunkMesh(
             auto mesh = BlockRenderer::buildChunkMesh(
                 selectedX, selectedZ, std::move(blocks), std::move(biomes),
                 foliageColors, grassColors);
+            // Bake per-vertex light into the mesh (stride 8 -> 10). The
+            // field covers the chunk plus a 16-block margin so light from
+            // neighbouring chunks/emitters bleeds in correctly; light
+            // levels only change with block edits, which already trigger
+            // chunk rebuilds.
+            if (lightMode != 0) {
+                constexpr int kLightMargin = 16;
+                constexpr int kLightSize = 16 + 2 * kLightMargin; // 48
+                std::vector<std::uint16_t> lightBlocks(
+                    static_cast<std::size_t>(kLightSize) * kLightSize * 256);
+                const int regionLocalX = localX - kLightMargin;
+                const int regionLocalZ = localZ - kLightMargin;
+                {
+                    std::lock_guard<std::mutex> lock(*world.blocksMutex);
+                    for (int y = 0; y < 256; ++y) {
+                        for (int z = 0; z < kLightSize; ++z) {
+                            const std::size_t dst =
+                                (static_cast<std::size_t>(y) * kLightSize + z) *
+                                kLightSize;
+                            for (int x = 0; x < kLightSize; ++x) {
+                                lightBlocks[dst + x] = world.getBlock(
+                                    regionLocalX + x, y, regionLocalZ + z);
+                            }
+                        }
+                    }
+                }
+                world::LightField field = world::computeLightField(
+                    lightBlocks.data(), kLightSize, 256, kLightSize,
+                    selectedX * 16 - kLightMargin, 0,
+                    selectedZ * 16 - kLightMargin);
+                bakeMeshLight(mesh.vertices, &field, lightMode == 2);
+            } else {
+                bakeMeshLight(mesh.vertices, nullptr, false);
+            }
             mesh.snapshot = worldSnapshot;
             return mesh;
         }));
@@ -1957,9 +2070,20 @@ void BlockRenderer::requestNextChunkMesh(
 }
 
 void BlockRenderer::render(std::shared_ptr<const network::WorldSnapshot> worldSnapshot, int width, int height,
-                           float cameraPitch, const Camera::Matrix4& viewProjection) {
+                           const RenderEnvironment& renderEnv, float cameraPitch,
+                           const Camera::Matrix4& viewProjection) {
     if (!initialized_ || !worldSnapshot || !worldSnapshot->isValid() || width <= 0 || height <= 0) return;
     const network::WorldSnapshot& world = *worldSnapshot;
+    // Light level granularity is baked into mesh vertices, so toggling
+    // dynamic/smooth lighting needs a full chunk rebuild (like Java's
+    // Fancy/Fast graphics switch). Dynamic-light-off still writes stride-10
+    // buffers with full light so the attribute layout stays uniform.
+    const int requestedLightMode = !renderEnv.dynamicLighting ? 0
+        : (renderEnv.smoothLighting ? 2 : 1);
+    if (requestedLightMode != lightBakeMode_) {
+        lightBakeMode_ = requestedLightMode;
+        refreshAllChunks();
+    }
     for (const auto& key : dirtyChunks_) {
         requestedChunkMeshes_.erase(key);
     }
@@ -1983,6 +2107,12 @@ void BlockRenderer::render(std::shared_ptr<const network::WorldSnapshot> worldSn
     skyProgram_->use();
     constexpr float pi = 3.14159265358979323846f;
     skyProgram_->setUniform("cameraPitch", cameraPitch * pi / 180.0f);
+    if (renderEnv.skyTimeEffects) {
+        const auto tint = renderEnv.env.skyTint();
+        skyProgram_->setUniform3("skyTint", tint[0], tint[1], tint[2]);
+    } else {
+        skyProgram_->setUniform3("skyTint", 1.0f, 1.0f, 1.0f);
+    }
     glBindVertexArray(vertexArray_);
     glDrawArrays(GL_TRIANGLES, 0, 3);
     glBindVertexArray(0);
@@ -1993,6 +2123,9 @@ void BlockRenderer::render(std::shared_ptr<const network::WorldSnapshot> worldSn
     program_->use();
     program_->setUniform("blockTexture", 0);
     program_->setUniformMatrix4("viewProjection", viewProjection.data());
+    program_->setUniform("useLighting", renderEnv.dynamicLighting ? 1.0f : 0.0f);
+    program_->setUniform("skyAmbient",
+        renderEnv.skyTimeEffects ? renderEnv.env.skyAmbient() : 1.0f);
     glActiveTexture(GL_TEXTURE0);
     // Every chunk batch samples the block atlas — bind it once for the whole
     // frame instead of once per material per chunk.
@@ -2137,6 +2270,8 @@ void BlockRenderer::renderBreakingOverlay(const Camera::Matrix4& viewProjection)
     appendQuad(vertices, {{{x0,y0,z0},{x0,y0,z1},{x0,y1,z1},{x0,y1,z0}}}, tint);
     appendQuad(vertices, {{{x0,y1,z1},{x1,y1,z1},{x1,y1,z0},{x0,y1,z0}}}, tint);
     appendQuad(vertices, {{{x0,y0,z0},{x1,y0,z0},{x1,y0,z1},{x0,y0,z1}}}, tint);
+    // Crack overlay renders fullbright like Java; expand to stride 10.
+    bakeMeshLight(vertices, nullptr, false);
 
     const std::string texture = "minecraft/textures/block/destroy_stage_" +
                                 std::to_string(breakingStage_) + ".png";
@@ -2150,7 +2285,7 @@ void BlockRenderer::renderBreakingOverlay(const Camera::Matrix4& viewProjection)
     glBindBuffer(GL_ARRAY_BUFFER, breakingVertexBuffer_);
     glBufferData(GL_ARRAY_BUFFER, static_cast<GLsizeiptr>(vertices.size() * sizeof(float)),
                  vertices.data(), GL_STREAM_DRAW);
-    constexpr GLsizei stride = 8 * sizeof(float);
+    constexpr GLsizei stride = 10 * sizeof(float);
     glEnableVertexAttribArray(0);
     glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, stride, nullptr);
     glEnableVertexAttribArray(1);
@@ -2159,12 +2294,15 @@ void BlockRenderer::renderBreakingOverlay(const Camera::Matrix4& viewProjection)
     glEnableVertexAttribArray(2);
     glVertexAttribPointer(2, 3, GL_FLOAT, GL_FALSE, stride,
                           reinterpret_cast<const void*>(5 * sizeof(float)));
+    glEnableVertexAttribArray(3);
+    glVertexAttribPointer(3, 2, GL_FLOAT, GL_FALSE, stride,
+                          reinterpret_cast<const void*>(8 * sizeof(float)));
     glEnable(GL_DEPTH_TEST);
     glDepthFunc(GL_LEQUAL);
     glDepthMask(GL_FALSE);
     glEnable(GL_BLEND);
     glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
-    glDrawArrays(GL_TRIANGLES, 0, static_cast<GLsizei>(vertices.size() / 8));
+    glDrawArrays(GL_TRIANGLES, 0, static_cast<GLsizei>(vertices.size() / 10));
     glDepthMask(GL_TRUE);
     glDisable(GL_BLEND);
     glBindVertexArray(0);

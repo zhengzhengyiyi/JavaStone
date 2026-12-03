@@ -106,6 +106,37 @@ void AbstractInventoryScreen::syncSlot(int slotIndex) {
     }
 }
 
+void AbstractInventoryScreen::quickMoveSlot(int /*slotIndex*/) {}
+
+inventory::ItemStack AbstractInventoryScreen::moveStackToSlots(
+    inventory::ItemStack stack, int begin, int end) {
+    if (stack.isEmpty() || begin >= end) return stack;
+    const int maxStack = stack.getMaxCount();
+    // Pass 0 merges into same-item stacks, pass 1 fills empty slots —
+    // like Java's ScreenHandler.quickMoveStack insertItem order.
+    for (int pass = 0; pass < 2 && !stack.isEmpty(); ++pass) {
+        for (int i = begin; i < end && !stack.isEmpty(); ++i) {
+            const inventory::ItemStack cur = getSlotStack(i);
+            const bool merge = pass == 0 && !cur.isEmpty() &&
+                cur.item == stack.item && cur.damage == stack.damage &&
+                cur.customName == stack.customName &&
+                cur.count < maxStack;
+            const bool empty = pass == 1 && cur.isEmpty();
+            if (!merge && !empty) continue;
+            const int room = merge ? maxStack - cur.count : maxStack;
+            const int moved = std::min(room, stack.count);
+            inventory::ItemStack next = merge ? cur
+                : inventory::ItemStack(stack.item, 0, stack.damage);
+            next.count += moved;
+            setSlotStack(i, next);
+            syncSlot(i);
+            stack.count -= moved;
+        }
+    }
+    if (stack.count <= 0) stack = inventory::ItemStack();
+    return stack;
+}
+
 void AbstractInventoryScreen::activateSlot(int viewIndex, int button) {
     if (viewIndex < 0 || viewIndex >= static_cast<int>(slots_.size())) return;
     SlotRect& slot = slots_[viewIndex];
@@ -158,7 +189,8 @@ void AbstractInventoryScreen::activateSlot(int viewIndex, int button) {
                 setSlotStack(idx, inventory::ItemStack());
                 syncSlot(idx);
             }
-        } else if (current.isEmpty() || (current.item == cursorStack_.item && current.count < 64)) {
+        } else if (current.isEmpty() || (current.item == cursorStack_.item &&
+                   current.customName == cursorStack_.customName && current.count < 64)) {
             const int moved = current.isEmpty()
                 ? std::min(cursorStack_.count, 64)
                 : std::min(64 - current.count, cursorStack_.count);
@@ -188,7 +220,8 @@ void AbstractInventoryScreen::activateSlot(int viewIndex, int button) {
             setSlotStack(idx, next);
             syncSlot(idx);
         }
-    } else if (current.isEmpty() || (current.item == cursorStack_.item && current.count < 64)) {
+    } else if (current.isEmpty() || (current.item == cursorStack_.item &&
+               current.customName == cursorStack_.customName && current.count < 64)) {
         inventory::ItemStack next = current.isEmpty() ? inventory::ItemStack(cursorStack_.item, 0, cursorStack_.damage) : current;
         next.count += 1;
         cursorStack_.count -= 1;
@@ -217,7 +250,17 @@ bool AbstractInventoryScreen::mouseClicked(double mouseX, double mouseY, int but
     // non-pickup actions — the server owns the result and corrects via slot
     // syncs; predicting them locally would desync the inventory.
     const bool serverAuthoritative = onSlotClick_ && actionType != 0;
-    if (!serverAuthoritative) activateSlot(viewIndex, button);
+    if (!serverAuthoritative) {
+        if (actionType == 1 && viewIndex >= 0 &&
+            viewIndex < static_cast<int>(slots_.size()) &&
+            slots_[viewIndex].slotIndex >= 0) {
+            // Private protocol: shift+click quick-moves between the
+            // container and player-inventory regions locally.
+            quickMoveSlot(slots_[viewIndex].slotIndex);
+        } else {
+            activateSlot(viewIndex, button);
+        }
+    }
     if (onSlotClick_ && viewIndex >= 0 && viewIndex < static_cast<int>(slots_.size()) &&
         slots_[viewIndex].slotIndex >= 0) {
         // Java ClickWindowC2SPacket carries the CURSOR stack after the click.
@@ -392,9 +435,16 @@ void AbstractInventoryScreen::render(const DrawContext& context, double mouseX, 
         if (!stack.isEmpty()) {
             drawItemIcon(context, stack, sx + iconPad, sy + iconPad, iconSize);
             if (stack.count > 1 && context.text) {
+                // Bigger count readout: scale-2 glyphs (16px), bottom-right
+                // of the slot like Java's item-count overlay.
+                constexpr int countScale = 2;
                 const std::string countText = std::to_string(stack.count);
-                const int countW = context.textWidth ? context.textWidth(countText, 1) : static_cast<int>(countText.size()) * 6;
-                context.text(countText, sx + pitch - countW - 2, sy + pitch - 10, 0xFFFFFFFFu, false, 1);
+                const int countW = context.textWidth
+                    ? context.textWidth(countText, countScale)
+                    : static_cast<int>(countText.size()) * 6 * countScale;
+                context.text(countText, sx + pitch - countW - 2,
+                             sy + pitch - 8 * countScale - 2,
+                             0xFFFFFFFFu, false, countScale);
             }
         }
         if (i == hovered) hoveredStack = stack;
@@ -405,9 +455,15 @@ void AbstractInventoryScreen::render(const DrawContext& context, double mouseX, 
         drawItemIcon(context, cursorStack_, static_cast<int>(mouseX) - iconSize / 2,
                      static_cast<int>(mouseY) - iconSize / 2, iconSize);
         if (cursorStack_.count > 1 && context.text) {
-            context.text(std::to_string(cursorStack_.count),
-                         static_cast<int>(mouseX) + iconSize / 2 - 8,
-                         static_cast<int>(mouseY) + iconSize / 2 - 8, 0xFFFFFFFFu, false, 1);
+            constexpr int countScale = 2;
+            const std::string countText = std::to_string(cursorStack_.count);
+            const int countW = context.textWidth
+                ? context.textWidth(countText, countScale)
+                : static_cast<int>(countText.size()) * 6 * countScale;
+            context.text(countText,
+                         static_cast<int>(mouseX) + iconSize / 2 - countW - 2,
+                         static_cast<int>(mouseY) + iconSize / 2 - 8 * countScale - 2,
+                         0xFFFFFFFFu, false, countScale);
         }
     }
 

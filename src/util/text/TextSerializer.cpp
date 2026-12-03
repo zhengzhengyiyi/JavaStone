@@ -205,7 +205,7 @@ Text::Ptr Text::Serializer::fromJson(const JsonValue& json) {
     }
 
     if (const auto extra = object.find("extra"); extra != object.end()) {
-        if (!extra->second.isArray() || extra->second.asArray().empty()) throw std::invalid_argument("'extra' must be a non-empty JSON array");
+        if (!extra->second.isArray()) throw std::invalid_argument("'extra' must be a JSON array");
         for (const auto& sibling : extra->second.asArray()) result->append(fromJson(sibling));
     }
     result->setStyle(Style::Serializer{}.deserialize(json));

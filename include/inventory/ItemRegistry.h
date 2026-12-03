@@ -92,4 +92,18 @@ ItemDisplayTransform firstPersonDisplayTransform(int itemId, bool leftHand);
 // "thirdperson"), used for items held by other players.
 ItemDisplayTransform thirdPersonDisplayTransform(int itemId, bool leftHand);
 
+// Java FuelRegistry values in ticks: how long one item burns in a furnace.
+// 0 = not fuel. Shared by the server's furnace tick and the client GUI's
+// shift-click quick-move (fuel stacks route to the fuel slot).
+int fuelBurnTimeTicks(int itemId);
+
+// Java Item.getMaxDamage for damageable items (tools, armor, bows...);
+// 0 = the item has no durability (not anvil-repairable by damage).
+int itemMaxDamage(int itemId);
+
+// Java anvil material repair (Item.canRepair / getRepairIngredient):
+// true when materialId is a valid repair material for targetId.
+// Same-item stack repair is handled separately by the caller.
+bool anvilMaterialRepairsItem(int targetId, int materialId);
+
 } // namespace inventory

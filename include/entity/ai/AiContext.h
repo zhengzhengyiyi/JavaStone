@@ -34,6 +34,21 @@ struct AiContext {
     // `amount` damage to the player (armor reduction is the impl's job).
     std::function<std::optional<std::array<float, 2>>()> playerLookAngles;
     std::function<void(float)> hurtPlayer;
+    // Iron-golem hooks (Java IronGolemEntity.attackMob): nearestHostile
+    // returns the closest Category::Monster entity within maxDistance of
+    // (x,y,z) — feet position + entity id; damageEntity deals `amount`
+    // damage to a hostile entity id. Both empty = no golem combat.
+    std::function<std::optional<std::pair<int, Math::Vec3d>>(
+        double, double, double, double)> nearestHostile;
+    std::function<void(int, float)> damageEntity;
+    // Villager POI job claiming (Java VillagerEntity brain WORK activity):
+    // villagerNeedsJob reports whether the entity is unemployed; findJobSite
+    // scans for the nearest unclaimed job-site block; claimJobSite marks it
+    // and assigns the profession server-side.
+    std::function<bool(int)> villagerNeedsJob;
+    std::function<std::optional<Math::Vec3d>(double, double, double, double)>
+        findJobSite;
+    std::function<bool(int, const Math::Vec3d&)> claimJobSite;
 };
 
 } // namespace entity::ai

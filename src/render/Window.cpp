@@ -54,7 +54,10 @@ bool Window::isKeyDownGlobal(int key) {
 }
 
 bool Window::isControlDown() {
-    return isKeyDownGlobal(GLFW_KEY_LEFT_CONTROL) || isKeyDownGlobal(GLFW_KEY_RIGHT_CONTROL);
+    // Ctrl on Windows/Linux, Cmd (Super) on macOS — text-field
+    // copy/cut/paste treats both as the "control" modifier.
+    return isKeyDownGlobal(GLFW_KEY_LEFT_CONTROL) || isKeyDownGlobal(GLFW_KEY_RIGHT_CONTROL) ||
+           isKeyDownGlobal(GLFW_KEY_LEFT_SUPER) || isKeyDownGlobal(GLFW_KEY_RIGHT_SUPER);
 }
 
 std::string Window::getClipboardText() {
@@ -162,8 +165,26 @@ void Window::onKey(GLFWwindow* window, int key, int, int action, int) {
 
 void Window::onCharacter(GLFWwindow* window, unsigned int codepoint) {
     auto* instance = static_cast<Window*>(glfwGetWindowUserPointer(window));
-    if (!instance || codepoint < 32 || codepoint > 126) return;
-    instance->characterInput_.push_back(static_cast<char>(codepoint));
+    if (!instance || codepoint < 32 || codepoint == 127) return;
+    // UTF-8 encode into the char stream so non-ASCII input (accents,
+    // CJK, emoji) reaches text fields instead of being dropped. The
+    // consumer reads bytes one at a time, reassembling the sequence.
+    if (codepoint < 0x80) {
+        instance->characterInput_.push_back(static_cast<char>(codepoint));
+    } else if (codepoint < 0x800) {
+        instance->characterInput_.push_back(static_cast<char>(0xC0 | (codepoint >> 6)));
+        instance->characterInput_.push_back(static_cast<char>(0x80 | (codepoint & 0x3F)));
+    } else if (codepoint < 0x10000 &&
+               !(codepoint >= 0xD800 && codepoint <= 0xDFFF)) {
+        instance->characterInput_.push_back(static_cast<char>(0xE0 | (codepoint >> 12)));
+        instance->characterInput_.push_back(static_cast<char>(0x80 | ((codepoint >> 6) & 0x3F)));
+        instance->characterInput_.push_back(static_cast<char>(0x80 | (codepoint & 0x3F)));
+    } else if (codepoint >= 0x10000 && codepoint <= 0x10FFFF) {
+        instance->characterInput_.push_back(static_cast<char>(0xF0 | (codepoint >> 18)));
+        instance->characterInput_.push_back(static_cast<char>(0x80 | ((codepoint >> 12) & 0x3F)));
+        instance->characterInput_.push_back(static_cast<char>(0x80 | ((codepoint >> 6) & 0x3F)));
+        instance->characterInput_.push_back(static_cast<char>(0x80 | (codepoint & 0x3F)));
+    }
 }
 
 void Window::onScroll(GLFWwindow* window, double, double yOffset) {

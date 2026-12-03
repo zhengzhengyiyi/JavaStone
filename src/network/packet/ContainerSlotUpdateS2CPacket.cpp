@@ -4,21 +4,23 @@
 namespace network::packet::s2c::play {
 
 void ContainerSlotUpdateS2CPacket::read(PacketByteBuf& buf) {
-    // Following Java's ContainerSlotUpdateS2CPacket
+    // Private protocol: syncId != 0 routes this to the open container
+    // screen. ItemStack fields: item, count, damage, customName.
     syncId = buf.readByte();
     slot = buf.readShort();
-    // TODO: Read ItemStack properly
     stack.item = buf.readVarInt();
     stack.count = buf.readByte();
+    stack.damage = buf.readVarInt();
+    stack.customName = buf.readString(32767);
 }
 
 void ContainerSlotUpdateS2CPacket::write(PacketByteBuf& buf) const {
-    // Following Java's ContainerSlotUpdateS2CPacket
     buf.writeByte(syncId);
     buf.writeShort(slot);
-    // TODO: Write ItemStack properly
     buf.writeVarInt(stack.item);
-    buf.writeByte(stack.count);
+    buf.writeByte(static_cast<std::int8_t>(stack.count));
+    buf.writeVarInt(stack.damage);
+    buf.writeString(stack.customName, 32767);
 }
 
 } // namespace network::packet::s2c::play

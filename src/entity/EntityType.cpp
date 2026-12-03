@@ -103,6 +103,21 @@ util::Registry<EntityTypeDefinition>& EntityTypes::registry() {
             {"minecraft:zombie_villager", PassiveAnimalKind::PIG, "Zombie Villager",
              Category::Monster, Group::None,
              0.6f, 1.95f, 20.0f, false, false, "zombie_villager"});
+        // Java IRON_GOLEM — village guardian. Category::Animal so it never
+        // despawns; 100 HP, 1.4x2.7 like Java's EntityType dimensions.
+        // SpawnGroup::None: villages spawn it via generateVillageSpawns.
+        reg.registerObject("minecraft:iron_golem",
+            {"minecraft:iron_golem", PassiveAnimalKind::PIG, "Iron Golem",
+             Category::Animal, Group::None,
+             1.4f, 2.7f, 100.0f, false, false, "iron_golem"});
+        // Java ITEM_FRAME — wall/floor decoration holding one item.
+        // SpawnGroup::None: servers spawn it, never natural generation.
+        // 12x12 px frame (~0.375 block) with 1/16 depth like Java's
+        // getWidthPixels/getHeightPixels.
+        reg.registerObject("minecraft:item_frame",
+            {"minecraft:item_frame", PassiveAnimalKind::PIG, "Item Frame",
+             Category::Decoration, Group::None,
+             0.4f, 0.4f, 0.0f, false, false, "item_frame"});
     });
     return reg;
 }

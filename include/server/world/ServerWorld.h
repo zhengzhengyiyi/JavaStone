@@ -53,6 +53,10 @@ public:
                      std::vector<std::uint8_t>& biomes);
     std::uint16_t getBlock(int x, int y, int z);
     bool setBlock(int x, int y, int z, std::uint16_t blockId);
+    // Read-only variant that never generates terrain: returns false when
+    // the chunk isn't loaded yet. Used by AI scans (villager POI search)
+    // that must not trigger worldgen on the simulation thread.
+    bool getBlockIfLoaded(int x, int y, int z, std::uint16_t& out);
     void setChunkData(int chunkX, int chunkZ, std::vector<std::uint16_t> blocks,
                       std::vector<std::uint8_t> biomes);
     bool collides(const Math::Box& box);

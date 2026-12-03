@@ -51,6 +51,7 @@ private:
         int dimension = 0;
         bool isItem = false;
         bool isPlayer = false;
+        bool isItemFrame = false;
         bool itemStackPending = false;
         int itemId = 0;
         int count = 0;

@@ -20,6 +20,12 @@ public:
     bool fancyGraphics = true;
     bool entityShadows = true;
     int mipmapLevels = 4;
+    // Dynamic block/sky lighting (shadows). Off = flat full brightness.
+    bool dynamicLighting = true;
+    // Per-vertex (smooth) light gradients vs one light level per face.
+    bool smoothLighting = true;
+    // Sky colour + ambient light follow world time and weather.
+    bool skyTimeEffects = true;
     
     // Audio settings
     double masterVolume = 1.0;

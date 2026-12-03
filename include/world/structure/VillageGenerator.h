@@ -9,6 +9,7 @@
 #include "util/math/Box.h"
 #include "util/BlockRotation.h"
 
+#include <string_view>
 #include <vector>
 #include <memory>
 #include <random>
@@ -18,6 +19,10 @@ namespace world::structure {
 struct StructureContext;
 class StructureManager;
 class IWorld;
+
+// Java VillageGenerator's biome whitelist (plains/desert/savanna/taiga/
+// snowy variants). Shared with villager/golem spawn generation.
+bool isVillageBiomeName(std::string_view biome);
 
 class VillageGenerator {
 public:

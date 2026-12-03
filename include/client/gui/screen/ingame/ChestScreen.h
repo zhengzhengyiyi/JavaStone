@@ -51,6 +51,7 @@ protected:
     inventory::ItemStack getSlotStack(int slotIndex) const override;
     void setSlotStack(int slotIndex,
                       const inventory::ItemStack& stack) override;
+    void quickMoveSlot(int slotIndex) override;
 
 private:
     ChestItems chestItems_;

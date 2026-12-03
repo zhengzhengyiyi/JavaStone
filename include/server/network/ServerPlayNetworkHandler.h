@@ -17,6 +17,9 @@
 #include "network/packet/SetCraftingSlotC2SPacket.h"
 #include "network/packet/CraftResultC2SPacket.h"
 #include "network/packet/DropItemStackC2SPacket.h"
+#include "network/packet/RenameItemC2SPacket.h"
+#include "network/packet/MerchantTradeC2SPacket.h"
+#include "network/packet/TeleportConfirmC2SPacket.h"
 #include "network/Packet.h"
 #include "inventory/ItemStack.h"
 #include "server/command/CommandManager.h"
@@ -51,8 +54,12 @@ public:
     using CraftResultCallback = std::function<void(const inventory::ItemStack&)>;
     using CloseContainerCallback = std::function<void()>;
     using DropItemStackCallback = std::function<void(const inventory::ItemStack&)>;
+    using RenameItemCallback = std::function<void(const std::string&)>;
     using EntityAttackCallback = std::function<bool(int, float, float, float, bool, bool, bool)>;
+    using EntityInteractCallback = std::function<void(int)>;
+    using MerchantTradeCallback = std::function<void(int, int)>;
     using RespawnCallback = std::function<void()>;
+    using TeleportConfirmCallback = std::function<void(std::int32_t)>;
 
     explicit ServerPlayNetworkHandler(SendPacketCallback sendPacket);
 
@@ -71,12 +78,15 @@ public:
     void onUpdateSelectedSlot(const ::network::packet::c2s::play::UpdateSelectedSlotC2SPacket& packet) override;
     void onClientCommand(const ::network::packet::c2s::play::ClientCommandC2SPacket& packet) override;
     void onPlayerInteractEntity(const ::network::packet::c2s::play::PlayerInteractEntityC2SPacket& packet) override;
+    void onTeleportConfirm(const ::network::packet::c2s::play::TeleportConfirmC2SPacket& packet) override;
     void onSetInventorySlot(const ::network::packet::c2s::play::SetInventorySlotC2SPacket& packet);
     void onSetChestSlot(const ::network::packet::c2s::play::SetChestSlotC2SPacket& packet);
     void onSetCraftingSlot(const ::network::packet::c2s::play::SetCraftingSlotC2SPacket& packet);
     void onCraftResult(const ::network::packet::c2s::play::CraftResultC2SPacket& packet);
     void onCloseContainer(const ::network::packet::c2s::play::CloseContainerC2SPacket& packet);
     void onDropItemStack(const ::network::packet::c2s::play::DropItemStackC2SPacket& packet);
+    void onRenameItem(const ::network::packet::c2s::play::RenameItemC2SPacket& packet);
+    void onMerchantTrade(const ::network::packet::c2s::play::MerchantTradeC2SPacket& packet);
 
     // Outgoing: send messages to client
     void sendChatMessage(const std::string& message);
@@ -104,8 +114,12 @@ public:
     void setCraftResultCallback(CraftResultCallback callback);
     void setCloseContainerCallback(CloseContainerCallback callback);
     void setDropItemStackCallback(DropItemStackCallback callback);
+    void setRenameItemCallback(RenameItemCallback callback);
     void setEntityAttackCallback(EntityAttackCallback callback);
+    void setEntityInteractCallback(EntityInteractCallback callback);
+    void setMerchantTradeCallback(MerchantTradeCallback callback);
     void setRespawnCallback(RespawnCallback callback);
+    void setTeleportConfirmCallback(TeleportConfirmCallback callback);
 
 private:
     SendPacketCallback sendPacket_;
@@ -124,8 +138,12 @@ private:
     CraftResultCallback craftResultCallback_;
     CloseContainerCallback closeContainerCallback_;
     DropItemStackCallback dropItemStackCallback_;
+    RenameItemCallback renameItemCallback_;
     EntityAttackCallback entityAttackCallback_;
+    EntityInteractCallback entityInteractCallback_;
+    MerchantTradeCallback merchantTradeCallback_;
     RespawnCallback respawnCallback_;
+    TeleportConfirmCallback teleportConfirmCallback_;
     double playerX_ = 0.0;
     double playerY_ = 0.0;
     double playerZ_ = 0.0;

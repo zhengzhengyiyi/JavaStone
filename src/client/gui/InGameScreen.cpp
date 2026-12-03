@@ -2,6 +2,7 @@
 #include "client/MapTextureCache.h"
 #include "entity/EntityType.h"
 #include "entity/EndCrystalEntity.h"
+#include "entity/ItemFrameEntity.h"
 #include "server/command/LocateCommand.h"
 #include "item/Item.h"
 #include "client/gui/GameMenuScreen.h"
@@ -13,12 +14,17 @@
 #include "client/gui/screen/ingame/InventoryScreen.h"
 #include "client/gui/screen/ingame/CreativeInventoryScreen.h"
 #include "client/gui/screen/ingame/ChestScreen.h"
+#include "client/gui/screen/ingame/AnvilScreen.h"
 #include "client/gui/screen/ingame/CraftingScreen.h"
+#include "client/gui/screen/ingame/FurnaceScreen.h"
+#include "client/gui/screen/ingame/MerchantScreen.h"
 #include "client/gui/hud/InGameHud.h"
 #include "client/gui/StatsScreen.h"
+#include "client/gui/AdvancementsScreen.h"
 #include "client/IntegratedClient.h"
 #include "stat/Stats.h"
 #include "block/Blocks.h"
+#include "render/EnvironmentState.h"
 #include "render/Window.h"
 #include "world/ChunkDistance.h"
 #include "world/WorldSaveHandler.h"
@@ -29,12 +35,16 @@
 #include "network/packet/UpdatePlayerAbilitiesC2SPacket.h"
 #include "network/packet/SetInventorySlotC2SPacket.h"
 #include "network/packet/SetChestSlotC2SPacket.h"
+#include "network/packet/RenameItemC2SPacket.h"
 #include "network/packet/SetCraftingSlotC2SPacket.h"
 #include "network/packet/CraftResultC2SPacket.h"
 #include "network/packet/CloseContainerC2SPacket.h"
+#include "network/packet/MerchantTradeC2SPacket.h"
 #include "network/packet/DropItemStackC2SPacket.h"
 #include "network/packet/ClickWindowC2SPacket.h"
 #include "network/JavaProtocolMapping.h"
+#include "network/packet/ScoreboardPackets.h"
+#include "network/packet/AdvancementTabC2SPacket.h"
 #include "network/packet/ClientCommandC2SPacket.h"
 #include "util/Logger.h"
 
@@ -313,8 +323,14 @@ InGameScreen::InGameScreen(Render::Window& window,
         std::lock_guard<std::mutex> lock(chunkLoadQueue->mutex);
         chunkLoadQueue->entitySpawnUpdates.push_back({packet.id, static_cast<int>(packet.entityData),
                                                       packet.x, packet.y, packet.z, packet.dimension,
-                                                      packet.showBottom});
+                                                      packet.showBottom, packet.yaw, packet.pitch});
     });
+    integratedClient_->getNetworkHandler()->setEntityVariantCallback(
+        [chunkLoadQueue](const auto& packet) {
+            std::lock_guard<std::mutex> lock(chunkLoadQueue->mutex);
+            chunkLoadQueue->entityVariantUpdates.push_back(
+                {packet.entityId, packet.variant});
+        });
     integratedClient_->getNetworkHandler()->setEntityDespawnCallback([chunkLoadQueue](const auto& packet) {
         std::lock_guard<std::mutex> lock(chunkLoadQueue->mutex);
         chunkLoadQueue->entityDespawnIds.push_back(packet.entityId);
@@ -345,6 +361,27 @@ InGameScreen::InGameScreen(Render::Window& window,
             chunkLoadQueue->droppedItemSpawns.push_back(
                 {packet.entityId, packet.itemId, packet.count, packet.x, packet.y, packet.z,
                  packet.dimension});
+        });
+    integratedClient_->getNetworkHandler()->setItemFrameUpdateCallback(
+        [chunkLoadQueue](const auto& packet) {
+            std::lock_guard<std::mutex> lock(chunkLoadQueue->mutex);
+            chunkLoadQueue->itemFrameUpdates.push_back(
+                {packet.entityId, packet.itemId, packet.count, packet.mapId,
+                 packet.rotation});
+        });
+    integratedClient_->getNetworkHandler()->setWorldTimeCallback(
+        [chunkLoadQueue](std::int64_t /*time*/, std::int64_t timeOfDay) {
+            // Java WorldInfo.setTimeOfDay: timeOfDay may arrive negative
+            // (day-night flag packed into the sign); normalise to [0,24000).
+            double t = std::fmod(static_cast<double>(timeOfDay), 24000.0);
+            if (t < 0.0) t += 24000.0;
+            std::lock_guard<std::mutex> lock(chunkLoadQueue->mutex);
+            chunkLoadQueue->worldTimeOfDay = t;
+        });
+    integratedClient_->getNetworkHandler()->setWeatherCallback(
+        [chunkLoadQueue](int reason, float value) {
+            std::lock_guard<std::mutex> lock(chunkLoadQueue->mutex);
+            chunkLoadQueue->weatherUpdates.emplace_back(reason, value);
         });
     integratedClient_->getNetworkHandler()->setRemotePlayerSpawnCallback(
         [chunkLoadQueue](const auto& packet) {
@@ -381,6 +418,50 @@ InGameScreen::InGameScreen(Render::Window& window,
                 {packet.uuid, packet.action, packet.title, packet.health, packet.color,
                  packet.style});
         });
+    integratedClient_->getNetworkHandler()->setScoreboardDisplayCallback(
+        [chunkLoadQueue](const auto& packet) {
+            std::lock_guard<std::mutex> lock(chunkLoadQueue->mutex);
+            chunkLoadQueue->scoreboardDisplayUpdates.push_back(
+                {packet.position, packet.objectiveName});
+        });
+    integratedClient_->getNetworkHandler()->setScoreboardObjectiveCallback(
+        [chunkLoadQueue](const auto& packet) {
+            std::lock_guard<std::mutex> lock(chunkLoadQueue->mutex);
+            chunkLoadQueue->scoreboardObjectiveUpdates.push_back(
+                {packet.name, packet.action, packet.displayTextJson, packet.type});
+        });
+    integratedClient_->getNetworkHandler()->setScoreboardScoreCallback(
+        [chunkLoadQueue](const auto& packet) {
+            std::lock_guard<std::mutex> lock(chunkLoadQueue->mutex);
+            chunkLoadQueue->scoreboardScoreUpdates.push_back(
+                {packet.entityName, packet.action, packet.objectiveName,
+                 packet.value, packet.hasValue});
+        });
+    integratedClient_->getNetworkHandler()->setTeamsCallback(
+        [chunkLoadQueue](const auto& packet) {
+            std::lock_guard<std::mutex> lock(chunkLoadQueue->mutex);
+            ChunkLoadQueue::TeamsUpdate update;
+            update.teamName = packet.teamName;
+            update.action = packet.action;
+            update.displayNameJson = packet.displayNameJson;
+            update.prefixJson = packet.prefixJson;
+            update.suffixJson = packet.suffixJson;
+            update.flags = packet.flags;
+            update.nameTagVisibility = packet.nameTagVisibility;
+            update.color = packet.color;
+            update.players = packet.players;
+            chunkLoadQueue->teamsUpdates.push_back(std::move(update));
+        });
+    integratedClient_->getNetworkHandler()->setAdvancementsCallback(
+        [chunkLoadQueue](const auto& packet) {
+            std::lock_guard<std::mutex> lock(chunkLoadQueue->mutex);
+            chunkLoadQueue->advancementPackets.push_back(packet);
+        });
+    integratedClient_->getNetworkHandler()->setSelectAdvancementTabCallback(
+        [chunkLoadQueue](bool hasTab, const std::string& tabId) {
+            std::lock_guard<std::mutex> lock(chunkLoadQueue->mutex);
+            chunkLoadQueue->advancementTabSelects.push_back({hasTab, tabId});
+        });
     integratedClient_->getNetworkHandler()->setOpenChestCallback(
         [chunkLoadQueue](const auto& packet) {
             std::lock_guard<std::mutex> lock(chunkLoadQueue->mutex);
@@ -390,6 +471,7 @@ InGameScreen::InGameScreen(Render::Window& window,
             update.z = packet.blockZ;
             update.syncId = packet.syncId;
             update.containerSlots = packet.containerSlots;
+            update.containerType = packet.containerType;
             update.title = packet.title;
             update.items = packet.items;
             chunkLoadQueue->openChestUpdates.push_back(std::move(update));
@@ -400,14 +482,21 @@ InGameScreen::InGameScreen(Render::Window& window,
             chunkLoadQueue->containerInventoryUpdates.push_back({syncId, slots});
         });
     integratedClient_->getNetworkHandler()->setContainerSlotUpdateCallback(
-        [chunkLoadQueue](int windowSlot, const auto& stack) {
+        [chunkLoadQueue](int syncId, int windowSlot, const auto& stack) {
             std::lock_guard<std::mutex> lock(chunkLoadQueue->mutex);
-            chunkLoadQueue->containerSlotUpdates.push_back({windowSlot, stack});
+            chunkLoadQueue->containerSlotUpdates.push_back(
+                {syncId, windowSlot, stack});
         });
     integratedClient_->getNetworkHandler()->setContainerCloseCallback(
         [chunkLoadQueue](int syncId) {
             std::lock_guard<std::mutex> lock(chunkLoadQueue->mutex);
             chunkLoadQueue->containerCloseSyncIds.push_back(syncId);
+        });
+    integratedClient_->getNetworkHandler()->setContainerPropertyUpdateCallback(
+        [chunkLoadQueue](const auto& packet) {
+            std::lock_guard<std::mutex> lock(chunkLoadQueue->mutex);
+            chunkLoadQueue->containerPropertyUpdates.push_back(
+                {packet.syncId, packet.propertyId, packet.value});
         });
     integratedClient_->getNetworkHandler()->setOpenCraftingCallback(
         [chunkLoadQueue](const auto& packet) {
@@ -429,6 +518,17 @@ InGameScreen::InGameScreen(Render::Window& window,
         [chunkLoadQueue](const auto& packet) {
             std::lock_guard<std::mutex> lock(chunkLoadQueue->mutex);
             chunkLoadQueue->craftingCursorUpdates.push_back({packet.carried});
+        });
+    integratedClient_->getNetworkHandler()->setOpenMerchantCallback(
+        [chunkLoadQueue](const auto& packet) {
+            std::lock_guard<std::mutex> lock(chunkLoadQueue->mutex);
+            ChunkLoadQueue::MerchantUpdate update;
+            update.entityId = packet.entityId;
+            update.title = packet.title;
+            update.level = packet.level;
+            update.experience = packet.experience;
+            update.offers = packet.offers;
+            chunkLoadQueue->merchantUpdates.push_back(std::move(update));
         });
 
     if (snapshot_) {
@@ -520,6 +620,16 @@ void InGameScreen::tick() {
     applyGameModeUpdate();
     applyVitalsUpdate();
     applyExperienceUpdate();
+
+    // World clock: 20 TPS -> +1 timeOfDay tick per client tick. Real
+    // servers re-sync via WorldTimeUpdateS2CPacket; single-player just
+    // runs the cycle locally.
+    worldTimeTicks_ = std::fmod(worldTimeTicks_ + 1.0, 24000.0);
+    // Java World.tickWeather: rain/thunder gradients ease toward targets.
+    // Java ServerWorld.tickWeather eases gradients linearly at 0.01/tick;
+    // reason 7/8 packets override with the server's exact value anyway.
+    rainLevel_ += std::clamp(rainTarget_ - rainLevel_, -0.01f, 0.01f);
+    thunderLevel_ += std::clamp(thunderTarget_ - thunderLevel_, -0.01f, 0.01f);
     tickPhase = "portal-death-input";
 
     // Java ClientPlayerEntity.updateNausea: standing inside a nether portal
@@ -882,15 +992,22 @@ void InGameScreen::tick() {
     applyChunkUnloadUpdates();
     applyEntitySpawnUpdates();
     applyEntityDespawnUpdates();
+    applyEntityVariantUpdates();
     tickPhase = "apply-inventory-held-dropped-bossbar";
     applyInventorySlotUpdates();
     applyHeldItemUpdate();
     applyDroppedItemSpawnUpdates();
+    applyItemFrameUpdates();
+    applyWorldTimeUpdate();
+    applyWeatherUpdates();
     applyBossBarUpdates();
+    applyScoreboardUpdates();
+    applyAdvancementUpdates();
     tickPhase = "apply-chest-crafting";
     applyOpenChestUpdates();
     applyContainerInventoryUpdates();
     applyContainerSlotUpdates();
+    applyContainerPropertyUpdates();
     applyContainerCloseUpdates();
     applyOpenCraftingUpdates();
     applyCraftingResultUpdates();
@@ -1681,9 +1798,25 @@ void InGameScreen::applyEntitySpawnUpdates() {
                 update.kind, update.entityId, update.x, update.y, update.z);
             crystal->setShowBottom(update.showBottom);
             animal = std::move(crystal);
+        } else if (typeDef && typeDef->identifier == "minecraft:item_frame") {
+            // Java ItemFrameEntity — facing comes from the spawn yaw/pitch
+            // (yaw = horizontalIndex*90, pitch = +-90 for floor/ceiling).
+            auto frame = std::make_shared<entity::ItemFrameEntity>(
+                update.kind, update.entityId, update.x, update.y, update.z);
+            frame->setFacingFromAngles(
+                static_cast<float>(update.yaw) * (360.0f / 256.0f),
+                static_cast<float>(update.pitch) * (360.0f / 256.0f));
+            animal = std::move(frame);
         } else {
             animal = std::make_shared<entity::PassiveAnimalEntity>(
                 update.kind, update.entityId, update.x, update.y, update.z);
+        }
+        // A variant packet that beat the spawn applies now (villager
+        // profession skin).
+        if (const auto variantIt = pendingEntityVariants_.find(update.entityId);
+            variantIt != pendingEntityVariants_.end()) {
+            animal->setVariant(variantIt->second);
+            pendingEntityVariants_.erase(variantIt);
         }
         passiveAnimals_.push_back(std::move(animal));
     }
@@ -1695,6 +1828,27 @@ void InGameScreen::applyEntitySpawnUpdates() {
             [&](const auto& animal) {
                 return !animal || serverSpawnedAnimalIds_.count(animal->getId()) == 0;
             }), passiveAnimals_.end());
+    }
+}
+
+void InGameScreen::applyEntityVariantUpdates() {
+    std::deque<ChunkLoadQueue::EntityVariantUpdate> updates;
+    {
+        std::lock_guard<std::mutex> lock(chunkLoadQueue_->mutex);
+        updates.swap(chunkLoadQueue_->entityVariantUpdates);
+    }
+    for (const auto& update : updates) {
+        const auto animal = std::find_if(passiveAnimals_.begin(), passiveAnimals_.end(),
+            [&](const auto& candidate) {
+                return candidate && candidate->getId() == update.entityId;
+            });
+        if (animal != passiveAnimals_.end()) {
+            (*animal)->setVariant(update.variant);
+        } else {
+            // Spawn packet hasn't been applied yet — hold the variant so
+            // the skin is right from the first rendered frame.
+            pendingEntityVariants_[update.entityId] = update.variant;
+        }
     }
 }
 
@@ -1724,6 +1878,7 @@ void InGameScreen::applyEntityDespawnUpdates() {
             [&](const auto& animal) { return !animal || animal->getId() == id; }),
             passiveAnimals_.end());
         animalNetTargets_.erase(id);
+        pendingEntityVariants_.erase(id);
         remotePlayers_.erase(id);
         pendingEquipment_.erase(id);
         droppedItems_.erase(std::remove_if(droppedItems_.begin(), droppedItems_.end(),
@@ -1975,6 +2130,18 @@ void InGameScreen::applyInventorySlotUpdates() {
     }
     if (!playerInventory_) return;
     for (const auto& update : updates) {
+        // Pseudo indices 41-45 are the player container's 2x2 crafting grid
+        // (41 = result, 42-45 = grid) — they live outside PlayerInventory.
+        if (update.slot >= inventory::PlayerInventory::SLOT_COUNT &&
+            update.slot < inventory::PlayerInventory::SLOT_COUNT + 5) {
+            if (update.slot == inventory::PlayerInventory::SLOT_COUNT) {
+                playerCraftState_.result = update.stack;
+            } else {
+                playerCraftState_.grid[static_cast<std::size_t>(
+                    update.slot - inventory::PlayerInventory::SLOT_COUNT - 1)] = update.stack;
+            }
+            continue;
+        }
         if (update.slot >= 0 && update.slot < inventory::PlayerInventory::SLOT_COUNT) {
             playerInventory_->setSlotByIndex(update.slot, update.stack);
         }
@@ -2029,6 +2196,72 @@ void InGameScreen::applyDroppedItemSpawnUpdates() {
     }
 }
 
+void InGameScreen::applyItemFrameUpdates() {
+    std::deque<ChunkLoadQueue::ItemFrameUpdate> updates;
+    {
+        std::lock_guard<std::mutex> lock(chunkLoadQueue_->mutex);
+        updates.swap(chunkLoadQueue_->itemFrameUpdates);
+        // Retry updates whose frame hasn't spawned yet (tracker updates can
+        // arrive a tick before the spawn packet is applied).
+        for (auto& pending : pendingItemFrameUpdates_) updates.push_back(pending);
+        pendingItemFrameUpdates_.clear();
+    }
+    for (const auto& update : updates) {
+        const auto animal = std::find_if(passiveAnimals_.begin(), passiveAnimals_.end(),
+            [&](const auto& a) { return a && a->getId() == update.entityId; });
+        entity::PassiveAnimalEntity* raw =
+            animal != passiveAnimals_.end() ? (*animal).get() : nullptr;
+        auto* frame = dynamic_cast<entity::ItemFrameEntity*>(raw);
+        if (!frame) {
+            // Frame not spawned (or wrong dimension) — retry next tick.
+            if (pendingItemFrameUpdates_.size() < 512)
+                pendingItemFrameUpdates_.push_back(update);
+            continue;
+        }
+        if (update.itemId >= 0) {
+            if (update.itemId == 0 || update.count <= 0) {
+                frame->clearHeldItem();
+            } else {
+                frame->setHeldItem(update.itemId, update.count, update.mapId);
+            }
+        }
+        if (update.rotation >= 0) frame->setRotation(update.rotation);
+    }
+}
+
+void InGameScreen::applyWorldTimeUpdate() {
+    std::optional<double> timeOfDay;
+    {
+        std::lock_guard<std::mutex> lock(chunkLoadQueue_->mutex);
+        timeOfDay = chunkLoadQueue_->worldTimeOfDay;
+        chunkLoadQueue_->worldTimeOfDay.reset();
+    }
+    if (timeOfDay) worldTimeTicks_ = *timeOfDay;
+}
+
+void InGameScreen::applyWeatherUpdates() {
+    std::deque<std::pair<int, float>> updates;
+    {
+        std::lock_guard<std::mutex> lock(chunkLoadQueue_->mutex);
+        updates.swap(chunkLoadQueue_->weatherUpdates);
+    }
+    for (const auto& [reason, value] : updates) {
+        // Java onGameStateChange + ServerWorld.tickWeather: reasons 1/2 are
+        // the raining on/off edges; 7/8 stream the live rain/thunder
+        // gradients every tick while they ease (0.01/tick on the server).
+        // Store the streamed value directly so the fade is server-paced.
+        if (reason == 1) rainTarget_ = 1.0f;
+        else if (reason == 2) rainTarget_ = 0.0f;
+        else if (reason == 7) {
+            rainLevel_ = std::clamp(value, 0.0f, 1.0f);
+            rainTarget_ = rainLevel_;
+        } else if (reason == 8) {
+            thunderLevel_ = std::clamp(value, 0.0f, 1.0f);
+            thunderTarget_ = thunderLevel_;
+        }
+    }
+}
+
 void InGameScreen::applyOpenChestUpdates() {
     std::deque<ChunkLoadQueue::OpenChestUpdate> updates;
     {
@@ -2054,7 +2287,12 @@ void InGameScreen::applyCraftingResultUpdates() {
         updates.swap(chunkLoadQueue_->craftingResultUpdates);
     }
     auto screen = craftingScreen_.lock();
-    if (!screen) return;
+    if (!screen) {
+        // Private protocol: with no crafting table open the result belongs
+        // to the player inventory's 2x2 grid.
+        for (const auto& update : updates) playerCraftState_.result = update.result;
+        return;
+    }
     for (const auto& update : updates) screen->setResult(update.result);
 }
 
@@ -2067,6 +2305,38 @@ void InGameScreen::applyCraftingCursorUpdates() {
     auto screen = craftingScreen_.lock();
     if (!screen) return;
     for (const auto& update : updates) screen->setCarried(update.carried);
+}
+
+void InGameScreen::drainScreenSync() {
+    applyInventorySlotUpdates();
+    applyHeldItemUpdate();
+    applyOpenChestUpdates();
+    applyContainerInventoryUpdates();
+    applyContainerSlotUpdates();
+    applyContainerPropertyUpdates();
+    applyContainerCloseUpdates();
+    applyOpenCraftingUpdates();
+    applyCraftingResultUpdates();
+    applyCraftingCursorUpdates();
+    applyMerchantUpdates();
+}
+
+void InGameScreen::applyMerchantUpdates() {
+    std::deque<ChunkLoadQueue::MerchantUpdate> updates;
+    {
+        std::lock_guard<std::mutex> lock(chunkLoadQueue_->mutex);
+        updates.swap(chunkLoadQueue_->merchantUpdates);
+    }
+    for (const auto& update : updates) {
+        // Java MerchantScreenHandler: while the screen is open the server
+        // resends the offer list after every trade/level-up.
+        if (auto screen = merchantScreen_.lock()) {
+            screen->setOffers(update.title, update.level, update.experience,
+                              update.offers);
+        } else {
+            openMerchantScreen(update);
+        }
+    }
 }
 
 void InGameScreen::openChestScreen(const ChunkLoadQueue::OpenChestUpdate& update) {
@@ -2084,6 +2354,9 @@ void InGameScreen::openChestScreen(const ChunkLoadQueue::OpenChestUpdate& update
             integratedClient_->getNetworkHandler()->sendPacket(
                 std::make_shared<network::packet::c2s::play::CloseContainerC2SPacket>());
         chestScreen_.reset();
+        furnaceScreen_.reset();
+        anvilScreen_.reset();
+        containerScreen_.reset();
         containerSyncId_ = -1;
         openScreen_(self);
     };
@@ -2121,17 +2394,144 @@ void InGameScreen::openChestScreen(const ChunkLoadQueue::OpenChestUpdate& update
             packet->stack = carried;
             integratedClient_->getNetworkHandler()->sendPacket(packet);
         };
+
+        // Route by Registry.CONTAINER id: crafting table and the furnace
+        // family get their dedicated screens; everything else is a chest.
+        if (update.containerType == 11) { // crafting
+            ChunkLoadQueue::OpenCraftingUpdate craft;
+            craft.grid = {};
+            craft.result = update.items.empty()
+                ? inventory::ItemStack() : update.items[0];
+            for (int i = 0; i < 9 && i + 1 < static_cast<int>(update.items.size()); ++i)
+                craft.grid[static_cast<std::size_t>(i)] = update.items[i + 1];
+            // containerSyncId_ was set above; openCraftingScreen builds the
+            // remoteJava callbacks (ClickWindow on the table's sync id).
+            openCraftingScreen(craft);
+            containerScreen_ = craftingScreen_;
+            return;
+        }
+        if (update.containerType == 9 || update.containerType == 13 ||
+            update.containerType == 20) { // blast_furnace / furnace / smoker
+            Client::Gui::Screens::InGame::FurnaceScreen::FurnaceItems furnaceItems(3);
+            for (int i = 0; i < 3 && i < static_cast<int>(update.items.size()); ++i)
+                furnaceItems[static_cast<std::size_t>(i)] = update.items[i];
+            const char* texture = update.containerType == 9 ? "blast_furnace.png"
+                : update.containerType == 20 ? "smoker.png" : "furnace.png";
+            auto screen = std::make_shared<Client::Gui::Screens::InGame::FurnaceScreen>(
+                update.title.empty() ? "Furnace" : update.title,
+                playerInventory_, std::move(furnaceItems),
+                [](int, const inventory::ItemStack&) {}, onClose,
+                onSlotClick,
+                Client::Gui::Screens::InGame::AbstractInventoryScreen::DropStackCallback(),
+                texture);
+            furnaceScreen_ = screen;
+            containerScreen_ = screen;
+            openScreen_(screen);
+            return;
+        }
+
         auto screen = std::make_shared<Client::Gui::Screens::InGame::ChestScreen>(
             update.title.empty() ? "Chest" : update.title,
             playerInventory_, update.items,
             [](int, const inventory::ItemStack&) {}, onClose,
             update.containerSlots, onSlotClick, onDropStack);
         chestScreen_ = screen;
+        containerScreen_ = screen;
         openScreen_(screen);
         return;
     }
 
     chestScreen_.reset();
+
+    // Private protocol furnace family: the server reuses the container
+    // sync packets (syncId != 0) for furnace slots/properties. Furnace
+    // window slots 0-2 write via SetChestSlot (routed to the open
+    // furnace); storage/hotbar go through SetInventorySlot like chests.
+    if (update.containerType == 9 || update.containerType == 13 ||
+        update.containerType == 20) {
+        containerSyncId_ = update.syncId;
+        Client::Gui::Screens::InGame::FurnaceScreen::FurnaceItems furnaceItems(3);
+        for (int i = 0; i < 3 && i < static_cast<int>(update.items.size()); ++i)
+            furnaceItems[static_cast<std::size_t>(i)] = update.items[i];
+        const char* texture = update.containerType == 9 ? "blast_furnace.png"
+            : update.containerType == 20 ? "smoker.png" : "furnace.png";
+        auto onFurnaceSlotChanged = [this](int slot, const inventory::ItemStack& stack) {
+            if (slot < 3) {
+                auto packet = std::make_shared<
+                    network::packet::c2s::play::SetChestSlotC2SPacket>();
+                packet->slot = slot;
+                packet->stack = stack;
+                if (integratedClient_)
+                    integratedClient_->getNetworkHandler()->sendPacket(packet);
+                return;
+            }
+            const int unified = slot < 30 ? 9 + (slot - 3) : slot - 30;
+            auto packet = std::make_shared<
+                network::packet::c2s::play::SetInventorySlotC2SPacket>();
+            packet->slot = unified;
+            packet->stack = stack;
+            if (integratedClient_)
+                integratedClient_->getNetworkHandler()->sendPacket(packet);
+        };
+        auto screen = std::make_shared<Client::Gui::Screens::InGame::FurnaceScreen>(
+            update.title.empty() ? "Furnace" : update.title,
+            playerInventory_, std::move(furnaceItems),
+            onFurnaceSlotChanged, onClose,
+            Client::Gui::Screens::InGame::AbstractInventoryScreen::SlotClickCallback(),
+            onDropStack, texture);
+        furnaceScreen_ = screen;
+        containerScreen_ = screen;
+        openScreen_(screen);
+        return;
+    }
+
+    // Private protocol anvil (Registry.CONTAINER id 7): same 3-slot
+    // container layout as the furnace — inputs 0/1 write via
+    // SetChestSlot, slot 2 is the take-only result, storage/hotbar go
+    // through SetInventorySlot. Rename text goes out as
+    // RenameItemC2SPacket like Java's AnvilScreen.
+    if (update.containerType == 7) {
+        containerSyncId_ = update.syncId;
+        Client::Gui::Screens::InGame::AnvilScreen::AnvilItems anvilItems(3);
+        for (int i = 0; i < 3 && i < static_cast<int>(update.items.size()); ++i)
+            anvilItems[static_cast<std::size_t>(i)] = update.items[i];
+        auto onAnvilSlotChanged = [this](int slot, const inventory::ItemStack& stack) {
+            if (slot < 3) {
+                auto packet = std::make_shared<
+                    network::packet::c2s::play::SetChestSlotC2SPacket>();
+                packet->slot = slot;
+                packet->stack = stack;
+                if (integratedClient_)
+                    integratedClient_->getNetworkHandler()->sendPacket(packet);
+                return;
+            }
+            const int unified = slot < 30 ? 9 + (slot - 3) : slot - 30;
+            auto packet = std::make_shared<
+                network::packet::c2s::play::SetInventorySlotC2SPacket>();
+            packet->slot = unified;
+            packet->stack = stack;
+            if (integratedClient_)
+                integratedClient_->getNetworkHandler()->sendPacket(packet);
+        };
+        auto onRename = [this](const std::string& name) {
+            if (!integratedClient_) return;
+            auto packet = std::make_shared<
+                network::packet::c2s::play::RenameItemC2SPacket>();
+            packet->itemName = name;
+            integratedClient_->getNetworkHandler()->sendPacket(packet);
+        };
+        auto screen = std::make_shared<Client::Gui::Screens::InGame::AnvilScreen>(
+            update.title.empty() ? "Anvil" : update.title,
+            playerInventory_, std::move(anvilItems),
+            onAnvilSlotChanged, onClose, onRename,
+            Client::Gui::Screens::InGame::AbstractInventoryScreen::SlotClickCallback(),
+            onDropStack);
+        anvilScreen_ = screen;
+        containerScreen_ = screen;
+        openScreen_(screen);
+        return;
+    }
+
     // Chest window indices: 0-26 chest slots -> SetChestSlotC2SPacket;
     // 27-53 player storage / 54-62 hotbar -> unified player index ->
     // SetInventorySlotC2SPacket (same as the inventory screen).
@@ -2167,15 +2567,11 @@ void InGameScreen::applyContainerInventoryUpdates() {
         std::lock_guard<std::mutex> lock(chunkLoadQueue_->mutex);
         updates.swap(chunkLoadQueue_->containerInventoryUpdates);
     }
-    auto screen = chestScreen_.lock();
+    auto screen = containerScreen_.lock();
     if (!screen) return;
     for (const auto& update : updates) {
         if (update.syncId != containerSyncId_) continue;
-        for (const auto& entry : update.slots) {
-            if (entry.first >= 0 && entry.first < screen->containerSlots() + 36) {
-                screen->setWindowStack(entry.first, entry.second);
-            }
-        }
+        for (const auto& entry : update.slots) screen->setWindowStack(entry.first, entry.second);
     }
 }
 
@@ -2185,12 +2581,29 @@ void InGameScreen::applyContainerSlotUpdates() {
         std::lock_guard<std::mutex> lock(chunkLoadQueue_->mutex);
         updates.swap(chunkLoadQueue_->containerSlotUpdates);
     }
-    auto screen = chestScreen_.lock();
+    auto screen = containerScreen_.lock();
     if (!screen) return;
     for (const auto& update : updates) {
-        if (update.windowSlot >= 0 && update.windowSlot < screen->containerSlots() + 36) {
-            screen->setWindowStack(update.windowSlot, update.stack);
-        }
+        if (update.syncId != containerSyncId_) continue;
+        screen->setWindowStack(update.windowSlot, update.stack);
+    }
+}
+
+void InGameScreen::applyContainerPropertyUpdates() {
+    std::deque<ChunkLoadQueue::ContainerPropertyUpdate> updates;
+    {
+        std::lock_guard<std::mutex> lock(chunkLoadQueue_->mutex);
+        updates.swap(chunkLoadQueue_->containerPropertyUpdates);
+    }
+    // Property updates route to whichever container screen is live —
+    // furnace (burn/cook) or anvil (level cost), both keyed by syncId.
+    auto furnace = furnaceScreen_.lock();
+    auto anvil = anvilScreen_.lock();
+    if (!furnace && !anvil) return;
+    for (const auto& update : updates) {
+        if (update.syncId != containerSyncId_) continue;
+        if (furnace) furnace->setProperty(update.propertyId, update.value);
+        else anvil->setProperty(update.propertyId, update.value);
     }
 }
 
@@ -2201,10 +2614,11 @@ void InGameScreen::applyContainerCloseUpdates() {
         syncIds.swap(chunkLoadQueue_->containerCloseSyncIds);
     }
     if (syncIds.empty()) return;
-    auto screen = chestScreen_.lock();
-    if (!screen) return;
-    if (containerSyncId_ >= 0 && syncIds.back() != containerSyncId_) return;
+    if (containerSyncId_ < 0 || syncIds.back() != containerSyncId_) return;
     chestScreen_.reset();
+    furnaceScreen_.reset();
+    anvilScreen_.reset();
+    containerScreen_.reset();
     containerSyncId_ = -1;
     if (openScreen_) openScreen_(shared_from_this());
 }
@@ -2297,6 +2711,9 @@ void InGameScreen::openCraftingScreen(const ChunkLoadQueue::OpenCraftingUpdate& 
             network::packet::c2s::play::CloseContainerC2SPacket>();
         if (integratedClient_)
             integratedClient_->getNetworkHandler()->sendPacket(packet);
+        craftingScreen_.reset();
+        containerScreen_.reset();
+        containerSyncId_ = -1;
         openScreen_(self);
     };
 
@@ -2342,6 +2759,38 @@ void InGameScreen::openCraftingScreen(const ChunkLoadQueue::OpenCraftingUpdate& 
     openScreen_(screen);
 }
 
+void InGameScreen::openMerchantScreen(
+    const ChunkLoadQueue::MerchantUpdate& update) {
+    if (!openScreen_ || !playerInventory_ || gameMode_ == "spectator") return;
+    if (integratedClient_ &&
+        integratedClient_->getNetworkHandler()->usesVanillaJavaProtocol())
+        return; // Java protocol merchant container isn't implemented.
+    window_.setCursorLocked(false);
+
+    auto self = shared_from_this();
+    const int entityId = update.entityId;
+    auto onTrade = [this, entityId](int offerIndex) {
+        if (!integratedClient_) return;
+        auto packet = std::make_shared<
+            network::packet::c2s::play::MerchantTradeC2SPacket>();
+        packet->entityId = entityId;
+        packet->offerIndex = offerIndex;
+        integratedClient_->getNetworkHandler()->sendPacket(packet);
+    };
+    auto onClose = [this, self]() {
+        merchantScreen_.reset();
+        openScreen_(self);
+    };
+
+    auto screen = std::make_shared<Client::Gui::Screens::InGame::MerchantScreen>(
+        update.title.empty() ? "Villager" : update.title, entityId,
+        playerInventory_, std::move(onTrade), std::move(onClose));
+    screen->setOffers(update.title, update.level, update.experience,
+                      update.offers);
+    merchantScreen_ = screen;
+    openScreen_(screen);
+}
+
 void InGameScreen::applyBossBarUpdates() {
     if (!inGameHud_) return;
     std::deque<ChunkLoadQueue::BossBarUpdate> updates;
@@ -2353,6 +2802,206 @@ void InGameScreen::applyBossBarUpdates() {
         inGameHud_->applyBossBar(update.uuid, update.action, update.title,
                                  update.health, update.color, update.style);
     }
+}
+
+namespace {
+
+// JSON text component -> §-formatted string for HUD text rendering.
+// Falls back to the raw payload when parsing fails.
+std::string componentToFormatted(const std::string& json) {
+    if (json.empty()) return {};
+    try {
+        if (const auto component = Texts::Text::Serializer::fromJson(json))
+            return component->asFormattedString();
+    } catch (...) {
+    }
+    return json;
+}
+
+} // namespace
+
+void InGameScreen::applyScoreboardUpdates() {
+    bool changed = false;
+    {
+        std::lock_guard<std::mutex> lock(chunkLoadQueue_->mutex);
+        auto& queue = *chunkLoadQueue_;
+        for (const auto& update : queue.scoreboardDisplayUpdates) {
+            if (update.position >= 0 && update.position < 3)
+                scoreboardDisplay_[update.position] = update.objectiveName;
+            changed = true;
+        }
+        queue.scoreboardDisplayUpdates.clear();
+        for (const auto& update : queue.scoreboardObjectiveUpdates) {
+            if (update.action ==
+                network::packet::s2c::play::ScoreboardObjectiveS2CPacket::ACTION_REMOVE) {
+                scoreboardObjectives_.erase(update.name);
+                scoreboardScores_.erase(update.name);
+            } else {
+                ScoreboardObjective objective;
+                objective.displayText = componentToFormatted(update.displayTextJson);
+                objective.hearts = update.type ==
+                    network::packet::s2c::play::ScoreboardObjectiveS2CPacket::TYPE_HEARTS;
+                scoreboardObjectives_[update.name] = std::move(objective);
+            }
+            changed = true;
+        }
+        queue.scoreboardObjectiveUpdates.clear();
+        for (const auto& update : queue.scoreboardScoreUpdates) {
+            auto& scores = scoreboardScores_[update.objectiveName];
+            if (update.action ==
+                network::packet::s2c::play::ScoreboardScoreS2CPacket::ACTION_REMOVE ||
+                !update.hasValue) {
+                scores.erase(update.entityName);
+            } else {
+                scores[update.entityName] = update.value;
+            }
+            changed = true;
+        }
+        queue.scoreboardScoreUpdates.clear();
+        for (const auto& update : queue.teamsUpdates) {
+            using TeamPacket = network::packet::s2c::play::TeamsS2CPacket;
+            if (update.action == TeamPacket::ACTION_REMOVE) {
+                scoreboardTeams_.erase(update.teamName);
+                for (auto it = playerTeams_.begin(); it != playerTeams_.end();) {
+                    if (it->second == update.teamName) it = playerTeams_.erase(it);
+                    else ++it;
+                }
+            } else {
+                if (update.action == TeamPacket::ACTION_CREATE ||
+                    update.action == TeamPacket::ACTION_UPDATE) {
+                    TeamInfo info;
+                    info.displayName = componentToFormatted(update.displayNameJson);
+                    info.prefix = componentToFormatted(update.prefixJson);
+                    info.suffix = componentToFormatted(update.suffixJson);
+                    info.color = update.color;
+                    scoreboardTeams_[update.teamName] = std::move(info);
+                }
+                if (update.action == TeamPacket::ACTION_CREATE ||
+                    update.action == TeamPacket::ACTION_ADD_MEMBERS ||
+                    update.action == TeamPacket::ACTION_REMOVE_MEMBERS) {
+                    for (const auto& player : update.players) {
+                        if (update.action == TeamPacket::ACTION_REMOVE_MEMBERS)
+                            playerTeams_.erase(player);
+                        else
+                            playerTeams_[player] = update.teamName;
+                    }
+                }
+            }
+            changed = true;
+        }
+        queue.teamsUpdates.clear();
+    }
+    if (changed) refreshScoreboardHud();
+}
+
+void InGameScreen::refreshScoreboardHud() {
+    if (!inGameHud_) return;
+    // Sidebar slot (position 1): Java renders the objective's scores sorted
+    // descending.
+    const std::string& sidebarName = scoreboardDisplay_[1];
+    if (sidebarName.empty()) {
+        inGameHud_->setScoreboard({}, {});
+        return;
+    }
+    const auto objectiveIt = scoreboardObjectives_.find(sidebarName);
+    if (objectiveIt == scoreboardObjectives_.end()) {
+        inGameHud_->setScoreboard({}, {});
+        return;
+    }
+    struct Entry {
+        std::string name;   // §-formatted display name
+        std::int32_t score;
+    };
+    std::vector<Entry> entries;
+    if (const auto scoresIt = scoreboardScores_.find(sidebarName);
+        scoresIt != scoreboardScores_.end()) {
+        entries.reserve(scoresIt->second.size());
+        for (const auto& [entityName, value] : scoresIt->second)
+            entries.push_back({teamFormattedName(entityName), value});
+    }
+    std::stable_sort(entries.begin(), entries.end(),
+                     [](const Entry& a, const Entry& b) { return a.score > b.score; });
+    std::vector<Client::Gui::Hud::InGameHud::ScoreboardEntry> hudEntries;
+    hudEntries.reserve(entries.size());
+    for (auto& entry : entries)
+        hudEntries.push_back({std::move(entry.name), entry.score,
+                              objectiveIt->second.hearts});
+    inGameHud_->setScoreboard(objectiveIt->second.displayText, std::move(hudEntries));
+}
+
+std::string InGameScreen::teamFormattedName(const std::string& playerName) const {
+    const auto teamIt = playerTeams_.find(playerName);
+    if (teamIt == playerTeams_.end()) return componentToFormatted(playerName);
+    const auto infoIt = scoreboardTeams_.find(teamIt->second);
+    if (infoIt == scoreboardTeams_.end()) return componentToFormatted(playerName);
+    const TeamInfo& team = infoIt->second;
+    std::string result;
+    if (team.color >= 0 && team.color < 16) {
+        // §-code order matches Formatting BLACK..WHITE (0-15).
+        static const char codes[] = "0123456789abcdef";
+        result += static_cast<char>(0xC2);
+        result += static_cast<char>(0xA7);
+        result += codes[team.color];
+    }
+    result += team.prefix;
+    // Score entry names may arrive as JSON text components (fake players);
+    // plain names pass through componentToFormatted unchanged.
+    result += componentToFormatted(playerName);
+    result += team.suffix;
+    return result;
+}
+
+void InGameScreen::applyAdvancementUpdates() {
+    std::deque<network::packet::s2c::play::AdvancementsS2CPacket> packets;
+    std::deque<ChunkLoadQueue::AdvancementTabSelect> selects;
+    {
+        std::lock_guard<std::mutex> lock(chunkLoadQueue_->mutex);
+        packets.swap(chunkLoadQueue_->advancementPackets);
+        selects.swap(chunkLoadQueue_->advancementTabSelects);
+    }
+    if (packets.empty() && selects.empty()) return;
+
+    auto& store = *advancementStore_;
+    for (const auto& packet : packets) {
+        if (packet.clearCurrent) {
+            store.advancements.clear();
+            store.order.clear();
+        }
+        for (const auto& [id, def] : packet.toAdd) {
+            auto [it, inserted] = store.advancements.try_emplace(id);
+            it->second.id = id;
+            it->second.def = def;
+            if (inserted) store.order.push_back(id);
+        }
+        for (const auto& id : packet.toRemove) {
+            store.advancements.erase(id);
+            store.order.erase(
+                std::remove(store.order.begin(), store.order.end(), id),
+                store.order.end());
+        }
+        for (const auto& [id, entries] : packet.progress) {
+            auto& entry = store.advancements[id]; // progress may precede def
+            entry.id = id;
+            // Java AdvancementProgress is replaced wholesale per update —
+            // criteria not mentioned in this packet reset to unobtained.
+            entry.progress.clear();
+            for (const auto& [criterion, criterionProgress] : entries)
+                entry.progress[criterion] = criterionProgress;
+            // Java AdvancementToast fires whenever an update reports a done
+            // advancement (not only on transitions) — except on clearCurrent
+            // packets, which never toast.
+            if (!packet.clearCurrent && inGameHud_ &&
+                AdvancementStore::isComplete(entry) &&
+                entry.def.hasDisplay && entry.def.display.showToast) {
+                inGameHud_->pushAdvancementToast(
+                    entry.def.display.icon,
+                    componentToFormatted(entry.def.display.titleJson));
+            }
+        }
+    }
+    for (const auto& select : selects)
+        store.selectedTab = select.hasTab ? select.tabId : std::string{};
+    ++store.version;
 }
 
 void InGameScreen::applyDimensionChange() {
@@ -2373,6 +3022,7 @@ void InGameScreen::applyDimensionChange() {
     spawnedAnimalChunks_.clear();
     animalNetTargets_.clear();
     serverSpawnedAnimalIds_.clear();
+    pendingEntityVariants_.clear();
     receivedEntityPositions_ = false;
     receivedEntitySpawns_ = false;
     {
@@ -2416,6 +3066,8 @@ void InGameScreen::applyDimensionChange() {
         chunkLoadQueue_->entityDamageUpdates.clear();
         chunkLoadQueue_->entityDespawnIds.clear();
         chunkLoadQueue_->droppedItemSpawns.clear();
+        chunkLoadQueue_->itemFrameUpdates.clear();
+        pendingItemFrameUpdates_.clear();
         // Held spawns for the OLD dimension are stale (the server resends
         // the new dimension's entities via resendEntitiesForDimension);
         // keep only ones targeting the dimension we just entered.
@@ -2501,6 +3153,10 @@ void InGameScreen::unloadChunksOutsideViewDistance() {
 }
 
 void InGameScreen::renderWorld() {
+    // Screen-facing packet queues drain every rendered frame — tick() also
+    // calls this, but GUIs must not wait up to 50 ms for a slot/result
+    // update while a container screen is open.
+    drainScreenSync();
     if (gameRenderer_ && snapshot_) {
         if (gameOptions_.mipmapLevels != appliedMipmaps_) {
             appliedMipmaps_ = gameOptions_.mipmapLevels;
@@ -2605,7 +3261,15 @@ void InGameScreen::renderWorld() {
             }
         }
         selfView.hurtFlash = player_.isHurt() ? 1.0f : 0.0f;
-        gameRenderer_->render(snapshot_, width_, height_,
+        Render::RenderEnvironment renderEnv;
+        renderEnv.env.timeOfDayTicks = worldTimeTicks_;
+        renderEnv.env.rainLevel = rainLevel_;
+        renderEnv.env.thunderLevel = thunderLevel_;
+        renderEnv.env.dimension = dimension_;
+        renderEnv.dynamicLighting = gameOptions_.dynamicLighting;
+        renderEnv.smoothLighting = gameOptions_.smoothLighting;
+        renderEnv.skyTimeEffects = gameOptions_.skyTimeEffects;
+        gameRenderer_->render(snapshot_, width_, height_, renderEnv,
                       camX, camY, camZ, camYaw, camPitch,
                       static_cast<float>(gameOptions_.fov),
                       player_.getStandingEyeHeight(),
@@ -2714,14 +3378,31 @@ void InGameScreen::render(const DrawContext& context, double /*mouseX*/, double 
             const double dist = std::sqrt(dx * dx + dy * dy + dz * dz);
             const int scale = std::clamp(
                 static_cast<int>(std::lround(14.0 / std::max(dist, 0.5))), 1, 4);
+            // Team prefix/suffix/color (Java PlayerTeam.formatName) plus the
+            // below-name score when an objective is displayed there.
+            const std::string displayName = teamFormattedName(remote.name);
             const int textW = context.textWidth
-                ? context.textWidth(remote.name, scale) : 0;
+                ? context.textWidth(displayName, scale) : 0;
             // Dark translucent plate behind the text (Java's 0x40000000 bg).
             if (context.fill) {
                 context.fill(sx - textW / 2 - scale, sy - scale,
                              textW + 2 * scale, 9 * scale, 0x40000000u);
             }
-            context.text(remote.name, sx, sy, 0xffffffffu, true, scale);
+            context.text(displayName, sx, sy, 0xffffffffu, true, scale);
+            if (!scoreboardDisplay_[2].empty()) {
+                if (const auto objIt = scoreboardObjectives_.find(scoreboardDisplay_[2]);
+                    objIt != scoreboardObjectives_.end()) {
+                    if (const auto scoresIt = scoreboardScores_.find(scoreboardDisplay_[2]);
+                        scoresIt != scoreboardScores_.end()) {
+                        if (const auto scoreIt = scoresIt->second.find(remote.name);
+                            scoreIt != scoresIt->second.end()) {
+                            const std::string scoreText = std::to_string(scoreIt->second);
+                            context.text(scoreText, sx, sy + 10 * scale,
+                                         0xffffffffu, true, scale);
+                        }
+                    }
+                }
+            }
         }
     }
 
@@ -3018,6 +3699,13 @@ bool InGameScreen::keyPressed(int key) {
         // main-hand and off-hand stacks server-side; the inventory sync
         // confirms it.
         interactionManager_->swapHeldItems();
+        return true;
+    }
+    if (key == GLFW_KEY_L) {
+        // Java keyAdvancements (default L): open the advancement screen
+        // directly over the game; closing it resumes play.
+        auto self = shared_from_this();
+        openAdvancementsScreen([this, self]() { openScreen_(self); });
         return true;
     }
     if (key == GLFW_KEY_Q) {
@@ -3334,6 +4022,11 @@ void InGameScreen::markBlockAndAdjacentChunksDirty(int worldX, int worldZ) {
             if (gameRenderer_) gameRenderer_->markChunkDirty(chunkX + offsetX, chunkZ + offsetZ);
         }
     }
+    // Baked light bleeds up to 15 blocks, so a block edit can relight any
+    // chunk within one chunk radius — rebuild the full 3x3 neighbourhood
+    // (deduped by the dirty sets) or torches placed mid-chunk would leave
+    // neighbouring chunks dark until their next unrelated rebuild.
+    if (gameOptions_.dynamicLighting) markChunkAndAdjacentChunksDirty(chunkX, chunkZ);
 }
 
 void InGameScreen::markChunkAndAdjacentChunksDirty(int chunkX, int chunkZ) {
@@ -3360,7 +4053,20 @@ void InGameScreen::openInventoryScreen() {
               [](int, const inventory::ItemStack&) {})
         : Client::Gui::Screens::InGame::AbstractInventoryScreen::SlotChangedCallback(
               [this](int slot, const inventory::ItemStack& stack) {
-                  auto packet = std::make_shared<network::packet::c2s::play::SetInventorySlotC2SPacket>();
+                  // Craft indices 41-45 are the 2x2 crafting grid (41 = result,
+        // 42-45 = grid): on the private protocol they sync through
+        // SetCraftingSlotC2SPacket slots 9-12 (the table uses 0-8).
+        if (slot >= inventory::PlayerInventory::SLOT_COUNT && slot <= 45) {
+            if (slot == inventory::PlayerInventory::SLOT_COUNT) return; // result is server-owned
+            auto packet = std::make_shared<network::packet::c2s::play::SetCraftingSlotC2SPacket>();
+            packet->slot = slot - inventory::PlayerInventory::SLOT_COUNT - 1 + 9;
+            packet->stack = stack;
+            if (integratedClient_) {
+                integratedClient_->getNetworkHandler()->sendPacket(packet);
+            }
+            return;
+        }
+        auto packet = std::make_shared<network::packet::c2s::play::SetInventorySlotC2SPacket>();
                   packet->slot = slot;
                   packet->stack = stack;
                   if (integratedClient_) {
@@ -3420,8 +4126,12 @@ void InGameScreen::openInventoryScreen() {
         openScreen_(std::make_shared<Client::Gui::Screens::InGame::CreativeInventoryScreen>(
             playerInventory_, onSlotChanged, onClose, onSlotClick, onDropStack));
     } else {
+        // The 2x2 crafting grid is shown on both protocols: Java syncs it
+        // through container-0 slot updates, the private protocol through
+        // SetCraftingSlot/CraftingResult packets (slots 9-12).
         openScreen_(std::make_shared<Client::Gui::Screens::InGame::InventoryScreen>(
-            playerInventory_, onSlotChanged, onClose, onSlotClick, onDropStack));
+            playerInventory_, onSlotChanged, onClose, onSlotClick, onDropStack,
+            &playerCraftState_));
     }
 }
 
@@ -3464,6 +4174,31 @@ void InGameScreen::openDeathScreen() {
     openScreen_(std::make_shared<DeathScreen>("", hardcore_, respawn, quit));
 }
 
+void InGameScreen::openAdvancementsScreen(std::function<void()> backHandler) {
+    if (!openScreen_) return;
+    window_.setCursorLocked(false);
+
+    auto self = shared_from_this();
+    openScreen_(std::make_shared<Client::Gui::AdvancementsScreen>(
+        advancementStore_, gameOptions_.guiScale, std::move(backHandler),
+        [this, self](bool hasTab, const std::string& tabId) {
+            if (!integratedClient_ || !integratedClient_->getNetworkHandler() ||
+                !integratedClient_->getNetworkHandler()->usesVanillaJavaProtocol())
+                return;
+            auto packet = std::make_shared<
+                network::packet::c2s::play::AdvancementTabC2SPacket>();
+            if (hasTab) {
+                packet->action =
+                    network::packet::c2s::play::AdvancementTabC2SPacket::Action::OPENED_TAB;
+                packet->tabId = tabId;
+            } else {
+                packet->action =
+                    network::packet::c2s::play::AdvancementTabC2SPacket::Action::CLOSED_SCREEN;
+            }
+            integratedClient_->getNetworkHandler()->sendPacket(packet);
+        }));
+}
+
 void InGameScreen::openPauseMenu() {
     if (!openScreen_) return;
     window_.setCursorLocked(false);
@@ -3490,7 +4225,12 @@ void InGameScreen::openPauseMenu() {
         /* returnToTitle */ [this]() {
             if (returnToTitle_) returnToTitle_();
         },
-        /* advancements */ GameMenuScreen::Action{},
+        /* advancements */ [this, self]() {
+            // Java's pause-menu advancements screen returns to the game on
+            // close; this client keeps the pause-menu convention used by
+            // StatsScreen/SettingsScreen instead.
+            openAdvancementsScreen([this, self]() { openPauseMenu(); });
+        },
         /* stats */ [this, self]() {
             // Java StatsScreen's parent is the pause menu — "Done" returns
             // here by recreating it. The back handler must capture `self`:

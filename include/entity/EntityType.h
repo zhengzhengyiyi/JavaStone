@@ -16,8 +16,9 @@ namespace entity {
  */
 struct EntityTypeDefinition {
     // Java EntityType categories we distinguish: living animals vs. the
-    // non-living dropped-item entity (EntityType.ITEM).
-    enum class Category : std::uint8_t { Animal, Monster, Item };
+    // non-living dropped-item entity (EntityType.ITEM) vs. wall/floor
+    // decoration entities like item frames (EntityType.ITEM_FRAME).
+    enum class Category : std::uint8_t { Animal, Monster, Item, Decoration };
     // Which natural-spawn pool the type belongs to (Java biome spawn
     // entries): overworld passive creatures vs. nether monsters.
     enum class SpawnGroup : std::uint8_t { None, OverworldPassive, NetherMonster };
