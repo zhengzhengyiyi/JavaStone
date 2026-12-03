@@ -204,51 +204,73 @@ void MinecraftClient::run() {
 	initialize();
 	const std::filesystem::path assetRoot = arguments_.assetsDirectory.value_or(arguments_.gameDirectory / "assets");
 	assetRoot_ = assetRoot;
-	// Must be called before any world generation so block names like oak_log
-	// are registered and ChunkSerializer can look them up by name.
-	block::Blocks::initialize(assetRoot / "minecraft" / "blockstates");
-	inventory::ItemRegistry::initialize(assetRoot);
-	world::LootTables::initialize(assetRoot);
-	world::RecipeManager::initialize(assetRoot);
-	translationStorage_ = std::make_shared<Texts::TranslationStorage>();
-	translationStorage_->load(assetRoot, "en_us");
-	Texts::I18n::setStorage(translationStorage_);
-	renderer.initialize(assetRoot);
-	window.getFramebufferSize(screenWidth_, screenHeight_);
-	drawContext_ = renderer.createDrawContext();
-	performanceSampleTime_ = std::chrono::steady_clock::now();
-	memoryMegabytes_ = residentMemoryBytes() / (1024 * 1024);
 
-	// Packet registry must be ready before any network traffic (including
-	// multiplayer Direct Connect, which can start from the title screen).
-	network::initializePacketRegistry();
-
-	// Initialize splash screen overlay
-	auto reloadMonitor = std::make_shared<Resource::SimpleResourceReloadMonitor>();
-	// Start with 0 progress and mark incomplete so splash screen shows
-	reloadMonitor->setProgress(0.0f);
-	reloadMonitor->setPrepareStageComplete(false);
-	reloadMonitor->setApplyStageComplete(false);
-
+	// The splash screen and its task monitor go up before any loading work
+	// so the window shows real startup progress instead of a fixed timer.
+	// Task names mirror the steps Java's loading overlay covers while the
+	// datapack/resource reload runs on worker executors.
+	auto startupMonitor = std::make_shared<Resource::StartupTaskMonitor>();
+	startupMonitor->addTask("Initializing renderer");
+	startupMonitor->addTask("Registering blocks");
+	startupMonitor->addTask("Registering items");
+	startupMonitor->addTask("Loading loot tables");
+	startupMonitor->addTask("Indexing recipes");
+	startupMonitor->addTask("Loading language");
+	startupMonitor->addTask("Registering packets");
 	setOverlay(std::make_shared<Gui::SplashScreen>(
 		this,
-		reloadMonitor,
-		[this, reloadMonitor]() {
+		startupMonitor,
+		[this]() {
 			// This callback is called when reload is complete
 			splashScreenCompleted_ = true;
 		},
 		true  // Enable fade effect for smooth transition
 	));
 
-	// Simulate resource loading - complete after 3 seconds
-	// In a real implementation, this would be done by actual resource loading
-	std::thread([reloadMonitor]() {
-		std::this_thread::sleep_for(std::chrono::seconds(3));
-		reloadMonitor->setProgress(1.0f);
-		reloadMonitor->setPrepareStageComplete(true);
-		reloadMonitor->setApplyStageComplete(true);
-	}).detach();
+	// CPU-bound registry/datapack loading runs on a worker thread while the
+	// splash renders each frame — the same split Java uses (workers prepare,
+	// render thread applies). The renderer's GL init stays on the main
+	// thread and runs as the first monitored task inside the loop below.
+	std::thread startupWorker([this, assetRoot, startupMonitor]() {
+		const auto runTask = [&](const char* name, auto&& fn) {
+			startupMonitor->beginTask(name);
+			try {
+				fn();
+			} catch (const std::exception& e) {
+				::util::Logger::error("Startup",
+					std::string(name) + " failed: " + e.what());
+			}
+			startupMonitor->endTask(name);
+		};
+		// Must be called before any world generation so block names like
+		// oak_log are registered and ChunkSerializer can look them up.
+		runTask("Registering blocks", [&] {
+			block::Blocks::initialize(assetRoot / "minecraft" / "blockstates");
+		});
+		runTask("Registering items", [&] {
+			inventory::ItemRegistry::initialize(assetRoot);
+		});
+		runTask("Loading loot tables", [&] {
+			world::LootTables::initialize(assetRoot);
+		});
+		runTask("Indexing recipes", [&] {
+			world::RecipeManager::initialize(assetRoot);
+		});
+		runTask("Loading language", [&] {
+			translationStorage_ = std::make_shared<Texts::TranslationStorage>();
+			translationStorage_->load(assetRoot, "en_us");
+			Texts::I18n::setStorage(translationStorage_);
+		});
+		// Packet registry must be ready before any network traffic
+		// (including multiplayer Direct Connect from the title screen).
+		runTask("Registering packets", [&] {
+			network::initializePacketRegistry();
+		});
+	});
 
+	performanceSampleTime_ = std::chrono::steady_clock::now();
+	memoryMegabytes_ = residentMemoryBytes() / (1024 * 1024);
+	bool rendererReady = false;
 	// Don't show title screen here - let splash screen show it when complete
 	bool wasMouseDown = false;
 	bool wasRightMouseDown = false;
@@ -259,6 +281,22 @@ void MinecraftClient::run() {
 	auto frameDeadline = std::chrono::steady_clock::now();
 
 	while (!window.shouldClose()) {
+		// GL bootstrap must run on the render thread; it is the first
+		// monitored startup task so the splash covers it like the rest.
+		if (!rendererReady) {
+			startupMonitor->beginTask("Initializing renderer");
+			try {
+				renderer.initialize(assetRoot);
+				window.getFramebufferSize(screenWidth_, screenHeight_);
+				drawContext_ = renderer.createDrawContext();
+			} catch (const std::exception& e) {
+				::util::Logger::error("Startup",
+					std::string("Initializing renderer failed: ") + e.what());
+			}
+			startupMonitor->endTask("Initializing renderer");
+			rendererReady = true;
+		}
+
 		// Drain any deferred screen transition from the previous frame.
 		// This avoids destroying the screen that owns the currently-executing callback.
 		if (pendingScreenAction_) {
@@ -398,6 +436,7 @@ void MinecraftClient::run() {
 		}
 	}
 
+	if (startupWorker.joinable()) startupWorker.join();
 	openScreen(nullptr);
 	renderer.shutdown();
 	shutdown();
@@ -853,7 +892,7 @@ void MinecraftClient::showMultiplayerInGameScreen(Render::Window& window,
     // Wire the socket connection into the same client network handler used by
     // singleplayer, but routed over the real transport.
     auto remoteClient = std::make_shared<client::IntegratedClient>();
-    remoteClient->connectToRemote(*connection);
+    remoteClient->connectToRemote(connection);
     multiplayerConnection_ = connection;
     connection->setDisconnectCallback([this, &window](const std::string& reason) {
         ::util::Logger::warn("Net", "Multiplayer connection closed: " + reason);

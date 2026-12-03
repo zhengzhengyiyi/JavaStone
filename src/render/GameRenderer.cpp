@@ -38,6 +38,7 @@ void GameRenderer::setMipmaps(int levels) {
 }
 
 void GameRenderer::render(std::shared_ptr<const network::WorldSnapshot> world, int width, int height,
+                          const Render::RenderEnvironment& renderEnv,
                           double cameraX, double cameraY, double cameraZ, float cameraYaw, float cameraPitch,
                           float fieldOfView,
                           double cameraEyeHeight,
@@ -52,7 +53,7 @@ void GameRenderer::render(std::shared_ptr<const network::WorldSnapshot> world, i
                           bool hasBreakingTarget, int breakingX, int breakingY, int breakingZ,
                           int breakingStage, bool showEntityHitboxes) {
     if (worldRenderer_)
-        worldRenderer_->render(std::move(world), width, height,
+        worldRenderer_->render(std::move(world), width, height, renderEnv,
                                cameraX, cameraY, cameraZ, cameraEyeHeight, cameraYaw, cameraPitch, fieldOfView,
                                playerX, playerY, playerZ, playerYaw,
                                limbAngle, limbDistance, renderPlayer, playerSneaking, renderHand,

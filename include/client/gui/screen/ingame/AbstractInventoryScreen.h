@@ -56,6 +56,13 @@ public:
     bool keyPressed(int key) override;
     bool pausesGame() const override { return false; }
 
+    // Write a server-synced stack into a window slot. Container screens
+    // (chest/furnace/crafting) span container + player-inventory slots;
+    // the base implementation maps directly onto PlayerInventory indices.
+    virtual void setWindowStack(int windowIndex, const inventory::ItemStack& stack) {
+        setSlotStack(windowIndex, stack);
+    }
+
     // Item icon helpers shared with CreativeInventoryScreen.
     static void drawItemIcon(const DrawContext& context, const inventory::ItemStack& stack,
                              int x, int y, int size);
@@ -94,6 +101,16 @@ protected:
     virtual bool autoEquipOnClick() const { return true; }
     // Window index of hotbar slot i for the number-key swap.
     virtual int hotbarWindowIndex(int hotbar) const { return hotbar; }
+    // Shift+click quick-move (Java ScreenHandler.quickMoveStack): moves a
+    // window slot's stack between the container region and the player
+    // inventory. Each container screen maps its own slot layout; the
+    // default is a no-op (plain inventory has no second region).
+    virtual void quickMoveSlot(int slotIndex);
+    // Distributes `stack` across window slots [begin,end): merges into
+    // same-item stacks first, then empty slots. Every touched slot is
+    // synced; returns the leftover that did not fit.
+    inventory::ItemStack moveStackToSlots(inventory::ItemStack stack,
+                                          int begin, int end);
     // Closes the screen like Java's ContainerScreen.removed(): a stack held
     // on the cursor is dropped via onDropStack_ before onClose_ fires.
     void requestClose();

@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <fstream>
 #include <functional>
+#include <mutex>
 #include <set>
 #include <sstream>
 #include <unordered_map>
@@ -37,6 +38,40 @@ struct Recipe {
 };
 
 std::vector<Recipe> g_recipes;
+
+// matchCrafting runs on the render thread (client craft prediction) and the
+// network thread (IntegratedServer slot syncs) concurrently — the recipe
+// book, match cache, and lazy-load flag all need one lock.
+std::mutex g_mutex;
+
+// matchCrafting is called on every crafting-grid slot sync (and twice per
+// craft), and each call scans the whole recipe book. Grid states repeat
+// constantly during normal play, so cache the match by grid contents —
+// matching only depends on each slot's item id and emptiness.
+std::unordered_map<std::uint64_t, CraftingMatch> g_matchCache;
+
+std::uint64_t craftingGridKey(
+    const std::array<inventory::ItemStack, 9>& grid) {
+    std::uint64_t h = 1469598103934665603ull;
+    for (const auto& slot : grid) {
+        const std::uint64_t v =
+            (static_cast<std::uint64_t>(static_cast<std::uint32_t>(slot.item)) << 1) |
+            (slot.isEmpty() ? 0ull : 1ull);
+        h ^= v;
+        h *= 1099511628211ull;
+    }
+    return h;
+}
+
+// Cooking recipes (smelting/blasting/smoking/campfire_cooking), indexed by
+// CookType ordinal. `result` is a plain item string in the 1.14 format.
+struct CookingRecipe {
+    Ingredient ingredient;
+    int resultItem = 0;
+    int cookTime = 200;
+    float experience = 0.0f;
+};
+std::array<std::vector<CookingRecipe>, 4> g_cooking;
 
 // Raw tag values keyed "items/<name>" / "blocks/<name>"; entries are item
 // names or "#tag" references (same kind) like the datapack format.
@@ -251,10 +286,39 @@ void loadRecipes(const std::filesystem::path& dataRoot) {
                 !json.at("type").isString())
                 return;
             const std::string type = shortType(json.at("type").asString());
+            // Cooking types: minecraft:{smelting,blasting,smoking,
+            // campfire_cooking} — single ingredient, string result, optional
+            // experience/cookingtime (defaults 0 / 200 like Java's recipe JSON).
+            int cookIndex = -1;
+            if (type == "smelting") cookIndex = 0;
+            else if (type == "blasting") cookIndex = 1;
+            else if (type == "smoking") cookIndex = 2;
+            else if (type == "campfire_cooking") cookIndex = 3;
+            if (cookIndex >= 0) {
+                if (!json.contains("ingredient") ||
+                    !json.contains("result") || !json.at("result").isString())
+                    return;
+                CookingRecipe cooking;
+                cooking.ingredient = parseIngredient(json.at("ingredient"));
+                if (cooking.ingredient.itemIds.empty()) return;
+                cooking.resultItem = itemIdForName(json.at("result").asString());
+                if (cooking.resultItem <= 0) return;
+                if (json.contains("cookingtime") &&
+                    json.at("cookingtime").isNumber())
+                    cooking.cookTime = std::max(1, static_cast<int>(
+                        json.at("cookingtime").asNumber()));
+                if (json.contains("experience") &&
+                    json.at("experience").isNumber())
+                    cooking.experience = static_cast<float>(
+                        json.at("experience").asNumber());
+                g_cooking[static_cast<std::size_t>(cookIndex)].push_back(
+                    std::move(cooking));
+                return;
+            }
             Recipe recipe;
             if (type == "crafting_shaped") parseShaped(json, recipe);
             else if (type == "crafting_shapeless") parseShapeless(json, recipe);
-            else return; // cooking / stonecutting / special: other GUIs
+            else return; // stonecutting / special: other GUIs
             if (recipe.cells.empty() && recipe.shaped) return;
             if (!recipe.shaped && recipe.shapeless.empty()) return;
             if (!parseResult(json, recipe)) return;
@@ -350,44 +414,96 @@ CraftingMatch matchShaped(const Recipe& recipe,
     return {};
 }
 
+// Parses the datapack recipes/tags exactly once. Java does this inside
+// RecipeManager's JsonDataLoader.apply during reloadDataPacks (world load);
+// RecipeManager::preload() triggers it at that same point, and the lazy
+// fallback in matchCrafting covers any earlier caller.
+void ensureLoaded() {
+    std::lock_guard<std::mutex> lock(g_mutex);
+    if (g_loaded) return;
+    g_loaded = true;
+    // Recipes live under <assetRoot>/../data/minecraft (repo layout) and
+    // <assetRoot>/data/minecraft (copied next to the binary).
+    const auto root =
+        g_assetRoot.empty() ? std::filesystem::path("assets") : g_assetRoot;
+    for (const auto& dataBase : {
+             root.parent_path() / "data" / "minecraft",
+             root / "data" / "minecraft"}) {
+        if (!std::filesystem::is_directory(dataBase)) continue;
+        loadTags(dataBase);
+        loadRecipes(dataBase);
+    }
+}
+
 } // namespace
 
 void RecipeManager::initialize(const std::filesystem::path& assetRoot) {
+    std::lock_guard<std::mutex> lock(g_mutex);
     g_assetRoot = assetRoot;
     g_loaded = false;
     g_recipes.clear();
+    for (auto& list : g_cooking) list.clear();
     g_tagValues.clear();
     g_tagCache.clear();
+    g_matchCache.clear();
+}
+
+void RecipeManager::preload() {
+    ensureLoaded();
 }
 
 CraftingMatch RecipeManager::matchCrafting(
     const std::array<inventory::ItemStack, 9>& grid) {
-    // Recipes live under <assetRoot>/../data/minecraft (repo layout) and
-    // <assetRoot>/data/minecraft (copied next to the binary).
-    if (!g_loaded) {
-        g_loaded = true;
-        const auto root =
-            g_assetRoot.empty() ? std::filesystem::path("assets") : g_assetRoot;
-        for (const auto& dataBase : {
-                 root.parent_path() / "data" / "minecraft",
-                 root / "data" / "minecraft"}) {
-            if (!std::filesystem::is_directory(dataBase)) continue;
-            loadTags(dataBase);
-            loadRecipes(dataBase);
-        }
+    ensureLoaded();
+
+    const std::uint64_t key = craftingGridKey(grid);
+    {
+        std::lock_guard<std::mutex> lock(g_mutex);
+        if (const auto it = g_matchCache.find(key); it != g_matchCache.end())
+            return it->second;
     }
 
+    CraftingMatch matched;
     for (const Recipe& recipe : g_recipes) {
-        CraftingMatch match;
         if (recipe.shaped) {
-            match = matchShaped(recipe, grid);
+            matched = matchShaped(recipe, grid);
         } else {
-            match.valid = matchShapeless(recipe, grid, match.consume);
-            if (match.valid)
-                match.result = inventory::ItemStack(recipe.resultItem,
-                                                    recipe.resultCount);
+            matched.valid = matchShapeless(recipe, grid, matched.consume);
+            if (matched.valid)
+                matched.result = inventory::ItemStack(recipe.resultItem,
+                                                      recipe.resultCount);
         }
-        if (match.valid) return match;
+        if (matched.valid) break;
+    }
+    {
+        std::lock_guard<std::mutex> lock(g_mutex);
+        if (g_matchCache.size() >= 8192) g_matchCache.clear();
+        g_matchCache.emplace(key, matched);
+    }
+    return matched;
+}
+
+CraftingMatch RecipeManager::matchCrafting2x2(
+    const std::array<inventory::ItemStack, 4>& grid) {
+    std::array<inventory::ItemStack, 9> padded{};
+    for (int g = 0; g < 4; ++g)
+        padded[(g / 2) * 3 + (g % 2)] = grid[static_cast<std::size_t>(g)];
+    return matchCrafting(padded);
+}
+
+RecipeManager::CookingMatch RecipeManager::matchCooking(
+    int itemId, CookType type) {
+    ensureLoaded();
+    const auto& recipes =
+        g_cooking[static_cast<std::size_t>(type)];
+    for (const CookingRecipe& recipe : recipes) {
+        if (!ingredientMatches(recipe.ingredient, itemId)) continue;
+        CookingMatch match;
+        match.result = inventory::ItemStack(recipe.resultItem, 1);
+        match.cookTime = recipe.cookTime;
+        match.experience = recipe.experience;
+        match.valid = true;
+        return match;
     }
     return {};
 }

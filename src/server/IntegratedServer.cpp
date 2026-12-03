@@ -11,6 +11,7 @@
 #include "network/packet/EntityDamageS2CPacket.h"
 #include "network/packet/EntityDespawnS2CPacket.h"
 #include "network/packet/ContainerSlotUpdateS2CPacket.h"
+#include "network/packet/ContainerPropertyUpdateS2CPacket.h"
 #include "network/packet/SpawnEntityS2CPacket.h"
 #include "network/packet/TeleportEntityS2CPacket.h"
 #include "network/packet/PlayerPositionLookS2CPacket.h"
@@ -22,6 +23,10 @@
 #include "network/packet/OpenChestS2CPacket.h"
 #include "network/packet/OpenCraftingTableS2CPacket.h"
 #include "network/packet/CraftingResultS2CPacket.h"
+#include "network/packet/OpenMerchantS2CPacket.h"
+#include "network/packet/ExperienceBarUpdateS2CPacket.h"
+#include "network/packet/EntityVariantS2CPacket.h"
+#include "village/PointOfInterest.h"
 #include "network/packet/CraftingCursorS2CPacket.h"
 #include "world/ChestLoot.h"
 #include "world/LootTables.h"
@@ -29,6 +34,7 @@
 #include "world/structure/StructureBootstrap.h"
 #include "world/structure/StructureManager.h"
 #include "world/gen/BiomeRegistry.h"
+#include "world/structure/VillageGenerator.h"
 #include "server/command/GameRule.h"
 #include "block/Blocks.h"
 #include "util/Random.h"
@@ -94,7 +100,15 @@ void IntegratedServer::initialize(std::int64_t worldSeed,
         chests_.clear();
         openChestKey_.reset();
     }
+    {
+        std::lock_guard<std::mutex> lock(furnaceMutex_);
+        furnaces_.clear();
+        openFurnaceKey_.reset();
+    }
     ::world::ChestLoot::clear();
+    // Java loads the recipe datapack inside reloadDataPacks during world
+    // load — do the same here so the first craft never pays the parse cost.
+    ::world::RecipeManager::preload();
     ensureWorld(::world::Dimension::Overworld);
     serverWorld_ = overworldWorld_.get();
     chunkManager_ = overworldChunkManager_.get();
@@ -140,6 +154,24 @@ void IntegratedServer::configureChunkManager(world::ServerWorld* world,
             if (dimension == ::world::Dimension::Overworld) {
                 mobSpawns = entity::generatePassiveAnimalSpawns(
                     worldSeed_, chunkX, chunkZ, chunkBlocks);
+                // Java VillageGenerator: villagers + iron golems spawn in
+                // village chunks (village structure start grid), gated to
+                // the same biome whitelist the structure generator uses.
+                bool villageBiome = false;
+                for (std::uint8_t biomeId : chunkBiomes) {
+                    if (::world::structure::isVillageBiomeName(
+                            ::world::gen::BiomeRegistry::fromRawId(biomeId).name)) {
+                        villageBiome = true;
+                        break;
+                    }
+                }
+                if (villageBiome) {
+                    auto villageSpawns = entity::generateVillageSpawns(
+                        worldSeed_, chunkX, chunkZ, chunkBlocks);
+                    mobSpawns.insert(mobSpawns.end(),
+                                     std::make_move_iterator(villageSpawns.begin()),
+                                     std::make_move_iterator(villageSpawns.end()));
+                }
             } else if (dimension == ::world::Dimension::Nether) {
                 mobSpawns = entity::generateNetherMobSpawns(
                     worldSeed_, chunkX, chunkZ, chunkBlocks);
@@ -149,6 +181,7 @@ void IntegratedServer::configureChunkManager(world::ServerWorld* world,
             }
         }
         for (const auto& spawn : mobSpawns) {
+            bool newVillager = false;
             {
                 std::lock_guard<std::mutex> lock(animalsMutex_);
                 if (animals_.find(spawn.entityId) == animals_.end()) {
@@ -156,7 +189,18 @@ void IntegratedServer::configureChunkManager(world::ServerWorld* world,
                         spawn.typeId, spawn.entityId, spawn.x, spawn.y, spawn.z);
                     animal->setDimension(dimension);
                     animals_.emplace(spawn.entityId, std::move(animal));
+                    const auto* type = entity::EntityTypes::byId(spawn.typeId);
+                    newVillager = type &&
+                        type->identifier == "minecraft:villager";
                 }
+            }
+            // Villagers get their profession/trade state lazily at spawn
+            // (Java assigns it via village job sites; unemployed villagers
+            // seek an unclaimed POI and claim it for a profession).
+            if (newVillager) {
+                assignVillagerTradeState(spawn.entityId);
+                std::lock_guard<std::mutex> lock(animalsMutex_);
+                sendVillagerVariant(spawn.entityId);
             }
             // Authoritative spawn: sent for every generated spawn (not just new
             // ones) so the client re-learns animals it culled when chunks left
@@ -322,7 +366,124 @@ bool isNetherPortalBlock(std::uint16_t blockId) {
 bool isEndPortalBlock(std::uint16_t blockId) {
     return block::Blocks::fromRawId(blockId).name == "minecraft:end_portal";
 }
+
+// Villager-trade inventory helpers: Java MerchantScreen pulls buy items
+// from anywhere in the player inventory and delivers the sell stack.
+// Only the 36 main slots participate (armor/offhand excluded, matching
+// Java's tradeable inventory).
+int countInventoryItem(const inventory::PlayerInventory& inv, int itemId) {
+    int total = 0;
+    for (const auto& stack : inv.main)
+        if (!stack.isEmpty() && stack.item == itemId) total += stack.count;
+    return total;
+}
+
+bool removeInventoryItem(inventory::PlayerInventory& inv, int itemId, int count) {
+    if (countInventoryItem(inv, itemId) < count) return false;
+    int remaining = count;
+    for (auto& stack : inv.main) {
+        if (stack.isEmpty() || stack.item != itemId) continue;
+        const int take = std::min(stack.count, remaining);
+        stack.count -= take;
+        remaining -= take;
+        if (stack.count <= 0) stack = inventory::ItemStack{};
+        if (remaining <= 0) break;
+    }
+    return true;
+}
+
+void addInventoryItem(inventory::PlayerInventory& inv, int itemId, int count) {
+    const int maxStack = inventory::ItemRegistry::byId(itemId)
+        ? inventory::ItemRegistry::byId(itemId)->maxCount : 64;
+    // Merge into existing stacks first (Java ItemEntity merge behavior).
+    for (auto& stack : inv.main) {
+        if (count <= 0) break;
+        if (stack.isEmpty() || stack.item != itemId || stack.count >= maxStack)
+            continue;
+        const int space = maxStack - stack.count;
+        const int add = std::min(space, count);
+        stack.count += add;
+        count -= add;
+    }
+    for (auto& stack : inv.main) {
+        if (count <= 0) break;
+        if (!stack.isEmpty()) continue;
+        const int add = std::min(maxStack, count);
+        stack = inventory::ItemStack(itemId, add);
+        count -= add;
+    }
+}
+
+// Java spawns villagers unemployed; the brain's WORK activity walks them
+// to an unclaimed job-site POI and claims it (claimJobSite assigns the
+// profession). ~10% roll nitwit at spawn like Java's unemployed share —
+// nitwits never claim sites. Seeded by entity id for determinism.
+village::VillagerProfession rollVillagerProfession(int entityId) {
+    std::mt19937 rng(static_cast<std::uint32_t>(entityId) * 2654435761u +
+                     0x9e3779b9u);
+    std::uniform_int_distribution<int> roll(0, 99);
+    if (roll(rng) < 10) return village::VillagerProfession::Nitwit;
+    return village::VillagerProfession::None;
+}
+
+// Java MobEntity.experiencePoints: HostileEntity drops 5, BlazeEntity 10,
+// GhastEntity 5, WitchEntity 5; passive mobs drop none.
+float mobExperiencePoints(const entity::EntityTypeDefinition& type) {
+    if (type.category != entity::EntityTypeDefinition::Category::Monster)
+        return 0.0f;
+    if (type.identifier == "minecraft:blaze") return 10.0f;
+    return 5.0f;
+}
 } // namespace
+
+// Java PlayerEntity.getNextLevelExperience: XP needed to go from `level`
+// to `level + 1` (piecewise 2n+7 / 5n-38 / 9n-158).
+int IntegratedServer::nextLevelExperience(int level) {
+    if (level >= 30) return 112 + (level - 30) * 9;
+    if (level >= 15) return 37 + (level - 15) * 5;
+    return 7 + level * 2;
+}
+
+// Java PlayerEntity.addExperience: progress is a fraction of the
+// current level's requirement; level-ups carry the remainder.
+void IntegratedServer::addExperience(float amount) {
+    if (amount <= 0.0f || !networkHandler_) return;
+    {
+        std::lock_guard<std::mutex> lock(playerStateMutex_);
+        totalExperience_ += static_cast<int>(amount);
+        experienceProgress_ += amount /
+            static_cast<float>(nextLevelExperience(experienceLevel_));
+        while (experienceProgress_ >= 1.0f) {
+            experienceProgress_ -= 1.0f;
+            ++experienceLevel_;
+        }
+        while (experienceProgress_ < 0.0f && experienceLevel_ > 0) {
+            --experienceLevel_;
+            experienceProgress_ += 1.0f;
+        }
+    }
+    sendExperienceUpdate();
+}
+
+void IntegratedServer::sendExperienceUpdate() {
+    if (!networkHandler_) return;
+    float progress;
+    int level;
+    int total;
+    {
+        std::lock_guard<std::mutex> lock(playerStateMutex_);
+        progress = experienceProgress_;
+        level = experienceLevel_;
+        total = totalExperience_;
+    }
+    auto packet = std::make_shared<
+        ::network::packet::s2c::play::ExperienceBarUpdateS2CPacket>();
+    packet->barProgress = progress;
+    packet->experienceLevel = level;
+    packet->totalExperience = total;
+    std::lock_guard<std::mutex> sendLock(networkSendMutex_);
+    networkHandler_->sendPacket(packet);
+}
 
 void IntegratedServer::tickPortalTravel() {
     // Java Entity.updateInPortal / baseTick portal check, run once per
@@ -523,7 +684,7 @@ void IntegratedServer::travelThroughPortal() {
             packet->z = destZ;
             packet->yaw = destYaw;
             packet->pitch = destPitch;
-            packet->teleportId = nextTeleportId_++;
+            packet->teleportId = armTeleportConfirm();
             networkHandler_->sendPacket(packet);
         }
     }
@@ -1111,7 +1272,7 @@ void IntegratedServer::travelEndPortal() {
             auto packet = std::make_shared<::network::packet::s2c::play::PlayerPositionLookS2CPacket>();
             packet->x = dx; packet->y = dy; packet->z = dz;
             packet->yaw = yaw; packet->pitch = pitch;
-            packet->teleportId = nextTeleportId_++;
+            packet->teleportId = armTeleportConfirm();
             networkHandler_->sendPacket(packet);
         }
     }
@@ -1376,6 +1537,8 @@ void IntegratedServer::connectToNetwork(::network::InMemoryNetworkBridge& bridge
     bridge.setClientToServerCallback([this](const ::network::Packet& packet) {
         networkHandler_->handlePacket(packet);
     });
+    // Push the persisted XP bar once the client can receive it.
+    sendExperienceUpdate();
     loadPersistedEntities();
 }
 
@@ -1392,6 +1555,7 @@ void IntegratedServer::attachHandler(std::shared_ptr<::server::network::ServerPl
         jx = playerX_; jz = playerZ_;
     }
     requestChunksAroundPlayer(jx, jz, lastViewDistance_);
+    sendExperienceUpdate();
 }
 
 void IntegratedServer::configureAutosave(std::shared_ptr<::world::WorldSaveHandler> saveHandler,
@@ -1472,14 +1636,28 @@ void IntegratedServer::configureHandlerCallbacks() {
     networkHandler_->setDropItemStackCallback([this](const auto& stack) {
         handleDropItemStack(stack);
     });
+    networkHandler_->setRenameItemCallback([this](const std::string& name) {
+        handleRenameItem(name);
+    });
     networkHandler_->setEntityAttackCallback([this](int entityId, float damage, float knockbackX,
                                                     float knockbackZ, bool critical, bool strong,
                                                     bool sprintKnockback) {
         return handleAnimalAttack(entityId, damage, knockbackX, knockbackZ,
                                   critical, strong, sprintKnockback);
     });
+    networkHandler_->setEntityInteractCallback([this](int entityId) {
+        handleEntityInteract(entityId);
+    });
+    networkHandler_->setMerchantTradeCallback([this](int entityId, int offerIndex) {
+        handleMerchantTrade(entityId, offerIndex);
+    });
     networkHandler_->setRespawnCallback([this]() {
         respawnPlayer();
+    });
+    networkHandler_->setTeleportConfirmCallback([this](std::int32_t teleportId) {
+        // Java handleAcceptTeleportPacket: only the awaited id clears the gate.
+        std::lock_guard<std::mutex> lock(playerStateMutex_);
+        if (awaitingTeleportId_ == teleportId) awaitingTeleportId_ = -1;
     });
 }
 
@@ -1604,6 +1782,26 @@ void IntegratedServer::handleBlockInteract(
         // container, even with an empty hand.
         if (doorName == "minecraft:crafting_table") {
             openCrafting(packet.blockX, packet.blockY, packet.blockZ);
+            return;
+        }
+        // Java AbstractFurnaceBlock.activate: opens the furnace-family
+        // container (input/fuel/output + burn/cook progress).
+        if (doorName == "minecraft:furnace" ||
+            doorName == "minecraft:blast_furnace" ||
+            doorName == "minecraft:smoker") {
+            const int furnaceType = doorName == "minecraft:blast_furnace" ? 1
+                : doorName == "minecraft:smoker" ? 2 : 0;
+            openFurnace(playerDimension_, packet.blockX, packet.blockY,
+                        packet.blockZ, furnaceType);
+            return;
+        }
+        // Java AnvilBlock.activate: opens the anvil container (two
+        // inputs + computed repair/rename result).
+        if (doorName == "minecraft:anvil" ||
+            doorName == "minecraft:chipped_anvil" ||
+            doorName == "minecraft:damaged_anvil") {
+            openAnvil(playerDimension_, packet.blockX, packet.blockY,
+                      packet.blockZ);
             return;
         }
     }
@@ -1860,7 +2058,7 @@ void IntegratedServer::respawnPlayer() {
     packet->z = respawnZ;
     packet->yaw = 0.0f;
     packet->pitch = 0.0f;
-    packet->teleportId = nextTeleportId_++;
+    packet->teleportId = armTeleportConfirm();
     {
         std::lock_guard<std::mutex> sendLock(networkSendMutex_);
         if (networkHandler_) {
@@ -2197,6 +2395,7 @@ bool IntegratedServer::handleAnimalAttack(int entityId, float damage, float knoc
     }
     ::network::packet::s2c::play::EntityDamageS2CPacket response;
     std::string deadAnimalLootName;
+    float deadMobExperience = 0.0f;
     {
         std::lock_guard<std::mutex> lock(animalsMutex_);
         const auto found = animals_.find(entityId);
@@ -2230,7 +2429,10 @@ bool IntegratedServer::handleAnimalAttack(int entityId, float damage, float knoc
         response.strong = strong;
         response.sprintKnockback = sprintKnockback;
         if (animal.isDead()) {
-            if (const auto* type = animal.getType()) deadAnimalLootName = type->identifier;
+            if (const auto* type = animal.getType()) {
+                deadAnimalLootName = type->identifier;
+                deadMobExperience = mobExperiencePoints(*type);
+            }
             // Java EnderCrystalEntity.onDestroyedBy: shattering the
             // crystal the dragon is charging from deals it 10 damage.
             const auto* deadType = animal.getType();
@@ -2280,8 +2482,279 @@ bool IntegratedServer::handleAnimalAttack(int entityId, float damage, float knoc
     if (response.dead && !deadAnimalLootName.empty()) {
         // Java: LivingEntity.dropLoot -> entity loot table.
         dropEntityLoot(deadAnimalLootName, response.x, response.y + 0.5, response.z);
+        // Java: killing a mob drops XP orbs worth experiencePoints —
+        // awarded directly (no orb entity in this codebase).
+        if (deadMobExperience > 0.0f) addExperience(deadMobExperience);
     }
     return true;
+}
+
+// ---- Villager trading (Java VillagerEntity + MerchantContainer) ----
+// Caller must hold animalsMutex_ for villagerTradeState/sendMerchantOffers.
+
+void IntegratedServer::assignVillagerTradeState(int entityId) {
+    std::lock_guard<std::mutex> lock(animalsMutex_);
+    if (villagerTrades_.count(entityId)) return;
+    village::VillagerTradeState state;
+    state.type = villagerTypeFor(entityId);
+    state.profession = rollVillagerProfession(entityId);
+    state.offerUses.assign(
+        village::offerUsesSize(state.profession, state.level), 0);
+    villagerTrades_.emplace(entityId, std::move(state));
+}
+
+village::VillagerTradeState& IntegratedServer::villagerTradeState(
+    int entityId, double, double, double) {
+    // Caller must hold animalsMutex_.
+    auto it = villagerTrades_.find(entityId);
+    if (it != villagerTrades_.end()) return it->second;
+    // Lazily create (e.g. villagers spawned before this feature or loaded
+    // from an old save): assign a fresh profession like assignVillagerTradeState.
+    village::VillagerTradeState state;
+    state.type = villagerTypeFor(entityId);
+    state.profession = rollVillagerProfession(entityId);
+    state.offerUses.assign(
+        village::offerUsesSize(state.profession, state.level), 0);
+    return villagerTrades_.emplace(entityId, std::move(state)).first->second;
+}
+
+void IntegratedServer::sendVillagerVariant(int entityId) {
+    // Caller must hold animalsMutex_. Java composites villager.png +
+    // type/{type}.png + profession/{profession}.png +
+    // profession_level/{level}.png — the variant string carries
+    // "type/profession/level" (profession may be empty for the
+    // unemployed, who still wear their type outfit).
+    std::string skin;
+    auto it = villagerTrades_.find(entityId);
+    if (it != villagerTrades_.end()) {
+        const auto& state = it->second;
+        skin = std::string(village::typeSkinName(state.type)) + "/" +
+               village::professionSkinName(state.profession) + "/" +
+               std::to_string(state.level);
+    }
+    auto packet = std::make_shared<
+        ::network::packet::s2c::play::EntityVariantS2CPacket>();
+    packet->entityId = entityId;
+    packet->variant = skin;
+    std::lock_guard<std::mutex> sendLock(networkSendMutex_);
+    if (networkHandler_) networkHandler_->sendPacket(packet);
+}
+
+std::string IntegratedServer::villagerTitle(int entityId) {
+    const auto it = villagerTrades_.find(entityId);
+    if (it == villagerTrades_.end()) return "Villager";
+    const auto prof = it->second.profession;
+    if (prof == village::VillagerProfession::Nitwit) return "Nitwit";
+    if (prof == village::VillagerProfession::None) return "Villager";
+    return village::professionDisplayName(prof);
+}
+
+// ---- Villager POI job sites (Java PoiManager + VillagerEntity brain) ----
+// All three run on the animal thread with animalsMutex_ already held.
+
+village::VillagerType IntegratedServer::villagerTypeFor(int entityId) {
+    // Caller must hold animalsMutex_.
+    if (!biomeLookup_) return village::VillagerType::Plains;
+    const auto it = animals_.find(entityId);
+    if (it == animals_.end() || !it->second) return village::VillagerType::Plains;
+    const auto& biome = biomeLookup_(
+        static_cast<int>(std::floor(it->second->getX())),
+        static_cast<int>(std::floor(it->second->getZ())));
+    return village::villagerTypeForBiome(biome.name);
+}
+
+bool IntegratedServer::villagerNeedsJob(int entityId) {
+    auto& state = villagerTradeState(entityId, 0, 0, 0);
+    return state.profession == village::VillagerProfession::None;
+}
+
+std::optional<Math::Vec3d> IntegratedServer::findJobSite(
+    double x, double y, double z, double maxDist) {
+    if (!serverWorld_) return std::nullopt;
+    const int cx = static_cast<int>(std::floor(x));
+    const int cy = static_cast<int>(std::floor(y));
+    const int cz = static_cast<int>(std::floor(z));
+    const int r = static_cast<int>(std::ceil(maxDist));
+    const double maxDistSq = maxDist * maxDist;
+    double bestSq = maxDistSq;
+    std::optional<Math::Vec3d> best;
+    std::uint16_t blockId = 0;
+    // Job sites sit on the surface/inside buildings: ±10 vertically is
+    // generous (Java POIs are section-indexed, effectively unlimited).
+    // Columns (bx,bz) are outermost so one chunk probe skips 21 lookups.
+    for (int bx = cx - r; bx <= cx + r; ++bx) {
+        for (int bz = cz - r; bz <= cz + r; ++bz) {
+            if (!serverWorld_->getBlockIfLoaded(
+                    bx, std::clamp(cy, 0, 255), bz, blockId))
+                continue;
+            for (int by = std::max(0, cy - 10);
+                 by <= std::min(255, cy + 10); ++by) {
+                const double dx = bx + 0.5 - x;
+                const double dy = by + 0.5 - y;
+                const double dz = bz + 0.5 - z;
+                const double distSq = dx * dx + dy * dy + dz * dz;
+                if (distSq >= bestSq) continue;
+                if (claimedJobSites_.count({bx, by, bz})) continue;
+                if (!serverWorld_->getBlockIfLoaded(bx, by, bz, blockId))
+                    continue;
+                if (!village::isJobSiteBlock(
+                        block::Blocks::fromRawId(blockId).name)) continue;
+                bestSq = distSq;
+                best = Math::Vec3d(bx + 0.5, by + 0.5, bz + 0.5);
+            }
+        }
+    }
+    return best;
+}
+
+bool IntegratedServer::claimJobSite(int entityId, const Math::Vec3d& pos) {
+    const int bx = static_cast<int>(std::floor(pos.x));
+    const int by = static_cast<int>(std::floor(pos.y));
+    const int bz = static_cast<int>(std::floor(pos.z));
+    if (claimedJobSites_.count({bx, by, bz})) return false;
+    std::uint16_t blockId = 0;
+    if (!serverWorld_ ||
+        !serverWorld_->getBlockIfLoaded(bx, by, bz, blockId)) return false;
+    const auto profession = village::professionForJobBlock(
+        block::Blocks::fromRawId(blockId).name);
+    if (profession == village::VillagerProfession::None) return false;
+    claimedJobSites_[{bx, by, bz}] = entityId;
+    auto& state = villagerTradeState(entityId, 0, 0, 0);
+    if (state.profession == village::VillagerProfession::Nitwit) {
+        // Java: nitwits never take jobs — shouldn't happen (the goal only
+        // runs for unemployed villagers) but guard anyway.
+        claimedJobSites_.erase({bx, by, bz});
+        return false;
+    }
+    state.profession = profession;
+    // Java fillRecipes: profession change re-rolls the offer list; per-offer
+    // uses reset since spec ordinals differ between professions.
+    state.offerUses.assign(
+        village::offerUsesSize(profession, state.level), 0);
+    // Profession change -> new villager skin (Java tracked data).
+    sendVillagerVariant(entityId);
+    return true;
+}
+
+void IntegratedServer::sendMerchantOffers(
+    int entityId, const village::VillagerTradeState& state) {
+    auto packet = std::make_shared<::network::packet::s2c::play::OpenMerchantS2CPacket>();
+    packet->entityId = entityId;
+    packet->title = villagerTitle(entityId);
+    packet->level = state.level;
+    packet->experience = state.experience;
+    packet->offers = village::generateOffers(state, entityId);
+    std::lock_guard<std::mutex> sendLock(networkSendMutex_);
+    if (networkHandler_) networkHandler_->sendPacket(packet);
+}
+
+void IntegratedServer::handleEntityInteract(int entityId) {
+    if (!networkHandler_) return;
+    advanceAnimalsToNow();
+    double playerX = 0.0, playerY = 0.0, playerZ = 0.0;
+    ::world::Dimension playerDim;
+    {
+        std::lock_guard<std::mutex> lock(playerStateMutex_);
+        playerX = playerX_; playerY = playerY_; playerZ = playerZ_;
+        playerDim = playerDimension_;
+    }
+    const double reachSq = 8.0 * 8.0; // Java merchant reach ~4.5, generous here
+    {
+        std::lock_guard<std::mutex> lock(animalsMutex_);
+        const auto found = animals_.find(entityId);
+        if (found == animals_.end() || !found->second ||
+            found->second->isDead()) return;
+        const auto* animal = found->second.get();
+        if (animal->getDimension() != playerDim) return;
+        const auto* type = animal->getType();
+        if (!type || type->identifier != "minecraft:villager") return;
+        const double dx = animal->getX() - playerX;
+        const double dy = animal->getY() - playerY;
+        const double dz = animal->getZ() - playerZ;
+        if (dx * dx + dy * dy + dz * dz > reachSq) return;
+        // The client sends INTERACT_AT then INTERACT for one right-click;
+        // collapse them into a single merchant open like Java's interactAt
+        // fallthrough.
+        const auto now = std::chrono::steady_clock::now();
+        auto& last = villagerInteractCooldown_[entityId];
+        if (last.time_since_epoch().count() != 0 &&
+            now - last < std::chrono::milliseconds(500)) return;
+        last = now;
+        sendMerchantOffers(entityId, villagerTradeState(entityId, 0, 0, 0));
+    }
+}
+
+void IntegratedServer::handleMerchantTrade(int entityId, int offerIndex) {
+    if (!networkHandler_) return;
+    // Phase 1 (animalsMutex_): validate offer + villager state.
+    {
+        std::lock_guard<std::mutex> animalsLock(animalsMutex_);
+        const auto found = animals_.find(entityId);
+        if (found == animals_.end() || !found->second ||
+            found->second->isDead()) return;
+        const auto* type = found->second->getType();
+        if (!type || type->identifier != "minecraft:villager") return;
+        auto& state = villagerTradeState(entityId, 0, 0, 0);
+        const auto offers = village::generateOffers(state, entityId);
+        if (offerIndex < 0 || offerIndex >= static_cast<int>(offers.size()))
+            return;
+        const auto& offer = offers[offerIndex];
+        if (offer.disabled()) return;
+        // Java MerchantScreen: take the trade only if the player can pay.
+        {
+            std::lock_guard<std::mutex> invLock(inventoryMutex_);
+            if (countInventoryItem(playerInventory_, offer.buy1Item) <
+                    offer.buy1Count) return;
+            if (offer.buy2Item >= 0 &&
+                countInventoryItem(playerInventory_, offer.buy2Item) <
+                    offer.buy2Count) return;
+        }
+        // Phase 2 (inventoryMutex_): consume buy items, deliver sell stack.
+        {
+            std::lock_guard<std::mutex> invLock(inventoryMutex_);
+            if (!removeInventoryItem(playerInventory_, offer.buy1Item,
+                                     offer.buy1Count)) return;
+            if (offer.buy2Item >= 0 &&
+                !removeInventoryItem(playerInventory_, offer.buy2Item,
+                                     offer.buy2Count)) return;
+            addInventoryItem(playerInventory_, offer.sellItem, offer.sellCount);
+        }
+        // Phase 3 (animalsMutex_): uses++, trader xp, level-up (Java
+        // VillagerEntity.afterUsing -> canLevelUp -> fillRecipes).
+        auto& mutableState = villagerTradeState(entityId, 0, 0, 0);
+        const int levelBefore = mutableState.level;
+        const int specIdx = offer.specIndex;
+        if (specIdx >= 1 && specIdx <= static_cast<int>(mutableState.offerUses.size()))
+            mutableState.offerUses[specIdx - 1] =
+                std::min(offer.maxUses,
+                         mutableState.offerUses[specIdx - 1] + 1);
+        mutableState.experience += offer.experience;
+        while (village::canLevelUp(mutableState.level) &&
+               mutableState.experience >=
+                   village::upperLevelExperience(mutableState.level)) {
+            // Grow the uses table for the new level's specs, preserving
+            // counts by ordinal (lower levels' specs come first).
+            const auto oldUses = mutableState.offerUses;
+            mutableState.level++;
+            mutableState.offerUses.assign(
+                village::offerUsesSize(mutableState.profession,
+                                       mutableState.level), 0);
+            const std::size_t keep =
+                std::min(oldUses.size(), mutableState.offerUses.size());
+            std::copy(oldUses.begin(), oldUses.begin() + keep,
+                      mutableState.offerUses.begin());
+        }
+        sendMerchantOffers(entityId, mutableState);
+        // Level-up changes the profession_level badge layer — re-sync skin.
+        if (mutableState.level != levelBefore) sendVillagerVariant(entityId);
+        // Java MerchantEntity.afterUsing: the player gains 3-6 XP per
+        // trade, +5 more when the villager levels up.
+        std::mt19937 xpRng(std::random_device{}());
+        std::uniform_int_distribution<int> xpRoll(3, 6);
+        int playerXp = xpRoll(xpRng);
+        if (mutableState.level > levelBefore) playerXp += 5;
+        addExperience(static_cast<float>(playerXp));
+    }
 }
 
 void IntegratedServer::sendBlockUpdate(int x, int y, int z, std::uint16_t blockState,
@@ -2297,6 +2770,14 @@ void IntegratedServer::sendBlockUpdate(int x, int y, int z, std::uint16_t blockS
     networkHandler_->sendPacket(packet);
 }
 
+std::uint32_t IntegratedServer::armTeleportConfirm() {
+    std::lock_guard<std::mutex> lock(playerStateMutex_);
+    const std::uint32_t id = nextTeleportId_++;
+    awaitingTeleportId_ = static_cast<std::int32_t>(id);
+    awaitingTeleportAt_ = std::chrono::steady_clock::now();
+    return id;
+}
+
 void IntegratedServer::updatePlayerPosition(double x, double y, double z,
                                             float yaw, float pitch, bool onGround) {
     // NOTE: animalLoop already advances animals every 50ms. Running
@@ -2308,6 +2789,18 @@ void IntegratedServer::updatePlayerPosition(double x, double y, double z,
     bool wasOnGround = false;
     {
         std::lock_guard<std::mutex> lock(playerStateMutex_);
+        // Java ServerGamePacketListenerImpl: while a teleport awaits the
+        // client's TeleportConfirm, movement packets are ignored — in-flight
+        // pre-teleport moves would otherwise overwrite the authoritative
+        // position and the collision check could rubber-band the player
+        // back to the old spot. Timeout guards a lost confirm.
+        if (awaitingTeleportId_ >= 0) {
+            if (std::chrono::steady_clock::now() - awaitingTeleportAt_ <
+                std::chrono::seconds(10)) {
+                return;
+            }
+            awaitingTeleportId_ = -1;
+        }
         prevPlayerX_ = playerX_;
         prevPlayerZ_ = playerZ_;
         oldX = playerX_;
@@ -2354,7 +2847,7 @@ void IntegratedServer::updatePlayerPosition(double x, double y, double z,
             correction->z = oldZ;
             correction->yaw = oldYaw;
             correction->pitch = oldPitch;
-            correction->teleportId = nextTeleportId_++;
+            correction->teleportId = armTeleportConfirm();
             {
                 std::lock_guard<std::mutex> sendLock(networkSendMutex_);
                 if (networkHandler_) networkHandler_->sendPacket(correction);
@@ -2448,7 +2941,7 @@ void IntegratedServer::updatePlayerPosition(double x, double y, double z,
         packet->z = tz;
         packet->yaw = tyaw;
         packet->pitch = tpitch;
-        packet->teleportId = nextTeleportId_++;
+        packet->teleportId = armTeleportConfirm();
         std::lock_guard<std::mutex> sendLock(networkSendMutex_);
         if (networkHandler_) networkHandler_->sendPacket(packet);
         // A teleport can cross many chunks at once — the per-chunk-border
@@ -2652,10 +3145,19 @@ void IntegratedServer::loadSavedInventory(const ::world::SavedPlayerPosition& sa
             }
         }
         if (!inventory::ItemRegistry::byId(itemId)) continue;
-        playerInventory_.setSlotByIndex(item.slot, inventory::ItemStack(itemId, item.count));
+        inventory::ItemStack stack(itemId, item.count, item.damage);
+        stack.customName = item.customName;
+        playerInventory_.setSlotByIndex(item.slot, stack);
     }
     playerInventory_.setSelectedSlot(
         std::clamp(saved.selectedSlot, 0, inventory::PlayerInventory::HOTBAR_SIZE - 1));
+    {
+        std::lock_guard<std::mutex> lock(playerStateMutex_);
+        experienceProgress_ = saved.experienceProgress;
+        experienceLevel_ = saved.experienceLevel;
+        totalExperience_ = saved.totalExperience;
+    }
+    sendExperienceUpdate();
 }
 
 void IntegratedServer::savePersistedEntities() {
@@ -2687,6 +3189,19 @@ void IntegratedServer::savePersistedEntities() {
                 saved.pitch = animal->getPitch();
                 saved.health = animal->getHealth();
                 saved.onGround = animal->isOnGround();
+                if (type->identifier == "minecraft:villager") {
+                    const auto tit = villagerTrades_.find(id);
+                    if (tit != villagerTrades_.end()) {
+                        const auto& vs = tit->second;
+                        saved.villager = true;
+                        saved.villagerType = static_cast<int>(vs.type);
+                        saved.villagerProfession =
+                            static_cast<int>(vs.profession);
+                        saved.villagerLevel = vs.level;
+                        saved.villagerExperience = vs.experience;
+                        saved.villagerOfferUses = vs.offerUses;
+                    }
+                }
                 entities.push_back(std::move(saved));
             }
         }
@@ -2715,6 +3230,7 @@ void IntegratedServer::savePersistedEntities() {
         handler->saveEntities(dimension, entities);
     }
     savePersistedChests();
+    savePersistedFurnaces();
 }
 
 void IntegratedServer::loadPersistedEntities() {
@@ -2739,6 +3255,7 @@ void IntegratedServer::loadPersistedEntities() {
     constexpr double spawnRadiusSquared = 160.0 * 160.0;
     std::vector<std::shared_ptr<::network::packet::s2c::play::EntitySpawnS2CPacket>> animalPackets;
     std::vector<std::shared_ptr<::network::packet::s2c::play::DroppedItemSpawnS2CPacket>> itemPackets;
+    std::vector<std::pair<int, std::string>> villagerVariants;
 
     for (const auto dimension : {
             ::world::Dimension::Overworld, ::world::Dimension::Nether,
@@ -2802,6 +3319,28 @@ void IntegratedServer::loadPersistedEntities() {
             {
                 std::lock_guard<std::mutex> lock(animalsMutex_);
                 animals_.emplace(saved.id, std::move(animal));
+                if (saved.villager) {
+                    village::VillagerTradeState vs;
+                    vs.type = static_cast<village::VillagerType>(
+                        std::clamp(saved.villagerType, 0, 6));
+                    vs.profession = static_cast<village::VillagerProfession>(
+                        std::clamp(saved.villagerProfession, 0, 14));
+                    vs.level = std::clamp(saved.villagerLevel, 1,
+                                          village::kVillagerMaxLevel);
+                    vs.experience = std::max(0, saved.villagerExperience);
+                    vs.offerUses = saved.villagerOfferUses;
+                    if (vs.offerUses.empty())
+                        vs.offerUses.assign(village::offerUsesSize(
+                            vs.profession, vs.level), 0);
+                    villagerTrades_.emplace(saved.id, std::move(vs));
+                    if (nearPlayer) {
+                        const auto& vs = villagerTrades_.at(saved.id);
+                        villagerVariants.emplace_back(saved.id,
+                            std::string(village::typeSkinName(vs.type)) + "/" +
+                            village::professionSkinName(vs.profession) + "/" +
+                            std::to_string(vs.level));
+                    }
+                }
             }
             if (nearPlayer) {
                 auto packet = std::make_shared<
@@ -2815,11 +3354,19 @@ void IntegratedServer::loadPersistedEntities() {
             }
         }
     }
-    if (!animalPackets.empty() || !itemPackets.empty()) {
+    if (!animalPackets.empty() || !itemPackets.empty() ||
+        !villagerVariants.empty()) {
         std::lock_guard<std::mutex> sendLock(networkSendMutex_);
         if (networkHandler_) {
             for (const auto& packet : animalPackets) networkHandler_->sendPacket(packet);
             for (const auto& packet : itemPackets) networkHandler_->sendPacket(packet);
+            for (const auto& [id, skin] : villagerVariants) {
+                auto variant = std::make_shared<
+                    ::network::packet::s2c::play::EntityVariantS2CPacket>();
+                variant->entityId = id;
+                variant->variant = skin;
+                networkHandler_->sendPacket(variant);
+            }
         }
     }
     // A restored dragon continues its fight: boss bar re-add happens in
@@ -2828,6 +3375,7 @@ void IntegratedServer::loadPersistedEntities() {
     // spawn a duplicate dragon or regenerate the fountain.
     if (playerDimension_ == ::world::Dimension::End) ensureEndDragonFight();
     loadPersistedChests();
+    loadPersistedFurnaces();
 }
 
 void IntegratedServer::saveBasicData() {
@@ -2860,6 +3408,9 @@ void IntegratedServer::saveBasicData() {
         player.pitch = playerPitch_;
         player.onGround = playerOnGround_;
         player.dimension = ::world::dimensionNbtId(playerDimension_);
+        player.experienceProgress = experienceProgress_;
+        player.experienceLevel = experienceLevel_;
+        player.totalExperience = totalExperience_;
     }
     {
         std::lock_guard<std::mutex> lock(inventoryMutex_);
@@ -2871,6 +3422,8 @@ void IntegratedServer::saveBasicData() {
             item.slot = slot;
             item.itemId = stack.item;
             item.count = stack.count;
+            item.damage = stack.damage;
+            item.customName = stack.customName;
             if (const auto* def = inventory::ItemRegistry::byId(stack.item)) {
                 item.identifier = def->identifier;
             }
@@ -2962,6 +3515,15 @@ void IntegratedServer::advanceAnimalsToNow() {
                 }
             }
             pendingEntityDespawns_.push_back(animal->first);
+            villagerTrades_.erase(animal->first);
+            villagerInteractCooldown_.erase(animal->first);
+            // Java PoiManager: a dead villager releases its job site so
+            // another villager can claim it.
+            for (auto site = claimedJobSites_.begin();
+                 site != claimedJobSites_.end();) {
+                if (site->second == animal->first) site = claimedJobSites_.erase(site);
+                else ++site;
+            }
             animal = animals_.erase(animal);
         } else {
             ++animal;
@@ -3002,6 +3564,65 @@ void IntegratedServer::advanceAnimalsToNow() {
                 0.0f, playerVitals_.health - reduceDamageByArmor(amount));
         }
         syncVitalsIfChanged();
+    };
+    // Iron-golem hooks (Java IronGolemEntity.attackMob): nearestHostile
+    // scans animals_ for the closest Category::Monster; damageEntity
+    // applies melee damage through the normal damage() path. Both run on
+    // the animal thread while animalsMutex_ is already held.
+    animalContext.nearestHostile = [this](double maxDist, double x, double y,
+                                          double z)
+        -> std::optional<std::pair<int, Math::Vec3d>> {
+        double bestSq = maxDist * maxDist;
+        std::optional<std::pair<int, Math::Vec3d>> best;
+        for (const auto& [id, other] : animals_) {
+            if (!other || other->isDead()) continue;
+            const auto* type = other->getType();
+            if (!type || type->category != entity::EntityTypeDefinition::Category::Monster)
+                continue;
+            const double dx = other->getX() - x;
+            const double dy = other->getY() - y;
+            const double dz = other->getZ() - z;
+            const double distSq = dx * dx + dy * dy + dz * dz;
+            if (distSq < bestSq) {
+                bestSq = distSq;
+                best = {id, Math::Vec3d(other->getX(), other->getY(),
+                                       other->getZ())};
+            }
+        }
+        return best;
+    };
+    animalContext.damageEntity = [this](int entityId, float amount) {
+        const auto it = animals_.find(entityId);
+        if (it == animals_.end() || !it->second || it->second->isDead()) return;
+        const auto* type = it->second->getType();
+        if (!type || type->category != entity::EntityTypeDefinition::Category::Monster)
+            return;
+        it->second->damage(amount);
+        // Java: killing a mob drops XP orbs worth MobEntity.experiencePoints.
+        // Golem kills award directly when the player is close (no orb entity).
+        if (it->second->isDead()) {
+            const auto* killer = it->second->getType();
+            if (killer &&
+                killer->category == entity::EntityTypeDefinition::Category::Monster) {
+                const double pdx = it->second->getX() - playerX_;
+                const double pdy = it->second->getY() - playerY_;
+                const double pdz = it->second->getZ() - playerZ_;
+                if (pdx * pdx + pdy * pdy + pdz * pdz <= 20.0 * 20.0) {
+                    const float xp = mobExperiencePoints(*killer);
+                    if (xp > 0.0f) addExperience(xp);
+                }
+            }
+        }
+    };
+    // Villager POI hooks for AcquireJobSiteGoal — animalsMutex_ held.
+    animalContext.villagerNeedsJob = [this](int entityId) {
+        return villagerNeedsJob(entityId);
+    };
+    animalContext.findJobSite = [this](double x, double y, double z, double maxDist) {
+        return findJobSite(x, y, z, maxDist);
+    };
+    animalContext.claimJobSite = [this](int entityId, const Math::Vec3d& pos) {
+        return claimJobSite(entityId, pos);
     };
     animalContext.getSlipperiness = [this](const Math::Box& box) -> float {
         if (!serverWorld_) return 0.6f;
@@ -3124,6 +3745,7 @@ void IntegratedServer::animalLoop() {
         tickDroppedItems();
         tickMobSpawners();
         tickPressurePlates();
+        tickFurnaces();
         broadcastAnimalPositions();
         // Entity respawn every ~4s (80 iterations at 50ms): entities that
         // entered the 160-block spawn radius since join — or whose spawn
@@ -3755,6 +4377,106 @@ void IntegratedServer::openChest(::world::Dimension dimension, int x, int y,
 
 void IntegratedServer::handleSetChestSlot(int slot,
                                           const inventory::ItemStack& stack) {
+    // Anvil open: slots 0/1 are the inputs (writable), slot 2 is the
+    // computed result — take-only like Java's AnvilResultSlot. An
+    // empty/reduced write on slot 2 consumes the inputs once
+    // (AnvilContainer.onTakeItem).
+    {
+        std::lock_guard<std::mutex> lock(anvilMutex_);
+        if (openAnvilKey_) {
+            auto it = anvils_.find(*openAnvilKey_);
+            if (it == anvils_.end()) return;
+            AnvilData& data = it->second;
+            if (slot < 0 || slot > 2) return;
+            if (slot == 2) {
+                if (data.result.isEmpty()) {
+                    if (!stack.isEmpty()) return; // can't place into result
+                    return;
+                }
+                const bool take = stack.isEmpty() ||
+                    (stack.item == data.result.item &&
+                     stack.count < data.result.count);
+                if (!take) return;
+                // Java AnvilResultSlot.canTakeStack: taking requires
+                // experienceLevel >= levelCost (creative exempt).
+                const bool creative = networkHandler_ &&
+                    networkHandler_->gameModeId() == 1;
+                if (data.levelCost > 0 && !creative) {
+                    int playerLevel = 0;
+                    {
+                        std::lock_guard<std::mutex> playerLock(playerStateMutex_);
+                        playerLevel = experienceLevel_;
+                    }
+                    if (playerLevel < data.levelCost) return;
+                }
+                const int xpCost = data.levelCost;
+                // Java onTakeItem: consume rightConsumed items from the
+                // right input (whole stack for same-item repair), clear
+                // the left input entirely, reset cost.
+                if (data.rightConsumed > 0) {
+                    auto& right = data.inputs[1];
+                    if (right.count > data.rightConsumed)
+                        right.count -= data.rightConsumed;
+                    else
+                        right = inventory::ItemStack{};
+                }
+                data.inputs[0] = inventory::ItemStack{};
+                data.result = inventory::ItemStack{};
+                data.levelCost = 0;
+                data.rightConsumed = 0;
+                updateAnvilResult(data);
+                syncAnvil(*openAnvilKey_);
+                // Java onTakeItem -> player.addExperienceLevels(-cost).
+                if (xpCost > 0 && !creative) {
+                    {
+                        std::lock_guard<std::mutex> playerLock(playerStateMutex_);
+                        experienceLevel_ = std::max(0, experienceLevel_ - xpCost);
+                    }
+                    sendExperienceUpdate();
+                }
+                return;
+            }
+            data.inputs[static_cast<std::size_t>(slot)] = stack;
+            updateAnvilResult(data);
+            syncAnvil(*openAnvilKey_);
+            return;
+        }
+    }
+    // Furnace open: slots 0-2 are the furnace's input/fuel/output. The
+    // client reuses SetChestSlot for them; output (slot 2) only accepts
+    // "take" writes — empty, or a strict subset of what's already there —
+    // so a modified client can't mint items into the output slot.
+    {
+        std::lock_guard<std::mutex> lock(furnaceMutex_);
+        if (openFurnaceKey_) {
+            auto it = furnaces_.find(*openFurnaceKey_);
+            if (it == furnaces_.end()) return;
+            if (slot < 0 || slot > 2) return;
+            auto& target = it->second.items[static_cast<std::size_t>(slot)];
+            if (slot == 2 && !target.isEmpty()) {
+                const bool take = stack.isEmpty() ||
+                    (stack.item == target.item && stack.count <= target.count &&
+                     stack.count >= 0);
+                if (!take) return;
+            } else if (slot == 2) {
+                // Output empty: only an empty write is legal.
+                if (!stack.isEmpty()) return;
+            }
+            // Java AbstractFurnaceBlockEntity: taking the output pays out
+            // the XP banked while smelting (storedExperience -> orbs).
+            if (slot == 2 && !target.isEmpty() &&
+                (stack.isEmpty() || stack.count < target.count) &&
+                it->second.storedExperience > 0.0f) {
+                const float xp = it->second.storedExperience;
+                it->second.storedExperience = 0.0f;
+                target = stack;
+                addExperience(xp);
+                return;
+            }
+            target = stack;
+            return;
+        }
+    }
     std::lock_guard<std::mutex> lock(chestMutex_);
     if (!openChestKey_) return;
     auto it = chests_.find(*openChestKey_);
@@ -3762,10 +4484,351 @@ void IntegratedServer::handleSetChestSlot(int slot,
     it->second.items[static_cast<std::size_t>(slot)] = stack;
 }
 
+void IntegratedServer::openFurnace(::world::Dimension dimension, int x, int y,
+                                   int z, int type) {
+    const int dimInt = static_cast<int>(dimension);
+    const auto key = std::make_tuple(dimInt, x, y, z);
+    std::array<inventory::ItemStack, 3> snapshot;
+    {
+        std::lock_guard<std::mutex> lock(furnaceMutex_);
+        FurnaceData& data = furnaces_[key];
+        data.type = type;
+        snapshot = data.items;
+        data.syncedItems = data.items;
+        data.syncedValid = true;
+        data.syncedProps_ = {-1, -1, -1, -1};
+        openFurnaceKey_ = key;
+    }
+    // One container at a time (Java closes the previous screen).
+    {
+        std::lock_guard<std::mutex> lock(chestMutex_);
+        openChestKey_.reset();
+    }
+    {
+        std::lock_guard<std::mutex> lock(anvilMutex_);
+        openAnvilKey_.reset();
+    }
+
+    auto packet = std::make_shared<OpenChestS2CPacket>();
+    packet->blockX = x;
+    packet->blockY = y;
+    packet->blockZ = z;
+    // Private furnace sync id: nonzero routes ContainerSlotUpdate /
+    // ContainerPropertyUpdate packets to the open container screen.
+    packet->syncId = 1;
+    packet->containerSlots = 3;
+    packet->containerType = type == 1 ? 9 : type == 2 ? 20 : 13;
+    packet->title = type == 1 ? "Blast Furnace" : type == 2 ? "Smoker" : "Furnace";
+    packet->items.assign(snapshot.begin(), snapshot.end());
+    {
+        std::lock_guard<std::mutex> lock(networkSendMutex_);
+        if (networkHandler_) networkHandler_->sendPacket(packet);
+    }
+}
+
+void IntegratedServer::openAnvil(::world::Dimension dimension, int x, int y,
+                                 int z) {
+    const int dimInt = static_cast<int>(dimension);
+    const auto key = std::make_tuple(dimInt, x, y, z);
+    std::array<inventory::ItemStack, 3> snapshot;
+    {
+        std::lock_guard<std::mutex> lock(anvilMutex_);
+        AnvilData& data = anvils_[key];
+        snapshot[0] = data.inputs[0];
+        snapshot[1] = data.inputs[1];
+        snapshot[2] = data.result;
+        data.synced[0] = data.inputs[0];
+        data.synced[1] = data.inputs[1];
+        data.synced[2] = data.result;
+        data.syncedCost = data.levelCost;
+        data.syncedValid = true;
+        openAnvilKey_ = key;
+    }
+    // One container at a time (Java closes the previous screen).
+    {
+        std::lock_guard<std::mutex> lock(chestMutex_);
+        openChestKey_.reset();
+    }
+    {
+        std::lock_guard<std::mutex> lock(furnaceMutex_);
+        openFurnaceKey_.reset();
+    }
+
+    auto packet = std::make_shared<OpenChestS2CPacket>();
+    packet->blockX = x;
+    packet->blockY = y;
+    packet->blockZ = z;
+    packet->syncId = 1;
+    packet->containerSlots = 3;
+    packet->containerType = 7; // Registry.CONTAINER "anvil"
+    packet->title = "Anvil";
+    packet->items.assign(snapshot.begin(), snapshot.end());
+    {
+        std::lock_guard<std::mutex> lock(networkSendMutex_);
+        if (networkHandler_) networkHandler_->sendPacket(packet);
+    }
+}
+
+// Java AnvilContainer.updateResult (subset): material/same-item repair,
+// rename, level cost. Enchantment merging is not modeled (no NBT
+// enchantments on ItemStack).
+void IntegratedServer::updateAnvilResult(AnvilData& data) {
+    data.result = inventory::ItemStack{};
+    data.levelCost = 0;
+    data.rightConsumed = 0;
+
+    const auto& left = data.inputs[0];
+    const auto& right = data.inputs[1];
+    if (left.isEmpty()) return;
+
+    const int maxDamage = inventory::itemMaxDamage(left.item);
+    inventory::ItemStack out = left;
+    int cost = 1;
+
+    if (!right.isEmpty()) {
+        const bool sameItem = right.item == left.item && maxDamage > 0;
+        if (sameItem) {
+            // Java: combine remaining durability + 12% maxDamage bonus.
+            const int remaining =
+                std::max(0, maxDamage - left.damage) +
+                std::max(0, maxDamage - right.damage) +
+                maxDamage * 12 / 100;
+            const int newDamage = std::max(0, maxDamage - remaining);
+            if (newDamage < left.damage) {
+                out.damage = newDamage;
+                cost += 2;
+                // Java field_7776 stays 0 here -> onTakeItem consumes
+                // the ENTIRE right stack.
+                data.rightConsumed = right.count;
+            }
+            // No improvement: fall through to rename (Java does too).
+        } else if (maxDamage > 0 &&
+                   inventory::anvilMaterialRepairsItem(left.item, right.item)) {
+            // Java: each material restores up to maxDamage/4; requires
+            // the left item to actually be damaged (l > 0 check).
+            if (left.damage <= 0) return;
+            int damage = left.damage;
+            int used = 0;
+            while (damage > 0 && used < right.count) {
+                const int chunk = std::min(damage, maxDamage / 4);
+                if (chunk <= 0) break;
+                damage -= chunk;
+                ++used;
+            }
+            if (used == 0) return;
+            out.damage = damage;
+            cost += used;
+            data.rightConsumed = used;
+        } else {
+            // Invalid right input -> no result (Java early-out).
+            return;
+        }
+    }
+
+    // Rename: applies when the field differs from the current display
+    // name. Empty field = no rename (Java would reset to the default
+    // name; we keep the existing name instead — see AnvilScreen).
+    if (!data.rename.empty()) {
+        std::string currentName;
+        if (!left.customName.empty()) {
+            currentName = left.customName;
+        } else if (const auto* def = inventory::ItemRegistry::byId(left.item)) {
+            currentName = def->displayName;
+        }
+        if (data.rename != currentName) {
+            out.customName = data.rename;
+            cost += 1;
+        }
+    }
+
+    data.result = out;
+    data.levelCost = cost;
+    // Java AnvilContainer.updateResult: at 40+ levels the result is
+    // "Too Expensive!" — cleared unless the player is creative.
+    const bool creative = networkHandler_ &&
+        networkHandler_->gameModeId() == 1;
+    if (data.levelCost >= 40 && !creative) {
+        data.result = inventory::ItemStack{};
+    }
+}
+
+// Push changed anvil slots + level-cost property to the open client
+// (private sync id 1, same channel as the furnace).
+// Caller must hold anvilMutex_.
+void IntegratedServer::syncAnvil(
+    const std::tuple<int, int, int, int>& key) {
+    if (!networkHandler_) return;
+    auto it = anvils_.find(key);
+    if (it == anvils_.end() || !openAnvilKey_ || *openAnvilKey_ != key)
+        return;
+    AnvilData& data = it->second;
+    const inventory::ItemStack cur[3] = {data.inputs[0], data.inputs[1],
+                                         data.result};
+    for (int s = 0; s < 3; ++s) {
+        const auto& prev = data.synced[s];
+        const bool same = cur[s].item == prev.item &&
+                          cur[s].count == prev.count &&
+                          cur[s].damage == prev.damage &&
+                          cur[s].customName == prev.customName;
+        if (same) continue;
+        data.synced[s] = cur[s];
+        auto packet = std::make_shared<
+            ::network::packet::s2c::play::ContainerSlotUpdateS2CPacket>();
+        packet->syncId = 1;
+        packet->slot = s;
+        packet->stack = cur[s];
+        std::lock_guard<std::mutex> sendLock(networkSendMutex_);
+        networkHandler_->sendPacket(packet);
+    }
+    if (data.syncedCost != data.levelCost) {
+        data.syncedCost = data.levelCost;
+        auto packet = std::make_shared<
+            ::network::packet::s2c::play::ContainerPropertyUpdateS2CPacket>();
+        packet->syncId = 1;
+        packet->propertyId = 0;
+        packet->value = data.levelCost;
+        std::lock_guard<std::mutex> sendLock(networkSendMutex_);
+        networkHandler_->sendPacket(packet);
+    }
+    data.syncedValid = true;
+}
+
+void IntegratedServer::handleRenameItem(const std::string& name) {
+    std::lock_guard<std::mutex> lock(anvilMutex_);
+    if (!openAnvilKey_) return;
+    auto it = anvils_.find(*openAnvilKey_);
+    if (it == anvils_.end()) return;
+    AnvilData& data = it->second;
+    if (data.rename == name) return;
+    data.rename = name;
+    updateAnvilResult(data);
+    syncAnvil(*openAnvilKey_);
+}
+
+// Java AbstractFurnaceBlockEntity.serverTick: burn fuel, advance cook
+// time, consume input / produce output. Runs on the 20 TPS animal-sim
+// thread for every furnace in every dimension.
+void IntegratedServer::tickFurnaces() {
+    std::vector<std::tuple<int, int, int, int>> keys;
+    {
+        std::lock_guard<std::mutex> lock(furnaceMutex_);
+        keys.reserve(furnaces_.size());
+        for (const auto& [key, data] : furnaces_) keys.push_back(key);
+    }
+    static const ::world::RecipeManager::CookType cookTypes[3] = {
+        ::world::RecipeManager::CookType::Smelting,
+        ::world::RecipeManager::CookType::Blasting,
+        ::world::RecipeManager::CookType::Smoking,
+    };
+    for (const auto& key : keys) {
+        std::lock_guard<std::mutex> lock(furnaceMutex_);
+        auto it = furnaces_.find(key);
+        if (it == furnaces_.end()) continue;
+        FurnaceData& data = it->second;
+        auto& in = data.items[0];
+        auto& fuel = data.items[1];
+        auto& out = data.items[2];
+        bool slotsChanged[3] = {false, false, false};
+
+        const bool lit = data.litTimeRemaining > 0;
+        if (lit) --data.litTimeRemaining;
+
+        ::world::RecipeManager::CookingMatch cook;
+        const bool hasInput = !in.isEmpty();
+        if (hasInput && data.type >= 0 && data.type <= 2)
+            cook = ::world::RecipeManager::matchCooking(in.item, cookTypes[data.type]);
+        const bool outputFits = cook.valid &&
+            (out.isEmpty() ||
+             (out.item == cook.result.item &&
+              out.count + cook.result.count <= out.getMaxCount()));
+        const bool canSmelt = hasInput && cook.valid && outputFits &&
+                              in.count > 0;
+        const int fuelTicks = fuel.isEmpty() ? 0 : inventory::fuelBurnTimeTicks(fuel.item);
+
+        if (data.litTimeRemaining > 0 || (canSmelt && fuelTicks > 0)) {
+            if (canSmelt && data.litTimeRemaining <= 0 && fuelTicks > 0) {
+                // Ignite: one fuel item buys fuelTicks of burn time.
+                data.litTotalTime = fuelTicks;
+                data.litTimeRemaining = fuelTicks;
+                if (fuel.count > 1) --fuel.count;
+                else fuel = inventory::ItemStack{};
+                slotsChanged[1] = true;
+            }
+            if (data.litTimeRemaining > 0 && canSmelt) {
+                ++data.cookTime;
+                data.cookTimeTotal = cook.cookTime > 0 ? cook.cookTime : 200;
+                if (data.cookTime >= data.cookTimeTotal) {
+                    data.cookTime = 0;
+                    if (in.count > 1) --in.count;
+                    else in = inventory::ItemStack{};
+                    if (out.isEmpty()) out = cook.result;
+                    else out.count += cook.result.count;
+                    // Java: each smelted item banks its recipe XP.
+                    data.storedExperience += cook.experience;
+                    slotsChanged[0] = slotsChanged[2] = true;
+                }
+            } else if (data.litTimeRemaining <= 0 && data.cookTime > 0) {
+                data.cookTime = std::max(0, data.cookTime - 2);
+            }
+        } else if (data.cookTime > 0) {
+            data.cookTime = std::max(0, data.cookTime - 2);
+        }
+
+        // Push progress + slot diffs to the client while this furnace's
+        // GUI is open (private sync id 1).
+        const bool isOpen = openFurnaceKey_ && *openFurnaceKey_ == key;
+        if (!isOpen || !networkHandler_) continue;
+        const int props[4] = {data.litTimeRemaining, data.litTotalTime,
+                              data.cookTime, data.cookTimeTotal};
+        for (int p = 0; p < 4; ++p) {
+            if (data.syncedValid && data.syncedProps_[p] == props[p]) continue;
+            data.syncedProps_[p] = props[p];
+            auto packet = std::make_shared<
+                ::network::packet::s2c::play::ContainerPropertyUpdateS2CPacket>();
+            packet->syncId = 1;
+            packet->propertyId = p;
+            packet->value = props[p];
+            {
+                std::lock_guard<std::mutex> sendLock(networkSendMutex_);
+                networkHandler_->sendPacket(packet);
+            }
+        }
+        data.syncedValid = true;
+        for (int s = 0; s < 3; ++s) {
+            const auto& cur = data.items[s];
+            const auto& prev = data.syncedItems[s];
+            const bool same = cur.item == prev.item && cur.count == prev.count &&
+                              cur.damage == prev.damage;
+            if (same && !slotsChanged[s]) continue;
+            data.syncedItems[s] = cur;
+            auto packet = std::make_shared<
+                ::network::packet::s2c::play::ContainerSlotUpdateS2CPacket>();
+            packet->syncId = 1;
+            packet->slot = s;
+            packet->stack = cur;
+            {
+                std::lock_guard<std::mutex> sendLock(networkSendMutex_);
+                networkHandler_->sendPacket(packet);
+            }
+        }
+    }
+}
+
 void IntegratedServer::handleCloseContainer() {
     {
         std::lock_guard<std::mutex> lock(chestMutex_);
         openChestKey_.reset();
+    }
+    {
+        // Furnace contents stay in the block entity (Java keeps them in
+        // the world); only the open-session pointer clears.
+        std::lock_guard<std::mutex> lock(furnaceMutex_);
+        openFurnaceKey_.reset();
+    }
+    {
+        // Anvil contents are session-only like Java's container.
+        std::lock_guard<std::mutex> lock(anvilMutex_);
+        openAnvilKey_.reset();
     }
 
     // Java CraftingTableContainer.close: grid contents drop into the
@@ -3889,15 +4952,34 @@ void IntegratedServer::openCrafting(int x, int y, int z) {
 void IntegratedServer::handleSetCraftingSlot(int slot,
                                              const inventory::ItemStack& stack) {
     inventory::ItemStack result;
+    inventory::ItemStack previous;
     {
         std::lock_guard<std::mutex> lock(craftingMutex_);
-        if (!craftingOpen_) return;
-        craftingGrid_[static_cast<std::size_t>(slot)] = stack;
-        const ::world::CraftingMatch match =
-            ::world::RecipeManager::matchCrafting(craftingGrid_);
-        craftingResult_ = match.result;
-        result = craftingResult_;
+        // Slots 9-12 are the player inventory's 2x2 crafting grid — always
+        // live (no open-screen gate, like Java's PlayerContainer).
+        if (slot >= 9 && slot <= 12) {
+            playerCraftGrid_[static_cast<std::size_t>(slot - 9)] = stack;
+            const ::world::CraftingMatch match =
+                ::world::RecipeManager::matchCrafting2x2(playerCraftGrid_);
+            previous = playerCraftResult_;
+            playerCraftResult_ = match.result;
+            result = playerCraftResult_;
+        } else {
+            if (!craftingOpen_ || slot < 0 || slot >= 9) return;
+            craftingGrid_[static_cast<std::size_t>(slot)] = stack;
+            const ::world::CraftingMatch match =
+                ::world::RecipeManager::matchCrafting(craftingGrid_);
+            previous = craftingResult_;
+            craftingResult_ = match.result;
+            result = craftingResult_;
+        }
     }
+
+    // Slot spam (e.g. holding right-click) rewrites the same grid states —
+    // only push a result update when it actually changed.
+    if (result.item == previous.item && result.count == previous.count &&
+        result.damage == previous.damage)
+        return;
 
     auto packet = std::make_shared<CraftingResultS2CPacket>();
     packet->result = result;
@@ -3909,6 +4991,7 @@ void IntegratedServer::handleSetCraftingSlot(int slot,
 
 void IntegratedServer::handleCraftResult(const inventory::ItemStack& carried) {
     inventory::ItemStack result;
+    inventory::ItemStack crafted;
     {
         std::lock_guard<std::mutex> lock(craftingMutex_);
         if (!craftingOpen_) return;
@@ -3917,6 +5000,10 @@ void IntegratedServer::handleCraftResult(const inventory::ItemStack& carried) {
         if (!match.valid) {
             result = craftingResult_;
         } else {
+            // The item this craft produced — captured before craftingResult_
+            // is recomputed from the remaining grid (which may be empty or
+            // yield a different recipe).
+            crafted = match.result;
             // Consume one item from each grid slot the recipe uses, then
             // recompute the result for the remaining ingredients.
             for (int i = 0; i < 9; ++i) {
@@ -3931,10 +5018,13 @@ void IntegratedServer::handleCraftResult(const inventory::ItemStack& carried) {
     }
 
     // The carried stack is client-predicted; only sanity-check it lines up
-    // with the crafted result before echoing it back.
+    // with the item that was just crafted before echoing it back. The
+    // cursor may already hold the same item (merge), so the carried item's
+    // id must equal the crafted item's id — NOT the recomputed result,
+    // which is empty once the recipe is fully consumed.
     inventory::ItemStack echoed = carried;
-    if (!carried.isEmpty() && carried.item != result.item &&
-        carried.count > 0) {
+    if (!carried.isEmpty() && !crafted.isEmpty() &&
+        carried.item != crafted.item) {
         echoed = inventory::ItemStack{};
     }
     if (echoed.count > echoed.getMaxCount()) echoed.count = echoed.getMaxCount();
@@ -3977,7 +5067,7 @@ void IntegratedServer::savePersistedChests() {
                     const auto& s = data.items[i];
                     if (s.isEmpty()) continue;
                     saved.items.push_back({static_cast<int>(i), s.item, s.count,
-                                           s.damage});
+                                           s.damage, s.customName});
                 }
                 chests.push_back(std::move(saved));
             }
@@ -4004,8 +5094,76 @@ void IntegratedServer::loadPersistedChests() {
             data.items.fill(inventory::ItemStack{});
             for (const auto& item : saved.items) {
                 if (item.slot < 0 || item.slot >= 27) continue;
-                data.items[static_cast<std::size_t>(item.slot)] =
-                    inventory::ItemStack(item.item, item.count, item.damage);
+                inventory::ItemStack stack(item.item, item.count, item.damage);
+                stack.customName = item.customName;
+                data.items[static_cast<std::size_t>(item.slot)] = stack;
+            }
+        }
+    }
+}
+
+void IntegratedServer::savePersistedFurnaces() {
+    std::shared_ptr<::world::WorldSaveHandler> handler;
+    {
+        std::lock_guard<std::mutex> lock(autosaveMutex_);
+        handler = saveHandler_;
+    }
+    if (!handler) return;
+    for (const auto dimension : {
+            ::world::Dimension::Overworld, ::world::Dimension::Nether,
+            ::world::Dimension::End}) {
+        std::vector<::world::SavedFurnace> furnaces;
+        {
+            std::lock_guard<std::mutex> lock(furnaceMutex_);
+            for (const auto& [key, data] : furnaces_) {
+                if (std::get<0>(key) != static_cast<int>(dimension)) continue;
+                ::world::SavedFurnace saved;
+                saved.x = std::get<1>(key);
+                saved.y = std::get<2>(key);
+                saved.z = std::get<3>(key);
+                saved.type = data.type;
+                saved.litTimeRemaining = data.litTimeRemaining;
+                saved.litTotalTime = data.litTotalTime;
+                saved.cookTime = data.cookTime;
+                saved.cookTimeTotal = data.cookTimeTotal;
+                for (std::size_t i = 0; i < data.items.size(); ++i) {
+                    const auto& s = data.items[i];
+                    if (s.isEmpty()) continue;
+                    saved.items.push_back({static_cast<int>(i), s.item,
+                                           s.count, s.damage, s.customName});
+                }
+                furnaces.push_back(std::move(saved));
+            }
+        }
+        handler->saveFurnaces(dimension, furnaces);
+    }
+}
+
+void IntegratedServer::loadPersistedFurnaces() {
+    std::shared_ptr<::world::WorldSaveHandler> handler;
+    {
+        std::lock_guard<std::mutex> lock(autosaveMutex_);
+        handler = saveHandler_;
+    }
+    if (!handler) return;
+    for (const auto dimension : {
+            ::world::Dimension::Overworld, ::world::Dimension::Nether,
+            ::world::Dimension::End}) {
+        for (const ::world::SavedFurnace& saved : handler->loadFurnaces(dimension)) {
+            std::lock_guard<std::mutex> lock(furnaceMutex_);
+            auto& data = furnaces_[std::make_tuple(
+                static_cast<int>(dimension), saved.x, saved.y, saved.z)];
+            data.type = saved.type;
+            data.litTimeRemaining = saved.litTimeRemaining;
+            data.litTotalTime = saved.litTotalTime;
+            data.cookTime = saved.cookTime;
+            data.cookTimeTotal = saved.cookTimeTotal > 0 ? saved.cookTimeTotal : 200;
+            data.items.fill(inventory::ItemStack{});
+            for (const auto& item : saved.items) {
+                if (item.slot < 0 || item.slot >= 3) continue;
+                inventory::ItemStack stack(item.item, item.count, item.damage);
+                stack.customName = item.customName;
+                data.items[static_cast<std::size_t>(item.slot)] = stack;
             }
         }
     }

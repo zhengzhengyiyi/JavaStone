@@ -7,6 +7,7 @@
 #include "render/EntityModel.h"
 #include "render/ShaderProgram.h"
 #include "render/TextureManager.h"
+#include "village/VillagerData.h"
 
 #if defined(__APPLE__)
 #define GL_SILENCE_DEPRECATION
@@ -64,37 +65,48 @@ void appendPartFaces(std::vector<float>& vertices,
                      float u, float v, float w, float h, float d,
                      float texScaleX, float texScaleY,
                      float legPhase, float pivotX, float pivotY, float pivotZ) {
-    // +X face (Java polygon[0]): verts {v6,v2,v3,v7}, region
-    // u:[u+d+w, u+2d+w] v:[v+d, v+d+h]
-    appendQuad(vertices, {c[5], c[1], c[3], c[7]},
+    // Java model space -> ours is a full inversion: Java renders with
+    // rotatef(180-yaw) about Y while we rotate by -yaw, and Java Y is
+    // down-positive while ours is up-positive. So Java (x,y,z) maps to
+    // our (-x,-y,-z): xMin->xMax, yMin(top)->yMax, zMin(front)->zMax.
+    // Java vertex -> our corner (bit0=xMax, bit1=yMax, bit2=zMax):
+    //   v=(xMin,yMin,zMin)->c7  v2=(xMax,yMin,zMin)->c6
+    //   v3=(xMax,yMax,zMin)->c4 v4=(xMin,yMax,zMin)->c5
+    //   v5=(xMin,yMin,zMax)->c3 v6=(xMax,yMin,zMax)->c2
+    //   v7=(xMax,yMax,zMax)->c0 v8=(xMin,yMax,zMax)->c1
+    // Keeping Java vertex order per polygon preserves each vertex's UV,
+    // so every face shows the texture region Java intended, unmirrored.
+    // +X face (Java polygon[0], lands on our -X): verts {v6,v2,v3,v7},
+    // region u:[u+d+w, u+2d+w] v:[v+d, v+d+h]
+    appendQuad(vertices, {c[2], c[6], c[4], c[0]},
                u + 2 * d + w, v + d + h, u + d + w, v + d,
                texScaleX, texScaleY, legPhase, pivotX, pivotY, pivotZ);
-    // -X face (polygon[1]): verts {v,v5,v8,v4}, region
+    // -X face (polygon[1], lands on our +X): verts {v,v5,v8,v4}, region
     // u:[u, u+d] v:[v+d, v+d+h]
-    appendQuad(vertices, {c[0], c[4], c[6], c[2]},
+    appendQuad(vertices, {c[7], c[3], c[1], c[5]},
                u + d, v + d + h, u, v + d,
                texScaleX, texScaleY, legPhase, pivotX, pivotY, pivotZ);
-    // Bottom / -Y face (polygon[2]): verts {v6,v5,v,v2}, region
-    // u:[u+d, u+d+w] v:[v, v+d]
-    appendQuad(vertices, {c[5], c[4], c[0], c[1]},
+    // Top / +Y face — Java polygon[2] is the yMin side = TOP in our
+    // Y-up space: verts {v6,v5,v,v2}, region u:[u+d, u+d+w] v:[v, v+d]
+    appendQuad(vertices, {c[2], c[3], c[7], c[6]},
                u + d + w, v + d, u + d, v,
                texScaleX, texScaleY, legPhase, pivotX, pivotY, pivotZ);
-    // Top / +Y face (polygon[3]): verts {v3,v4,v8,v7}, region
-    // u:[u+d+w, u+d+2w] v:[v, v+d] — note Java's Quad args are
-    // (i=uMin, j=vAtVerts01, k=uMax, l=vAtVerts23) with j>l here, so the
-    // v-range is swapped relative to the other faces.
-    appendQuad(vertices, {c[3], c[2], c[6], c[7]},
+    // Bottom / -Y face — Java polygon[3] is the yMax side = BOTTOM:
+    // verts {v3,v4,v8,v7}, region u:[u+d+w, u+d+2w] v:[v, v+d] —
+    // note Java's Quad args are (i=uMin, j=vAtVerts01, k=uMax,
+    // l=vAtVerts23) with j>l here, so the v-range is swapped.
+    appendQuad(vertices, {c[4], c[5], c[1], c[0]},
                u + d + 2 * w, v, u + d + w, v + d,
                texScaleX, texScaleY, legPhase, pivotX, pivotY, pivotZ);
-    // -Z face (polygon[4]): verts {v2,v,v4,v3}, region
-    // u:[u+d, u+d+w] v:[v+d, v+d+h]
-    appendQuad(vertices, {c[1], c[0], c[2], c[3]},
+    // Front / +Z face (Java polygon[4], zMin side = front): verts
+    // {v2,v,v4,v3}, region u:[u+d, u+d+w] v:[v+d, v+d+h]
+    appendQuad(vertices, {c[6], c[7], c[5], c[4]},
                u + d + w, v + d + h, u + d, v + d,
                texScaleX, texScaleY, legPhase, pivotX, pivotY, pivotZ);
-    // +Z face (polygon[5]): verts {v5,v6,v7,v8}, region
-    // u:[u+2d+w, u+2d+2w] v:[v+d, v+d+h] — Java maps v5->uMax, v6->uMin,
-    // so left/right are intentionally swapped on this face.
-    appendQuad(vertices, {c[4], c[5], c[7], c[6]},
+    // Back / -Z face (polygon[5], zMax side): verts {v5,v6,v7,v8},
+    // region u:[u+2d+w, u+2d+2w] v:[v+d, v+d+h] — Java maps v5->uMax,
+    // v6->uMin, so left/right are intentionally swapped on this face.
+    appendQuad(vertices, {c[3], c[2], c[0], c[1]},
                u + 2 * d + 2 * w, v + d + h, u + 2 * d + w, v + d,
                texScaleX, texScaleY, legPhase, pivotX, pivotY, pivotZ);
 }
@@ -396,6 +408,37 @@ void PassiveAnimalRenderer::render(const std::array<float, 16>& viewProjection,
         const std::string_view modelId = type->model.empty()
             ? std::string_view(type->identifier) : std::string_view(type->model);
         const EntityModel* model = EntityModels::forModelId(modelId);
+        // Villager skins (Java VillagerClothingFeatureRenderer): the
+        // variant is "type/profession/level" — villager.png + type
+        // overlay always, profession + level-badge overlays when the
+        // villager has a job. Layers are alpha-composited once per
+        // combo by TextureManager's "composite:" convention.
+        if (model && type->identifier == "minecraft:villager" &&
+            !animal->getVariant().empty()) {
+            const std::string& variant = animal->getVariant();
+            const std::size_t slash1 = variant.find('/');
+            const std::size_t slash2 = variant.find('/', slash1 == std::string::npos
+                                                     ? slash1 : slash1 + 1);
+            const std::string vType = slash1 == std::string::npos
+                ? variant : variant.substr(0, slash1);
+            const std::string vProfession =
+                slash1 == std::string::npos || slash2 == std::string::npos
+                    ? std::string{} : variant.substr(slash1 + 1, slash2 - slash1 - 1);
+            const std::string vLevel =
+                slash2 == std::string::npos ? std::string{} : variant.substr(slash2 + 1);
+            std::string spec =
+                "composite:minecraft/textures/entity/villager/villager.png";
+            spec += "|minecraft/textures/entity/villager/type/" + vType + ".png";
+            if (!vProfession.empty()) {
+                spec += "|minecraft/textures/entity/villager/profession/" +
+                        vProfession + ".png";
+                int level = 1;
+                try { level = std::stoi(vLevel); } catch (...) {}
+                spec += "|minecraft/textures/entity/villager/profession_level/" +
+                        std::string(village::levelBadgeName(level)) + ".png";
+            }
+            model = EntityModels::forModelIdWithTexture(modelId, spec);
+        }
         if (!model) continue;
 
         const double radius = model->boundsRadius > 0.0f ? model->boundsRadius : 1.0f;

@@ -30,10 +30,39 @@ public:
     // data/ directory (same convention as LootTables::initialize).
     static void initialize(const std::filesystem::path& assetRoot);
 
+    // Forces the datapack parse now. Java loads recipes inside
+    // RecipeManager's JsonDataLoader.apply during reloadDataPacks — i.e.
+    // when the world/server loads — so callers should invoke this at world
+    // load rather than paying the parse cost on the first craft.
+    static void preload();
+
     // First matching recipe wins, like Java's
     // RecipeManager.getFirstMatch(RecipeType.CRAFTING).
     static CraftingMatch matchCrafting(
         const std::array<inventory::ItemStack, 9>& grid);
+
+    // Player-inventory 2x2 crafting (Java PlayerContainer). The grid is
+    // padded into the top-left 2x2 of a 3x3 array — every 2x2 arrangement is
+    // preserved, and 3x3-only recipes can't match anyway. consume[] indices
+    // in the result are in the padded 3x3 space: grid slot g (col=g%2,
+    // row=g/2) maps to padded index (g/2)*3 + (g%2).
+    static CraftingMatch matchCrafting2x2(
+        const std::array<inventory::ItemStack, 4>& grid);
+
+    // Java RecipeType: SMELTING / BLASTING / SMOKING / CAMPFIRE_COOKING.
+    enum class CookType { Smelting, Blasting, Smoking, Campfire };
+
+    // Result of matching a furnace-family input item (Java
+    // AbstractCookingRecipe.match + getCookTime/getExperience).
+    struct CookingMatch {
+        inventory::ItemStack result;
+        int cookTime = 200;  // ticks
+        float experience = 0.0f;
+        bool valid = false;
+    };
+
+    // First recipe whose ingredient accepts itemId wins.
+    static CookingMatch matchCooking(int itemId, CookType type);
 };
 
 } // namespace world

@@ -1,21 +1,47 @@
 #pragma once
 
 #include "client/gui/screen/ingame/AbstractInventoryScreen.h"
+#include "inventory/ItemStack.h"
+
+#include <array>
 
 namespace Client::Gui::Screens::InGame {
 
 // Mirrors net.minecraft.client.gui.screen.ingame.InventoryScreen.
-// Survival inventory: armor column, off-hand, 27 storage slots, hotbar.
+// Survival inventory: 2x2 crafting grid + result (Java protocol only),
+// armor column, off-hand, 27 storage slots, hotbar.
 class InventoryScreen final : public AbstractInventoryScreen {
 public:
+    // Backing store for the player container's crafting grid. Java keeps it
+    // inside PlayerContainer so contents survive screen close/reopen; the
+    // host owns one instance and hands it to every InventoryScreen.
+    struct CraftState {
+        inventory::ItemStack result;
+        std::array<inventory::ItemStack, 4> grid;
+    };
+
     InventoryScreen(std::shared_ptr<inventory::PlayerInventory> inventory,
                     SlotChangedCallback onSlotChanged,
                     CloseCallback onClose,
                     SlotClickCallback onSlotClick = {},
-                    DropStackCallback onDropStack = {});
+                    DropStackCallback onDropStack = {},
+                    CraftState* craftState = nullptr);
 
 protected:
     void drawBackground(const DrawContext& context) const override;
+    std::vector<SlotRect> buildSlots() const override;
+    inventory::ItemStack getSlotStack(int slotIndex) const override;
+    void setSlotStack(int slotIndex,
+                      const inventory::ItemStack& stack) override;
+    void quickMoveSlot(int slotIndex) override;
+    bool mouseClicked(double mouseX, double mouseY, int button) override;
+
+private:
+    // Private-protocol crafting: consumes the 2x2 grid locally and puts the
+    // result on the cursor (grid slots sync via onSlotChanged_).
+    void craft();
+
+    CraftState* craftState_ = nullptr;
 };
 
 } // namespace Client::Gui::Screens::InGame

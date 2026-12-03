@@ -52,6 +52,12 @@ void GameOptions::load() {
             entityShadows = parseBool(value);
         } else if (key == "mipmapLevels") {
             mipmapLevels = parseInt(value);
+        } else if (key == "dynamicLighting") {
+            dynamicLighting = parseBool(value);
+        } else if (key == "smoothLighting") {
+            smoothLighting = parseBool(value);
+        } else if (key == "skyTimeEffects") {
+            skyTimeEffects = parseBool(value);
         } else if (key == "autoJump") {
             autoJump = parseBool(value);
         } else if (key == "invertYMouse") {
@@ -132,6 +138,9 @@ void GameOptions::save() {
     file << "fancyGraphics:" << (fancyGraphics ? "true" : "false") << "\n";
     file << "entityShadows:" << (entityShadows ? "true" : "false") << "\n";
     file << "mipmapLevels:" << mipmapLevels << "\n";
+    file << "dynamicLighting:" << (dynamicLighting ? "true" : "false") << "\n";
+    file << "smoothLighting:" << (smoothLighting ? "true" : "false") << "\n";
+    file << "skyTimeEffects:" << (skyTimeEffects ? "true" : "false") << "\n";
     file << "autoJump:" << (autoJump ? "true" : "false") << "\n";
     file << "invertYMouse:" << (invertYMouse ? "true" : "false") << "\n";
     file << "discrete_mouse_scroll:" << (discreteMouseScroll ? "true" : "false") << "\n";

@@ -4,6 +4,7 @@
 #include "inventory/ItemStack.h"
 #include "server/world/ServerWorld.h"
 #include "util/math/BlockPos.h"
+#include "util/math/Box.h"
 
 namespace item {
 
@@ -22,6 +23,18 @@ ActionResult BlockItem::useOnBlock(ItemUsageContext& context) {
     // Java canReplace(): air (incl. cave_air/void_air) and fluids are
     // replaceable — placement overwrites them.
     if (!block::Blocks::isPlacementReplaceable(existing))
+        return ActionResult::FAIL;
+
+    // Java BlockItem.place -> level.isUnobstructed(state, pos,
+    // CollisionContext.of(player)): the placement cell may not intersect
+    // the player's bounding box.
+    const Math::Box playerBox(context.playerX - 0.3, context.playerY,
+                              context.playerZ - 0.3,
+                              context.playerX + 0.3, context.playerY + 1.8,
+                              context.playerZ + 0.3);
+    if (playerBox.intersects(placePos.getX(), placePos.getY(), placePos.getZ(),
+                             placePos.getX() + 1.0, placePos.getY() + 1.0,
+                             placePos.getZ() + 1.0))
         return ActionResult::FAIL;
 
     const std::uint16_t blockId =

@@ -1,9 +1,11 @@
 #pragma once
 
 #include "network/Packets.h"
+#include "render/EnvironmentState.h"
 #include "render/PlayerEntityRenderer.h"
 #include "render/PassiveAnimalRenderer.h"
 #include "render/ItemEntityRenderer.h"
+#include "render/ItemFrameRenderer.h"
 #include "entity/PassiveAnimalEntity.h"
 
 #include <array>
@@ -51,6 +53,7 @@ public:
     void refreshAllChunks();
     void setMipmaps(int levels);
     void render(std::shared_ptr<const network::WorldSnapshot> world, int width, int height,
+                const Render::RenderEnvironment& renderEnv,
                 double cameraX, double cameraY, double cameraZ, double cameraEyeHeight,
                 float cameraYaw, float cameraPitch, float fieldOfView,
                 double playerX, double playerY, double playerZ, float playerYaw,
@@ -72,6 +75,7 @@ private:
     PlayerEntityRenderer playerRenderer_;
     PassiveAnimalRenderer passiveAnimalRenderer_;
     ItemEntityRenderer itemEntityRenderer_;
+    ItemFrameRenderer itemFrameRenderer_;
     unsigned int selectionVertexArray_ = 0;
     unsigned int selectionVertexBuffer_ = 0;
     bool initialized_ = false;

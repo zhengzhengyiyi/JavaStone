@@ -74,6 +74,19 @@ inventory::ItemStack ChestScreen::getSlotStack(int slotIndex) const {
     return inventory::ItemStack();
 }
 
+void ChestScreen::quickMoveSlot(int slotIndex) {
+    if (slotIndex < 0) return;
+    const inventory::ItemStack stack = getSlotStack(slotIndex);
+    if (stack.isEmpty()) return;
+    // Java GenericContainerScreen quickMove: container slots go to the
+    // player inventory, player slots go to the container.
+    const auto leftover = slotIndex < containerSlots_
+        ? moveStackToSlots(stack, containerSlots_, containerSlots_ + 36)
+        : moveStackToSlots(stack, 0, containerSlots_);
+    setSlotStack(slotIndex, leftover);
+    syncSlot(slotIndex);
+}
+
 void ChestScreen::setSlotStack(int slotIndex,
                                const inventory::ItemStack& stack) {
     if (slotIndex >= 0 && slotIndex < containerSlots_) {

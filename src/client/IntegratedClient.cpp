@@ -24,17 +24,22 @@ void IntegratedClient::connectToNetwork(::network::InMemoryNetworkBridge& bridge
     );
 
     // Set up bridge to route server packets to client (single shared dispatch).
-    bridge.setServerToClientCallback([this](const ::network::Packet& packet) {
-        networkHandler_->handlePacket(packet);
+    // Weak handler: the bridge's dispatch thread can outlive this client
+    // during teardown — drop packets instead of dereferencing a dead this.
+    std::weak_ptr<network::ClientPlayNetworkHandler> weakHandler = networkHandler_;
+    bridge.setServerToClientCallback([weakHandler](const ::network::Packet& packet) {
+        if (auto handler = weakHandler.lock()) handler->handlePacket(packet);
     });
 }
 
-void IntegratedClient::connectToRemote(::network::ClientConnection& connection) {
+void IntegratedClient::connectToRemote(std::shared_ptr<::network::ClientConnection> connection) {
     usesVanillaJavaProtocol_ = true;
-    // Outgoing: serialize every packet over the TCP socket.
+    // Outgoing: serialize every packet over the TCP socket. The handler
+    // holds the connection alive so sendPacket never dereferences a dead
+    // socket wrapper during teardown.
     networkHandler_ = std::make_shared<network::ClientPlayNetworkHandler>(
-        [&connection](const ::network::Packet& packet) {
-            connection.send(packet);
+        [connection](const ::network::Packet& packet) {
+            connection->send(packet);
         }
     );
     networkHandler_->setVanillaJavaProtocol(true);
@@ -44,17 +49,22 @@ void IntegratedClient::connectToRemote(::network::ClientConnection& connection) 
     networkHandler_->setInputBuffering(true);
 
     // Incoming: the socket codec decodes server->client packets and hands them
-    // to the same dispatch used by the in-memory path.
-    connection.getNetworkConnection().setPacketHandler(
-        [this](std::unique_ptr<::network::Packet> packet) {
-            networkHandler_->handlePacket(std::move(packet));
+    // to the same dispatch used by the in-memory path. Weak handler: the
+    // receive thread can still be inside feed() while the screen/client is
+    // being destroyed on the main thread (server-initiated disconnect) —
+    // dropping the packet is safe, dereferencing a dead handler is not.
+    std::weak_ptr<network::ClientPlayNetworkHandler> weakHandler = networkHandler_;
+    connection->getNetworkConnection().setPacketHandler(
+        [weakHandler](std::unique_ptr<::network::Packet> packet) {
+            if (auto handler = weakHandler.lock())
+                handler->handlePacket(std::move(packet));
         }
     );
 
     // Replay play packets that arrived during the ConnectScreen ->
     // InGameScreen handoff (they were buffered, not dropped).
-    const std::size_t earlyCount = connection.getNetworkConnection().earlyPacketCount();
-    for (auto& packet : connection.getNetworkConnection().drainEarlyPackets()) {
+    const std::size_t earlyCount = connection->getNetworkConnection().earlyPacketCount();
+    for (auto& packet : connection->getNetworkConnection().drainEarlyPackets()) {
         networkHandler_->handlePacket(std::move(packet));
     }
     if (earlyCount > 0) {

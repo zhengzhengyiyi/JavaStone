@@ -25,7 +25,7 @@ public:
 
     // Connect to a real remote server over a TCP socket (multiplayer /
     // direct connect). Packets are serialized over the wire.
-    void connectToRemote(::network::ClientConnection& connection);
+    void connectToRemote(std::shared_ptr<::network::ClientConnection> connection);
 
     // Get the network handler for UI integration
     std::shared_ptr<network::ClientPlayNetworkHandler> getNetworkHandler() { return networkHandler_; }

@@ -21,13 +21,7 @@ namespace world::structure {
 namespace {
 
 bool isVillageBiome(const std::string& biome) {
-	return biome == "plains" || biome == "sunflower_plains" || biome == "desert" ||
-		   biome == "savanna" || biome == "savanna_plateau" ||
-		   biome == "shattered_savanna" || biome == "shattered_savanna_plateau" ||
-		   biome == "taiga" || biome == "taiga_hills" || biome == "taiga_mountains" ||
-		   biome == "giant_tree_taiga" || biome == "giant_tree_taiga_hills" ||
-		   biome == "giant_spruce_taiga" || biome == "giant_spruce_taiga_hills" ||
-		   biome == "snowy_tundra" || biome == "snowy_taiga" || biome == "snowy_taiga_hills";
+	return isVillageBiomeName(biome);
 }
 
 std::string getVillageStartPool(const std::string& biome) {
@@ -51,6 +45,16 @@ std::string getVillageFolder(const std::string& biome) {
 }
 
 } // namespace
+
+bool isVillageBiomeName(std::string_view biome) {
+	return biome == "plains" || biome == "sunflower_plains" || biome == "desert" ||
+		   biome == "savanna" || biome == "savanna_plateau" ||
+		   biome == "shattered_savanna" || biome == "shattered_savanna_plateau" ||
+		   biome == "taiga" || biome == "taiga_hills" || biome == "taiga_mountains" ||
+		   biome == "giant_tree_taiga" || biome == "giant_tree_taiga_hills" ||
+		   biome == "giant_spruce_taiga" || biome == "giant_spruce_taiga_hills" ||
+		   biome == "snowy_tundra" || biome == "snowy_taiga" || biome == "snowy_taiga_hills";
+}
 
 void VillageGenerator::generate(StructureContext& context) {
 	// Initialize all village data pools (used by addPieces/PoolStructurePiece)

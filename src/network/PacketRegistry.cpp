@@ -28,6 +28,7 @@
 #include "network/packet/ClientSettingsC2SPacket.h"
 #include "network/packet/TeleportConfirmC2SPacket.h"
 #include "network/packet/ClientCommandC2SPacket.h"
+#include "network/packet/ContainerPropertyUpdateS2CPacket.h"
 #include "network/packet/ContainerSlotUpdateS2CPacket.h"
 #include "network/packet/GameStateChangeS2CPacket.h"
 #include "network/packet/PlayerInteractEntityC2SPacket.h"
@@ -45,6 +46,10 @@
 #include "network/packet/SetCraftingSlotC2SPacket.h"
 #include "network/packet/CraftResultC2SPacket.h"
 #include "network/packet/DropItemStackC2SPacket.h"
+#include "network/packet/RenameItemC2SPacket.h"
+#include "network/packet/OpenMerchantS2CPacket.h"
+#include "network/packet/EntityVariantS2CPacket.h"
+#include "network/packet/MerchantTradeC2SPacket.h"
 
 namespace network {
 
@@ -185,6 +190,26 @@ void initializePacketRegistry() {
             return std::make_unique<packet::s2c::play::CraftingCursorS2CPacket>();
         });
 
+    // Private C++ extension: container property sync (furnace burn/cook
+    // progress, anvil level cost). 0x8C follows the other private ids.
+    registry.registerPacket(NetworkState::PLAY, NetworkSide::CLIENTBOUND, 0x8C,
+        []() -> std::unique_ptr<Packet> {
+            return std::make_unique<packet::s2c::play::ContainerPropertyUpdateS2CPacket>();
+        });
+
+    // Private C++ extension: villager merchant offers (open + refresh).
+    registry.registerPacket(NetworkState::PLAY, NetworkSide::CLIENTBOUND, 0x8D,
+        []() -> std::unique_ptr<Packet> {
+            return std::make_unique<packet::s2c::play::OpenMerchantS2CPacket>();
+        });
+
+    // Private C++ extension: per-entity visual variant (villager
+    // profession skin). 0x8E follows the other private ids.
+    registry.registerPacket(NetworkState::PLAY, NetworkSide::CLIENTBOUND, 0x8E,
+        []() -> std::unique_ptr<Packet> {
+            return std::make_unique<packet::s2c::play::EntityVariantS2CPacket>();
+        });
+
     // PLAY state - SERVERBOUND
     registry.registerPacket(NetworkState::PLAY, NetworkSide::SERVERBOUND, 0x03,
         []() -> std::unique_ptr<Packet> {
@@ -293,6 +318,18 @@ void initializePacketRegistry() {
     registry.registerPacket(NetworkState::PLAY, NetworkSide::SERVERBOUND, 0x84,
         []() -> std::unique_ptr<Packet> {
             return std::make_unique<packet::c2s::play::DropItemStackC2SPacket>();
+        });
+
+    // Java RenameItemC2SPacket (serverbound 0x1E): anvil name-field text.
+    registry.registerPacket(NetworkState::PLAY, NetworkSide::SERVERBOUND, 0x1E,
+        []() -> std::unique_ptr<Packet> {
+            return std::make_unique<packet::c2s::play::RenameItemC2SPacket>();
+        });
+
+    // Private C++ extension: execute a villager trade offer.
+    registry.registerPacket(NetworkState::PLAY, NetworkSide::SERVERBOUND, 0x85,
+        []() -> std::unique_ptr<Packet> {
+            return std::make_unique<packet::c2s::play::MerchantTradeC2SPacket>();
         });
 
     // Bundled Java NetworkState reference catalog. Entries below are comments

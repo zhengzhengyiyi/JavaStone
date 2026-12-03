@@ -85,6 +85,25 @@ const EntityModel* EntityModels::forModelId(std::string_view modelId) {
     return nullptr;
 }
 
+const EntityModel* EntityModels::forModelIdWithTexture(
+    std::string_view modelId, const std::string& texturePath) {
+    const std::string key = std::string(modelId) + "|" + texturePath;
+    if (const auto it = cache_.find(key); it != cache_.end()) {
+        return it->second.id.empty() ? nullptr : &it->second;
+    }
+    const EntityModel* base = forModelId(modelId);
+    if (!base) {
+        cache_.emplace(key, EntityModel{});
+        return nullptr;
+    }
+    EntityModel variant = *base;
+    variant.id = key;
+    if (!variant.textures.empty()) variant.textures[0] = texturePath;
+    auto [it, inserted] = cache_.emplace(key, std::move(variant));
+    (void)inserted;
+    return &it->second;
+}
+
 bool EntityModels::loadJson(const std::string& name, EntityModel& out) {
     if (assetRoot_.empty()) return false;
     const auto path = assetRoot_ / "minecraft" / "entities" / (name + ".json");
@@ -159,9 +178,11 @@ const EntityModel* EntityModels::builtin(std::string_view modelId) {
     static const EntityModel cow = cowModel();
     static const EntityModel sheep = sheepModel();
     static const EntityModel pig = pigModel();
+    static const EntityModel ironGolem = ironGolemModel();
     if (modelId == "minecraft:cow")   return &cow;
     if (modelId == "minecraft:sheep") return &sheep;
     if (modelId == "minecraft:pig")   return &pig;
+    if (modelId == "minecraft:iron_golem") return &ironGolem;
     return nullptr;
 }
 
@@ -220,6 +241,37 @@ EntityModel EntityModels::pigModel() {
     for (double lx : {-.1875, .1875}) for (double lz : {-.375, .375})
         add(m, x + lx - .125, 0, lz - .125, x + lx + .125, legHeight, lz + .125,
             0, 16, 4, 6, 4, 0, legPhaseFor(lx, lz), x + lx, legHeight, lz);
+    finish(m);
+    return m;
+}
+
+// Iron golem — geometry and UV offsets ported from Java's
+// IronGolemEntityModel (texture 128x128, cuboid dims in pixels/16).
+EntityModel EntityModels::ironGolemModel() {
+    EntityModel m;
+    m.id = "minecraft:iron_golem";
+    m.textures = {"minecraft/textures/entity/iron_golem.png"};
+    m.textureWidth = 128;
+    m.textureHeight = 128;
+    m.boundsRadius = 1.0f;
+    // Head (textureOffset 0,0; nose 24,0) and body (0,40 / 0,70).
+    // NOTE: Java model space is a full inversion of ours (x,y,z all
+    // negated), so Java x/z coords are mirrored here: nose at +Z front,
+    // arms/legs swapped to their correct sides.
+    add(m, -.25, 2.0625, -.03125, .25, 2.6875, .46875, 0, 0, 8, 10, 8, 0);
+    add(m, -.0625, 1.8125, .46875, .0625, 2.0625, .59375, 24, 0, 2, 4, 2, 0);
+    add(m, -.5625, 1.3125, -.3125, .5625, 2.0625, .375, 0, 40, 18, 12, 11, 0);
+    add(m, -.28125, 1.0, -.1875, .28125, 1.3125, .1875, 0, 70, 9, 5, 6, 0);
+    // Arms (60,21 / 60,58) swing opposite to the same-side leg.
+    add(m, .5625, .21875, -.1875, .8125, 2.09375, .1875, 60, 21, 4, 30, 6, 0,
+        static_cast<float>(M_PI), .3125f, 1.9375f, 0.0f);
+    add(m, -.8125, .21875, -.1875, -.5625, 2.09375, .1875, 60, 58, 4, 30, 6, 0,
+        0.0f, -.3125f, 1.9375f, 0.0f);
+    // Legs (37,0 / 60,0) — Java leg pivots sit at the hip.
+    add(m, .09375, 0.0, -.125, .46875, 1.0, .1875, 37, 0, 6, 16, 5, 0,
+        0.0f, .28125f, .8125f, 0.0f);
+    add(m, -.46875, 0.0, -.125, -.09375, 1.0, .1875, 60, 0, 6, 16, 5, 0,
+        static_cast<float>(M_PI), -.28125f, .8125f, 0.0f);
     finish(m);
     return m;
 }

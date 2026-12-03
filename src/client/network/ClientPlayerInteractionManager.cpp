@@ -191,6 +191,10 @@ void ClientPlayerInteractionManager::syncSelectedSlot() {
 }
 
 void ClientPlayerInteractionManager::sendHandSwing(int hand) {
+    // Java LivingEntity.swingHand: the arm animation is local and every
+    // caller here is a successful use/interact/attack, so start it here —
+    // callers that already swung (doAttack) just reset the same 8 ticks.
+    player_.swingHand();
     if (!sendPacket_) return;
     auto packet = std::make_shared<
         ::network::packet::c2s::play::HandSwingC2SPacket>();

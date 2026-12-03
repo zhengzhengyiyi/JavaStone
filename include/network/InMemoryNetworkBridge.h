@@ -23,9 +23,13 @@ namespace network {
  *  - Client->server packets are encoded on the caller's thread, queued,
  *    and decoded/dispatched on a dedicated server thread. Server packet
  *    handlers therefore never run on the client's render thread.
- *  - Server->client packets are still dispatched inline on the sending
- *    thread (server thread, animal-sim thread, autosave); client
- *    handlers only push into mutex-protected queues, so this is safe.
+ *  - Server->client packets are encoded on the sending thread and handed
+ *    to a dedicated client-dispatch thread, mirroring the C2S direction.
+ *    Chunk-data packets are ~130 KB each; decoding them inline on the
+ *    sender (server thread, animal-sim, autosave, chunk workers) used to
+ *    serialize every other S2C packet — including GUI opens — behind
+ *    chunk codec work. Client handlers only push into mutex-protected
+ *    queues, so dispatch on its own thread is safe.
  *
  * Lock ordering: codec mutexes are leaf locks. serverCodecMutex_ is
  * always acquired after IntegratedServer::networkSendMutex_, and the
@@ -51,6 +55,7 @@ public:
             });
 
             serverThread_ = std::thread(&InMemoryNetworkBridge::serverThreadMain, this);
+            clientThread_ = std::thread(&InMemoryNetworkBridge::clientThreadMain, this);
         }
 
     ~InMemoryNetworkBridge() {
@@ -66,6 +71,7 @@ public:
     void shutdown() {
         if (inboundStopped_.exchange(true)) {
             if (serverThread_.joinable()) serverThread_.join();
+            if (clientThread_.joinable()) clientThread_.join();
             return;
         }
         {
@@ -73,7 +79,14 @@ public:
             stopping_ = true;
         }
         inboundCv_.notify_all();
+        {
+            std::lock_guard<std::mutex> lock(clientInboundMutex_);
+            clientStopping_ = true;
+        }
+        clientInboundStopped_.store(true);
+        clientCv_.notify_all();
         if (serverThread_.joinable()) serverThread_.join();
+        if (clientThread_.joinable()) clientThread_.join();
     }
 
     using ClientToServerCallback = std::function<void(const Packet&)>;
@@ -105,14 +118,24 @@ public:
         inboundCv_.notify_one();
     }
 
-    // Server sends to client: encode + decode + dispatch inline on the
-    // sending thread. Client handlers only touch mutex-protected queues,
-    // and this lock is always the last one acquired (after
-    // networkSendMutex_), keeping lock order acyclic.
+    // Server sends to client: encode on the sending thread, queue the
+    // frame, and let the client-dispatch thread decode + dispatch. Senders
+    // only pay for the encode — the expensive decode of large chunk
+    // packets no longer blocks GUI opens or other small packets behind
+    // it. Frames are queued while still holding serverCodecMutex_ so the
+    // dispatch order matches encode order across all producer threads.
     void sendServerToClient(const Packet& packet) {
-        std::lock_guard<std::mutex> lock(serverCodecMutex_);
-        const auto frame = serverEncoder_.encodePacket(packet);
-        clientDecoder_.feed(frame.data(), frame.size());
+        if (clientInboundStopped_.load()) return;
+        std::vector<std::uint8_t> frame;
+        {
+            std::lock_guard<std::mutex> lock(serverCodecMutex_);
+            frame = serverEncoder_.encodePacket(packet);
+            {
+                std::lock_guard<std::mutex> inboundLock(clientInboundMutex_);
+                clientInbound_.push(std::move(frame));
+            }
+        }
+        clientCv_.notify_one();
     }
 
 private:
@@ -133,6 +156,23 @@ private:
         }
     }
 
+    void clientThreadMain() {
+        for (;;) {
+            std::vector<std::uint8_t> frame;
+            {
+                std::unique_lock<std::mutex> lock(clientInboundMutex_);
+                clientCv_.wait(lock, [this]() {
+                    return clientStopping_ || !clientInbound_.empty();
+                });
+                if (clientStopping_ && clientInbound_.empty()) return;
+                frame = std::move(clientInbound_.front());
+                clientInbound_.pop();
+            }
+            // clientDecoder_ is only ever touched by this thread.
+            clientDecoder_.feed(frame.data(), frame.size());
+        }
+    }
+
     ClientToServerCallback clientToServerCallback_;
     ServerToClientCallback serverToClientCallback_;
 
@@ -141,10 +181,21 @@ private:
     std::mutex clientEncoderMutex_;
     NetworkConnection clientEncoder_;
 
-    // serverEncoder_ + clientDecoder_ are shared by the server thread,
-    // the animal-sim thread and autosave — serialize them together.
+    // serverEncoder_ is shared by the server thread, the animal-sim
+    // thread, autosave and the chunk workers — serialize encodes. The
+    // mutex is also held while queueing the frame so clientInbound_
+    // order matches encode order across producers.
     std::mutex serverCodecMutex_;
     NetworkConnection serverEncoder_;
+
+    // clientDecoder_ + clientInbound_ are owned exclusively by
+    // clientThread_; producers only append frames under
+    // clientInboundMutex_ while holding serverCodecMutex_.
+    std::mutex clientInboundMutex_;
+    std::condition_variable clientCv_;
+    std::queue<std::vector<std::uint8_t>> clientInbound_;
+    bool clientStopping_ = false;
+    std::atomic<bool> clientInboundStopped_{false};
     NetworkConnection clientDecoder_;
 
     // serverDecoder_ is owned exclusively by serverThread_.
@@ -156,6 +207,7 @@ private:
     bool stopping_ = false;
     std::atomic<bool> inboundStopped_{false};
     std::thread serverThread_;
+    std::thread clientThread_;
 };
 
 } // namespace network

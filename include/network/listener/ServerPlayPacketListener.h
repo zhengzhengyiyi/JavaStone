@@ -9,6 +9,7 @@
 #include "network/packet/UpdateSelectedSlotC2SPacket.h"
 #include "network/packet/ClientCommandC2SPacket.h"
 #include "network/packet/PlayerInteractEntityC2SPacket.h"
+#include "network/packet/TeleportConfirmC2SPacket.h"
 
 namespace network::listener {
 
@@ -28,6 +29,10 @@ public:
     virtual void onUpdateSelectedSlot(const packet::c2s::play::UpdateSelectedSlotC2SPacket& packet) = 0;
     virtual void onClientCommand(const packet::c2s::play::ClientCommandC2SPacket& packet) = 0;
     virtual void onPlayerInteractEntity(const packet::c2s::play::PlayerInteractEntityC2SPacket& packet) = 0;
+    // Java ServerGamePacketListenerImpl.handleAcceptTeleportPacket: the
+    // client confirms the teleportId from PlayerPositionLookS2CPacket;
+    // movement packets are ignored until it arrives.
+    virtual void onTeleportConfirm(const packet::c2s::play::TeleportConfirmC2SPacket& packet) {}
 };
 
 } // namespace network::listener

@@ -922,4 +922,196 @@ ItemDisplayTransform thirdPersonDisplayTransform(int itemId, bool leftHand) {
     return lookupDisplayTransform(itemId, leftHand, true);
 }
 
+// Java FuelRegistry values in ticks (lava_bucket 20000, blaze_rod 2400,
+// coal/charcoal 1600, wooden tools 200, most wood products 300/150,
+// saplings/wool 100, wool carpet 67).
+int fuelBurnTimeTicks(int itemId) {
+    const ItemDefinition* def = ItemRegistry::byId(itemId);
+    if (!def) return 0;
+    const std::string& id = def->identifier;
+    if (id == "minecraft:lava_bucket") return 20000;
+    if (id == "minecraft:blaze_rod") return 2400;
+    if (id == "minecraft:coal" || id == "minecraft:charcoal") return 1600;
+    if (id == "minecraft:bow" || id == "minecraft:fishing_rod") return 300;
+    if (id == "minecraft:chest" || id == "minecraft:trapped_chest" ||
+        id == "minecraft:barrel") return 300;
+    if (id == "minecraft:stick" || id == "minecraft:bowl" ||
+        id == "minecraft:bamboo") return 100;
+    if (id == "minecraft:wooden_pickaxe" || id == "minecraft:wooden_axe" ||
+        id == "minecraft:wooden_shovel" || id == "minecraft:wooden_hoe" ||
+        id == "minecraft:wooden_sword") return 200;
+
+    static const char* woods[] = {"oak", "spruce", "birch", "jungle",
+                                  "acacia", "dark_oak", "crimson", "warped"};
+    for (const char* wood : woods) {
+        const std::string prefix = std::string("minecraft:") + wood + "_";
+        if (id.compare(0, prefix.size(), prefix) != 0) continue;
+        const std::string rest = id.substr(prefix.size());
+        if (rest == "log" || rest == "wood" || rest == "hyphae" ||
+            rest == "stem" || rest == "planks" || rest == "sign" ||
+            rest == "door" || rest == "fence_gate" ||
+            rest == "pressure_plate" || rest == "trapdoor" ||
+            rest == "button") return 300;
+        if (rest == "slab" || rest == "stairs" || rest == "fence") return 150;
+        if (rest == "boat") return 1200;
+        // Wood-prefixed but not a listed fuel (leaves, saplings, wool...)
+        // — fall through to the generic suffix checks below.
+        break;
+    }
+    if (id.size() > 8 && id.compare(id.size() - 8, 8, "_sapling") == 0)
+        return 100;
+    if (id.size() > 5 && id.compare(id.size() - 5, 5, "_wool") == 0)
+        return 100;
+    if (id.size() > 7 && id.compare(id.size() - 7, 7, "_carpet") == 0)
+        return 67;
+    return 0;
+}
+
+namespace {
+
+// Item name without the "minecraft:" namespace prefix.
+std::string bareItemName(const ItemDefinition* def) {
+    if (!def) return {};
+    const std::string& id = def->identifier;
+    const std::size_t colon = id.find(':');
+    return colon == std::string::npos ? id : id.substr(colon + 1);
+}
+
+bool hasSuffix(const std::string& s, const char* suffix) {
+    const std::size_t n = std::char_traits<char>::length(suffix);
+    return s.size() > n && s.compare(s.size() - n, n, suffix) == 0;
+}
+
+// Java ToolMaterials durability (WOOD 59, STONE 131, IRON 250,
+// DIAMOND 1561, GOLD 32) + NETHERITE (2031, 1.16 value kept for compat).
+struct ToolMaterialInfo { const char* name; int uses; };
+constexpr ToolMaterialInfo kToolMaterials[] = {
+    {"wooden", 59}, {"stone", 131}, {"iron", 250},
+    {"golden", 32}, {"diamond", 1561}, {"netherite", 2031},
+};
+constexpr const char* kToolSuffixes[] = {
+    "_sword", "_pickaxe", "_axe", "_shovel", "_hoe",
+};
+
+// Java ArmorMaterials durabilityMultiplier * ArmorMaterial.BASE_DURABILITY
+// {boots 13, leggings 15, chestplate 16, helmet 11}.
+struct ArmorMaterialInfo { const char* name; int multiplier; };
+constexpr ArmorMaterialInfo kArmorMaterials[] = {
+    {"leather", 5}, {"chainmail", 15}, {"iron", 15}, {"golden", 7},
+    {"diamond", 33}, {"netherite", 37}, {"turtle", 25},
+};
+
+// Repair-material kind for anvil material repair, mirroring Java's
+// getRepairIngredient per item class.
+enum class AnvilMaterial {
+    None, Planks, Cobblestone, IronIngot, GoldIngot, Diamond,
+    NetheriteIngot, Leather, TurtleScute,
+};
+
+AnvilMaterial anvilTargetMaterial(const std::string& name) {
+    for (const auto& mat : kToolMaterials) {
+        for (const char* suffix : kToolSuffixes) {
+            if (name == std::string(mat.name) + suffix) {
+                if (std::string(mat.name) == "wooden") return AnvilMaterial::Planks;
+                if (std::string(mat.name) == "stone") return AnvilMaterial::Cobblestone;
+                if (std::string(mat.name) == "iron") return AnvilMaterial::IronIngot;
+                if (std::string(mat.name) == "golden") return AnvilMaterial::GoldIngot;
+                if (std::string(mat.name) == "diamond") return AnvilMaterial::Diamond;
+                return AnvilMaterial::NetheriteIngot;
+            }
+        }
+    }
+    for (const char* suffix : {"_boots", "_leggings", "_chestplate", "_helmet"}) {
+        if (!hasSuffix(name, suffix)) continue;
+        const std::string prefix = name.substr(0, name.size() - std::char_traits<char>::length(suffix));
+        for (const auto& mat : kArmorMaterials) {
+            if (prefix == mat.name) {
+                if (std::string(mat.name) == "leather") return AnvilMaterial::Leather;
+                if (std::string(mat.name) == "chainmail" || std::string(mat.name) == "iron")
+                    return AnvilMaterial::IronIngot;
+                if (std::string(mat.name) == "golden") return AnvilMaterial::GoldIngot;
+                if (std::string(mat.name) == "diamond") return AnvilMaterial::Diamond;
+                if (std::string(mat.name) == "netherite") return AnvilMaterial::NetheriteIngot;
+                return AnvilMaterial::TurtleScute; // turtle
+            }
+        }
+    }
+    // Misc damageable items with a fixed repair ingredient.
+    if (name == "shears" || name == "flint_and_steel") return AnvilMaterial::IronIngot;
+    if (name == "bow" || name == "fishing_rod") {
+        // Java: bows/rods repair with sticks.
+        return AnvilMaterial::None; // handled by identifier check below
+    }
+    if (name == "crossbow" || name == "shield") return AnvilMaterial::IronIngot;
+    if (name == "trident") return AnvilMaterial::None; // nautilus_shell, below
+    return AnvilMaterial::None;
+}
+
+bool anvilMaterialIdMatches(AnvilMaterial kind, const std::string& materialId) {
+    switch (kind) {
+        case AnvilMaterial::Planks: return hasSuffix(materialId, "_planks");
+        case AnvilMaterial::Cobblestone: return materialId == "minecraft:cobblestone";
+        case AnvilMaterial::IronIngot: return materialId == "minecraft:iron_ingot";
+        case AnvilMaterial::GoldIngot: return materialId == "minecraft:gold_ingot";
+        case AnvilMaterial::Diamond: return materialId == "minecraft:diamond";
+        case AnvilMaterial::NetheriteIngot: return materialId == "minecraft:netherite_ingot";
+        case AnvilMaterial::Leather: return materialId == "minecraft:leather";
+        case AnvilMaterial::TurtleScute: return materialId == "minecraft:turtle_scute";
+        default: return false;
+    }
+}
+
+} // namespace
+
+int itemMaxDamage(int itemId) {
+    const ItemDefinition* def = ItemRegistry::byId(itemId);
+    if (!def) return 0;
+    const std::string name = bareItemName(def);
+
+    for (const auto& mat : kToolMaterials) {
+        for (const char* suffix : kToolSuffixes) {
+            if (name == std::string(mat.name) + suffix) return mat.uses;
+        }
+    }
+    // Armor: <material>_<piece>, durability = base[slot] * multiplier.
+    for (const char* suffix : {"_boots", "_leggings", "_chestplate", "_helmet"}) {
+        if (!hasSuffix(name, suffix)) continue;
+        const std::string prefix = name.substr(0, name.size() - std::char_traits<char>::length(suffix));
+        for (const auto& mat : kArmorMaterials) {
+            if (prefix != mat.name) continue;
+            const int slot = std::string(suffix) == "_boots" ? 0
+                : std::string(suffix) == "_leggings" ? 1
+                : std::string(suffix) == "_chestplate" ? 2 : 3;
+            static constexpr int kArmorBase[4] = {13, 15, 16, 11};
+            return kArmorBase[slot] * mat.multiplier;
+        }
+    }
+    if (name == "bow") return 384;
+    if (name == "crossbow") return 465;
+    if (name == "fishing_rod") return 64;
+    if (name == "shield") return 336;
+    if (name == "flint_and_steel") return 64;
+    if (name == "shears") return 238;
+    if (name == "trident") return 250;
+    if (name == "carrot_on_a_stick") return 25;
+    if (name == "warped_fungus_on_a_stick") return 100;
+    return 0;
+}
+
+bool anvilMaterialRepairsItem(int targetId, int materialId) {
+    const ItemDefinition* target = ItemRegistry::byId(targetId);
+    const ItemDefinition* material = ItemRegistry::byId(materialId);
+    if (!target || !material || itemMaxDamage(targetId) <= 0) return false;
+    const std::string tname = bareItemName(target);
+    const std::string mid = material->identifier;
+    const AnvilMaterial kind = anvilTargetMaterial(tname);
+    if (kind != AnvilMaterial::None)
+        return anvilMaterialIdMatches(kind, mid);
+    // Fixed-ingredient specials that don't fit the material table.
+    if (tname == "bow" || tname == "fishing_rod")
+        return mid == "minecraft:stick";
+    if (tname == "trident") return mid == "minecraft:nautilus_shell";
+    return false;
+}
+
 } // namespace inventory

@@ -2,6 +2,7 @@
 
 #include "network/Packets.h"
 #include "entity/PassiveAnimalEntity.h"
+#include "render/EnvironmentState.h"
 #include "render/ItemEntityRenderer.h"
 
 #include <filesystem>
@@ -22,6 +23,7 @@ public:
     void refreshAllChunks();
     void setMipmaps(int levels);
     void render(std::shared_ptr<const network::WorldSnapshot> world, int width, int height,
+                const Render::RenderEnvironment& renderEnv,
                 double cameraX, double cameraY, double cameraZ, float cameraYaw, float cameraPitch,
                 float fieldOfView,
                 double cameraEyeHeight,

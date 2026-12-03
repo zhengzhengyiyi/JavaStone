@@ -32,6 +32,15 @@ CraftingScreen::CraftingScreen(std::string title,
       onCloseCursor_(std::move(onCloseCursor)) {
 }
 
+void CraftingScreen::drawBackground(const DrawContext& context) const {
+    // Like Java's CraftingTableScreen: blit the (0,0,176,166) region of
+    // crafting_table.png over the whole panel.
+    if (!context.image) return;
+    context.image("minecraft/textures/gui/container/crafting_table.png",
+                  panelX_, panelY_, panelW_ * scale_, panelHeight() * scale_,
+                  0, 0, 176, 166, 256, 256, 0xffffffffu);
+}
+
 std::vector<AbstractInventoryScreen::SlotRect> CraftingScreen::buildSlots() const {
     std::vector<SlotRect> slots;
     slots.reserve(46);
@@ -63,10 +72,40 @@ inventory::ItemStack CraftingScreen::getSlotStack(int slotIndex) const {
     return inventory::ItemStack();
 }
 
+void CraftingScreen::quickMoveSlot(int slotIndex) {
+    if (slotIndex <= 0 || slotIndex >= 46) return; // result slot: no quick-move
+    const inventory::ItemStack stack = getSlotStack(slotIndex);
+    if (stack.isEmpty()) return;
+    if (slotIndex <= 9) {
+        // Grid -> player inventory (storage + hotbar).
+        const auto leftover = moveStackToSlots(stack, 10, 46);
+        setSlotStack(slotIndex, leftover);
+        syncSlot(slotIndex);
+        return;
+    }
+    // Player inventory -> first empty crafting-grid slot. Java uses
+    // RecipeFinder to auto-arrange a matching recipe; a plain first-empty
+    // placement is the basic equivalent.
+    for (int g = 1; g <= 9; ++g) {
+        if (!getSlotStack(g).isEmpty()) continue;
+        setSlotStack(g, stack);
+        syncSlot(g);
+        setSlotStack(slotIndex, inventory::ItemStack());
+        syncSlot(slotIndex);
+        return;
+    }
+}
+
 void CraftingScreen::setSlotStack(int slotIndex,
                                   const inventory::ItemStack& stack) {
     if (slotIndex >= 1 && slotIndex <= 9) {
         grid_[slotIndex - 1] = stack;
+        // Predict the result locally so it appears the same frame the grid
+        // changes — the server's CraftingResult update arrives a tick or
+        // two later and simply confirms the same recipe. matchCrafting is
+        // memoized, so repeat grid states cost a hash lookup.
+        const world::CraftingMatch match = world::RecipeManager::matchCrafting(grid_);
+        result_ = match.valid ? match.result : inventory::ItemStack();
         return;
     }
     if (slotIndex >= 10 && slotIndex <= 36) {

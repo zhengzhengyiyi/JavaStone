@@ -110,6 +110,20 @@ std::uint16_t ServerWorld::getBlock(int x, int y, int z) {
     return 0;
 }
 
+bool ServerWorld::getBlockIfLoaded(int x, int y, int z, std::uint16_t& out) {
+    if (y < 0 || y >= 256) return false;
+    const int chunkX = static_cast<int>(std::floor(x / 16.0));
+    const int chunkZ = static_cast<int>(std::floor(z / 16.0));
+    const int localX = x - chunkX * 16;
+    const int localZ = z - chunkZ * 16;
+    const std::size_t index = (static_cast<std::size_t>(y) * 16 + localZ) * 16 + localX;
+    std::lock_guard<std::mutex> lock(chunksMutex_);
+    const ChunkData* chunk = findChunkLocked(chunkX, chunkZ);
+    if (!chunk) return false;
+    out = chunk->blocks[index];
+    return true;
+}
+
 bool ServerWorld::setBlock(int x, int y, int z, std::uint16_t blockId) {
     const bool changed = setBlockRaw(x, y, z, blockId);
     if (changed) notifyFluidNeighbors(x, y, z);

@@ -11,6 +11,7 @@
 #include "entity/PassiveAnimalEntity.h"
 #include "entity/ItemEntity.h"
 #include "item/Item.h"
+#include "village/VillagerData.h"
 
 #include <array>
 #include <atomic>
@@ -101,6 +102,12 @@ private:
     void tickPlayerVitals();
     void syncVitalsIfChanged();
     void sendVitalsUpdate();
+    // Java PlayerEntity experience: fractional bar progress + level +
+    // total, guarded by playerStateMutex_. Awarded by mob kills, villager
+    // trades, furnace smelting and XP bottles.
+    void addExperience(float amount);
+    void sendExperienceUpdate();
+    static int nextLevelExperience(int level);
     void sendInventorySync();
     bool handleAnimalAttack(int entityId, float damage, float knockbackX, float knockbackZ,
                             bool critical, bool strong, bool sprintKnockback);
@@ -197,6 +204,87 @@ private:
     std::array<inventory::ItemStack, 9> craftingGrid_{};
     inventory::ItemStack craftingResult_;
     int craftingX_ = 0, craftingY_ = 0, craftingZ_ = 0;
+    // Player-inventory 2x2 crafting grid (always live, like Java's
+    // PlayerContainer.craftingInventory). SetCraftingSlot slots 9-12 map
+    // here; the result mirrors RecipeManager::matchCrafting2x2.
+    std::array<inventory::ItemStack, 4> playerCraftGrid_{};
+    inventory::ItemStack playerCraftResult_;
+    // Furnace-family block entities (furnace/blast_furnace/smoker),
+    // keyed like chests_. Java AbstractFurnaceBlockEntity: slots
+    // 0=input 1=fuel 2=output; lit/cook times drive the GUI arrows.
+    struct FurnaceData {
+        int type = 0; // 0=furnace 1=blast_furnace 2=smoker
+        std::array<inventory::ItemStack, 3> items{};
+        int litTimeRemaining = 0;
+        int litTotalTime = 0;
+        int cookTime = 0;
+        int cookTimeTotal = 200;
+        // Java AbstractFurnaceBlockEntity.storedExperience: fractional XP
+        // banked per smelted item, paid out as XP when the output is taken.
+        float storedExperience = 0.0f;
+        // Last contents/properties pushed to the open client — sync diffs
+        // against these so smelt ticks don't resend unchanged values.
+        std::array<inventory::ItemStack, 3> syncedItems{};
+        std::array<int, 4> syncedProps_{};
+        bool syncedValid = false;
+    };
+    void openFurnace(::world::Dimension dimension, int x, int y, int z, int type);
+    void tickFurnaces();
+    void savePersistedFurnaces();
+    void loadPersistedFurnaces();
+    std::mutex furnaceMutex_;
+    std::map<std::tuple<int, int, int, int>, FurnaceData> furnaces_;
+    std::optional<std::tuple<int, int, int, int>> openFurnaceKey_;
+    // Anvil block entities (anvil/chipped_anvil/damaged_anvil), keyed
+    // like furnaces_. Java AnvilContainer: slots 0/1 are inputs, slot 2
+    // is the computed result; levelCost is container property 0.
+    // Contents are session-only — vanilla anvils don't persist items.
+    struct AnvilData {
+        inventory::ItemStack inputs[2]{};
+        inventory::ItemStack result;
+        int levelCost = 0;
+        int rightConsumed = 0; // right-input items consumed on take
+        std::string rename;
+        bool syncedValid = false;
+        inventory::ItemStack synced[3]{};
+        int syncedCost = -1;
+    };
+    void openAnvil(::world::Dimension dimension, int x, int y, int z);
+    void handleRenameItem(const std::string& name);
+    void updateAnvilResult(AnvilData& data);
+    void syncAnvil(const std::tuple<int, int, int, int>& key);
+    std::mutex anvilMutex_;
+    std::map<std::tuple<int, int, int, int>, AnvilData> anvils_;
+    std::optional<std::tuple<int, int, int, int>> openAnvilKey_;
+    // Villager trading (Java VillagerEntity + MerchantContainer): per-entity
+    // trade state keyed by animal id, guarded by animalsMutex_. Profession is
+    // assigned heuristically at first trade/spawn — there's no POI system.
+    void handleEntityInteract(int entityId);
+    void handleMerchantTrade(int entityId, int offerIndex);
+    void sendMerchantOffers(int entityId,
+                            const village::VillagerTradeState& state);
+    village::VillagerTradeState& villagerTradeState(int entityId,
+                                                    double x, double y, double z);
+    std::string villagerTitle(int entityId);
+    void assignVillagerTradeState(int entityId);
+    // Pushes the villager's current profession skin (EntityVariantS2CPacket)
+    // — caller must hold animalsMutex_.
+    void sendVillagerVariant(int entityId);
+    // Persisted/generated villager trade states keyed by entity id. Owned
+    // by animalsMutex_ alongside animals_.
+    std::map<int, village::VillagerTradeState> villagerTrades_;
+    std::unordered_map<int, std::chrono::steady_clock::time_point>
+        villagerInteractCooldown_;
+    // POI job-site claims (Java PoiManager/PoiType): world pos -> claiming
+    // villager entity id. Guarded by animalsMutex_ like villagerTrades_.
+    std::map<std::tuple<int, int, int>, int> claimedJobSites_;
+    bool villagerNeedsJob(int entityId);
+    // Java VillagerData.type: biome-derived cosmetic variant, resolved
+    // from the villager's position. Caller must hold animalsMutex_.
+    village::VillagerType villagerTypeFor(int entityId);
+    std::optional<Math::Vec3d> findJobSite(double x, double y, double z,
+                                         double maxDist);
+    bool claimJobSite(int entityId, const Math::Vec3d& pos);
     // Java Block.updateComparators/pressure plates: every 10 ticks scan
     // plates near the player and flip their "powered" state on entity
     // overlap, powering adjacent doors/trapdoors/fence gates.
@@ -291,6 +379,12 @@ private:
     // Java: LivingEntity food stats — health/food/saturation synced via
     // HealthUpdateS2CPacket. Guarded by playerStateMutex_.
     item::PlayerVitals playerVitals_;
+    // Java PlayerEntity experience fields (experienceProgress is a
+    // fraction of the current level's requirement). Guarded by
+    // playerStateMutex_.
+    float experienceProgress_ = 0.0f;
+    int experienceLevel_ = 0;
+    int totalExperience_ = 0;
     // Java HungerManager state + world difficulty (level.dat Difficulty).
     // difficulty_: 0=peaceful 1=easy 2=normal 3=hard (atomic — the command
     // source lambda can run on the network thread while animalLoop ticks).
@@ -394,6 +488,15 @@ private:
     std::thread animalThread_;
     std::mutex networkSendMutex_;
     std::uint32_t nextTeleportId_ = 0;
+    // Java ServerPlayer.awaitingPositionFromClient: while >= 0, C2S move
+    // packets are ignored until the client confirms this teleportId
+    // (stale in-flight moves would otherwise rubber-band the player back).
+    // Guarded by playerStateMutex_.
+    std::int32_t awaitingTeleportId_ = -1;
+    std::chrono::steady_clock::time_point awaitingTeleportAt_{};
+    // Allocates the next teleportId and arms the awaiting-confirm gate.
+    // Call BEFORE sending the PlayerPositionLookS2CPacket.
+    std::uint32_t armTeleportConfirm();
     std::shared_ptr<::world::WorldSaveHandler> saveHandler_;
     std::string savePlayerUuid_;
     std::string saveGameMode_ = "survival";

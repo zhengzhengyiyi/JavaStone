@@ -21,6 +21,7 @@
 #include "network/packet/CommandTreeS2CPacket.h"
 #include "network/packet/ConfirmGuiActionC2SPacket.h"
 #include "network/packet/ConfirmGuiActionS2CPacket.h"
+#include "network/packet/ContainerPropertyUpdateS2CPacket.h"
 #include "network/packet/ClientSettingsC2SPacket.h"
 #include "network/packet/CommandSuggestionsS2CPacket.h"
 #include "network/packet/ContainerSlotUpdateS2CPacket.h"
@@ -52,10 +53,14 @@
 #include "network/JavaProtocolMapping.h"
 #include "network/packet/SetInventorySlotC2SPacket.h"
 #include "network/packet/SpawnEntityS2CPacket.h"
+#include "network/packet/ItemFrameUpdateS2CPacket.h"
 #include "network/packet/TeleportEntityS2CPacket.h"
 #include "network/packet/UnloadChunkS2CPacket.h"
 #include "network/packet/UpdateHealthS2CPacket.h"
 #include "network/packet/ExperienceBarUpdateS2CPacket.h"
+#include "network/packet/WorldTimeUpdateS2CPacket.h"
+#include "network/packet/ScoreboardPackets.h"
+#include "network/packet/AdvancementPackets.h"
 #include "util/Logger.h"
 #include "util/math/BlockPos.h"
 #include "world/Dimension.h"
@@ -1020,21 +1025,46 @@ std::unique_ptr<Packet> JavaClientTranslator::decodeLoginPacket(std::int32_t pac
 std::unique_ptr<Packet> JavaClientTranslator::decodeEntityTrackerUpdate(PacketByteBuf& buf) {
     const int entityId = buf.readVarInt();
     const auto it = entityStates_.find(entityId);
+    const bool isItem = it != entityStates_.end() && it->second.isItem;
+    const bool isItemFrame = it != entityStates_.end() && it->second.isItemFrame;
     inventory::ItemStack stack;
     bool sawItemStack = false;
+    bool sawFrameRotation = false;
+    int frameRotation = 0;
 
     for (;;) {
         const int entryId = buf.readUnsignedByte();
         if (entryId == 255) break;
         const std::int32_t serializer = buf.readVarInt();
         // ItemEntity.STACK is tracked data id 7 with the ITEM_STACK serializer.
-        if (it != entityStates_.end() && it->second.isItem &&
-            entryId == 7 && serializer == 6) {
+        if (isItem && entryId == 7 && serializer == 6) {
             stack = readJavaItemStack(buf);
             sawItemStack = true;
+        } else if (isItemFrame && entryId == 7 && serializer == 6) {
+            // ItemFrameEntity.ITEM_STACK (same tracked-data slot as
+            // ItemEntity.STACK — both are the first subclass entry).
+            stack = readJavaItemStack(buf);
+            sawItemStack = true;
+        } else if (isItemFrame && entryId == 8 && serializer == 1) {
+            // ItemFrameEntity.ROTATION (INTEGER serializer).
+            frameRotation = buf.readVarInt();
+            sawFrameRotation = true;
         } else {
             skipTrackedDataValue(buf, serializer);
         }
+    }
+
+    if (isItemFrame) {
+        if (!sawItemStack && !sawFrameRotation) return nullptr;
+        auto packet = std::make_unique<packet::s2c::play::ItemFrameUpdateS2CPacket>();
+        packet->entityId = entityId;
+        // -1 = field absent from this tracker update; the client keeps
+        // the previous value (Java only sends dirty entries).
+        packet->itemId = sawItemStack ? stack.item : -1;
+        packet->count = sawItemStack ? stack.count : 0;
+        packet->mapId = sawItemStack ? stack.mapId : -1;
+        packet->rotation = sawFrameRotation ? frameRotation : -1;
+        return packet;
     }
 
     if (it == entityStates_.end() || !it->second.isItem || !sawItemStack) {
@@ -1177,6 +1207,7 @@ std::unique_ptr<Packet> JavaClientTranslator::decodePlayPacket(std::int32_t pack
             buf.readShort();
 
             const bool isItem = network::java::javaEntityName(javaType) == "minecraft:item";
+            const bool isItemFrame = network::java::javaEntityName(javaType) == "minecraft:item_frame";
             RemoteEntityState state;
             state.x = x;
             state.y = y;
@@ -1185,6 +1216,7 @@ std::unique_ptr<Packet> JavaClientTranslator::decodePlayPacket(std::int32_t pack
             state.pitch = javaAngleToDegrees(pitch);
             state.dimension = currentDimension_;
             state.isItem = isItem;
+            state.isItemFrame = isItemFrame;
             state.itemStackPending = isItem;
             entityStates_[packet->id] = state;
             if (isItem) return nullptr; // stack arrives in EntityTrackerUpdate
@@ -1408,6 +1440,7 @@ std::unique_ptr<Packet> JavaClientTranslator::decodePlayPacket(std::int32_t pack
             auto packet = std::make_unique<packet::s2c::play::OpenChestS2CPacket>();
             packet->syncId = buf.readVarInt();
             const int containerType = buf.readVarInt();
+            packet->containerType = containerType;
             packet->containerSlots = javaContainerSlotCount(containerType);
             if (packet->containerSlots <= 0 || packet->containerSlots > 54) {
                 packet->containerSlots = 27;
@@ -1427,8 +1460,13 @@ std::unique_ptr<Packet> JavaClientTranslator::decodePlayPacket(std::int32_t pack
             packet->accepted = buf.readBoolean();
             return packet;
         }
-        case 0x15: // Container Property Update (furnace progress etc.) - no UI yet.
-            return nullptr;
+        case 0x15: { // Container Property Update (furnace progress etc.)
+            auto packet = std::make_unique<packet::s2c::play::ContainerPropertyUpdateS2CPacket>();
+            packet->syncId = buf.readUnsignedByte();
+            packet->propertyId = buf.readShort();
+            packet->value = buf.readShort();
+            return packet;
+        }
         case 0x14: { // Inventory
             const int syncId = buf.readUnsignedByte();
             const int count = buf.readShort();
@@ -1531,6 +1569,141 @@ std::unique_ptr<Packet> JavaClientTranslator::decodePlayPacket(std::int32_t pack
             packet->food = buf.readVarInt();
             packet->saturation = buf.readFloat();
             packet->air = 300;
+            return packet;
+        }
+        case 0x42: { // Display Scoreboard
+            auto packet = std::make_unique<packet::s2c::play::ScoreboardDisplayS2CPacket>();
+            packet->position = buf.readUnsignedByte();
+            packet->objectiveName = buf.readString(16);
+            return packet;
+        }
+        case 0x49: { // Scoreboard Objective
+            auto packet = std::make_unique<packet::s2c::play::ScoreboardObjectiveS2CPacket>();
+            packet->name = buf.readString(16);
+            packet->action = buf.readUnsignedByte();
+            if (packet->action != packet::s2c::play::ScoreboardObjectiveS2CPacket::ACTION_REMOVE) {
+                packet->displayTextJson = buf.readString(262144);
+                packet->type = buf.readVarInt();
+            }
+            return packet;
+        }
+        case 0x4B: { // Teams
+            auto packet = std::make_unique<packet::s2c::play::TeamsS2CPacket>();
+            packet->teamName = buf.readString(16);
+            packet->action = buf.readUnsignedByte();
+            if (packet->action == packet::s2c::play::TeamsS2CPacket::ACTION_CREATE ||
+                packet->action == packet::s2c::play::TeamsS2CPacket::ACTION_UPDATE) {
+                // 1.14.4 order: displayName, flags, visibility, collisionRule,
+                // color, prefix, suffix. Text components are JSON strings.
+                packet->displayNameJson = buf.readString(262144);
+                packet->flags = buf.readUnsignedByte();
+                const std::string visibility = buf.readString(40);
+                packet->nameTagVisibility = visibility == "hideForOtherTeams" ? 1
+                    : visibility == "hideForOwnTeam" ? 2
+                    : visibility == "never" ? 3 : 0;
+                const std::string collision = buf.readString(40);
+                packet->collisionRule = collision == "pushOtherTeams" ? 1
+                    : collision == "pushOwnTeam" ? 2
+                    : collision == "never" ? 3 : 0;
+                packet->color = buf.readVarInt();
+                packet->prefixJson = buf.readString(262144);
+                packet->suffixJson = buf.readString(262144);
+            }
+            if (packet->action == packet::s2c::play::TeamsS2CPacket::ACTION_CREATE ||
+                packet->action == packet::s2c::play::TeamsS2CPacket::ACTION_ADD_MEMBERS ||
+                packet->action == packet::s2c::play::TeamsS2CPacket::ACTION_REMOVE_MEMBERS) {
+                const std::int32_t count = buf.readVarInt();
+                packet->players.reserve(static_cast<std::size_t>(count));
+                for (std::int32_t i = 0; i < count; ++i)
+                    packet->players.push_back(buf.readString(40));
+            }
+            return packet;
+        }
+        case 0x4C: { // Update Score
+            auto packet = std::make_unique<packet::s2c::play::ScoreboardScoreS2CPacket>();
+            packet->entityName = buf.readString(40);
+            packet->action = buf.readUnsignedByte();
+            packet->objectiveName = buf.readString(16);
+            if (packet->action != packet::s2c::play::ScoreboardScoreS2CPacket::ACTION_REMOVE) {
+                packet->value = buf.readVarInt();
+                packet->hasValue = true;
+            }
+            return packet;
+        }
+        case 0x4E: { // World Time Update
+            auto packet = std::make_unique<packet::s2c::play::WorldTimeUpdateS2CPacket>();
+            packet->time = buf.readLong();
+            packet->timeOfDay = buf.readLong();
+            return packet;
+        }
+        case 0x57: { // Update Advancements
+            auto packet = std::make_unique<packet::s2c::play::AdvancementsS2CPacket>();
+            packet->clearCurrent = buf.readBoolean();
+            const std::int32_t addCount = buf.readVarInt();
+            packet->toAdd.reserve(static_cast<std::size_t>(addCount));
+            for (std::int32_t i = 0; i < addCount; ++i) {
+                const std::string id = buf.readString(32767);
+                packet::s2c::play::AdvancementDefinition def;
+                if (buf.readBoolean()) def.parentId = buf.readString(32767);
+                def.hasDisplay = buf.readBoolean();
+                if (def.hasDisplay) {
+                    auto& display = def.display;
+                    display.titleJson = buf.readString(262144);
+                    display.descriptionJson = buf.readString(262144);
+                    display.icon = readJavaItemStack(buf);
+                    display.frame = buf.readVarInt();
+                    const std::int32_t flags = buf.readInt();
+                    display.hasBackground = (flags & 1) != 0;
+                    display.showToast = (flags & 2) != 0;
+                    display.hidden = (flags & 4) != 0;
+                    if (display.hasBackground)
+                        display.background = buf.readString(32767);
+                    display.x = buf.readFloat();
+                    display.y = buf.readFloat();
+                }
+                const std::int32_t criteriaCount = buf.readVarInt();
+                def.criteria.reserve(static_cast<std::size_t>(criteriaCount));
+                for (std::int32_t j = 0; j < criteriaCount; ++j)
+                    def.criteria.push_back(buf.readString(32767));
+                const std::int32_t requirementCount = buf.readVarInt();
+                def.requirements.reserve(static_cast<std::size_t>(requirementCount));
+                for (std::int32_t j = 0; j < requirementCount; ++j) {
+                    const std::int32_t rowSize = buf.readVarInt();
+                    std::vector<std::string> row;
+                    row.reserve(static_cast<std::size_t>(rowSize));
+                    for (std::int32_t k = 0; k < rowSize; ++k)
+                        row.push_back(buf.readString(32767));
+                    def.requirements.push_back(std::move(row));
+                }
+                packet->toAdd.emplace_back(std::move(id), std::move(def));
+            }
+            const std::int32_t removeCount = buf.readVarInt();
+            packet->toRemove.reserve(static_cast<std::size_t>(removeCount));
+            for (std::int32_t i = 0; i < removeCount; ++i)
+                packet->toRemove.push_back(buf.readString(32767));
+            const std::int32_t progressCount = buf.readVarInt();
+            packet->progress.reserve(static_cast<std::size_t>(progressCount));
+            for (std::int32_t i = 0; i < progressCount; ++i) {
+                const std::string id = buf.readString(32767);
+                const std::int32_t criterionCount = buf.readVarInt();
+                std::vector<std::pair<std::string, packet::s2c::play::AdvancementCriterionProgress>> entries;
+                entries.reserve(static_cast<std::size_t>(criterionCount));
+                for (std::int32_t j = 0; j < criterionCount; ++j) {
+                    const std::string criterion = buf.readString(32767);
+                    packet::s2c::play::AdvancementCriterionProgress criterionProgress;
+                    criterionProgress.obtained = buf.readBoolean();
+                    if (criterionProgress.obtained)
+                        criterionProgress.obtainedAt = buf.readLong();
+                    entries.emplace_back(std::move(criterion), criterionProgress);
+                }
+                packet->progress.emplace_back(std::move(id), std::move(entries));
+            }
+            return packet;
+        }
+        case 0x3C: { // Select Advancement Tab
+            auto packet = std::make_unique<packet::s2c::play::SelectAdvancementTabS2CPacket>();
+            packet->hasTab = buf.readBoolean();
+            if (packet->hasTab) packet->tabId = buf.readString(32767);
             return packet;
         }
         case 0x26: { // Map Update

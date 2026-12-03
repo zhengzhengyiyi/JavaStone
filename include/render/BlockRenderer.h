@@ -1,6 +1,7 @@
 #pragma once
 
 #include "render/Camera.h"
+#include "render/EnvironmentState.h"
 #include "network/Packets.h"
 
 #include <array>
@@ -37,7 +38,8 @@ public:
     void setMipmaps(int levels);
     void setBreakingOverlay(int x, int y, int z, int stage);
     void render(std::shared_ptr<const network::WorldSnapshot> world, int width, int height,
-                float cameraPitch, const Camera::Matrix4& viewProjection);
+                const RenderEnvironment& renderEnv, float cameraPitch,
+                const Camera::Matrix4& viewProjection);
     void shutdown();
 
     // True while a background mesh build is in progress
@@ -114,6 +116,10 @@ private:
     std::vector<std::future<ChunkMeshData>> pendingChunkMeshes_;
     bool initialized_ = false;
     int mipmapLevels_ = 0;
+    // Light-bake mode captured into each async mesh build: 0 = dynamic
+    // lighting off (fullbright), 1 = per-face flat, 2 = per-vertex smooth.
+    // render() refreshes all chunks when the requested mode changes.
+    int lightBakeMode_ = -1;
 };
 
 }

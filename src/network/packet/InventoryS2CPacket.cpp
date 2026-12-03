@@ -13,7 +13,8 @@ void InventoryS2CPacket::read(PacketByteBuf& buf) {
         inventory::ItemStack stack;
         stack.item = buf.readVarInt();
         stack.count = buf.readByte();
-        stack.damage = buf.readByte();
+        stack.damage = buf.readVarInt();
+        stack.customName = buf.readString(32767);
         slots.emplace_back(slot, stack);
     }
 }
@@ -25,7 +26,8 @@ void InventoryS2CPacket::write(PacketByteBuf& buf) const {
         buf.writeShort(static_cast<std::int16_t>(entry.first));
         buf.writeVarInt(entry.second.item);
         buf.writeByte(static_cast<std::int8_t>(entry.second.count));
-        buf.writeByte(static_cast<std::int8_t>(entry.second.damage));
+        buf.writeVarInt(entry.second.damage);
+        buf.writeString(entry.second.customName, 32767);
     }
 }
 

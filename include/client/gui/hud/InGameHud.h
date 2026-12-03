@@ -4,9 +4,11 @@
 #include "client/gui/Screen.h"
 
 #include <cstdint>
+#include <deque>
 #include <map>
 #include <memory>
 #include <string>
+#include <vector>
 
 namespace Render { class Window; }
 namespace client { class ClientPlayerEntity; }
@@ -41,12 +43,32 @@ public:
                       const std::string& title, float health, std::uint8_t color,
                       std::uint8_t style = 0);
 
+    // Java InGameHud.renderScoreboardSidebar: one row per score of the
+    // objective shown in display slot 1. name is a §-formatted string.
+    struct ScoreboardEntry {
+        std::string name;
+        std::int32_t score = 0;
+        bool hearts = false;
+    };
+    void setScoreboard(const std::string& title,
+                       std::vector<ScoreboardEntry> entries) {
+        scoreboardTitle_ = title;
+        scoreboardEntries_ = std::move(entries);
+    }
+
+    // Java AdvancementToast/ToastManager: queue an advancement-earned toast
+    // (icon + §-formatted title) shown top-right for a few seconds.
+    void pushAdvancementToast(const inventory::ItemStack& icon,
+                              const std::string& title);
+
 private:
     void renderHotbar(const DrawContext& context, int screenWidth, int screenHeight);
     void renderSpectatorBar(const DrawContext& context, int screenWidth, int screenHeight);
     void renderStatusBars(const DrawContext& context, int screenWidth, int screenHeight);
     void renderExperienceBar(const DrawContext& context, int screenWidth, int screenHeight);
     void renderBossBars(const DrawContext& context, int screenWidth, int screenHeight);
+    void renderScoreboardSidebar(const DrawContext& context, int screenWidth, int screenHeight);
+    void renderAdvancementToasts(const DrawContext& context, int screenWidth, int screenHeight);
 
     struct BossBarEntry {
         std::string title;
@@ -55,6 +77,15 @@ private:
         std::uint8_t style = 0;   // BossBarS2CPacket::Style
     };
     std::map<std::int64_t, BossBarEntry> bossBars_;
+    std::string scoreboardTitle_;
+    std::vector<ScoreboardEntry> scoreboardEntries_;
+
+    struct AdvancementToast {
+        inventory::ItemStack icon;
+        std::string title;      // §-formatted
+        std::int64_t startMs = 0;
+    };
+    std::deque<AdvancementToast> advancementToasts_;
 
     std::shared_ptr<inventory::PlayerInventory> playerInventory_;
     float health_ = 20.0f;

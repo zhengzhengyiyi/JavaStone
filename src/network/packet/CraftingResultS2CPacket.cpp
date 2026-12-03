@@ -7,12 +7,14 @@ void CraftingResultS2CPacket::read(PacketByteBuf& buf) {
     result.item = buf.readVarInt();
     result.count = buf.readVarInt();
     result.damage = buf.readVarInt();
+    result.customName = buf.readString(32767);
 }
 
 void CraftingResultS2CPacket::write(PacketByteBuf& buf) const {
     buf.writeVarInt(result.item);
     buf.writeVarInt(result.count);
     buf.writeVarInt(result.damage);
+    buf.writeString(result.customName, 32767);
 }
 
 } // namespace network::packet::s2c::play

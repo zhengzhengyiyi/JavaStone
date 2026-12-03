@@ -597,7 +597,7 @@ void PlayerEntityRenderer::render(const Camera::Matrix4& viewProjection,
                                   const std::array<ArmorPieceView, 4>& armor,
                                   int mainHandItem, int offHandItem,
                                   float headYaw, float headPitch,
-                                  float hurtFlash) {
+                                  float hurtFlash, bool fullDetail) {
     if (!program_ || !textures_) return;
     ensureGpuResources();
 
@@ -638,147 +638,171 @@ void PlayerEntityRenderer::render(const Camera::Matrix4& viewProjection,
     // back to the bundled steve.png.
     const std::string& skin = skinTexture.empty()
         ? "minecraft/textures/entity/steve.png" : skinTexture;
-    if (!textures_->getTexture(skin)) textures_->loadTexture(skin);
-    textures_->bindTexture(skin);
+
+    // Group every textured pass (skin, armor pieces, held items) by texture:
+    // armor sets and matching held items share textures, so a crowded scene
+    // goes from ~9 buffer uploads + draws per player to ~2-4.
+    struct Pass {
+        std::string texture;
+        std::vector<float> verts;
+        bool required; // skin loads unguarded like before
+    };
+    std::vector<Pass> passes;
+    const auto addPass = [&passes](const std::string& texture,
+                                   std::vector<float>&& verts, bool required) {
+        if (verts.empty() || texture.empty()) return;
+        for (auto& pass : passes) {
+            if (pass.texture == texture && pass.required == required) {
+                pass.verts.insert(pass.verts.end(),
+                                  std::make_move_iterator(verts.begin()),
+                                  std::make_move_iterator(verts.end()));
+                return;
+            }
+        }
+        passes.push_back({texture, std::move(verts), required});
+    };
+    addPass(skin, std::move(vertices), true);
+
+    if (fullDetail) {
+        // Armor layers (Java ArmorFeatureRenderer): each equipped piece is a
+        // separate textured pass over the inflated armor-model boxes.
+        for (const auto& piece : armor) {
+            if (piece.texture.empty() || piece.slot < 0) continue;
+            std::vector<float> armorVertices =
+                buildArmorVertices(piece, limbAngle, limbDistance, sneaking);
+            if (armorVertices.empty()) continue;
+            // Helmet/head-layer armor is part of the head model in Java and
+            // turns with it (first two boxes = head + hat shell, 576 floats).
+            if (piece.slot == 5 && (headYaw != 0.0f || headPitch != 0.0f)) {
+                float netHeadYaw = headYaw - yaw;
+                while (netHeadYaw > 180.0f) netHeadYaw -= 360.0f;
+                while (netHeadYaw < -180.0f) netHeadYaw += 360.0f;
+                rotateHeadVertices(armorVertices, 0, 576, netHeadYaw, headPitch);
+            }
+            transformModelToWorld(armorVertices, x, y, z, yaw);
+            addPass(piece.texture, std::move(armorVertices), false);
+        }
+
+        // Held items (Java HeldItemFeatureRenderer + ItemRenderer): after
+        // the arm swing the item gets rotateX(-90) * rotateY(180) *
+        // translate(±1/16, 0.125, -0.625), then the model JSON's
+        // display.thirdperson_* transform (ModelTransformation.applyGl) and
+        // finally translate(-0.5,-0.5,-0.5) which centers the [0,1] baked
+        // item model (ItemRenderer.renderItemAndGlow). Sneaking drops the
+        // item by 0.2 first. The tail maps item space -> arm space. Our
+        // model space mirrors Java's in Y about the neck line (y = 1.5),
+        // but our shoulder pivot sits 0.5 blocks higher than Java's mapped
+        // pivot, so arm-frame coords map as q' = (x, -y, z) + (0, -0.5, 0).
+        auto drawHeldItem = [&](int itemId, bool leftHand) {
+            const HeldItemTextures texturesFor = heldItemTexturesFor(itemId);
+            if (texturesFor.top.empty() && texturesFor.side.empty()) return;
+            const inventory::ItemDisplayTransform xf =
+                inventory::thirdPersonDisplayTransform(itemId, leftHand);
+            Mat4 display = matTranslate(0.0f, 0.0f, 0.0f);
+            if (xf.valid) {
+                float tx = xf.translation[0], ty = xf.translation[1], tz = xf.translation[2];
+                float rx = xf.rotation[0], ry = xf.rotation[1], rz = xf.rotation[2];
+                if (leftHand) {
+                    tx = -tx;
+                    ry = -ry;
+                    rz = -rz;
+                }
+                display = matTranslate(tx / 16.0f, ty / 16.0f, tz / 16.0f);
+                const Mat4 rotation = matMultiply(
+                    matMultiply(matRotateX(rx), matRotateY(ry)), matRotateZ(rz));
+                display = matMultiply(display, rotation);
+                display = matMultiply(display,
+                                      matScale(xf.scale[0], xf.scale[1], xf.scale[2]));
+            }
+            // Java op order (each post-multiplied op applies earlier to the
+            // vertex): sneak translate, Rx(-90), Ry(180), hand offset,
+            // display transform, then the -0.5 item-model centering.
+            Mat4 tail = matTranslate(0.0f, 0.0f, 0.0f);
+            if (sneaking) tail = matMultiply(tail, matTranslate(0.0f, 0.2f, 0.0f));
+            tail = matMultiply(tail, matRotateX(-90.0f));
+            tail = matMultiply(tail, matRotateY(180.0f));
+            tail = matMultiply(tail,
+                matTranslate(leftHand ? -1.0f / 16.0f : 1.0f / 16.0f, 0.125f, -0.625f));
+            tail = matMultiply(tail, display);
+            tail = matMultiply(tail, matTranslate(-0.5f, -0.5f, -0.5f));
+            const Mat4 mirror = matMultiply(matTranslate(0.0f, -0.5f, 0.0f),
+                                            matScale(1.0f, -1.0f, 1.0f));
+            tail = matMultiply(mirror, tail);
+            // Arm-swing angle matches buildAnimatedPlayerModel: rotatePart
+            // is called with -swingPitch (radians); matRotateX takes degrees.
+            constexpr float pi = 3.14159265358979323846f;
+            const float phase = limbAngle * 0.6662f;
+            const float armPitch = leftHand
+                ? std::cos(phase) * limbDistance
+                : std::cos(phase + pi) * limbDistance;
+            const float thetaDeg = -armPitch * 180.0f / pi;
+            const float shoulderX = (leftHand ? 5.0f : -5.0f) / 16.0f;
+            const float shoulderY = 30.0f / 16.0f;
+            Mat4 total = matTranslate(shoulderX, shoulderY, 0.0f);
+            total = matMultiply(total, matRotateX(thetaDeg));
+            total = matMultiply(total, tail);
+
+            auto drawItemPass = [&](std::vector<float>& verts, const std::string& tex) {
+                if (verts.empty() || tex.empty()) return;
+                transformItemVertices(verts, 0, total);
+                transformModelToWorld(verts, x, y, z, yaw);
+                addPass(tex, std::move(verts), false);
+            };
+            if (texturesFor.sprite) {
+                std::vector<float> quad;
+                appendUnitItemQuad(quad);
+                drawItemPass(quad, texturesFor.top);
+                return;
+            }
+            std::vector<float> caps, sides;
+            appendUnitItemCube(caps, sides);
+            drawItemPass(sides, texturesFor.side);
+            drawItemPass(caps, texturesFor.top);
+        };
+        if (mainHandItem != 0) drawHeldItem(mainHandItem, false);
+        if (offHandItem != 0) drawHeldItem(offHandItem, true);
+    }
+
+    if (passes.empty()) {
+        glBindVertexArray(0);
+        return;
+    }
 
     glBindVertexArray(static_cast<GLuint>(vertexArray_));
     glBindBuffer(GL_ARRAY_BUFFER, static_cast<GLuint>(vertexBuffer_));
-    auto drawVertices = [&](const std::vector<float>& verts) {
-        glBufferData(GL_ARRAY_BUFFER, static_cast<GLsizeiptr>(verts.size() * sizeof(float)),
-                     verts.data(), GL_STREAM_DRAW);
-        constexpr GLsizei stride = static_cast<GLsizei>(8 * sizeof(float));
-        glEnableVertexAttribArray(0);
-        glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, stride, nullptr);
-        glEnableVertexAttribArray(1);
-        glVertexAttribPointer(1, 2, GL_FLOAT, GL_FALSE, stride,
-                              reinterpret_cast<const void*>(3 * sizeof(float)));
-        glEnableVertexAttribArray(2);
-        glVertexAttribPointer(2, 3, GL_FLOAT, GL_FALSE, stride,
-                              reinterpret_cast<const void*>(5 * sizeof(float)));
-        glEnable(GL_BLEND);
-        glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
-        glDrawArrays(GL_TRIANGLES, 0, static_cast<GLsizei>(verts.size() / 8));
-        glDisable(GL_BLEND);
-    };
-    drawVertices(vertices);
-
-    // Armor layers (Java ArmorFeatureRenderer): each equipped piece is a
-    // separate textured pass over the inflated armor-model boxes.
-    for (const auto& piece : armor) {
-        if (piece.texture.empty() || piece.slot < 0) continue;
-        std::vector<float> armorVertices =
-            buildArmorVertices(piece, limbAngle, limbDistance, sneaking);
-        if (armorVertices.empty()) continue;
-        // Helmet/head-layer armor is part of the head model in Java and
-        // turns with it (first two boxes = head + hat shell, 576 floats).
-        if (piece.slot == 5 && (headYaw != 0.0f || headPitch != 0.0f)) {
-            float netHeadYaw = headYaw - yaw;
-            while (netHeadYaw > 180.0f) netHeadYaw -= 360.0f;
-            while (netHeadYaw < -180.0f) netHeadYaw += 360.0f;
-            rotateHeadVertices(armorVertices, 0, 576, netHeadYaw, headPitch);
-        }
-        transformModelToWorld(armorVertices, x, y, z, yaw);
-        if (!textures_->getTexture(piece.texture)) {
-            if (failedTextures_.count(piece.texture)) continue;
-            try {
-                textures_->loadTexture(piece.texture);
-            } catch (...) {
-                failedTextures_.insert(piece.texture);
-                continue;
-            }
-        }
-        textures_->bindTexture(piece.texture);
-        drawVertices(armorVertices);
-    }
-
-    // Held items (Java HeldItemFeatureRenderer + ItemRenderer): after the
-    // arm swing the item gets rotateX(-90) * rotateY(180) *
-    // translate(±1/16, 0.125, -0.625), then the model JSON's
-    // display.thirdperson_* transform (ModelTransformation.applyGl) and
-    // finally translate(-0.5,-0.5,-0.5) which centers the [0,1] baked item
-    // model (ItemRenderer.renderItemAndGlow). Sneaking drops the item by
-    // 0.2 first. The tail maps item space -> arm space. Our model space
-    // mirrors Java's in Y about the neck line (y = 1.5), but our shoulder
-    // pivot sits 0.5 blocks higher than Java's mapped pivot, so arm-frame
-    // coords map as q' = (x, -y, z) + (0, -0.5, 0).
-    auto drawHeldItem = [&](int itemId, bool leftHand) {
-        const HeldItemTextures texturesFor = heldItemTexturesFor(itemId);
-        if (texturesFor.top.empty() && texturesFor.side.empty()) return;
-        const inventory::ItemDisplayTransform xf =
-            inventory::thirdPersonDisplayTransform(itemId, leftHand);
-        Mat4 display = matTranslate(0.0f, 0.0f, 0.0f);
-        if (xf.valid) {
-            float tx = xf.translation[0], ty = xf.translation[1], tz = xf.translation[2];
-            float rx = xf.rotation[0], ry = xf.rotation[1], rz = xf.rotation[2];
-            if (leftHand) {
-                tx = -tx;
-                ry = -ry;
-                rz = -rz;
-            }
-            display = matTranslate(tx / 16.0f, ty / 16.0f, tz / 16.0f);
-            const Mat4 rotation = matMultiply(
-                matMultiply(matRotateX(rx), matRotateY(ry)), matRotateZ(rz));
-            display = matMultiply(display, rotation);
-            display = matMultiply(display,
-                                  matScale(xf.scale[0], xf.scale[1], xf.scale[2]));
-        }
-        // Java op order (each post-multiplied op applies earlier to the
-        // vertex): sneak translate, Rx(-90), Ry(180), hand offset, display
-        // transform, then the -0.5 item-model centering.
-        Mat4 tail = matTranslate(0.0f, 0.0f, 0.0f);
-        if (sneaking) tail = matMultiply(tail, matTranslate(0.0f, 0.2f, 0.0f));
-        tail = matMultiply(tail, matRotateX(-90.0f));
-        tail = matMultiply(tail, matRotateY(180.0f));
-        tail = matMultiply(tail,
-            matTranslate(leftHand ? -1.0f / 16.0f : 1.0f / 16.0f, 0.125f, -0.625f));
-        tail = matMultiply(tail, display);
-        tail = matMultiply(tail, matTranslate(-0.5f, -0.5f, -0.5f));
-        const Mat4 mirror = matMultiply(matTranslate(0.0f, -0.5f, 0.0f),
-                                        matScale(1.0f, -1.0f, 1.0f));
-        tail = matMultiply(mirror, tail);
-        // Arm-swing angle matches buildAnimatedPlayerModel: rotatePart is
-        // called with -swingPitch (radians); matRotateX takes degrees.
-        constexpr float pi = 3.14159265358979323846f;
-        const float phase = limbAngle * 0.6662f;
-        const float armPitch = leftHand
-            ? std::cos(phase) * limbDistance
-            : std::cos(phase + pi) * limbDistance;
-        const float thetaDeg = -armPitch * 180.0f / pi;
-        const float shoulderX = (leftHand ? 5.0f : -5.0f) / 16.0f;
-        const float shoulderY = 30.0f / 16.0f;
-        Mat4 total = matTranslate(shoulderX, shoulderY, 0.0f);
-        total = matMultiply(total, matRotateX(thetaDeg));
-        total = matMultiply(total, tail);
-
-        auto drawItemPass = [&](std::vector<float>& verts, const std::string& tex) {
-            if (verts.empty() || tex.empty()) return;
-            transformItemVertices(verts, 0, total);
-            transformModelToWorld(verts, x, y, z, yaw);
-            if (!textures_->getTexture(tex)) {
-                if (failedTextures_.count(tex)) return;
+    constexpr GLsizei stride = static_cast<GLsizei>(8 * sizeof(float));
+    glEnableVertexAttribArray(0);
+    glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, stride, nullptr);
+    glEnableVertexAttribArray(1);
+    glVertexAttribPointer(1, 2, GL_FLOAT, GL_FALSE, stride,
+                          reinterpret_cast<const void*>(3 * sizeof(float)));
+    glEnableVertexAttribArray(2);
+    glVertexAttribPointer(2, 3, GL_FLOAT, GL_FALSE, stride,
+                          reinterpret_cast<const void*>(5 * sizeof(float)));
+    glEnable(GL_BLEND);
+    glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+    for (auto& pass : passes) {
+        if (pass.required) {
+            if (!textures_->getTexture(pass.texture))
+                textures_->loadTexture(pass.texture);
+        } else {
+            if (!textures_->getTexture(pass.texture)) {
+                if (failedTextures_.count(pass.texture)) continue;
                 try {
-                    textures_->loadTexture(tex);
+                    textures_->loadTexture(pass.texture);
                 } catch (...) {
-                    failedTextures_.insert(tex);
-                    return;
+                    failedTextures_.insert(pass.texture);
+                    continue;
                 }
             }
-            textures_->bindTexture(tex);
-            drawVertices(verts);
-        };
-        if (texturesFor.sprite) {
-            std::vector<float> quad;
-            appendUnitItemQuad(quad);
-            drawItemPass(quad, texturesFor.top);
-            return;
         }
-        std::vector<float> caps, sides;
-        appendUnitItemCube(caps, sides);
-        drawItemPass(sides, texturesFor.side);
-        drawItemPass(caps, texturesFor.top);
-    };
-    if (mainHandItem != 0) drawHeldItem(mainHandItem, false);
-    if (offHandItem != 0) drawHeldItem(offHandItem, true);
+        textures_->bindTexture(pass.texture);
+        glBufferData(GL_ARRAY_BUFFER,
+                     static_cast<GLsizeiptr>(pass.verts.size() * sizeof(float)),
+                     pass.verts.data(), GL_STREAM_DRAW);
+        glDrawArrays(GL_TRIANGLES, 0, static_cast<GLsizei>(pass.verts.size() / 8));
+    }
+    glDisable(GL_BLEND);
     glBindVertexArray(0);
 }
 

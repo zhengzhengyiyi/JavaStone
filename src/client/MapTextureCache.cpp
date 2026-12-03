@@ -14,10 +14,12 @@ std::mutex g_mutex;
 std::unordered_map<int, MapStateData> g_maps;
 std::unordered_set<int> g_generated;
 
-// MaterialColor RGB values (ids 0-51 from net.minecraft.block.MaterialColor;
-// 52-63 are undefined in 1.14 and never sent by servers).
+// MaterialColor RGB values (ids 0-63; ids 52-63 are undefined in 1.14 and
+// never sent by servers). Index 0 is AIR — map bytes encode
+// materialId*4 + shade, so COLORS[id] must line up with Java's table.
 constexpr std::uint32_t kMaterialColors[64] = {
-    0x7FB238, 0xF7E9A3, 0xC7C7C7, 0xFF0000, 0xA0A0FF, 0xA7A7A7, 0x007C00,
+    0x000000, 0x7FB238, 0xF7E9A3, 0xC7C7C7, 0xFF0000, 0xA0A0FF, 0xA7A7A7,
+    0x007C00,
     0xFFFFFF, 0xA4A8B8, 0x976D4D, 0x707070, 0x4040FF, 0x8F7748, 0xFFFCF5,
     0xD87F33, 0xB24CD8, 0x6699D8, 0xE5E533, 0x7FCC19, 0xF27FA5, 0x4C4C4C,
     0x999999, 0x4C7F99, 0x7F3FB2, 0x334CB2, 0x664C33, 0x667F33, 0x993333,

@@ -1,5 +1,6 @@
 #include "client/gui/hud/InGameHud.h"
 #include "client/MapTextureCache.h"
+#include "client/gui/screen/ingame/AbstractInventoryScreen.h"
 #include "block/Blocks.h"
 #include "inventory/ItemRegistry.h"
 #include "item/Item.h"
@@ -54,6 +55,10 @@ void InGameHud::render(const DrawContext& context, int screenWidth, int screenHe
     }
     // Java InGameHud.renderBossBar — boss bars stack at the top center.
     renderBossBars(context, screenWidth, screenHeight);
+    // Java InGameHud.renderScoreboardSidebar — objective scores, right edge.
+    renderScoreboardSidebar(context, screenWidth, screenHeight);
+    // Java ToastManager — queued advancement-earned toasts, top-right.
+    renderAdvancementToasts(context, screenWidth, screenHeight);
     // Java InGameHud.renderStatusBars — survival/adventure only.
     if (statusBarsVisible_) {
         renderStatusBars(context, screenWidth, screenHeight);
@@ -175,6 +180,100 @@ void InGameHud::renderBossBars(const DrawContext& context, int screenWidth, int 
     }
 }
 
+void InGameHud::renderScoreboardSidebar(const DrawContext& context,
+                                        int screenWidth, int screenHeight) {
+    // Port of Java InGameHud.renderScoreboardSidebar: right-edge panel —
+    // objective display name as a centered title row, then one row per
+    // score with the entry name left and the value right-aligned. Hidden
+    // entirely when the server hasn't populated any scores.
+    if (scoreboardTitle_.empty() || scoreboardEntries_.empty() ||
+        !context.text || !context.textWidth || !context.fill) return;
+
+    constexpr int kScale = 2;
+    constexpr int kPadX = 4;
+    constexpr int kRowH = 18;
+    constexpr int kGap = 2;
+
+    struct Row {
+        std::string name;
+        std::string value;
+        bool title = false;
+    };
+    std::vector<Row> rows;
+    rows.push_back({scoreboardTitle_, {}, true});
+    for (const auto& entry : scoreboardEntries_) {
+        rows.push_back({entry.name, std::to_string(entry.score), false});
+    }
+
+    int maxWidth = 0;
+    for (const auto& row : rows) {
+        int w = context.textWidth(row.name, kScale);
+        if (!row.title) w += kPadX + context.textWidth(row.value, kScale);
+        maxWidth = std::max(maxWidth, w);
+    }
+    const int panelW = maxWidth + 2 * kPadX;
+    const int panelX = screenWidth - panelW - 4;
+    int y = 10;
+
+    for (const auto& row : rows) {
+        context.fill(panelX, y, panelW, kRowH - kGap, 0x50000000u);
+        if (row.title) {
+            const int tw = context.textWidth(row.name, kScale);
+            context.text(row.name, panelX + (panelW - tw) / 2, y + 1,
+                         0xFFFFFFFFu, false, kScale);
+        } else {
+            context.text(row.name, panelX + kPadX, y + 1,
+                         0xFFFFFFFFu, false, kScale);
+            const int vw = context.textWidth(row.value, kScale);
+            context.text(row.value, panelX + panelW - kPadX - vw, y + 1,
+                         0xFFFFFFFFu, false, kScale);
+        }
+        y += kRowH;
+    }
+}
+
+void InGameHud::pushAdvancementToast(const inventory::ItemStack& icon,
+                                     const std::string& title) {
+    // Java ToastManager: toasts queue and each lives ~5s before fading.
+    constexpr std::size_t kMaxQueued = 5;
+    if (advancementToasts_.size() >= kMaxQueued) advancementToasts_.pop_front();
+    advancementToasts_.push_back({icon, title, nowMs()});
+}
+
+void InGameHud::renderAdvancementToasts(const DrawContext& context,
+                                        int screenWidth, int screenHeight) {
+    if (advancementToasts_.empty() || !context.text || !context.textWidth ||
+        !context.fill) return;
+
+    constexpr std::int64_t kLifetimeMs = 5000;
+    constexpr int kScale = 2;
+    constexpr int kPad = 6;
+    constexpr int kRowH = 26;
+    const std::int64_t now = nowMs();
+
+    int slot = 0;
+    for (auto it = advancementToasts_.begin(); it != advancementToasts_.end();) {
+        const std::int64_t age = now - it->startMs;
+        if (age >= kLifetimeMs) {
+            it = advancementToasts_.erase(it);
+            continue;
+        }
+        // Measure the title to size the toast like Java's text width.
+        const int textW = context.textWidth(it->title, kScale);
+        const int toastW = kPad * 2 + 18 + 4 + textW;
+        const int toastX = screenWidth - toastW - 8;
+        const int toastY = 6 + slot * (kRowH + 2);
+        context.fill(toastX, toastY, toastW, kRowH, 0xA0000000u);
+        context.fill(toastX, toastY, 1, kRowH, 0xFF804040u);
+        Client::Gui::Screens::InGame::AbstractInventoryScreen::drawItemIcon(
+            context, it->icon, toastX + kPad, toastY + (kRowH - 18) / 2, 18);
+        context.text(it->title, toastX + kPad + 18 + 4, toastY + (kRowH - 9 * kScale) / 2,
+                     0xFFFFFFFFu, false, kScale);
+        ++slot;
+        ++it;
+    }
+}
+
 void InGameHud::tick() {
     ++ticks_;
     // Java catches field_2033 up to the live health ~1s after the last change;
@@ -249,9 +348,14 @@ void InGameHud::renderHotbar(const DrawContext& context, int screenWidth, int sc
             }
             }
             
-            // Render item count if > 1
+            // Render item count if > 1 (scale-2 glyphs, bottom-right of icon)
             if (stack.count > 1 && context.text) {
-                context.text(std::to_string(stack.count), slotX + 30, slotY + 30, 0xFFFFFFFF, false, 1);
+                const std::string countText = std::to_string(stack.count);
+                const int countW = context.textWidth
+                    ? context.textWidth(countText, 2)
+                    : static_cast<int>(countText.size()) * 12;
+                context.text(countText, slotX + 48 - countW - 2, slotY + 22,
+                             0xFFFFFFFF, false, 2);
             }
         }
     }

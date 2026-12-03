@@ -10,6 +10,7 @@
 #include <chrono>
 #include <functional>
 #include <random>
+#include <string>
 #include <vector>
 
 namespace entity {
@@ -46,6 +47,14 @@ std::vector<PassiveAnimalSpawn> generateNetherMobSpawns(
 // End spawning (Java EndBiome MONSTER entries: enderman). Scans for
 // end_stone surface columns in the chunk's 16x256 block volume.
 std::vector<PassiveAnimalSpawn> generateEndMobSpawns(
+    std::int64_t worldSeed, int chunkX, int chunkZ,
+    const std::vector<std::uint16_t>& chunkBlocks);
+
+// Village spawning (Java VillageSiege/villager POI spawns, simplified):
+// chunks within ~2 chunks of a village structure start get 1-2 villagers;
+// chunks near the centre may also spawn an iron golem. The caller must
+// verify the chunk sits in a village-capable biome first.
+std::vector<PassiveAnimalSpawn> generateVillageSpawns(
     std::int64_t worldSeed, int chunkX, int chunkZ,
     const std::vector<std::uint16_t>& chunkBlocks);
 
@@ -107,6 +116,12 @@ public:
     void getFleeDirection(double& x, double& z) const { x = fleeDirX_; z = fleeDirZ_; }
     void onEatingGrass() { eatingGrassTimer_ = 40; }
     int getEatingGrassTimer() const { return eatingGrassTimer_; }
+
+    // Visual variant driven by EntityVariantS2CPacket — currently the
+    // villager profession texture suffix ("armorer", "nitwit", ...).
+    // Empty = default skin. Only meaningful for villagers.
+    void setVariant(const std::string& variant) { variant_ = variant; }
+    const std::string& getVariant() const { return variant_; }
 
     // Walk-cycle animation state, advanced once per tick from actual movement.
     void updateWalkAnimation();
@@ -179,6 +194,7 @@ private:
     bool dragonSitting_ = false;
     std::chrono::steady_clock::time_point dragonLastSample_{};
     std::chrono::steady_clock::time_point spawnTime_ = std::chrono::steady_clock::now();
+    std::string variant_;
 };
 
 } // namespace entity

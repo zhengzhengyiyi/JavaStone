@@ -56,6 +56,26 @@ std::string textureForItem(int itemId) {
     return {};
 }
 
+// Sphere-vs-frustum test on a column-major viewProjection (same math as
+// WorldRenderer's remote-player cull).
+bool isSphereVisible(const std::array<float, 16>& m,
+                     double cx, double cy, double cz, double radius) {
+    const float px = static_cast<float>(cx), py = static_cast<float>(cy),
+                pz = static_cast<float>(cz);
+    const float clipX = m[0] * px + m[4] * py + m[8] * pz + m[12];
+    const float clipY = m[1] * px + m[5] * py + m[9] * pz + m[13];
+    const float clipZ = m[2] * px + m[6] * py + m[10] * pz + m[14];
+    const float clipW = m[3] * px + m[7] * py + m[11] * pz + m[15];
+    if (clipW <= 0.0f) return false;
+    const float r = static_cast<float>(radius);
+    const float marginX = r * std::sqrt(m[0] * m[0] + m[4] * m[4] + m[8] * m[8]);
+    const float marginY = r * std::sqrt(m[1] * m[1] + m[5] * m[5] + m[9] * m[9]);
+    const float marginZ = r * std::sqrt(m[2] * m[2] + m[6] * m[6] + m[10] * m[10]);
+    return !(clipX < -clipW - marginX || clipX > clipW + marginX ||
+             clipY < -clipW - marginY || clipY > clipW + marginY ||
+             clipZ < -clipW - marginZ || clipZ > clipW + marginZ);
+}
+
 } // namespace
 
 ItemEntityRenderer::ItemEntityRenderer() = default;
@@ -86,12 +106,20 @@ void ItemEntityRenderer::initialize(const std::filesystem::path& assetRoot) {
 void ItemEntityRenderer::render(const std::array<float, 16>& viewProjection,
                                 const std::array<float, 3>& billboardRight,
                                 const std::array<float, 3>& billboardUp,
+                                double cameraX, double cameraY, double cameraZ,
                                 const std::vector<std::shared_ptr<entity::ItemEntity>>& items) {
     if (!program_ || items.empty()) return;
 
-    // Group items by texture so each texture binds once per frame.
+    // Group items by texture so each texture binds once per frame. Drop
+    // items outside the frustum or beyond 96 blocks (sub-pixel billboards).
     std::unordered_map<std::string, std::vector<const entity::ItemEntity*>> groups;
     for (const auto& item : items) {
+        const double dx = item->getX() - cameraX;
+        const double dy = item->getY() - cameraY;
+        const double dz = item->getZ() - cameraZ;
+        if (dx * dx + dy * dy + dz * dz > 96.0 * 96.0) continue;
+        if (!isSphereVisible(viewProjection, item->getX(), item->getY() + 0.25,
+                             item->getZ(), 0.35)) continue;
         const std::string texture = textureForItem(item->getItemId());
         if (!texture.empty()) groups[texture].push_back(item.get());
     }

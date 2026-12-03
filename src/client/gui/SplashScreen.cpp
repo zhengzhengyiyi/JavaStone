@@ -102,18 +102,45 @@ void SplashScreen::render(const DrawContext& context, double mouseX, double mous
                      makeColor(255, 255, 255, 255));
     }
 
+    // Render the startup task list (what Minecraft is doing while loading).
+    if (context.text) {
+        const auto tasks = reloadMonitor_->getStartupTasks();
+        if (!tasks.empty()) {
+            constexpr int lineHeight = 10;
+            const int barY = screenHeight * 3 / 4;
+            int startY = screenHeight / 2 + 140;
+            const int needed = static_cast<int>(tasks.size()) * lineHeight;
+            if (startY + needed > barY - 14)
+                startY = barY - 14 - needed;
+            if (startY < screenHeight / 2 + 134)
+                startY = screenHeight / 2 + 134;
+            int index = 0;
+            for (const auto& task : tasks) {
+                const char* marker = task.state == Resource::StartupTask::State::Done ? "[x] "
+                    : task.state == Resource::StartupTask::State::Running ? "[>] " : "[ ] ";
+                const unsigned int color =
+                    task.state == Resource::StartupTask::State::Done ? 0xFF888888u :
+                    task.state == Resource::StartupTask::State::Running ? 0xFFFFFFFFu : 0xFF555555u;
+                context.text(std::string(marker) + task.name,
+                             screenWidth / 2, startY + index * lineHeight,
+                             color, true, 1);
+                ++index;
+            }
+        }
+    }
+
     // Update and render progress bar
     const float progress = reloadMonitor_->getProgress();
     smoothedProgress_ = smoothedProgress_ * 0.95f + progress * 0.05f;
 
     if (fadeTime < 1.0f) {
-        // renderProgressBar(context,
-        //                   screenWidth / 2 - 150,
-        //                   screenHeight * 3 / 4,
-        //                   screenWidth / 2 + 150,
-        //                   screenHeight * 3 / 4 + 10,
-        //                   smoothedProgress_,
-        //                   1.0f - clamp(fadeTime, 0.0f, 1.0f));
+        renderProgressBar(context,
+                          screenWidth / 2 - 150,
+                          screenHeight * 3 / 4,
+                          screenWidth / 2 + 150,
+                          screenHeight * 3 / 4 + 5,
+                          smoothedProgress_,
+                          1.0f - clamp(fadeTime, 0.0f, 1.0f));
     }
 
     // Remove overlay after fade out
@@ -133,19 +160,13 @@ void SplashScreen::render(const DrawContext& context, double mouseX, double mous
 
 void SplashScreen::renderProgressBar(const DrawContext& context, int minX, int minY, int maxX, int maxY,
                                     float progress, float fadeAmount) {
-    const int barWidth = static_cast<int>((maxX - minX - 2) * progress);
+    const int barWidth = static_cast<int>((maxX - minX - 2) * clamp(progress, 0.0f, 1.0f));
 
-    // Black border
-    const int borderAlpha = static_cast<int>((1.0f - fadeAmount) * 255.0f);
-    fillRectangle(context, minX - 1, minY - 1, maxX + 1, maxY + 1,
-                 makeColor(0, 0, 0, borderAlpha));
-
-    // White background
-    fillRectangle(context, minX, minY, maxX, maxY, makeColor(255, 255, 255, 255));
-
-    // White progress fill (same as background)
-    fillRectangle(context, minX + 1, minY + 1, minX + barWidth, maxY - 1,
-                 makeColor(255, 255, 255, 255));
+    // Dark border, dim track, bright fill — visible over the dark clear color.
+    fillRectangle(context, minX - 1, minY - 1, maxX + 1, maxY + 1, BLACK);
+    fillRectangle(context, minX, minY, maxX, maxY, makeColor(40, 40, 40, 255));
+    fillRectangle(context, minX + 1, minY + 1, minX + barWidth, maxY - 1, WHITE);
+    (void)fadeAmount;
 }
 
 void SplashScreen::registerLogoTexture(MinecraftClient* client) {

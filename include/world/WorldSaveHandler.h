@@ -28,7 +28,9 @@ struct SavedInventoryItem {
     int slot = -1;        // unified inventory index (0-35 main, 36-39 armor, 40 offhand)
     int itemId = 0;       // ItemRegistry id
     int count = 0;
+    int damage = 0;
     std::string identifier; // registry identifier, e.g. "minecraft:dirt"
+    std::string customName; // anvil rename (empty = default name)
 };
 
 struct SavedPlayerPosition {
@@ -41,6 +43,10 @@ struct SavedPlayerPosition {
     int selectedSlot = 0;
     // Java player-NBT Dimension id: 0=overworld, -1=nether, 1=end.
     int dimension = 0;
+    // Java player NBT experience fields (XpP/XpLevel/XpTotal).
+    float experienceProgress = 0.0f;
+    int experienceLevel = 0;
+    int totalExperience = 0;
     std::vector<SavedInventoryItem> inventory;
 };
 
@@ -58,6 +64,14 @@ struct SavedEntity {
     int itemId = 0;
     int count = 0;
     std::string itemIdentifier;
+    // Villager trading state (identifier == "minecraft:villager"), saved
+    // Java-style under a "VillagerData" compound.
+    bool villager = false;
+    int villagerType = 0;        // village::VillagerType
+    int villagerProfession = 0;  // village::VillagerProfession
+    int villagerLevel = 1;
+    int villagerExperience = 0;
+    std::vector<int> villagerOfferUses;
 };
 
 // One chest container's persisted contents (chests.dat per dimension).
@@ -66,6 +80,7 @@ struct SavedChestItem {
     int item = 0;
     int count = 0;
     int damage = 0;
+    std::string customName; // anvil rename (empty = default name)
 };
 struct SavedChest {
     int x = 0;
@@ -73,6 +88,23 @@ struct SavedChest {
     int z = 0;
     std::string lootTable;   // "chests/..." recorded at worldgen
     bool lootRolled = false; // true once the table has been rolled
+    std::vector<SavedChestItem> items;
+};
+
+// One furnace-family block entity's persisted state (furnaces.dat per
+// dimension). items uses the same {slot,item,count,damage} shape with
+// slots 0=input, 1=fuel, 2=output. type: 0=furnace 1=blast_furnace
+// 2=smoker — needed because the block state alone doesn't distinguish
+// which cooking recipe set applies after a reload.
+struct SavedFurnace {
+    int x = 0;
+    int y = 0;
+    int z = 0;
+    int type = 0;
+    int litTimeRemaining = 0;
+    int litTotalTime = 0;
+    int cookTime = 0;
+    int cookTimeTotal = 200;
     std::vector<SavedChestItem> items;
 };
 
@@ -137,6 +169,11 @@ public:
     // data in chunk NBT.
     bool saveChests(::world::Dimension dimension, const std::vector<SavedChest>& chests);
     std::vector<SavedChest> loadChests(::world::Dimension dimension) const;
+
+    // Furnace-family block entity persistence: <dim>/furnaces.dat holds
+    // every furnace's three slots plus burn/cook progress.
+    bool saveFurnaces(::world::Dimension dimension, const std::vector<SavedFurnace>& furnaces);
+    std::vector<SavedFurnace> loadFurnaces(::world::Dimension dimension) const;
 
     // Session lock methods
     void writeSessionLock();
