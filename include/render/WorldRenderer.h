@@ -6,12 +6,16 @@
 #include "render/PassiveAnimalRenderer.h"
 #include "render/ItemEntityRenderer.h"
 #include "render/ItemFrameRenderer.h"
+#include "render/EnchantBookRenderer.h"
+#include "render/ExplosionRenderer.h"
 #include "entity/PassiveAnimalEntity.h"
 
 #include <array>
 #include <filesystem>
 #include <memory>
 #include <string>
+#include <utility>
+#include <vector>
 
 namespace Render {
 
@@ -52,6 +56,11 @@ public:
     void markChunkDirty(int chunkX, int chunkZ);
     void refreshAllChunks();
     void setMipmaps(int levels);
+    // Transient explosion particles for this frame (set by the screen
+    // before render; cleared after use).
+    void setExplosionParticles(std::vector<ExplosionParticleView> particles) {
+        explosionParticles_ = std::move(particles);
+    }
     void render(std::shared_ptr<const network::WorldSnapshot> world, int width, int height,
                 const Render::RenderEnvironment& renderEnv,
                 double cameraX, double cameraY, double cameraZ, double cameraEyeHeight,
@@ -76,6 +85,9 @@ private:
     PassiveAnimalRenderer passiveAnimalRenderer_;
     ItemEntityRenderer itemEntityRenderer_;
     ItemFrameRenderer itemFrameRenderer_;
+    EnchantBookRenderer enchantBookRenderer_;
+    ExplosionRenderer explosionRenderer_;
+    std::vector<ExplosionParticleView> explosionParticles_;
     unsigned int selectionVertexArray_ = 0;
     unsigned int selectionVertexBuffer_ = 0;
     bool initialized_ = false;

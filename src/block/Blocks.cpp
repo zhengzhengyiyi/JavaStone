@@ -10,6 +10,7 @@
 #include <stdexcept>
 #include <system_error>
 #include <unordered_map>
+#include <unordered_set>
 
 namespace block {
 
@@ -672,11 +673,45 @@ const std::vector<std::array<float, 6>>& Blocks::collisionShapes(std::uint16_t i
             if (type == "top")      shapes.push_back({0, 0.5f, 0, 1, 1, 1});
             else if (type == "double") shapes.push_back({0, 0, 0, 1, 1, 1});
             else                    shapes.push_back({0, 0, 0, 1, 0.5f, 1});
+        } else if (nameEndsWith(shortName, "_bed")) {
+            // Java BedBlock outline: a 3-9px mattress slab plus two 3px
+            // legs on the half's outer corners.
+            const float top = 3.0f / 16.0f;
+            const float bottom = 9.0f / 16.0f;
+            const float leg = 3.0f / 16.0f;
+            const float inset = 13.0f / 16.0f;
+            const std::string facing = propOf(props, "facing");
+            const bool foot = propOf(props, "part") != "head";
+            // `a` runs foot->head along the facing axis; `b` is the width.
+            // For each half the legs sit on the outer (non-shared) end.
+            const float a0 = foot ? 0.0f : inset;
+            const float a1 = foot ? leg : 1.0f;
+            shapes.push_back({0.0f, top, 0.0f, 1.0f, bottom, 1.0f});
+            for (const float b : {0.0f, inset}) {
+                if (facing == "north" || facing == "south") {
+                    const float z0 = facing == "south" ? a0 : 1.0f - a1;
+                    const float z1 = facing == "south" ? a1 : 1.0f - a0;
+                    shapes.push_back({b, 0.0f, z0, b + leg, leg, z1});
+                } else {
+                    const float x0 = facing == "east" ? a0 : 1.0f - a1;
+                    const float x1 = facing == "east" ? a1 : 1.0f - a0;
+                    shapes.push_back({x0, 0.0f, b, x1, leg, b + leg});
+                }
+            }
         } else if (def.name == "minecraft:end_portal_frame") {
             // Java: 13/16-tall slab plus the eye cube when filled.
             shapes.push_back({0, 0, 0, 1, 0.8125f, 1});
             if (propOf(props, "eye") == "true")
                 shapes.push_back({0.25f, 0.8125f, 0.25f, 0.75f, 1, 0.75f});
+        } else if (shortName == "grass_path" || shortName == "dirt_path" ||
+                   shortName == "farmland") {
+            // Java GrassPathBlock/FarmlandBlock.SHAPE = 15/16-tall slab;
+            // collision defaults to the outline shape in Java.
+            shapes.push_back({0.0f, 0.0f, 0.0f, 1.0f, 15.0f / 16.0f, 1.0f});
+        } else if (shortName == "soul_sand") {
+            // Java SoulSandBlock.COLLISION_SHAPE = 14/16 tall. Its outline
+            // shape stays a full cube (soul sand renders full height).
+            shapes.push_back({0.0f, 0.0f, 0.0f, 1.0f, 14.0f / 16.0f, 1.0f});
         } else if (def.solid) {
             shapes.push_back({0, 0, 0, 1, 1, 1});
         }
@@ -722,9 +757,15 @@ bool Blocks::isPlacementReplaceable(std::uint16_t id) {
     if (id == 0) return true;
     const BlockDefinition& def = fromRawId(id);
     if (def.fluid) return true;
-    // Java Material.isReplaceable(): every air variant is replaceable.
-    return def.name == "minecraft:air" || def.name == "minecraft:cave_air" ||
-           def.name == "minecraft:void_air";
+    // Java SnowBlock.canReplace: only a single snow layer is replaceable by
+    // a different item (stacking more snow is item-specific).
+    if (def.name == "minecraft:snow") {
+        const std::string key = stateKeyOf(static_cast<BlockId>(id));
+        const auto pos = key.find("layers=");
+        if (pos == std::string::npos) return true;
+        return std::atoi(key.c_str() + pos + 7) <= 1;
+    }
+    return materialIsReplaceable(def.name);
 }
 
 std::string Blocks::getName(BlockId id) {
@@ -735,6 +776,56 @@ float Blocks::getHardness(BlockId id) {
     // Attribute lookups delegate to the Block instance — the analogue of
     // Java's block.getHardness() reading AbstractBlock.Settings.
     return Block::forName(get(id).name)->getHardness();
+}
+
+namespace {
+
+// Java AbstractBlock.Settings.strength(hardness[, resistance]): the
+// single-argument form sets blast resistance == hardness, so the fallback
+// delegates to getHardness. This table covers the notable two-argument
+// registrations from Blocks.java plus fluids (100) and unbreakables
+// (3600000) that a hardness fallback cannot express.
+float blastResistanceOverride(const std::string& name) {
+    static const std::unordered_set<std::string> kUnbreakable = {
+        "minecraft:bedrock", "minecraft:barrier", "minecraft:end_portal",
+        "minecraft:end_portal_frame", "minecraft:command_block",
+        "minecraft:chain_command_block", "minecraft:repeating_command_block",
+        "minecraft:structure_block", "minecraft:jigsaw",
+    };
+    if (kUnbreakable.count(name)) return 3600000.0f;
+    if (name == "minecraft:obsidian" || name == "minecraft:crying_obsidian" ||
+        name == "minecraft:anvil" || name == "minecraft:chipped_anvil" ||
+        name == "minecraft:damaged_anvil") return 1200.0f;
+    if (name == "minecraft:ender_chest") return 600.0f;
+    if (name == "minecraft:end_stone") return 9.0f;
+    static const std::unordered_set<std::string> kResistant6 = {
+        "minecraft:stone", "minecraft:granite", "minecraft:polished_granite",
+        "minecraft:diorite", "minecraft:polished_diorite",
+        "minecraft:andesite", "minecraft:polished_andesite",
+        "minecraft:cobblestone", "minecraft:mossy_cobblestone",
+        "minecraft:stone_bricks", "minecraft:mossy_stone_bricks",
+        "minecraft:cracked_stone_bricks", "minecraft:chiseled_stone_bricks",
+        "minecraft:bricks", "minecraft:nether_bricks",
+        "minecraft:purpur_block", "minecraft:prismarine",
+        "minecraft:prismarine_bricks", "minecraft:dark_prismarine",
+        "minecraft:coal_block", "minecraft:iron_block",
+        "minecraft:gold_block", "minecraft:diamond_block",
+        "minecraft:emerald_block", "minecraft:lapis_block",
+    };
+    if (kResistant6.count(name)) return 6.0f;
+    return -1.0f;
+}
+
+} // namespace
+
+float Blocks::getBlastResistance(std::uint16_t rawId) {
+    const BlockDefinition& def = fromRawId(rawId);
+    // Java Fluid.getBlastResistance: water and lava both report 100.
+    if (def.fluid) return 100.0f;
+    const float override = blastResistanceOverride(def.name);
+    if (override >= 0.0f) return override;
+    return std::max(0.0f,
+                    getHardness(static_cast<BlockId>(rawId)));
 }
 
 bool Blocks::isOpaque(BlockId id) { return get(id).solid; }

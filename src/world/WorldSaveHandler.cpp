@@ -293,6 +293,8 @@ public:
                                     entity.count = v;
                                 } else if (itemType == 8 && itemField == "item") {
                                     if (!readString(entity.itemIdentifier)) return false;
+                                } else if (itemType == 8 && itemField == "enchants") {
+                                    if (!readString(entity.itemEnchants)) return false;
                                 } else if (!skipPayload(itemType)) {
                                     return false;
                                 }
@@ -472,6 +474,16 @@ private:
                     if (!readInt(item.damage)) return false;
                 } else if (childType == 8 && field == "customName") {
                     if (!readString(item.customName)) return false;
+                } else if (childType == 8 && field == "enchants") {
+                    if (!readString(item.enchants)) return false;
+                } else if (childType == 8 && field == "bookPages") {
+                    if (!readString(item.bookPages)) return false;
+                } else if (childType == 8 && field == "bookTitle") {
+                    if (!readString(item.bookTitle)) return false;
+                } else if (childType == 8 && field == "bookAuthor") {
+                    if (!readString(item.bookAuthor)) return false;
+                } else if (childType == 3 && field == "bookGeneration") {
+                    if (!readInt(item.bookGeneration)) return false;
                 } else if (!skipPayload(childType)) {
                     return false;
                 }
@@ -526,6 +538,16 @@ private:
                     if (!readString(item.identifier)) return false;
                 } else if (childType == 8 && field == "customName") {
                     if (!readString(item.customName)) return false;
+                } else if (childType == 8 && field == "enchants") {
+                    if (!readString(item.enchants)) return false;
+                } else if (childType == 8 && field == "bookPages") {
+                    if (!readString(item.bookPages)) return false;
+                } else if (childType == 8 && field == "bookTitle") {
+                    if (!readString(item.bookTitle)) return false;
+                } else if (childType == 8 && field == "bookAuthor") {
+                    if (!readString(item.bookAuthor)) return false;
+                } else if (childType == 3 && field == "bookGeneration") {
+                    if (!readInt(item.bookGeneration)) return false;
                 } else if (!skipPayload(childType)) {
                     return false;
                 }
@@ -1020,6 +1042,26 @@ void writePlayerNbt(NbtWriter& writer, const std::string& playerUuid,
             writer.tag(8, "customName");
             writer.string(item.customName);
         }
+        if (!item.enchants.empty()) {
+            writer.tag(8, "enchants");
+            writer.string(item.enchants);
+        }
+        if (!item.bookPages.empty()) {
+            writer.tag(8, "bookPages");
+            writer.string(item.bookPages);
+        }
+        if (!item.bookTitle.empty()) {
+            writer.tag(8, "bookTitle");
+            writer.string(item.bookTitle);
+        }
+        if (!item.bookAuthor.empty()) {
+            writer.tag(8, "bookAuthor");
+            writer.string(item.bookAuthor);
+        }
+        if (item.bookGeneration != 0) {
+            writer.tag(3, "bookGeneration");
+            writer.intValue(item.bookGeneration);
+        }
         writer.endCompound();
     }
 }
@@ -1356,6 +1398,10 @@ std::vector<std::uint8_t> writeEntityChunkNbt(int chunkX, int chunkZ,
                 nbt.tag(8, "item");
                 nbt.string(e.itemIdentifier);
             }
+            if (!e.itemEnchants.empty()) {
+                nbt.tag(8, "enchants");
+                nbt.string(e.itemEnchants);
+            }
             nbt.endCompound();
         }
         nbt.endCompound();
@@ -1395,6 +1441,21 @@ std::vector<std::uint8_t> writeChestsNbt(const std::vector<SavedChest>& chests) 
             if (!item.customName.empty()) {
                 nbt.tag(8, "customName"); nbt.string(item.customName);
             }
+            if (!item.enchants.empty()) {
+                nbt.tag(8, "enchants"); nbt.string(item.enchants);
+            }
+            if (!item.bookPages.empty()) {
+                nbt.tag(8, "bookPages"); nbt.string(item.bookPages);
+            }
+            if (!item.bookTitle.empty()) {
+                nbt.tag(8, "bookTitle"); nbt.string(item.bookTitle);
+            }
+            if (!item.bookAuthor.empty()) {
+                nbt.tag(8, "bookAuthor"); nbt.string(item.bookAuthor);
+            }
+            if (item.bookGeneration != 0) {
+                nbt.tag(3, "bookGeneration"); nbt.intValue(item.bookGeneration);
+            }
             nbt.endCompound();
         }
         nbt.endCompound();
@@ -1431,6 +1492,21 @@ std::vector<std::uint8_t> writeFurnacesNbt(const std::vector<SavedFurnace>& furn
             nbt.tag(3, "damage"); nbt.intValue(item.damage);
             if (!item.customName.empty()) {
                 nbt.tag(8, "customName"); nbt.string(item.customName);
+            }
+            if (!item.enchants.empty()) {
+                nbt.tag(8, "enchants"); nbt.string(item.enchants);
+            }
+            if (!item.bookPages.empty()) {
+                nbt.tag(8, "bookPages"); nbt.string(item.bookPages);
+            }
+            if (!item.bookTitle.empty()) {
+                nbt.tag(8, "bookTitle"); nbt.string(item.bookTitle);
+            }
+            if (!item.bookAuthor.empty()) {
+                nbt.tag(8, "bookAuthor"); nbt.string(item.bookAuthor);
+            }
+            if (item.bookGeneration != 0) {
+                nbt.tag(3, "bookGeneration"); nbt.intValue(item.bookGeneration);
             }
             nbt.endCompound();
         }

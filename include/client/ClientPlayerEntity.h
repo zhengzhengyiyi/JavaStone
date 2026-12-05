@@ -4,6 +4,8 @@
 #include "entity/PlayerEntity.h"
 #include "util/math/Box.h"
 
+#include <chrono>
+
 namespace client {
 
 class IntegratedClient;
@@ -37,6 +39,12 @@ public:
     bool isOnGround() const;
     bool isSprinting() const;
     bool isSneaking() const;
+    // Java PlayerEntity.lastAttackedTicks + getAttackCooldownProgress:
+    // client-side prediction of the attack-charge meter shown by the
+    // crosshair/hotbar attack indicator. attackSpeed is the held item's
+    // ATTACK_SPEED attribute (combatAttributesForItem).
+    void noteAttack();
+    float attackCooldownProgress(float attackSpeed) const;
     // Java LivingEntity.hurtTime: red damage flash while > 0. Set by
     // EntityStatusS2CPacket hurt statuses or a HealthUpdate health drop;
     // tickHurtTime counts it down once per client tick.
@@ -79,6 +87,9 @@ private:
     int hurtTime_ = 0;
     // Java LivingEntity.handSwingTicks: >0 while the arm swing anim plays.
     int handSwingTicks_ = 0;
+    // Java PlayerEntity.lastAttackedTicks (steady-clock equivalent).
+    std::chrono::steady_clock::time_point lastAttackTime_{};
+    bool hasAttacked_ = false;
     float limbAngle_ = 0.0f;
     float limbDistance_ = 0.0f;
     double lastReportedX_ = 0.0;

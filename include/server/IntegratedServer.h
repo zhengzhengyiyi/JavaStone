@@ -100,6 +100,12 @@ private:
     void respawnPlayer();
     // Java LivingEntity.baseTick: drowning air supply + suffocation damage.
     void tickPlayerVitals();
+    // Java ServerLevel.tickTime: advances the Overworld day/night cycle
+    // (worldAge + timeOfDay) and pushes WorldTimeUpdateS2CPacket.
+    void tickWorldTime();
+    // Java ServerPlayerEntity.trySleep: beds in the Overworld set the
+    // respawn point and, at night, skip to the next morning.
+    void trySleepBed(int x, int y, int z);
     void syncVitalsIfChanged();
     void sendVitalsUpdate();
     // Java PlayerEntity experience: fractional bar progress + level +
@@ -109,8 +115,14 @@ private:
     void sendExperienceUpdate();
     static int nextLevelExperience(int level);
     void sendInventorySync();
-    bool handleAnimalAttack(int entityId, float damage, float knockbackX, float knockbackZ,
-                            bool critical, bool strong, bool sprintKnockback);
+    // Java PlayerEntity.attack(entity): computes attack-cooldown progress
+    // from the held item's attack speed, weapon/enchantment damage,
+    // crits, knockback, sweep attacks and fire aspect, then applies it.
+    bool handleAnimalAttack(int entityId);
+    // Java ItemCooldownManager: itemId -> steady-clock end time. Entries
+    // expire lazily; setItemCooldown pushes CooldownUpdateS2CPacket.
+    void setItemCooldown(int itemId, std::chrono::steady_clock::time_point end);
+    bool isItemOnCooldown(int itemId) const;
     void sendBlockUpdate(int x, int y, int z, std::uint16_t blockState,
                          ::world::Dimension dimension);
     // Java: LivingEntity.applyArmorToDamage — shared by vitals/fall damage.
@@ -121,6 +133,11 @@ private:
     void dropItemStack(int itemId, int count, double x, double y, double z);
     void dropBlockLoot(std::uint16_t blockState, double x, double y, double z);
     void dropEntityLoot(const std::string& entityName, double x, double y, double z);
+    // Java World.createExplosion: destroys blocks in the blast radius
+    // without drops (Explosion.DestructionType.DESTROY), applies knockback
+    // + damage to the player, and sends ExplosionS2CPacket so the client
+    // spawns particles and adds the velocity.
+    void explodeAt(double x, double y, double z, float power);
     void tickDroppedItems();
     // Java MobSpawnerBaseLogic: monster_spawner blocks near the player
     // periodically spawn mobs (zombie pigman in the Nether, pig elsewhere).
@@ -203,6 +220,33 @@ private:
     bool craftingOpen_ = false;
     std::array<inventory::ItemStack, 9> craftingGrid_{};
     inventory::ItemStack craftingResult_;
+    // Enchanting-table container (Java EnchantingTableContainer +
+    // EnchantingTableBlockEntity): two slots (item + lapis lazuli) and
+    // three offers regenerated whenever the item changes. The seed is
+    // per-player like Java's PlayerEntity.enchantmentTableSeed and is
+    // rerolled after every successful enchant.
+    void openEnchanting(::world::Dimension dimension, int x, int y, int z);
+    void handleSetEnchantingSlot(int slot, const inventory::ItemStack& stack);
+    void handleEnchantItem(int buttonIndex);
+    void handleBookUpdate(const inventory::ItemStack& book, bool signedBook,
+                          int hand, const std::string& playerName);
+    void sendEnchantingUpdate();
+    void updateEnchantingOffers();
+    int countBookshelves(int x, int y, int z);
+    void dropEnchantingContents();
+    std::mutex enchantMutex_;
+    bool enchantOpen_ = false;
+    int enchantX_ = 0;
+    int enchantY_ = 0;
+    int enchantZ_ = 0;
+    ::world::Dimension enchantDimension_ = ::world::Dimension::Overworld;
+    inventory::ItemStack enchantItem_;
+    inventory::ItemStack enchantLapis_;
+    int enchantSeed_ = 0;          // player enchantmentTableSeed
+    int enchantBookshelves_ = 0;
+    int enchantPower_[3] = {0, 0, 0};
+    int enchantId_[3] = {-1, -1, -1};
+    int enchantLevel_[3] = {-1, -1, -1};
     int craftingX_ = 0, craftingY_ = 0, craftingZ_ = 0;
     // Player-inventory 2x2 crafting grid (always live, like Java's
     // PlayerContainer.craftingInventory). SetCraftingSlot slots 9-12 map
@@ -285,6 +329,9 @@ private:
     std::optional<Math::Vec3d> findJobSite(double x, double y, double z,
                                          double maxDist);
     bool claimJobSite(int entityId, const Math::Vec3d& pos);
+    // Java DoorBlock.setOpen used by villager AI: flips "open" on both
+    // halves of the wooden door at (x,y,z). False for non-doors/iron.
+    bool setDoorOpenState(int x, int y, int z, bool open);
     // Java Block.updateComparators/pressure plates: every 10 ticks scan
     // plates near the player and flip their "powered" state on entity
     // overlap, powering adjacent doors/trapdoors/fence gates.
@@ -366,6 +413,11 @@ private:
     int netherSpawnY_ = -1;
     int netherSpawnZ_ = 0;
     std::int64_t worldSeed_ = 0;
+    // Java ServerLevelData: total world age and the Overworld's
+    // time-of-day (0..24000, 0 = 06:00). Advanced once per animalLoop
+    // iteration (~20 TPS) and broadcast via WorldTimeUpdateS2CPacket.
+    std::int64_t worldAgeTicks_ = 0;
+    std::int64_t overworldTimeOfDay_ = 0;
     double playerX_ = 0.0;
     double playerY_ = 0.0;
     double playerZ_ = 0.0;
@@ -406,6 +458,16 @@ private:
     // contact; landing beyond 3 blocks deals fall damage.
     double fallDistance_ = 0.0;
     double prevPlayerY_ = 0.0;
+    // Java PlayerEntity.lastAttackedTicks equivalent: steady-clock time of
+    // the last melee attack, for getAttackCooldownProgress. Guarded by
+    // playerStateMutex_.
+    std::chrono::steady_clock::time_point lastAttackTime_{};
+    bool hasAttacked_ = false;
+    // Java ItemCooldownManager: item id -> cooldown end time (steady
+    // clock). Guarded by cooldownMutex_.
+    std::unordered_map<int, std::chrono::steady_clock::time_point>
+        itemCooldowns_;
+    mutable std::mutex cooldownMutex_;
     // Dropped item entities (loot). Entity ids start at kDroppedItemIdBase so
     // they never collide with animal ids; positions ride EntityPositionS2CPacket.
     // Each entry remembers its dimension so items freeze/simulate in the

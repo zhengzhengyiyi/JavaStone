@@ -49,6 +49,10 @@ struct AiContext {
     std::function<std::optional<Math::Vec3d>(double, double, double, double)>
         findJobSite;
     std::function<bool(int, const Math::Vec3d&)> claimJobSite;
+    // Java DoorInteractGoal/OpenDoorsTask: sets a wooden door's "open"
+    // state on both halves (iron doors excluded). Returns false when the
+    // block at (x,y,z) is not a wooden door.
+    std::function<bool(int, int, int, bool)> setDoorOpen;
 };
 
 } // namespace entity::ai

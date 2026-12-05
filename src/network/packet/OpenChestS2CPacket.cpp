@@ -1,4 +1,5 @@
 #include "network/packet/OpenChestS2CPacket.h"
+#include "network/ItemStackIO.h"
 #include "network/PacketByteBuf.h"
 
 namespace network::packet::s2c::play {
@@ -21,6 +22,7 @@ void OpenChestS2CPacket::read(PacketByteBuf& buf) {
         stack.count = buf.readVarInt();
         stack.damage = buf.readVarInt();
         stack.customName = buf.readString(32767);
+        readStackEnchants(buf, stack);
         items.push_back(stack);
     }
 }
@@ -40,6 +42,7 @@ void OpenChestS2CPacket::write(PacketByteBuf& buf) const {
         buf.writeVarInt(stack.count);
         buf.writeVarInt(stack.damage);
         buf.writeString(stack.customName, 32767);
+        writeStackEnchants(buf, stack);
     }
 }
 

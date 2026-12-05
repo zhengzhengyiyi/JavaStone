@@ -37,6 +37,10 @@ void GameRenderer::setMipmaps(int levels) {
     if (worldRenderer_) worldRenderer_->setMipmaps(levels);
 }
 
+void GameRenderer::setExplosionParticles(std::vector<ExplosionParticleView> particles) {
+    if (worldRenderer_) worldRenderer_->setExplosionParticles(std::move(particles));
+}
+
 void GameRenderer::render(std::shared_ptr<const network::WorldSnapshot> world, int width, int height,
                           const Render::RenderEnvironment& renderEnv,
                           double cameraX, double cameraY, double cameraZ, float cameraYaw, float cameraPitch,

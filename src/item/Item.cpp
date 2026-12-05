@@ -7,6 +7,7 @@
 #include "item/ArmorItem.h"
 #include "item/FlintAndSteelItem.h"
 #include "item/EyeOfEnderItem.h"
+#include "item/BookItem.h"
 #include "item/ToolItem.h"
 
 #include <algorithm>
@@ -62,6 +63,10 @@ std::unique_ptr<Item> Item::forDefinition(
         return std::make_unique<FlintAndSteelItem>(def.id);
     if (id == "minecraft:ender_eye")
         return std::make_unique<EyeOfEnderItem>(def.id);
+    if (id == "minecraft:writable_book")
+        return std::make_unique<WritableBookItem>(def.id);
+    if (id == "minecraft:written_book")
+        return std::make_unique<WrittenBookItem>(def.id);
     // Java ArmorItem: "<material>_<slot>" names. Protection values are
     // Java's ArmorMaterial.protectionAmounts per slot (head,chest,legs,feet)
     // and toughness from ArmorMaterial.toughness.

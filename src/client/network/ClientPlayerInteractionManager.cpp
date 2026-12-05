@@ -183,6 +183,10 @@ void ClientPlayerInteractionManager::syncSelectedSlot() {
     const int slot = inventory_->getSelectedSlot();
     if (slot != lastSelectedSlot_) {
         lastSelectedSlot_ = slot;
+        // Weapon swap restarts the attack-charge meter: the HUD indicator
+        // shows the new weapon charging and the first hit is uncharged
+        // (server resets its clock on UpdateSelectedSlotC2SPacket too).
+        player_.noteAttack();
         auto packet = std::make_shared<
             ::network::packet::c2s::play::UpdateSelectedSlotC2SPacket>();
         packet->selectedSlot = slot;
@@ -319,8 +323,15 @@ void ClientPlayerInteractionManager::doItemUse() {
             // fluids are replaceable — predict the placement.
             const bool targetAir =
                 block::Blocks::isPlacementReplaceable(targetId);
+            // Beds occupy two cells with facing/part state; the server
+            // resolves the real placement, so don't predict a single block.
+            const bool isBedItem = [&] {
+                const auto* def = inventory::ItemRegistry::byId(stack.item);
+                return def && def->block && def->block->size() >= 4 &&
+                    def->block->compare(def->block->size() - 4, 4, "_bed") == 0;
+            }();
             if (insideSnapshot && !intersectsPlayer && placeBlockId && targetAir &&
-                !isAdventure()) {
+                !isBedItem && !isAdventure()) {
                 // Java StatType.USED counts successful item uses, including
                 // block placement.
                 if (const auto* def = inventory::ItemRegistry::byId(stack.item))
@@ -363,14 +374,24 @@ void ClientPlayerInteractionManager::doItemUse() {
 // PlayerInteractItemC2SPacket for the given hand.
 void ClientPlayerInteractionManager::interactItem(int hand) {
     // Java StatType.USED: item use attempts count toward the held item.
+    inventory::ItemStack heldStack;
     if (inventory_) {
-        const inventory::ItemStack stack = hand == 0
+        heldStack = hand == 0
             ? inventory_->getMainHandStack()
             : inventory_->getSlotByIndex(inventory::PlayerInventory::OFFHAND_INDEX);
-        if (!stack.isEmpty()) {
-            if (const auto* def = inventory::ItemRegistry::byId(stack.item)) {
+        if (!heldStack.isEmpty()) {
+            if (const auto* def = inventory::ItemRegistry::byId(heldStack.item)) {
                 stat::record("used", def->identifier);
             }
+        }
+    }
+    // Java WritableBookItem.use -> openEditBookScreen: the client opens
+    // the editor locally for writable_book (written_book waits for the
+    // server's OpenWrittenBookS2CPacket instead).
+    if (bookEditorOpener_ && !heldStack.isEmpty()) {
+        if (const auto* def = inventory::ItemRegistry::byId(heldStack.item)) {
+            if (def->identifier == "minecraft:writable_book")
+                bookEditorOpener_(heldStack, hand);
         }
     }
     if (!sendPacket_) return;
@@ -427,6 +448,9 @@ void ClientPlayerInteractionManager::interactEntity(int hand,
 // Java ClientPlayerInteractionManager.attackEntity.
 void ClientPlayerInteractionManager::attackEntity(const EntityHitResult& target) {
     if (onEntityAttack_) onEntityAttack_(target.entityId);
+    // Java PlayerEntity.attack -> resetLastAttackedTicks: restart the
+    // client-side attack-charge meter for the HUD indicator.
+    player_.noteAttack();
     sendHandSwing(0);
     auto attack = std::make_shared<
         ::network::packet::c2s::play::PlayerInteractEntityC2SPacket>();
@@ -454,6 +478,9 @@ bool ClientPlayerInteractionManager::attackEntityIfCloserThanBlock() {
 
 void ClientPlayerInteractionManager::doAttack() {
     if (isSpectator()) return;
+    // Every left click restarts the charge meter for the HUD indicator —
+    // hits, misses and block starts alike.
+    player_.noteAttack();
     player_.swingHand();
     attackRepeatProgress_ = 0.0;
     if (attackEntityIfCloserThanBlock()) return;
@@ -632,6 +659,10 @@ void ClientPlayerInteractionManager::dropSelectedItem(bool dropAll) {
 // swaps main-hand and off-hand and the inventory sync confirms it.
 void ClientPlayerInteractionManager::swapHeldItems() {
     if (isSpectator()) return;
+    // F-key hand swap re-equips the main hand — restart the attack-charge
+    // meter so the indicator shows the new weapon charging (server resets
+    // its clock on SWAP_HELD_ITEMS too).
+    player_.noteAttack();
     sendBlockAction(
         ::network::packet::c2s::play::PlayerActionC2SPacket::Action::SWAP_HELD_ITEMS,
         Math::BlockPos(0, 0, 0), Math::Direction::DOWN);

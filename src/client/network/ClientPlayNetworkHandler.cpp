@@ -21,6 +21,9 @@
 #include "network/packet/CraftingResultS2CPacket.h"
 #include "network/packet/CraftingCursorS2CPacket.h"
 #include "network/packet/OpenMerchantS2CPacket.h"
+#include "network/packet/OpenEnchantingTableS2CPacket.h"
+#include "network/packet/OpenWrittenBookS2CPacket.h"
+#include "network/packet/CooldownUpdateS2CPacket.h"
 #include "network/packet/EntityVariantS2CPacket.h"
 #include "network/packet/ResourcePackSendS2CPacket.h"
 #include "network/packet/MapUpdateS2CPacket.h"
@@ -84,6 +87,8 @@ void ClientPlayNetworkHandler::handlePacket(const ::network::Packet& packet) {
         onGameStateChange(*gameState);
     } else if (auto entityDamage = dynamic_cast<const ::network::packet::s2c::play::EntityDamageS2CPacket*>(&packet)) {
         onEntityDamage(*entityDamage);
+    } else if (auto cooldown = dynamic_cast<const ::network::packet::s2c::play::CooldownUpdateS2CPacket*>(&packet)) {
+        onCooldownUpdate(*cooldown);
     } else if (auto entityPosition = dynamic_cast<const ::network::packet::s2c::play::EntityPositionS2CPacket*>(&packet)) {
         onEntityPosition(*entityPosition);
     } else if (auto entityVelocity = dynamic_cast<const ::network::packet::s2c::play::EntityVelocityS2CPacket*>(&packet)) {
@@ -197,8 +202,14 @@ void ClientPlayNetworkHandler::handlePacket(const ::network::Packet& packet) {
         if (craftingCursorCallback_) craftingCursorCallback_(*craftingCursor);
     } else if (auto openMerchant = dynamic_cast<const ::network::packet::s2c::play::OpenMerchantS2CPacket*>(&packet)) {
         if (openMerchantCallback_) openMerchantCallback_(*openMerchant);
+    } else if (auto openEnchant = dynamic_cast<const ::network::packet::s2c::play::OpenEnchantingTableS2CPacket*>(&packet)) {
+        if (openEnchantingCallback_) openEnchantingCallback_(*openEnchant);
+    } else if (auto openBook = dynamic_cast<const ::network::packet::s2c::play::OpenWrittenBookS2CPacket*>(&packet)) {
+        if (openWrittenBookCallback_) openWrittenBookCallback_(*openBook);
     } else if (auto entityVariant = dynamic_cast<const ::network::packet::s2c::play::EntityVariantS2CPacket*>(&packet)) {
         if (entityVariantCallback_) entityVariantCallback_(*entityVariant);
+    } else if (auto entityEmote = dynamic_cast<const ::network::packet::s2c::play::EntityEmoteS2CPacket*>(&packet)) {
+        if (entityEmoteCallback_) entityEmoteCallback_(*entityEmote);
     } else if (auto explosion = dynamic_cast<const ::network::packet::s2c::play::ExplosionS2CPacket*>(&packet)) {
         if (explosionCallback_) explosionCallback_(*explosion);
     } else if (auto unloadChunk = dynamic_cast<const ::network::packet::s2c::play::UnloadChunkS2CPacket*>(&packet)) {
@@ -348,6 +359,11 @@ void ClientPlayNetworkHandler::onEntityDamage(
     if (entityDamageCallback_) entityDamageCallback_(packet);
 }
 
+void ClientPlayNetworkHandler::onCooldownUpdate(
+    const ::network::packet::s2c::play::CooldownUpdateS2CPacket& packet) {
+    if (cooldownUpdateCallback_) cooldownUpdateCallback_(packet.itemId, packet.cooldown);
+}
+
 void ClientPlayNetworkHandler::onEntityPosition(
     const ::network::packet::s2c::play::EntityPositionS2CPacket& packet) {
     if (entityPositionCallback_) entityPositionCallback_(packet);
@@ -457,9 +473,24 @@ void ClientPlayNetworkHandler::setOpenMerchantCallback(
     openMerchantCallback_ = std::move(callback);
 }
 
+void ClientPlayNetworkHandler::setOpenEnchantingCallback(
+    std::function<void(const ::network::packet::s2c::play::OpenEnchantingTableS2CPacket&)> callback) {
+    openEnchantingCallback_ = std::move(callback);
+}
+
+void ClientPlayNetworkHandler::setOpenWrittenBookCallback(
+    std::function<void(const ::network::packet::s2c::play::OpenWrittenBookS2CPacket&)> callback) {
+    openWrittenBookCallback_ = std::move(callback);
+}
+
 void ClientPlayNetworkHandler::setEntityVariantCallback(
     std::function<void(const ::network::packet::s2c::play::EntityVariantS2CPacket&)> callback) {
     entityVariantCallback_ = std::move(callback);
+}
+
+void ClientPlayNetworkHandler::setEntityEmoteCallback(
+    std::function<void(const ::network::packet::s2c::play::EntityEmoteS2CPacket&)> callback) {
+    entityEmoteCallback_ = std::move(callback);
 }
 
 void ClientPlayNetworkHandler::setChatMessageCallback(std::function<void(const std::string&, const std::string&)> callback) {
@@ -502,6 +533,11 @@ void ClientPlayNetworkHandler::setGameModeCallback(std::function<void(int)> call
 void ClientPlayNetworkHandler::setEntityDamageCallback(
     std::function<void(const ::network::packet::s2c::play::EntityDamageS2CPacket&)> callback) {
     entityDamageCallback_ = std::move(callback);
+}
+
+void ClientPlayNetworkHandler::setCooldownUpdateCallback(
+    std::function<void(int itemId, int cooldown)> callback) {
+    cooldownUpdateCallback_ = std::move(callback);
 }
 
 void ClientPlayNetworkHandler::setEntityPositionCallback(

@@ -1,4 +1,5 @@
 #include "server/command/CommandManager.h"
+#include "server/command/ClearCommand.h"
 #include "server/command/SummonCommand.h"
 #include "util/Logger.h"
 
@@ -53,6 +54,13 @@ void CommandManager::init() {
         },
         [](const std::string& command, int cursorPos, const CommandSource& source) {
             return GiveCommand::suggest(command, cursorPos, source);
+        }});
+    commands.push_back({"clear", {}, "Clears items from a player",
+        [](const CommandSource& source, const std::vector<std::string>& arguments) {
+            return ClearCommand::execute(source, arguments);
+        },
+        [](const std::string& command, int cursorPos, const CommandSource& source) {
+            return ClearCommand::suggest(command, cursorPos, source);
         }});
     commands.push_back({"summon", {}, "Summons an entity",
         [](const CommandSource& source, const std::vector<std::string>& arguments) {

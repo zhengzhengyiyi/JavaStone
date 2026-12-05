@@ -1,0 +1,59 @@
+#include "network/ItemStackIO.h"
+#include "network/PacketByteBuf.h"
+
+#include <algorithm>
+
+namespace network {
+
+namespace {
+void writeList(PacketByteBuf& buf,
+               const std::vector<enchantment::Slot>& list) {
+    buf.writeVarInt(static_cast<int>(list.size()));
+    for (const auto& e : list) {
+        buf.writeVarInt(e.id);
+        buf.writeVarInt(e.level);
+    }
+}
+void readList(PacketByteBuf& buf,
+              std::vector<enchantment::Slot>& list) {
+    list.clear();
+    const int n = buf.readVarInt();
+    list.reserve(static_cast<std::size_t>(std::max(0, std::min(n, 64))));
+    for (int i = 0; i < n && i < 64; ++i) {
+        enchantment::Slot e;
+        e.id = buf.readVarInt();
+        e.level = buf.readVarInt();
+        if (e.id >= 0 && e.id < enchantment::COUNT && e.level > 0)
+            list.push_back(e);
+    }
+}
+} // namespace
+
+void writeStackEnchants(PacketByteBuf& buf, const inventory::ItemStack& stack) {
+    writeList(buf, stack.enchantments);
+    writeList(buf, stack.storedEnchantments);
+    // Book payload (writable_book/written_book NBT): page count + strings,
+    // title, author, generation. Empty for every other item — one varint.
+    buf.writeVarInt(static_cast<int>(stack.bookPages.size()));
+    for (const auto& page : stack.bookPages)
+        buf.writeString(page, 32767);
+    buf.writeString(stack.bookTitle, 32767);
+    buf.writeString(stack.bookAuthor, 32767);
+    buf.writeVarInt(stack.bookGeneration);
+}
+
+void readStackEnchants(PacketByteBuf& buf, inventory::ItemStack& stack) {
+    readList(buf, stack.enchantments);
+    readList(buf, stack.storedEnchantments);
+    stack.bookPages.clear();
+    const int pageCount = buf.readVarInt();
+    stack.bookPages.reserve(static_cast<std::size_t>(
+        std::max(0, std::min(pageCount, 128))));
+    for (int i = 0; i < pageCount && i < 128; ++i)
+        stack.bookPages.push_back(buf.readString(32767));
+    stack.bookTitle = buf.readString(32767);
+    stack.bookAuthor = buf.readString(32767);
+    stack.bookGeneration = buf.readVarInt();
+}
+
+} // namespace network

@@ -74,6 +74,13 @@ public:
     void setOnEntityAttack(std::function<void(int entityId)> fn) {
         onEntityAttack_ = std::move(fn);
     }
+    // Java ClientPlayerEntity.openEditBookScreen: right-clicking a
+    // writable_book opens the BookEditScreen for that hand. Wired by the
+    // in-game screen, which owns openScreen.
+    void setBookEditorOpener(
+        std::function<void(const inventory::ItemStack&, int hand)> fn) {
+        bookEditorOpener_ = std::move(fn);
+    }
 
     // --- Input actions (Java MinecraftClient.doItemUse / doAttack) ---
     void doItemUse();
@@ -150,6 +157,7 @@ private:
     std::function<void(int, int, int, std::uint16_t)> predictBlock_;
     std::function<std::optional<EntityHitResult>(double)> entityPicker_;
     std::function<void(int)> onEntityAttack_;
+    std::function<void(const inventory::ItemStack&, int)> bookEditorOpener_;
 
     // Java fields: currentBreakingPos / currentBreakingProgress /
     // breakingBlock / lastSelectedSlot.

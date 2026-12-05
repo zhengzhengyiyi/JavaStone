@@ -16,6 +16,8 @@ void EntityDamageS2CPacket::read(PacketByteBuf& buf) {
     critical = buf.readBoolean();
     strong = buf.readBoolean();
     sprintKnockback = buf.readBoolean();
+    sweep = buf.readBoolean();
+    damage = buf.readFloat();
 }
 
 void EntityDamageS2CPacket::write(PacketByteBuf& buf) const {
@@ -31,6 +33,8 @@ void EntityDamageS2CPacket::write(PacketByteBuf& buf) const {
     buf.writeBoolean(critical);
     buf.writeBoolean(strong);
     buf.writeBoolean(sprintKnockback);
+    buf.writeBoolean(sweep);
+    buf.writeFloat(damage);
 }
 
 } // namespace network::packet::s2c::play

@@ -162,11 +162,15 @@ void CraftingScreen::craft() {
     if (const auto* def = inventory::ItemRegistry::byId(match.result.item))
         stat::record("crafted", def->identifier, match.result.count);
 
+    // Java: the result can only be picked up if it stacks onto the
+    // cursor — different item/NBT on the cursor rejects the craft.
+    if (!cursorStack_.isEmpty() &&
+        !inventory::itemStackDataEqual(cursorStack_, match.result))
+        return;
     inventory::ItemStack carried = cursorStack_.isEmpty()
         ? match.result
-        : inventory::ItemStack(cursorStack_.item,
-                               cursorStack_.count + match.result.count,
-                               cursorStack_.damage);
+        : inventory::itemStackWithCount(
+              cursorStack_, cursorStack_.count + match.result.count);
     for (int i = 0; i < 9; ++i) {
         if (!match.consume[i] || grid_[i].isEmpty()) continue;
         if (grid_[i].count > 1) --grid_[i].count;

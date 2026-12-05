@@ -18,6 +18,8 @@ public:
     bool critical = false;
     bool strong = false;
     bool sprintKnockback = false;
+    bool sweep = false;
+    float damage = 0.0f;
 
     void read(PacketByteBuf& buf) override;
     void write(PacketByteBuf& buf) const override;

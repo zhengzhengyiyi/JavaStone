@@ -13,6 +13,7 @@
 #include "world/Dimension.h"
 #include "network/packet/PlayerActionC2SPacket.h"
 #include "network/packet/StatisticsS2CPacket.h"
+#include "network/packet/OpenEnchantingTableS2CPacket.h"
 #include "render/GameRenderer.h"
 #include "render/WorldRenderer.h"
 #include "inventory/PlayerInventory.h"
@@ -32,6 +33,7 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <random>
 #include <set>
 #include <string>
 #include <unordered_map>
@@ -44,7 +46,7 @@ namespace util { namespace math { class BlockPos; } }
 namespace client { class IntegratedClient; }
 namespace Client::Gui {
 
-namespace Screens::InGame { class CraftingScreen; class ChestScreen; class FurnaceScreen; class AnvilScreen; class MerchantScreen; class AbstractInventoryScreen; }
+namespace Screens::InGame { class CraftingScreen; class ChestScreen; class FurnaceScreen; class AnvilScreen; class MerchantScreen; class EnchantScreen; class AbstractInventoryScreen; }
 
 /**
  * The main in-game screen. Owns the GameRenderer and world snapshot, handles
@@ -185,6 +187,10 @@ private:
             int entityId = 0;
             std::string variant;
         };
+        struct EntityEmoteUpdate {
+            int entityId = 0;
+            std::string emote;
+        };
         struct InventorySlotUpdate {
             int slot = 0;
             inventory::ItemStack stack;
@@ -297,6 +303,14 @@ private:
             int experience = 0;
             std::vector<village::TradeOffer> offers;
         };
+        struct EnchantUpdate {
+            network::packet::s2c::play::OpenEnchantingTableS2CPacket packet;
+        };
+        // OpenWrittenBookS2CPacket: open BookScreen for the written_book
+        // in this hand.
+        struct OpenBookUpdate {
+            int hand = 0;
+        };
         struct RemotePlayerSpawnUpdate {
             int entityId = 0;
             std::string uuidHex;
@@ -325,6 +339,10 @@ private:
             double x = 0.0;
             double y = 0.0;
             double z = 0.0;
+            float radius = 0.0f;
+            float velX = 0.0f;
+            float velY = 0.0f;
+            float velZ = 0.0f;
         };
         struct ChunkUnloadUpdate {
             int chunkX = 0;
@@ -348,6 +366,7 @@ private:
         std::deque<DroppedItemSpawnUpdate> heldDroppedItemSpawns;
         std::deque<int> entityDespawnIds;
         std::deque<EntityVariantUpdate> entityVariantUpdates;
+        std::deque<EntityEmoteUpdate> entityEmoteUpdates;
         std::deque<InventorySlotUpdate> inventorySlotUpdates;
         std::deque<DroppedItemSpawnUpdate> droppedItemSpawns;
         std::deque<ItemFrameUpdate> itemFrameUpdates;
@@ -372,6 +391,8 @@ private:
         std::deque<CraftingResultUpdate> craftingResultUpdates;
         std::deque<CraftingCursorUpdate> craftingCursorUpdates;
         std::deque<MerchantUpdate> merchantUpdates;
+        std::deque<EnchantUpdate> enchantUpdates;
+        std::deque<OpenBookUpdate> openBookUpdates;
         std::deque<RemotePlayerSpawnUpdate> remotePlayerSpawns;
         std::deque<PlayerListUpdate> playerListUpdates;
         std::deque<EquipmentUpdate> equipmentUpdates;
@@ -401,6 +422,15 @@ private:
     void openChestScreen(const ChunkLoadQueue::OpenChestUpdate& update);
     void openCraftingScreen(const ChunkLoadQueue::OpenCraftingUpdate& update);
     void openMerchantScreen(const ChunkLoadQueue::MerchantUpdate& update);
+    void openEnchantScreen(const ChunkLoadQueue::EnchantUpdate& update);
+    void applyEnchantUpdates();
+    // Writable book (Java ClientPlayerEntity.openEditBookScreen): opens
+    // the BookEditScreen for a writable_book stack in the given hand.
+    void openBookEditScreen(const inventory::ItemStack& book, int hand);
+    // Written book (Java ClientPlayNetworkHandler.onOpenWrittenBook):
+    // opens the read-only BookScreen for the written_book in this hand.
+    void openWrittenBookScreen(int hand);
+    void applyOpenBookUpdates();
     void openDeathScreen();
     void maybeRechunk();
     void prepareSnapshot(int centerChunkX, int centerChunkZ, int radius);
@@ -429,6 +459,7 @@ private:
     void applyEntitySpawnUpdates();
     void applyEntityDespawnUpdates();
     void applyEntityVariantUpdates();
+    void applyEntityEmoteUpdates();
     void applyInventorySlotUpdates();
     void applyHeldItemUpdate();
     void applyDroppedItemSpawnUpdates();
@@ -538,6 +569,11 @@ private:
     // advances locally each tick (20 TPS) and is re-synced by
     // WorldTimeUpdateS2CPacket on real servers.
     double worldTimeTicks_ = 6000.0;
+    // Sleep overlay: set when a WorldTimeUpdate jumps the clock forward by
+    // thousands of ticks (bed sleep skips the night). Counts up in tick();
+    // -1 = hidden.
+    double sleepOverlayTicks_ = -1.0;
+    bool worldTimeSeen_ = false;
     float rainLevel_ = 0.0f, rainTarget_ = 0.0f;
     float thunderLevel_ = 0.0f, thunderTarget_ = 0.0f;
     std::int32_t ownEntityId_ = -1;
@@ -564,8 +600,18 @@ private:
         float yaw = 0.0f;
         float pitch = 0.0f;
         std::chrono::steady_clock::time_point lastUpdate{};
+        // Walk-anim helpers: displacement of the authoritative target
+        // itself (immune to client easing jitter), low-pass filtered.
+        double lx = 0.0, ly = 0.0, lz = 0.0;
+        bool primed = false;
+        double smoothSpeed = 0.0;
     };
     std::unordered_map<int, AnimalNetTarget> animalNetTargets_;
+    // Last frame time the per-frame net-target ease ran — renderWorld()
+    // eases server-driven animals toward their latest transform every
+    // rendered frame (tick() only runs at 20 Hz, which makes fast movers
+    // like the ender dragon visibly step between ticks).
+    std::chrono::steady_clock::time_point lastNetEaseTime_{};
     bool receivedEntityPositions_ = false;
     bool receivedEntitySpawns_ = false;
     std::unordered_set<int> serverSpawnedAnimalIds_;
@@ -683,6 +729,24 @@ private:
     std::unordered_set<std::string> skinFailed_;
     std::vector<Render::RemotePlayerView> renderableRemotePlayers_;
 
+    // Client-side explosion particles (Java ExplosionParticleManager):
+    // spawned from ExplosionS2CPacket, integrated per rendered frame,
+    // handed to GameRenderer as billboard views.
+    struct ExplosionParticleFx {
+        double x = 0.0, y = 0.0, z = 0.0;
+        double vx = 0.0, vy = 0.0, vz = 0.0;
+        float age = 0.0f;
+        float life = 1.0f;
+        float size0 = 0.5f, size1 = 1.0f;
+        int kind = 0; // 0 = blast (explosion_N frames), 1 = smoke (big_smoke_N)
+    };
+    std::vector<ExplosionParticleFx> explosionParticles_;
+    std::vector<Render::ExplosionParticleView> explosionViews_;
+    std::chrono::steady_clock::time_point lastExplosionFxTime_{};
+    std::mt19937 explosionRng_{std::random_device{}()};
+    void spawnExplosionParticles(double x, double y, double z, float radius);
+    void updateExplosionParticles();
+
     // Scoreboard state (Java ServerScoreboard/ScoreboardObjective): display
     // slots hold objective names ("" = none); objectives map name -> display
     // text (already §-formatted) + hearts flag; scores nest objective ->
@@ -711,6 +775,7 @@ private:
     // View-projection matrix captured during renderWorld() so nametags can
     // project world positions to screen space in render().
     Render::Camera::Matrix4 lastViewProjection_{};
+    double lastCamX_ = 0.0, lastCamY_ = 0.0, lastCamZ_ = 0.0;
     bool hasViewProjection_ = false;
     // Server-authoritative health; <=0 shows the Java-style death screen.
     float playerHealth_ = 20.0f;
@@ -737,6 +802,7 @@ private:
     // Live villager trading screen — server offer refreshes (level-ups,
     // used offers) update it in place via setOffers().
     std::weak_ptr<Client::Gui::Screens::InGame::MerchantScreen> merchantScreen_;
+    std::weak_ptr<Client::Gui::Screens::InGame::EnchantScreen> enchantScreen_;
     int containerSyncId_ = -1;
     std::int16_t containerTransactionId_ = 0;
     // Player container's 2x2 crafting grid (Java protocol, syncId 0 slots

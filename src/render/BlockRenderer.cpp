@@ -52,11 +52,16 @@ layout (location = 2) in vec3 blockTint;
 layout (location = 3) in vec2 lightLevel;
 uniform mat4 viewProjection;
 uniform vec2 uvOffset;
+uniform vec3 camPosHi;
+uniform vec3 camPosLo;
 out vec2 uv;
 out vec3 tint;
 out vec2 light;
 void main() {
-    gl_Position = viewProjection * vec4(position, 1.0);
+    // Camera-relative: viewProjection carries no translation, so subtract
+    // the camera (double-single) here to keep all math in small magnitudes.
+    vec3 rel = position - camPosHi - camPosLo;
+    gl_Position = viewProjection * vec4(rel, 1.0);
     uv = textureCoordinate + uvOffset;
     tint = blockTint;
     light = lightLevel;
@@ -116,10 +121,11 @@ void main() {
 )glsl";
 
 using Vec3 = std::array<float, 3>;
-bool isChunkVisible(const Camera::Matrix4& matrix, int chunkX, int chunkZ) {
-    const float minX = static_cast<float>(chunkX * 16);
+bool isChunkVisible(const Camera::Matrix4& matrix, int chunkX, int chunkZ,
+                    const CameraOffset& camOffset) {
+    const float minX = static_cast<float>(chunkX * 16) - camOffset.hi[0] - camOffset.lo[0];
     const float maxX = minX + 16.0f;
-    const float minZ = static_cast<float>(chunkZ * 16);
+    const float minZ = static_cast<float>(chunkZ * 16) - camOffset.hi[2] - camOffset.lo[2];
     const float maxZ = minZ + 16.0f;
     bool outsideLeft = true;
     bool outsideRight = true;
@@ -134,10 +140,11 @@ bool isChunkVisible(const Camera::Matrix4& matrix, int chunkX, int chunkZ) {
             const float z = zSide == 0 ? minZ : maxZ;
             for (int xSide = 0; xSide < 2; ++xSide) {
                 const float x = xSide == 0 ? minX : maxX;
-                const float clipX = matrix[0] * x + matrix[4] * y + matrix[8] * z + matrix[12];
-                const float clipY = matrix[1] * x + matrix[5] * y + matrix[9] * z + matrix[13];
-                const float clipZ = matrix[2] * x + matrix[6] * y + matrix[10] * z + matrix[14];
-                const float clipW = matrix[3] * x + matrix[7] * y + matrix[11] * z + matrix[15];
+                const float yRel = y - camOffset.hi[1] - camOffset.lo[1];
+                const float clipX = matrix[0] * x + matrix[4] * yRel + matrix[8] * z + matrix[12];
+                const float clipY = matrix[1] * x + matrix[5] * yRel + matrix[9] * z + matrix[13];
+                const float clipZ = matrix[2] * x + matrix[6] * yRel + matrix[10] * z + matrix[14];
+                const float clipW = matrix[3] * x + matrix[7] * yRel + matrix[11] * z + matrix[15];
                 outsideLeft &= clipX < -clipW;
                 outsideRight &= clipX > clipW;
                 outsideBottom &= clipY < -clipW;
@@ -385,6 +392,22 @@ void buildBlockAtlas(const std::filesystem::path& assetRoot) {
                 it->path().lexically_relative(blockDir).generic_string();
             // Nested dirs keep their relative subpath so lookup keys match
             // the "minecraft/textures/block/..." ids textureForMaterial emits.
+            if (!readPngRgba(it->path(), image)) continue;
+            images.push_back(std::move(image));
+        }
+    }
+    // Beds have no block textures in the assets — Java renders them from
+    // the 64x64 entity skin (textures/entity/bed/<color>.png). Chunk meshes
+    // sample the atlas for every material, so these must be packed too or
+    // atlasRectFor falls back to stone and beds render as rock.
+    const std::filesystem::path bedDir = assetRoot / "minecraft" / "textures" / "entity" / "bed";
+    if (std::filesystem::is_directory(bedDir)) {
+        for (std::filesystem::directory_iterator it(bedDir, ec), end;
+             it != end && !ec; it.increment(ec)) {
+            if (!it->is_regular_file(ec) ||
+                it->path().extension() != ".png") continue;
+            AtlasImage image;
+            image.path = "minecraft/textures/entity/bed/" + it->path().filename().string();
             if (!readPngRgba(it->path(), image)) continue;
             images.push_back(std::move(image));
         }
@@ -1387,6 +1410,10 @@ BlockRenderer::ChunkMeshData BlockRenderer::buildChunkMesh(
                                                      {0.78f,0.78f,0.78f}, {0.72f,0.72f,0.72f},
                                                      {0.86f,0.86f,0.86f}, {0.82f,0.82f,0.82f}}};
                 const std::string& blockName = defFor(block).name;
+                // Java renders EndPortalBlock through its block-entity
+                // renderer (animated layered portal quads), not a block
+                // model — skip it here; renderEndPortals draws it.
+                if (blockName == "minecraft:end_portal") continue;
                 const bool isSpruceLeaves = blockName == "minecraft:spruce_leaves";
                 const bool isBirchLeaves = blockName == "minecraft:birch_leaves";
                 const bool isBiomeTintedLeaves = blockName == "minecraft:oak_leaves" ||
@@ -2071,7 +2098,8 @@ void BlockRenderer::requestNextChunkMesh(
 
 void BlockRenderer::render(std::shared_ptr<const network::WorldSnapshot> worldSnapshot, int width, int height,
                            const RenderEnvironment& renderEnv, float cameraPitch,
-                           const Camera::Matrix4& viewProjection) {
+                           const Camera::Matrix4& viewProjection,
+                           const CameraOffset& camOffset) {
     if (!initialized_ || !worldSnapshot || !worldSnapshot->isValid() || width <= 0 || height <= 0) return;
     const network::WorldSnapshot& world = *worldSnapshot;
     // Light level granularity is baked into mesh vertices, so toggling
@@ -2123,6 +2151,8 @@ void BlockRenderer::render(std::shared_ptr<const network::WorldSnapshot> worldSn
     program_->use();
     program_->setUniform("blockTexture", 0);
     program_->setUniformMatrix4("viewProjection", viewProjection.data());
+    program_->setUniform3("camPosHi", camOffset.hi[0], camOffset.hi[1], camOffset.hi[2]);
+    program_->setUniform3("camPosLo", camOffset.lo[0], camOffset.lo[1], camOffset.lo[2]);
     program_->setUniform("useLighting", renderEnv.dynamicLighting ? 1.0f : 0.0f);
     program_->setUniform("skyAmbient",
         renderEnv.skyTimeEffects ? renderEnv.env.skyAmbient() : 1.0f);
@@ -2172,7 +2202,7 @@ void BlockRenderer::render(std::shared_ptr<const network::WorldSnapshot> worldSn
     visibleMeshes.reserve(chunkMeshes_.size());
     for (const auto& [chunkPos, gpuMesh] : chunkMeshes_) {
         if (gpuMesh.vertexBuffer == 0 ||
-            !isChunkVisible(viewProjection, chunkPos.first, chunkPos.second))
+            !isChunkVisible(viewProjection, chunkPos.first, chunkPos.second, camOffset))
             continue;
         visibleMeshes.push_back(&gpuMesh);
     }
@@ -2249,10 +2279,12 @@ void BlockRenderer::render(std::shared_ptr<const network::WorldSnapshot> worldSn
     glDisable(GL_BLEND);
     ShaderProgram::stopUsing();
     glDisable(GL_DEPTH_TEST);
-    renderBreakingOverlay(viewProjection);
+    renderEndPortals(worldSnapshot, viewProjection, camOffset);
+    renderBreakingOverlay(viewProjection, camOffset);
 }
 
-void BlockRenderer::renderBreakingOverlay(const Camera::Matrix4& viewProjection) {
+void BlockRenderer::renderBreakingOverlay(const Camera::Matrix4& viewProjection,
+                                          const CameraOffset& camOffset) {
     if (breakingStage_ < 0 || !textures_ || !program_) return;
     constexpr float expansion = 0.0025f;
     const float x0 = static_cast<float>(breakingX_) - expansion;
@@ -2281,6 +2313,8 @@ void BlockRenderer::renderBreakingOverlay(const Camera::Matrix4& viewProjection)
     program_->setUniform("materialOpacity", 1.0f);
     program_->setUniform2("uvOffset", 0.0f, 0.0f);
     program_->setUniformMatrix4("viewProjection", viewProjection.data());
+    program_->setUniform3("camPosHi", camOffset.hi[0], camOffset.hi[1], camOffset.hi[2]);
+    program_->setUniform3("camPosLo", camOffset.lo[0], camOffset.lo[1], camOffset.lo[2]);
     glBindVertexArray(breakingVertexArray_);
     glBindBuffer(GL_ARRAY_BUFFER, breakingVertexBuffer_);
     glBufferData(GL_ARRAY_BUFFER, static_cast<GLsizeiptr>(vertices.size() * sizeof(float)),
@@ -2310,6 +2344,203 @@ void BlockRenderer::renderBreakingOverlay(const Camera::Matrix4& viewProjection)
     glDisable(GL_DEPTH_TEST);
 }
 
+namespace {
+
+// java.util.Random replica — EndPortalBlockEntityRenderer seeds a Random
+// with 31100 once per portal, producing the same per-layer tint sequence
+// as Java.
+struct JavaRandom {
+    std::uint64_t seed = 0;
+    explicit JavaRandom(std::uint64_t s) { setSeed(s); }
+    void setSeed(std::uint64_t s) {
+        seed = (s ^ 0x5DEECE66DULL) & ((1ULL << 48) - 1);
+    }
+    std::uint32_t next(int bits) {
+        seed = (seed * 0x5DEECE66DULL + 0xBULL) & ((1ULL << 48) - 1);
+        return static_cast<std::uint32_t>(seed >> (48 - bits));
+    }
+    float nextFloat() { return next(24) * (1.0f / 16777216.0f); }
+};
+
+// EndPortalBlockEntityRenderer.method_3592 — layer count by distance².
+int endPortalLayerCount(double distSq) {
+    if (distSq > 36864.0) return 1;
+    if (distSq > 25600.0) return 3;
+    if (distSq > 16384.0) return 5;
+    if (distSq > 9216.0)  return 7;
+    if (distSq > 4096.0)  return 9;
+    if (distSq > 1024.0)  return 11;
+    if (distSq > 576.0)   return 13;
+    if (distSq > 256.0)   return 14;
+    return 15;
+}
+
+} // namespace
+
+void BlockRenderer::renderEndPortals(
+    const std::shared_ptr<const network::WorldSnapshot>& world,
+    const Camera::Matrix4& viewProjection, const CameraOffset& camOffset) {
+    if (!textures_ || !program_ || !world || !world->isValid()) return;
+    const double nowSec = std::chrono::duration<double>(
+        std::chrono::steady_clock::now().time_since_epoch()).count();
+    // Rescan the snapshot for portal blocks, throttled: revision bumps on
+    // every block/chunk update and a full scan is not cheap.
+    if (world->revision != endPortalScanRevision_ &&
+        nowSec - endPortalScanTime_ > 0.5) {
+        endPortalScanRevision_ = world->revision;
+        endPortalScanTime_ = nowSec;
+        endPortalPositions_.clear();
+        constexpr std::uint16_t portalId =
+            static_cast<std::uint16_t>(block::BlockId::END_PORTAL);
+        std::lock_guard<std::mutex> lock(*world->blocksMutex);
+        for (int z = 0; z < world->depth; ++z) {
+            for (int x = 0; x < world->width; ++x) {
+                for (int y = world->minY; y < world->minY + world->height; ++y) {
+                    if (world->blocks[(static_cast<std::size_t>(y - world->minY) *
+                                      world->depth + z) * world->width + x] == portalId)
+                        endPortalPositions_.push_back(
+                            {world->originX + x, y, world->originZ + z});
+                }
+            }
+        }
+    }
+    if (endPortalPositions_.empty()) return;
+
+    const double camX = camOffset.hi[0] + camOffset.lo[0];
+    const double camY = camOffset.hi[1] + camOffset.lo[1];
+    const double camZ = camOffset.hi[2] + camOffset.lo[2];
+    // Util.getMeasuringTimeMs() % 800000 / 800000 — the portal scroll phase.
+    const double phase = std::fmod(nowSec * 1000.0, 800000.0) / 800000.0;
+
+    std::vector<float> vertices;
+    vertices.reserve(endPortalPositions_.size() * 15 * 6 * 8);
+    // Opaque black base quads drawn under the additive layers — Java's
+    // portal reads as a black interior because the layer texture is
+    // mostly black; additive blending alone would show the world behind.
+    std::vector<float> blackVertices;
+    blackVertices.reserve(endPortalPositions_.size() * 6 * 8);
+    for (const auto& pos : endPortalPositions_) {
+        const double dx = pos[0] + 0.5 - camX;
+        const double dy = pos[1] + 0.5 - camY;
+        const double dz = pos[2] + 0.5 - camZ;
+        const int layers = endPortalLayerCount(dx * dx + dy * dy + dz * dz);
+        JavaRandom rng(31100);
+        const double h = pos[1] + 0.75; // method_3594() = 0.75
+        {
+            const Vec3 white{1.0f, 1.0f, 1.0f};
+            appendQuad(blackVertices, {{
+                {static_cast<float>(pos[0]),     static_cast<float>(h), static_cast<float>(pos[2] + 1)},
+                {static_cast<float>(pos[0] + 1), static_cast<float>(h), static_cast<float>(pos[2] + 1)},
+                {static_cast<float>(pos[0] + 1), static_cast<float>(h), static_cast<float>(pos[2])},
+                {static_cast<float>(pos[0]),     static_cast<float>(h), static_cast<float>(pos[2])}}},
+                white);
+        }
+        for (int l = 1; l <= layers; ++l) {
+            const float m = 2.0f / static_cast<float>(18 - l);
+            const float o = (rng.nextFloat() * 0.5f + 0.1f) * m;
+            const float p = (rng.nextFloat() * 0.5f + 0.4f) * m;
+            const float q = (rng.nextFloat() * 0.5f + 0.5f) * m;
+            // Java texgen: translate(17/n, (2+n/1.5)*phase) then rotate
+            // ((n²*4321+n*9)*2 degrees) — approximated as a 2D pan+rotate
+            // of the quad's UVs, wrapped like the portal texture's repeat.
+            const float n = static_cast<float>(l + 1);
+            const float panU = (17.0f / n) * static_cast<float>(phase);
+            const float panV = (2.0f + n / 1.5f) * static_cast<float>(phase);
+            const float angle = static_cast<float>(
+                (static_cast<double>(l) * l * 4321.0 + l * 9.0) * 2.0) *
+                0.0174532925f;
+            const float cosA = std::cos(angle), sinA = std::sin(angle);
+            // Java's UP quad corner order.
+            const float cornerPos[4][3] = {
+                {static_cast<float>(pos[0]),     static_cast<float>(h), static_cast<float>(pos[2] + 1)},
+                {static_cast<float>(pos[0] + 1), static_cast<float>(h), static_cast<float>(pos[2] + 1)},
+                {static_cast<float>(pos[0] + 1), static_cast<float>(h), static_cast<float>(pos[2])},
+                {static_cast<float>(pos[0]),     static_cast<float>(h), static_cast<float>(pos[2])}};
+            const float cornerUv[4][2] = {{0,1},{1,1},{1,0},{0,0}};
+            const Vec3 tint{o, p, q};
+            Vec3 positions[4];
+            std::array<std::array<float, 2>, 4> uvs;
+            for (int c = 0; c < 4; ++c) {
+                positions[c] = {cornerPos[c][0], cornerPos[c][1], cornerPos[c][2]};
+                float pu = cornerUv[c][0] - 0.5f + panU;
+                float pv = cornerUv[c][1] - 0.5f + panV;
+                const float ru = pu * cosA - pv * sinA + 0.5f;
+                const float rv = pu * sinA + pv * cosA + 0.5f;
+                uvs[c] = {ru - std::floor(ru), rv - std::floor(rv)};
+            }
+            constexpr int triOrder[6] = {0, 1, 2, 0, 2, 3};
+            for (const int c : triOrder)
+                appendVertex(vertices, positions[c], uvs[c][0], uvs[c][1], tint);
+        }
+    }
+    if (vertices.empty()) return;
+    bakeMeshLight(vertices, nullptr, false);
+    bakeMeshLight(blackVertices, nullptr, false);
+
+    // Lazily create the 1x1 opaque-black texture for the base quads.
+    if (endPortalBlackTexture_ == 0) {
+        const unsigned char blackPixel[4] = {0, 0, 0, 255};
+        glGenTextures(1, &endPortalBlackTexture_);
+        glBindTexture(GL_TEXTURE_2D, endPortalBlackTexture_);
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, 1, 1, 0, GL_RGBA,
+                     GL_UNSIGNED_BYTE, blackPixel);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    }
+
+    // loadTexture caches by id — the map hit makes repeat calls cheap.
+    textures_->loadTexture("minecraft/textures/entity/end_portal.png");
+    program_->use();
+    program_->setUniform("blockTexture", 0);
+    program_->setUniform("materialOpacity", 1.0f);
+    program_->setUniform2("uvOffset", 0.0f, 0.0f);
+    program_->setUniformMatrix4("viewProjection", viewProjection.data());
+    program_->setUniform3("camPosHi", camOffset.hi[0], camOffset.hi[1], camOffset.hi[2]);
+    program_->setUniform3("camPosLo", camOffset.lo[0], camOffset.lo[1], camOffset.lo[2]);
+    glBindVertexArray(breakingVertexArray_);
+    glBindBuffer(GL_ARRAY_BUFFER, breakingVertexBuffer_);
+    constexpr GLsizei stride = 10 * sizeof(float);
+    glEnableVertexAttribArray(0);
+    glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, stride, nullptr);
+    glEnableVertexAttribArray(1);
+    glVertexAttribPointer(1, 2, GL_FLOAT, GL_FALSE, stride,
+                          reinterpret_cast<const void*>(3 * sizeof(float)));
+    glEnableVertexAttribArray(2);
+    glVertexAttribPointer(2, 3, GL_FLOAT, GL_FALSE, stride,
+                          reinterpret_cast<const void*>(5 * sizeof(float)));
+    glEnableVertexAttribArray(3);
+    glVertexAttribPointer(3, 2, GL_FLOAT, GL_FALSE, stride,
+                          reinterpret_cast<const void*>(8 * sizeof(float)));
+    glEnable(GL_DEPTH_TEST);
+    glDepthFunc(GL_LEQUAL);
+
+    // Pass 1: opaque black base — normal alpha blending, depth written so
+    // the additive layers on the same plane still pass the depth test.
+    glActiveTexture(GL_TEXTURE0);
+    glBindTexture(GL_TEXTURE_2D, endPortalBlackTexture_);
+    glBufferData(GL_ARRAY_BUFFER, static_cast<GLsizeiptr>(blackVertices.size() * sizeof(float)),
+                 blackVertices.data(), GL_STREAM_DRAW);
+    glDepthMask(GL_TRUE);
+    glEnable(GL_BLEND);
+    glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+    glDrawArrays(GL_TRIANGLES, 0, static_cast<GLsizei>(blackVertices.size() / 10));
+
+    // Pass 2: Java blends portal layers with (ONE, ONE) — additive glow.
+    textures_->bindTexture("minecraft/textures/entity/end_portal.png");
+    glBufferData(GL_ARRAY_BUFFER, static_cast<GLsizeiptr>(vertices.size() * sizeof(float)),
+                 vertices.data(), GL_STREAM_DRAW);
+    glDepthMask(GL_FALSE);
+    glBlendFunc(GL_ONE, GL_ONE);
+    glDrawArrays(GL_TRIANGLES, 0, static_cast<GLsizei>(vertices.size() / 10));
+    glDepthMask(GL_TRUE);
+    glDisable(GL_BLEND);
+    glBindVertexArray(0);
+    ShaderProgram::stopUsing();
+    glDisable(GL_DEPTH_TEST);
+}
+
 bool BlockRenderer::isMeshPending() const {
     for (const auto& future : pendingChunkMeshes_) {
         if (future.wait_for(std::chrono::seconds(0)) != std::future_status::ready)
@@ -2327,9 +2558,11 @@ void BlockRenderer::shutdown() {
     if (vertexArray_ != 0) glDeleteVertexArrays(1, &vertexArray_);
     if (breakingVertexBuffer_ != 0) glDeleteBuffers(1, &breakingVertexBuffer_);
     if (breakingVertexArray_ != 0) glDeleteVertexArrays(1, &breakingVertexArray_);
+    if (endPortalBlackTexture_ != 0) glDeleteTextures(1, &endPortalBlackTexture_);
     vertexArray_ = 0;
     breakingVertexBuffer_ = 0;
     breakingVertexArray_ = 0;
+    endPortalBlackTexture_ = 0;
     textures_.reset();
     program_.reset();
     skyProgram_.reset();

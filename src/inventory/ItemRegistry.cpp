@@ -283,8 +283,10 @@ const std::vector<ItemDefinition> ITEMS = {
     flatItem(215, "paper",             "paper",             "misc"),
     flatItem(216, "book",              "book",             "misc"),
     flatItem(217, "writable_book",     "writable_book",    "misc"),
-    flatItem(218, "written_book",      "written_book",     "misc"),
-    flatItem(219, "enchanted_book",    "enchanted_book",   "misc"),
+    // Java: WrittenBookItem/WrittenBook have no ItemGroup — they appear
+    // only in the creative search tab, not Misc.
+    flatItem(218, "written_book",      "written_book",     ""),
+    flatItem(219, "enchanted_book",    "enchanted_book",   ""),
     flatItem(220, "flint",             "flint",            "misc"),
     flatItem(221, "flint_and_steel",   "flint_and_steel",  "misc"),
     flatItem(222, "name_tag",          "name_tag",         "misc"),
@@ -772,6 +774,14 @@ ItemIcon iconForItem(int itemId) {
                     if (const auto blockId = blockIdForItem(itemId)) {
                         icon.blockCube = true;
                         icon.block = blockIconTextures(static_cast<block::BlockId>(*blockId));
+                        icon.blockModelName = block::Blocks::getName(
+                            static_cast<block::BlockId>(*blockId));
+                        // Only worth a model icon when the baked model has
+                        // real element geometry; cube_all blocks keep the
+                        // cheap textured-cube path.
+                        if (render::BlockModelResolver::forBlock(
+                                icon.blockModelName).elements.empty())
+                            icon.blockModelName.clear();
                     } else if (!layer0.empty()) {
                         icon.sprite = "minecraft/textures/" + layer0 + ".png";
                     }
@@ -787,9 +797,24 @@ ItemIcon iconForItem(int itemId) {
         if (const auto blockId = blockIdForItem(itemId)) {
             icon.blockCube = true;
             icon.block = blockIconTextures(static_cast<block::BlockId>(*blockId));
+            icon.blockModelName = block::Blocks::getName(
+                static_cast<block::BlockId>(*blockId));
+            if (render::BlockModelResolver::forBlock(
+                    icon.blockModelName).elements.empty())
+                icon.blockModelName.clear();
         } else {
             icon.sprite = def->itemTexture;
         }
+    }
+    if (def->block && def->block->size() > 4 &&
+        def->block->compare(def->block->size() - 4, 4, "_bed") == 0) {
+        std::string color = def->identifier.substr(
+            def->identifier.find(':') + 1);
+        if (color.size() > 4 &&
+            color.compare(color.size() - 4, 4, "_bed") == 0)
+            color.resize(color.size() - 4);
+        icon.bedModel = true;
+        icon.bedTexture = "minecraft/textures/entity/bed/" + color + ".png";
     }
     g_iconCache[itemId] = icon;
     return icon;
@@ -1111,6 +1136,157 @@ bool anvilMaterialRepairsItem(int targetId, int materialId) {
     if (tname == "bow" || tname == "fishing_rod")
         return mid == "minecraft:stick";
     if (tname == "trident") return mid == "minecraft:nautilus_shell";
+    return false;
+}
+
+int itemMaxStackCount(int itemId) {
+    const ItemDefinition* def = ItemRegistry::byId(itemId);
+    if (!def) return 64;
+    // Explicit registry override (the unstackable table registers 1).
+    if (def->maxCount != 64) return def->maxCount;
+    // Damageable items (tools, weapons, armor, bows...) never stack.
+    if (itemMaxDamage(itemId) > 0) return 1;
+    const std::string& id = def->identifier;
+    const std::string name =
+        id.substr(id.find(':') == std::string::npos ? 0 : id.find(':') + 1);
+    auto endsWith = [&](const char* suffix) {
+        const std::size_t n = std::char_traits<char>::length(suffix);
+        return name.size() > n && name.compare(name.size() - n, n, suffix) == 0;
+    };
+    // Java maxCount(16): pearls, snowballs, eggs, XP bottles, signs,
+    // banners, beds, the empty bucket and written books.
+    if (name == "ender_pearl" || name == "snowball" || name == "egg" ||
+        name == "experience_bottle" || name == "bucket" ||
+        name == "written_book" ||
+        endsWith("_sign") || endsWith("_banner") || endsWith("_bed"))
+        return 16;
+    // Java maxCount(1): writable/enchanted/knowledge books, potions and
+    // dragon breath, music discs, boats, minecarts, filled buckets,
+    // saddle, totem, armor stand.
+    if (name == "writable_book" || name == "enchanted_book" ||
+        name == "knowledge_book" || name == "potion" ||
+        name == "splash_potion" || name == "lingering_potion" ||
+        name == "dragon_breath" || name == "minecart" ||
+        name == "water_bucket" || name == "lava_bucket" ||
+        name == "milk_bucket" || name == "saddle" ||
+        name == "totem_of_undying" || name == "armor_stand" ||
+        name.rfind("music_disc", 0) == 0 ||
+        name.rfind("disc_fragment", 0) == 0 ||
+        endsWith("_boat") || endsWith("_minecart"))
+        return 1;
+    return 64;
+}
+
+CombatAttributes combatAttributesForItem(int itemId) {
+    // Java item attribute modifiers (SwordItem/AxeItem/MiningToolItem/
+    // HoeItem/TridentItem): ATTACK_DAMAGE base 1.0 + modifier,
+    // ATTACK_SPEED base 4.0 + modifier. ToolMaterial.attackDamage:
+    // wood 0, stone 1, iron 2, diamond 3, gold 0.
+    const ItemDefinition* def = findById(itemId);
+    if (!def) return {};
+    const std::string id = def->identifier;
+    const std::string name =
+        id.substr(id.find(':') == std::string::npos ? 0 : id.find(':') + 1);
+    auto tierOf = [&](const char* prefix) -> int {
+        if (name.rfind(prefix, 0) != 0) return -1;
+        if (name.rfind("wooden_", 0) == 0 || name.rfind("golden_", 0) == 0)
+            return 0;
+        if (name.rfind("stone_", 0) == 0) return 1;
+        if (name.rfind("iron_", 0) == 0) return 2;
+        if (name.rfind("diamond_", 0) == 0) return 3;
+        return -1;
+    };
+    CombatAttributes out;
+    if (name == "trident") {
+        // TridentItem: +8.0 damage, -2.9 speed.
+        out.attackDamage = 1.0f + 8.0f;
+        out.attackSpeed = 4.0f - 2.9f;
+        return out;
+    }
+    int tier = -1;
+    float dmgMod = 0.0f, speedMod = 0.0f;
+    if (name.size() > 7 && name.compare(name.size() - 7, 7, "_sword") == 0 &&
+        (tier = tierOf("")) >= 0) {
+        // SwordItem: damage = 3 + tier, speed -2.4.
+        dmgMod = 3.0f + tier;
+        speedMod = -2.4f;
+    } else if (name.size() > 4 && name.compare(name.size() - 4, 4, "_axe") == 0 &&
+               (tier = tierOf("")) >= 0) {
+        // AxeItem: per-tier damage arg + tier damage; speed per tier.
+        static const float kAxeDmg[] = {6.0f, 7.0f, 6.0f, 5.0f, 6.0f};
+        static const float kAxeSpeed[] = {-3.2f, -3.2f, -3.1f, -3.0f, -3.0f};
+        const int t = name.rfind("wooden_", 0) == 0 ? 0
+                    : name.rfind("stone_", 0) == 0 ? 1
+                    : name.rfind("iron_", 0) == 0 ? 2
+                    : name.rfind("diamond_", 0) == 0 ? 3 : 4;
+        dmgMod = kAxeDmg[t] + tier;
+        speedMod = kAxeSpeed[t];
+    } else if (name.size() > 9 &&
+               name.compare(name.size() - 9, 9, "_pickaxe") == 0 &&
+               (tier = tierOf("")) >= 0) {
+        // PickaxeItem: damage = 1 + tier, speed -2.8.
+        dmgMod = 1.0f + tier;
+        speedMod = -2.8f;
+    } else if (name.size() > 7 &&
+               name.compare(name.size() - 7, 7, "_shovel") == 0 &&
+               (tier = tierOf("")) >= 0) {
+        // ShovelItem: damage = 1.5 + tier, speed -3.0.
+        dmgMod = 1.5f + tier;
+        speedMod = -3.0f;
+    } else if (name.size() > 4 && name.compare(name.size() - 4, 4, "_hoe") == 0 &&
+               (tier = tierOf("")) >= 0) {
+        // HoeItem: flat 0 damage modifier, per-tier speed.
+        static const float kHoeSpeed[] = {-3.0f, -2.0f, -1.0f, 0.0f, -3.0f};
+        const int t = name.rfind("wooden_", 0) == 0 ? 0
+                    : name.rfind("stone_", 0) == 0 ? 1
+                    : name.rfind("iron_", 0) == 0 ? 2
+                    : name.rfind("diamond_", 0) == 0 ? 3 : 4;
+        dmgMod = 0.0f;
+        speedMod = kHoeSpeed[t];
+    }
+    out.attackDamage = 1.0f + dmgMod;
+    out.attackSpeed = 4.0f + speedMod;
+    return out;
+}
+
+float attackCooldownTicks(const CombatAttributes& attrs) {
+    // Java getAttackCooldownProgressPerTick: (1 / attackSpeed) * 20 —
+    // the number of ticks for the cooldown meter to fully charge.
+    if (attrs.attackSpeed <= 0.0f) return 20.0f;
+    return 20.0f / attrs.attackSpeed;
+}
+
+bool isSwordItem(int itemId) {
+    const ItemDefinition* def = findById(itemId);
+    if (!def) return false;
+    const std::string& id = def->identifier;
+    const std::string name =
+        id.substr(id.find(':') == std::string::npos ? 0 : id.find(':') + 1);
+    return name.size() > 7 &&
+           name.compare(name.size() - 7, 7, "_sword") == 0;
+}
+
+bool hasAttackAttributes(int itemId) {
+    // Same recognition as combatAttributesForItem's weapon/tool branches.
+    const ItemDefinition* def = findById(itemId);
+    if (!def) return false;
+    const std::string& id = def->identifier;
+    const std::string name =
+        id.substr(id.find(':') == std::string::npos ? 0 : id.find(':') + 1);
+    if (name == "trident") return true;
+    auto tierPrefix = [&]() {
+        return name.rfind("wooden_", 0) == 0 || name.rfind("golden_", 0) == 0 ||
+               name.rfind("stone_", 0) == 0 || name.rfind("iron_", 0) == 0 ||
+               name.rfind("diamond_", 0) == 0;
+    };
+    if (!tierPrefix()) return false;
+    static const char* const kSuffixes[] = {
+        "_sword", "_axe", "_pickaxe", "_shovel", "_hoe"};
+    for (const char* s : kSuffixes) {
+        const std::size_t n = std::char_traits<char>::length(s);
+        if (name.size() > n && name.compare(name.size() - n, n, s) == 0)
+            return true;
+    }
     return false;
 }
 

@@ -51,9 +51,11 @@ private:
     };
     ModelBatch& batchFor(const EntityModel& model);
     void renderDragon(const entity::PassiveAnimalEntity& dragon,
-                      const std::array<float, 16>& viewProjection);
+                      const std::array<float, 16>& viewProjection,
+                      double cameraX, double cameraY, double cameraZ);
     void renderCrystal(const entity::PassiveAnimalEntity& crystal,
-                       const std::array<float, 16>& viewProjection);
+                       const std::array<float, 16>& viewProjection,
+                       double cameraX, double cameraY, double cameraZ);
     // Java EnderCrystalEntityRenderer beam: white beam from the crystal
     // to the dragon it is charging (nearest crystal within 32 blocks).
     void renderCrystalBeam(const entity::PassiveAnimalEntity& crystal,

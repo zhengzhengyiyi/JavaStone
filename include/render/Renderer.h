@@ -39,6 +39,15 @@ private:
                   int textureWidth, int textureHeight, unsigned int tint);
     void addBlockItem(const std::string& topTexture, const std::string& xSideTexture,
                       const std::string& zSideTexture, int x, int y, int size);
+    // Java ItemRenderer.renderGuiItem for block items: bakes the block
+    // model's elements into an isometric icon (13px frames, slabs, ...)
+    // instead of the addBlockItem cube approximation. Falls back to the
+    // cube when the model has no elements.
+    void addBlockModelItem(const std::string& blockName, int x, int y, int size);
+    // Java ItemRenderer.renderGlint port: two additive passes of the
+    // enchanted_item_glint texture over the item rect under rotated,
+    // scrolling texture transforms.
+    void drawGlint(int x, int y, int width, int height);
     void addText(const std::string& text, int x, int y, unsigned int color, bool centered, int scale);
     unsigned int loadTexture(const std::string& asset);
     void loadPanorama();

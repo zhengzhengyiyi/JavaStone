@@ -87,6 +87,10 @@ struct ItemUsageContext {
     // EyeOfEnderItem: locates the nearest stronghold, spawns the homing
     // eye entity and returns true when one was found (server-only).
     std::function<bool()> throwEyeOfEnder;
+    // WrittenBookItem: server asks the client to open the read-only
+    // BookScreen (Java ServerPlayerEntity.openEditBookScreen ->
+    // OpenWrittenBookS2CPacket).
+    std::function<void()> openWrittenBook;
 };
 
 /**
@@ -105,6 +109,10 @@ public:
     // Java: Item.getMaxUseTime — ticks the item may be "used" before
     // finishUsing fires (32 for food). 0 = instant.
     virtual int getMaxUseTime() const { return 0; }
+    // Java ItemCooldownManager.set calls inside item use() — ticks the
+    // item is locked after a successful use (chorus fruit / ender pearl
+    // use 20). 0 = no cooldown.
+    virtual int getUseCooldownTicks() const { return 0; }
 
     virtual bool isFood() const { return food_.has_value(); }
     virtual const FoodComponent* getFoodComponent() const {

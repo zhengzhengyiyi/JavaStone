@@ -248,8 +248,8 @@ void setVertexAttribs() {
 
 void setInstanceAttribs() {
     // Instance layout: position(3) + hurtFlash(1) + yaw(1) + walkPhase(1)
-    // + walkSwing(1) = 7 floats.
-    constexpr GLsizei instanceStride = 7 * sizeof(float);
+    // + walkSwing(1) + emoteSeconds(1) = 8 floats.
+    constexpr GLsizei instanceStride = 8 * sizeof(float);
     glEnableVertexAttribArray(2);
     glVertexAttribPointer(2, 3, GL_FLOAT, GL_FALSE, instanceStride, nullptr);
     glVertexAttribDivisor(2, 1);
@@ -269,6 +269,10 @@ void setInstanceAttribs() {
     glVertexAttribPointer(8, 1, GL_FLOAT, GL_FALSE, instanceStride,
                           reinterpret_cast<const void*>(6 * sizeof(float)));
     glVertexAttribDivisor(8, 1);
+    glEnableVertexAttribArray(9);
+    glVertexAttribPointer(9, 1, GL_FLOAT, GL_FALSE, instanceStride,
+                          reinterpret_cast<const void*>(7 * sizeof(float)));
+    glVertexAttribDivisor(9, 1);
 }
 
 } // namespace
@@ -292,12 +296,26 @@ layout (location = 3) in float instanceHurt;
 layout (location = 4) in float instanceYaw;
 layout (location = 7) in float instanceWalkPhase;
 layout (location = 8) in float instanceWalkSwing;
+layout (location = 9) in float instanceEmote;
 uniform mat4 viewProjection;
 out vec2 uv;
 out float hurtFlash;
 void main() {
     vec3 p = position;
-    if (legPhase >= 0.0) {
+    if (legPhase >= 90.0) {
+        // Emote head-roll (Java sayNo): pitch the head down and wobble it
+        // side to side about the neck pivot while the emote timer runs.
+        if (instanceEmote >= 0.0) {
+            float pitch = 0.4;
+            float roll = 0.3 * sin(9.0 * instanceEmote);
+            vec3 rel = p - legPivot;
+            float cp = cos(pitch), sp = sin(pitch);
+            vec3 r = vec3(rel.x, rel.y * cp - rel.z * sp,
+                          rel.y * sp + rel.z * cp);
+            float cr = cos(roll), sr = sin(roll);
+            p = legPivot + vec3(r.x * cr - r.y * sr, r.x * sr + r.y * cr, r.z);
+        }
+    } else if (legPhase >= 0.0) {
         float swing = sin(instanceWalkPhase + legPhase) * 0.7 * instanceWalkSwing;
         vec3 rel = p - legPivot;
         float c = cos(swing);
@@ -450,15 +468,21 @@ void PassiveAnimalRenderer::render(const std::array<float, 16>& viewProjection,
         const double dz = centerZ - cameraZ;
         if (dx * dx + dy * dy + dz * dz > maxRenderDistanceSquared) continue;
 
+        // Camera-relative frustum test: viewProjection carries no
+        // translation, so project (entity - camera) instead of the
+        // absolute position (which would also lose float32 precision
+        // at far coords).
         const auto& matrix = viewProjection;
-        const float clipX = matrix[0] * static_cast<float>(centerX) + matrix[4] * static_cast<float>(centerY) +
-                            matrix[8] * static_cast<float>(centerZ) + matrix[12];
-        const float clipY = matrix[1] * static_cast<float>(centerX) + matrix[5] * static_cast<float>(centerY) +
-                            matrix[9] * static_cast<float>(centerZ) + matrix[13];
-        const float clipZ = matrix[2] * static_cast<float>(centerX) + matrix[6] * static_cast<float>(centerY) +
-                            matrix[10] * static_cast<float>(centerZ) + matrix[14];
-        const float clipW = matrix[3] * static_cast<float>(centerX) + matrix[7] * static_cast<float>(centerY) +
-                            matrix[11] * static_cast<float>(centerZ) + matrix[15];
+        const float rx = static_cast<float>(dx), ry = static_cast<float>(dy),
+                    rz = static_cast<float>(dz);
+        const float clipX = matrix[0] * rx + matrix[4] * ry +
+                            matrix[8] * rz + matrix[12];
+        const float clipY = matrix[1] * rx + matrix[5] * ry +
+                            matrix[9] * rz + matrix[13];
+        const float clipZ = matrix[2] * rx + matrix[6] * ry +
+                            matrix[10] * rz + matrix[14];
+        const float clipW = matrix[3] * rx + matrix[7] * ry +
+                            matrix[11] * rz + matrix[15];
         if (clipW <= 0.0f) continue;
         const float frustumRadius = static_cast<float>(radius);
         const float marginX = frustumRadius * std::sqrt(matrix[0] * matrix[0] + matrix[4] * matrix[4] + matrix[8] * matrix[8]);
@@ -474,13 +498,16 @@ void PassiveAnimalRenderer::render(const std::array<float, 16>& viewProjection,
         const float walkPhase = animal->getWalkPhase();
         const float walkSwing = animal->getWalkSwing();
         auto& instances = batch.instances;
-        instances.push_back(static_cast<float>(centerX));
-        instances.push_back(static_cast<float>(animal->getY()));
-        instances.push_back(static_cast<float>(centerZ));
+        // Store camera-relative position (computed in double) so the
+        // instanced draw stays precise at world coords ~1e6.
+        instances.push_back(static_cast<float>(centerX - cameraX));
+        instances.push_back(static_cast<float>(animal->getY() - cameraY));
+        instances.push_back(static_cast<float>(centerZ - cameraZ));
         instances.push_back(hurtFlash);
         instances.push_back(yawRadians);
         instances.push_back(walkPhase);
         instances.push_back(walkSwing);
+        instances.push_back(animal->getEmoteSeconds());
     }
     bool hasVertices = false;
     for (const auto& [model, batch] : batches_) {
@@ -512,14 +539,16 @@ void PassiveAnimalRenderer::render(const std::array<float, 16>& viewProjection,
             setVertexAttribs();
             glDrawArraysInstanced(GL_TRIANGLES, 0,
                 static_cast<GLsizei>(mesh.vertices.size() / 9),
-                static_cast<GLsizei>(batch.instances.size() / 7));
+                static_cast<GLsizei>(batch.instances.size() / 8));
         }
     }
     for (const auto* dragon : dragons) {
-        if (dragon && !dragon->isDead()) renderDragon(*dragon, viewProjection);
+        if (dragon && !dragon->isDead())
+            renderDragon(*dragon, viewProjection, cameraX, cameraY, cameraZ);
     }
     for (const auto* crystal : crystals) {
-        if (crystal && !crystal->isDead()) renderCrystal(*crystal, viewProjection);
+        if (crystal && !crystal->isDead())
+            renderCrystal(*crystal, viewProjection, cameraX, cameraY, cameraZ);
     }
     // Crystal->dragon charge beams: the server heals the dragon from the
     // nearest crystal inside a 32-block cuboid; mirror that pick here so
@@ -555,7 +584,8 @@ void PassiveAnimalRenderer::render(const std::array<float, 16>& viewProjection,
 
 void PassiveAnimalRenderer::renderDragon(
     const entity::PassiveAnimalEntity& dragon,
-    const std::array<float, 16>& viewProjection) {
+    const std::array<float, 16>& viewProjection,
+    double cameraX, double cameraY, double cameraZ) {
     if (!dragonModel_) return;
     dragonVertices_.clear();
     dragonLocalBoxes_.clear();
@@ -574,14 +604,15 @@ void PassiveAnimalRenderer::renderDragon(
         dragonVertices_.data(), GL_STREAM_DRAW);
     setVertexAttribs();
 
-    const float instance[7] = {
-        static_cast<float>(dragon.getX()),
-        static_cast<float>(dragon.getY()),
-        static_cast<float>(dragon.getZ()),
+    const float instance[8] = {
+        static_cast<float>(dragon.getX() - cameraX),
+        static_cast<float>(dragon.getY() - cameraY),
+        static_cast<float>(dragon.getZ() - cameraZ),
         dragon.isHurt() ? 1.0f : 0.0f,
         dragon.getYaw() * static_cast<float>(M_PI / 180.0),
         dragon.getWalkPhase(),
         dragon.getWalkSwing(),
+        -1.0f,  // emote: none
     };
     glBindBuffer(GL_ARRAY_BUFFER, instanceBuffer_);
     glBufferData(GL_ARRAY_BUFFER, sizeof(instance), instance, GL_STREAM_DRAW);
@@ -625,7 +656,8 @@ const std::vector<Math::Box>* PassiveAnimalRenderer::dragonPartBoxes(
 
 void PassiveAnimalRenderer::renderCrystal(
     const entity::PassiveAnimalEntity& crystal,
-    const std::array<float, 16>& viewProjection) {
+    const std::array<float, 16>& viewProjection,
+    double cameraX, double cameraY, double cameraZ) {
     crystalVertices_.clear();
     // Java EnderCrystalEntityRenderer/EndCrystalEntityModel: i is the
     // entity age in ticks, j the bounce factor; the model spins the
@@ -688,14 +720,15 @@ void PassiveAnimalRenderer::renderCrystal(
         crystalVertices_.data(), GL_STREAM_DRAW);
     setVertexAttribs();
 
-    const float instance[7] = {
-        static_cast<float>(crystal.getX()),
-        static_cast<float>(crystal.getY()),
-        static_cast<float>(crystal.getZ()),
+    const float instance[8] = {
+        static_cast<float>(crystal.getX() - cameraX),
+        static_cast<float>(crystal.getY() - cameraY),
+        static_cast<float>(crystal.getZ() - cameraZ),
         crystal.isHurt() ? 1.0f : 0.0f,
         crystal.getYaw() * static_cast<float>(M_PI / 180.0),
         crystal.getWalkPhase(),
         crystal.getWalkSwing(),
+        -1.0f,  // emote: none
     };
     glBindBuffer(GL_ARRAY_BUFFER, instanceBuffer_);
     glBufferData(GL_ARRAY_BUFFER, sizeof(instance), instance, GL_STREAM_DRAW);
@@ -713,13 +746,14 @@ namespace {
 // Corners go p0->p1->p2->p3 around the quad; uvs map p0=(0,0), p1=(1,0),
 // p2=(1,1), p3=(0,1) so v runs along the quad length for beams.
 void emitQuad(std::vector<float>& vertices,
-              const double p[4][3]) {
+              const double p[4][3],
+              double camX, double camY, double camZ) {
     const float uvs[4][2] = {{0, 0}, {1, 0}, {1, 1}, {0, 1}};
     const int tris[6] = {0, 1, 2, 0, 2, 3};
     for (int i : tris) {
-        vertices.push_back(static_cast<float>(p[i][0]));
-        vertices.push_back(static_cast<float>(p[i][1]));
-        vertices.push_back(static_cast<float>(p[i][2]));
+        vertices.push_back(static_cast<float>(p[i][0] - camX));
+        vertices.push_back(static_cast<float>(p[i][1] - camY));
+        vertices.push_back(static_cast<float>(p[i][2] - camZ));
         vertices.push_back(uvs[i][0]);
         vertices.push_back(uvs[i][1]);
         vertices.push_back(-1.0f);   // legPhase: rigid geometry
@@ -734,12 +768,13 @@ void emitQuad(std::vector<float>& vertices,
 void emitBeamQuad(std::vector<float>& vertices,
                   double sx, double sy, double sz,
                   double ex, double ey, double ez,
-                  double wx, double wy, double wz) {
+                  double wx, double wy, double wz,
+                  double camX, double camY, double camZ) {
     const double p[4][3] = {
         {sx - wx, sy - wy, sz - wz}, {sx + wx, sy + wy, sz + wz},
         {ex + wx, ey + wy, ez + wz}, {ex - wx, ey - wy, ez - wz},
     };
-    emitQuad(vertices, p);
+    emitQuad(vertices, p, camX, camY, camZ);
 }
 
 } // namespace
@@ -776,9 +811,11 @@ void PassiveAnimalRenderer::renderCrystalBeam(
     const double bx = dy * az - dz * ay, by = dz * ax - dx * az, bz = dx * ay - dy * ax;
     constexpr double halfWidth = 0.1;
     emitBeamQuad(fxVertices_, sx, sy, sz, ex, ey, ez,
-                 ax * halfWidth, ay * halfWidth, az * halfWidth);
+                 ax * halfWidth, ay * halfWidth, az * halfWidth,
+                 cameraX, cameraY, cameraZ);
     emitBeamQuad(fxVertices_, sx, sy, sz, ex, ey, ez,
-                 bx * halfWidth, by * halfWidth, bz * halfWidth);
+                 bx * halfWidth, by * halfWidth, bz * halfWidth,
+                 cameraX, cameraY, cameraZ);
     if (fxVertices_.empty()) return;
 
     constexpr const char* beamTexture =
@@ -792,7 +829,7 @@ void PassiveAnimalRenderer::renderCrystalBeam(
         static_cast<GLsizeiptr>(fxVertices_.size() * sizeof(float)),
         fxVertices_.data(), GL_STREAM_DRAW);
     setVertexAttribs();
-    const float instance[7] = {0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f};
+    const float instance[8] = {0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, -1.0f};
     glBindBuffer(GL_ARRAY_BUFFER, instanceBuffer_);
     glBufferData(GL_ARRAY_BUFFER, sizeof(instance), instance, GL_STREAM_DRAW);
     setInstanceAttribs();
@@ -837,7 +874,7 @@ void PassiveAnimalRenderer::renderFireball(
         {cx - rx * half + ux * half, cy - ry * half + uy * half,
          cz - rz * half + uz * half},
     };
-    emitQuad(fxVertices_, p);
+    emitQuad(fxVertices_, p, cameraX, cameraY, cameraZ);
     if (fxVertices_.empty()) return;
 
     constexpr const char* fireballTexture =
@@ -851,7 +888,7 @@ void PassiveAnimalRenderer::renderFireball(
         static_cast<GLsizeiptr>(fxVertices_.size() * sizeof(float)),
         fxVertices_.data(), GL_STREAM_DRAW);
     setVertexAttribs();
-    const float instance[7] = {0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f};
+    const float instance[8] = {0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, -1.0f};
     glBindBuffer(GL_ARRAY_BUFFER, instanceBuffer_);
     glBufferData(GL_ARRAY_BUFFER, sizeof(instance), instance, GL_STREAM_DRAW);
     setInstanceAttribs();

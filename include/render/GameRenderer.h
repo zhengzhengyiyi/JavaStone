@@ -4,9 +4,12 @@
 #include "entity/PassiveAnimalEntity.h"
 #include "render/EnvironmentState.h"
 #include "render/ItemEntityRenderer.h"
+#include "render/ExplosionRenderer.h"
 
 #include <filesystem>
 #include <memory>
+#include <utility>
+#include <vector>
 
 namespace Render {
 
@@ -22,6 +25,7 @@ public:
     void markChunkDirty(int chunkX, int chunkZ);
     void refreshAllChunks();
     void setMipmaps(int levels);
+    void setExplosionParticles(std::vector<ExplosionParticleView> particles);
     void render(std::shared_ptr<const network::WorldSnapshot> world, int width, int height,
                 const Render::RenderEnvironment& renderEnv,
                 double cameraX, double cameraY, double cameraZ, float cameraYaw, float cameraPitch,

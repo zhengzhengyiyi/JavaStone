@@ -1,5 +1,7 @@
 #include "item/FoodItem.h"
 
+#include "inventory/ItemRegistry.h"
+
 #include <unordered_map>
 
 namespace item {
@@ -50,6 +52,13 @@ const std::unordered_map<std::string, FoodComponent>& foodTable() {
 }
 
 } // namespace
+
+int FoodItem::getUseCooldownTicks() const {
+    if (const auto* def = inventory::ItemRegistry::byId(id_);
+        def && def->identifier == "minecraft:chorus_fruit")
+        return 20;
+    return 0;
+}
 
 std::optional<FoodComponent> foodComponentFor(const std::string& identifier) {
     const auto it = foodTable().find(identifier);

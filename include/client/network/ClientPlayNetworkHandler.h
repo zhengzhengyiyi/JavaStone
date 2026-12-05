@@ -23,8 +23,12 @@
 #include "network/packet/ContainerPropertyUpdateS2CPacket.h"
 #include "network/packet/OpenCraftingTableS2CPacket.h"
 #include "network/packet/OpenMerchantS2CPacket.h"
+#include "network/packet/OpenEnchantingTableS2CPacket.h"
+#include "network/packet/OpenWrittenBookS2CPacket.h"
 #include "network/packet/EntityVariantS2CPacket.h"
+#include "network/packet/EntityEmoteS2CPacket.h"
 #include "network/packet/CraftingResultS2CPacket.h"
+#include "network/packet/CooldownUpdateS2CPacket.h"
 #include "network/packet/CraftingCursorS2CPacket.h"
 #include "network/packet/CommandSuggestionsS2CPacket.h"
 #include "network/packet/CommandTreeS2CPacket.h"
@@ -113,6 +117,8 @@ public:
     void onBlockUpdate(const ::network::packet::s2c::play::BlockUpdateS2CPacket& packet) override;
     void onGameStateChange(const ::network::packet::s2c::play::GameStateChangeS2CPacket& packet);
     void onEntityDamage(const ::network::packet::s2c::play::EntityDamageS2CPacket& packet);
+    // Java CooldownUpdateS2CPacket: item cooldown set/clear (0 = clear).
+    void onCooldownUpdate(const ::network::packet::s2c::play::CooldownUpdateS2CPacket& packet);
     void onEntityPosition(const ::network::packet::s2c::play::EntityPositionS2CPacket& packet);
     void onEntitySpawn(const ::network::packet::s2c::play::EntitySpawnS2CPacket& packet);
     void onEntityDespawn(const ::network::packet::s2c::play::EntityDespawnS2CPacket& packet);
@@ -141,6 +147,7 @@ public:
     void setBlockUpdateCallback(std::function<void(const ::network::packet::s2c::play::BlockUpdateS2CPacket&)> callback);
     void setGameModeCallback(std::function<void(int)> callback);
     void setEntityDamageCallback(std::function<void(const ::network::packet::s2c::play::EntityDamageS2CPacket&)> callback);
+    void setCooldownUpdateCallback(std::function<void(int itemId, int cooldown)> callback);
     void setEntityPositionCallback(std::function<void(const ::network::packet::s2c::play::EntityPositionS2CPacket&)> callback);
     void setEntityVelocityCallback(std::function<void(const ::network::packet::s2c::play::EntityVelocityS2CPacket&)> callback);
     // Entity head-yaw look direction (Java EntitySetHeadYawS2CPacket); remote
@@ -173,9 +180,14 @@ public:
     void setCraftingCursorCallback(std::function<void(const ::network::packet::s2c::play::CraftingCursorS2CPacket&)> callback);
     // Villager trading (private protocol): merchant offer list + level.
     void setOpenMerchantCallback(std::function<void(const ::network::packet::s2c::play::OpenMerchantS2CPacket&)> callback);
+    void setOpenEnchantingCallback(std::function<void(const ::network::packet::s2c::play::OpenEnchantingTableS2CPacket&)> callback);
+    // Written-book reader: server asks the client to open BookScreen for
+    // the written_book in the given hand (Java OpenWrittenBookS2CPacket).
+    void setOpenWrittenBookCallback(std::function<void(const ::network::packet::s2c::play::OpenWrittenBookS2CPacket&)> callback);
     // Per-entity visual variant (private protocol): villager profession
     // skin suffix, sent on spawn and on profession change.
     void setEntityVariantCallback(std::function<void(const ::network::packet::s2c::play::EntityVariantS2CPacket&)> callback);
+    void setEntityEmoteCallback(std::function<void(const ::network::packet::s2c::play::EntityEmoteS2CPacket&)> callback);
     // Fired when the server switches the player's dimension (portal travel);
     // the client must swap its world snapshot before later packets arrive.
     void setDimensionChangeCallback(std::function<void(const ::network::packet::s2c::play::DimensionChangeS2CPacket&)> callback);
@@ -221,6 +233,7 @@ private:
     std::function<void(const ::network::packet::s2c::play::BlockUpdateS2CPacket&)> blockUpdateCallback_;
     std::function<void(int)> gameModeCallback_;
     std::function<void(const ::network::packet::s2c::play::EntityDamageS2CPacket&)> entityDamageCallback_;
+    std::function<void(int itemId, int cooldown)> cooldownUpdateCallback_;
     std::function<void(const ::network::packet::s2c::play::EntityPositionS2CPacket&)> entityPositionCallback_;
     std::function<void(const ::network::packet::s2c::play::EntityVelocityS2CPacket&)> entityVelocityCallback_;
     std::function<void(const ::network::packet::s2c::play::EntitySetHeadYawS2CPacket&)> entityHeadYawCallback_;
@@ -248,7 +261,10 @@ private:
     std::function<void(const ::network::packet::s2c::play::CraftingResultS2CPacket&)> craftingResultCallback_;
     std::function<void(const ::network::packet::s2c::play::CraftingCursorS2CPacket&)> craftingCursorCallback_;
     std::function<void(const ::network::packet::s2c::play::OpenMerchantS2CPacket&)> openMerchantCallback_;
+    std::function<void(const ::network::packet::s2c::play::OpenEnchantingTableS2CPacket&)> openEnchantingCallback_;
+    std::function<void(const ::network::packet::s2c::play::OpenWrittenBookS2CPacket&)> openWrittenBookCallback_;
     std::function<void(const ::network::packet::s2c::play::EntityVariantS2CPacket&)> entityVariantCallback_;
+    std::function<void(const ::network::packet::s2c::play::EntityEmoteS2CPacket&)> entityEmoteCallback_;
     std::function<void(int, const std::vector<std::pair<int, inventory::ItemStack>>&)> containerInventoryCallback_;
     std::function<void(int, int, const inventory::ItemStack&)> containerSlotUpdateCallback_;
     std::function<void(int)> containerCloseCallback_;

@@ -118,8 +118,9 @@ void ItemEntityRenderer::render(const std::array<float, 16>& viewProjection,
         const double dy = item->getY() - cameraY;
         const double dz = item->getZ() - cameraZ;
         if (dx * dx + dy * dy + dz * dz > 96.0 * 96.0) continue;
-        if (!isSphereVisible(viewProjection, item->getX(), item->getY() + 0.25,
-                             item->getZ(), 0.35)) continue;
+        if (!isSphereVisible(viewProjection, item->getX() - cameraX,
+                             item->getY() + 0.25 - cameraY,
+                             item->getZ() - cameraZ, 0.35)) continue;
         const std::string texture = textureForItem(item->getItemId());
         if (!texture.empty()) groups[texture].push_back(item.get());
     }
@@ -160,9 +161,11 @@ void ItemEntityRenderer::render(const std::array<float, 16>& viewProjection,
             // (sin(age/10 + per-entity offset) * 0.1 + 0.1) above the
             // entity origin so it doesn't z-fight with the ground.
             const float bob = std::sin((item->getItemAge() + item->getId()) / 10.0f) * 0.1f + 0.1f;
-            const float cx = static_cast<float>(item->getX());
-            const float cy = static_cast<float>(item->getY()) + 0.15f + bob;
-            const float cz = static_cast<float>(item->getZ());
+            // Camera-relative (double math) so far-world coords keep
+            // sub-block precision under the translation-free matrix.
+            const float cx = static_cast<float>(item->getX() - cameraX);
+            const float cy = static_cast<float>(item->getY() - cameraY) + 0.15f + bob;
+            const float cz = static_cast<float>(item->getZ() - cameraZ);
             for (int i = 0; i < 6; ++i) {
                 const int c = cornerIndex[i];
                 vertices.push_back(corners[c][0]);

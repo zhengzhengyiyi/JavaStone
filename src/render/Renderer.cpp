@@ -1,6 +1,7 @@
 #include "render/Renderer.h"
 #include "render/ShaderProgram.h"
 #include "render/Camera.h"
+#include "render/BlockModelResolver.h"
 
 #if defined(__APPLE__)
 #define GL_SILENCE_DEPRECATION
@@ -11,6 +12,8 @@
 
 #include <algorithm>
 #include <array>
+#include <chrono>
+#include <cmath>
 #include <cstdint>
 #include <memory>
 #include <string>
@@ -119,7 +122,40 @@ std::size_t skipFormattingCode(const std::string& text, std::size_t i) {
     return known ? i + len + 1 : i;
 }
 
+// ---- Block-model item icons (Java baked item models) -------------------
+// Same UV axis table as BlockRenderer's chunk mesher: uAxis/vAxis are
+// 0=x,1=y,2=z and the sign flips the texture direction per face.
+struct ItemFaceUvAxes { int uAxis, vAxis; float uSign, vSign; };
+constexpr ItemFaceUvAxes kItemFaceUvAxes[6] = {
+    {0, 2,  1.0f,  1.0f},  // up
+    {0, 2,  1.0f, -1.0f},  // down
+    {2, 1,  1.0f,  1.0f},  // west
+    {2, 1, -1.0f,  1.0f},  // east
+    {0, 1, -1.0f,  1.0f},  // north
+    {0, 1,  1.0f,  1.0f},  // south
+};
+
+float itemAxisParam(float value, float lo, float hi, float sign) {
+    if (hi - lo < 1e-6f) return 0.0f;
+    const float t = (value - lo) / (hi - lo);
+    return sign < 0.0f ? 1.0f - t : t;
 }
+
+// Corner order mirrors BlockRenderer's elementFaceCorners so face UVs map
+// identically to the world renderer.
+std::array<std::array<float, 3>, 4> itemElementFaceCorners(
+    float x0, float y0, float z0, float x1, float y1, float z1, int dir) {
+    switch (dir) {
+    case 0: return {{{x0,y1,z0}, {x0,y1,z1}, {x1,y1,z1}, {x1,y1,z0}}};
+    case 1: return {{{x0,y0,z1}, {x0,y0,z0}, {x1,y0,z0}, {x1,y0,z1}}};
+    case 2: return {{{x0,y0,z0}, {x0,y0,z1}, {x0,y1,z1}, {x0,y1,z0}}};
+    case 3: return {{{x1,y0,z1}, {x1,y0,z0}, {x1,y1,z0}, {x1,y1,z1}}};
+    case 4: return {{{x1,y0,z0}, {x0,y0,z0}, {x0,y1,z0}, {x1,y1,z0}}};
+    default:return {{{x0,y0,z1}, {x1,y0,z1}, {x1,y1,z1}, {x0,y1,z1}}};
+    }
+}
+
+} // namespace
 
 Renderer::Renderer() = default;
 Renderer::~Renderer() { shutdown(); }
@@ -241,9 +277,15 @@ Client::Gui::DrawContext Renderer::createDrawContext() {
         addImage(asset, x, y, width, height, u, v, sourceWidth, sourceHeight,
                  textureWidth, textureHeight, tint);
     };
+    context.glint = [this](int x, int y, int width, int height) {
+        drawGlint(x, y, width, height);
+    };
     context.blockItem = [this](const std::string& topTexture, const std::string& xSideTexture,
                                const std::string& zSideTexture, int x, int y, int size) {
         addBlockItem(topTexture, xSideTexture, zSideTexture, x, y, size);
+    };
+    context.blockModel = [this](const std::string& blockName, int x, int y, int size) {
+        addBlockModelItem(blockName, x, y, size);
     };
     context.playerModel = [this](int x, int y, int w, int h, float yawDegrees) {
         if (!playerPreviewRenderer_ || w <= 0 || h <= 0 || guiHeight_ <= 0) return;
@@ -262,7 +304,8 @@ Client::Gui::DrawContext Renderer::createDrawContext() {
             static_cast<float>(w) / static_cast<float>(h),
             0.0, 1.15, -3.4, 0.0f, 8.0f, 40.0f);
         playerPreviewRenderer_->render(viewProjection, 0.0, 0.0, 0.0,
-                                       yawDegrees, 0.0f, 0.0f, false);
+                                       yawDegrees, 0.0, 1.15, -3.4,
+                                       0.0f, 0.0f, false);
         glDisable(GL_DEPTH_TEST);
         glDisable(GL_SCISSOR_TEST);
         glViewport(previousViewport[0], previousViewport[1],
@@ -374,6 +417,88 @@ void Renderer::addImage(const std::string& asset, int x, int y, int width, int h
     appendVertex(guiVertices_, x1, y2, red, green, blue, alpha, left, bottom);
 }
 
+void Renderer::drawGlint(int x, int y, int width, int height) {
+    // Port of Java ItemRenderer.renderGlint(textureManager, renderer, 8):
+    // the item quad is re-rendered twice with enchanted_item_glint.png
+    // under a texture matrix Scale(8) * Translate(scroll) * Rotate(angle)
+    // and blendFunc(SRC_COLOR, ONE). t = 8 * (R * itemUV + (scroll, 0));
+    // each unit tile of t-space is one full 64px texture repeat, appearing
+    // on screen as a rotated square. We emit one quad per tile.
+    if (width <= 0 || height <= 0 || guiHeight_ <= 0) return;
+    const unsigned int texture =
+        loadTexture("minecraft/textures/misc/enchanted_item_glint.png");
+    if (batchTexture_ != static_cast<int>(texture)) {
+        flushGui();
+        batchTexture_ = static_cast<int>(texture);
+        batchTextureKey_ = "minecraft/textures/misc/enchanted_item_glint.png";
+    }
+
+    const double nowMs = std::chrono::duration<double, std::milli>(
+        std::chrono::steady_clock::now().time_since_epoch()).count();
+    // Java tint -8372020 = 0xFF8040C4 (purple).
+    const float tr = 0x80 / 255.0f, tg = 0x40 / 255.0f, tb = 0xC4 / 255.0f;
+    constexpr double kScale = 8.0;
+
+    for (int pass = 0; pass < 2; ++pass) {
+        const double period = pass == 0 ? 3000.0 : 4873.0;
+        const double phase = std::fmod(nowMs, period) / period / kScale;
+        const double scroll = pass == 0 ? phase : -phase;
+        const double angle = (pass == 0 ? -50.0 : 10.0) * M_PI / 180.0;
+        const double c = std::cos(angle), s = std::sin(angle);
+        // t = kScale * (R * p + (scroll, 0)); invert: p = R^-1 * (t/kScale - (scroll,0))
+        // R^-1 = [[c, s], [-s, c]]
+        auto toScreen = [&](double tx, double ty, float& sx, float& sy,
+                            float& u, float& v) {
+            const double px = c * (tx / kScale - scroll) + s * (ty / kScale);
+            const double py = -s * (tx / kScale - scroll) + c * (ty / kScale);
+            sx = static_cast<float>(x + px * width);
+            sy = static_cast<float>(y + py * height);
+            u = static_cast<float>(tx - std::floor(tx));
+            v = static_cast<float>(1.0 - (ty - std::floor(ty)));
+        };
+        // t-range over p in [0,1]^2: t = kScale*(R*p + (scroll,0)).
+        double minU = 1e30, maxU = -1e30, minV = 1e30, maxV = -1e30;
+        for (int cx = 0; cx <= 1; ++cx) {
+            for (int cy = 0; cy <= 1; ++cy) {
+                const double rx = c * cx - s * cy + scroll;
+                const double ry = s * cx + c * cy;
+                minU = std::min(minU, kScale * rx); maxU = std::max(maxU, kScale * rx);
+                minV = std::min(minV, kScale * ry); maxV = std::max(maxV, kScale * ry);
+            }
+        }
+        const int i0 = static_cast<int>(std::floor(minU));
+        const int i1 = static_cast<int>(std::ceil(maxU));
+        const int j0 = static_cast<int>(std::floor(minV));
+        const int j1 = static_cast<int>(std::ceil(maxV));
+        for (int j = j0; j < j1; ++j) {
+            for (int i = i0; i < i1; ++i) {
+                // Tile corners in t-space; skip tiles fully outside the rect.
+                float sx[4], sy[4], su[4], sv[4];
+                float bx0 = 1e30f, by0 = 1e30f, bx1 = -1e30f, by1 = -1e30f;
+                const double tc[4][2] = {
+                    {static_cast<double>(i), static_cast<double>(j)},
+                    {static_cast<double>(i) + 1.0, static_cast<double>(j)},
+                    {static_cast<double>(i) + 1.0, static_cast<double>(j) + 1.0},
+                    {static_cast<double>(i), static_cast<double>(j) + 1.0}};
+                for (int k = 0; k < 4; ++k) {
+                    toScreen(tc[k][0], tc[k][1], sx[k], sy[k], su[k], sv[k]);
+                    bx0 = std::min(bx0, sx[k]); by0 = std::min(by0, sy[k]);
+                    bx1 = std::max(bx1, sx[k]); by1 = std::max(by1, sy[k]);
+                }
+                if (bx1 < x || bx0 > x + width || by1 < y || by0 > y + height)
+                    continue;
+                const int order[6] = {0, 1, 2, 0, 2, 3};
+                for (int k = 0; k < 6; ++k) {
+                    const int idx = order[k];
+                    appendVertex(guiVertices_, sx[idx], sy[idx],
+                                 tr, tg, tb, 1.0f, su[idx], sv[idx]);
+                }
+            }
+        }
+    }
+    flushGuiImpl(GL_SRC_COLOR, GL_ONE, GL_SRC_COLOR, GL_ONE);
+}
+
 void Renderer::addBlockItem(const std::string& topTexture, const std::string& xSideTexture,
                             const std::string& zSideTexture, int x, int y, int size) {
     if (size <= 0) return;
@@ -428,6 +553,107 @@ void Renderer::addBlockItem(const std::string& topTexture, const std::string& xS
     drawQuad(xSideTexture, {{{1,0,0}, {1,0,1}, {1,1,1}, {1,1,0}}}, 0xffb0b0b0u);
     drawQuad(zSideTexture, {{{0,0,1}, {1,0,1}, {1,1,1}, {0,1,1}}}, 0xffd0d0d0u);
     drawQuad(topTexture, {{{0,1,0}, {1,1,0}, {1,1,1}, {0,1,1}}}, 0xffffffffu);
+}
+
+void Renderer::addBlockModelItem(const std::string& blockName, int x, int y, int size) {
+    const render::BlockModelTextures& model =
+        render::BlockModelResolver::forBlock(blockName);
+    if (!model.resolved || model.elements.empty()) {
+        if (model.resolved)
+            addBlockItem(model.faces[0], model.faces[3], model.faces[4],
+                         x, y, size);
+        return;
+    }
+    if (size <= 0) return;
+
+    struct Point3 { float x; float y; float z; };
+    struct Point2 { float x; float y; };
+    constexpr float invCameraLength = 1.0f / 7.0710678f;
+    constexpr float invHorizontalLength = 1.0f / 6.4031242f;
+    const Point3 camera = {4.0f * invCameraLength, 3.0f * invCameraLength, 5.0f * invCameraLength};
+    const Point3 right = {5.0f * invHorizontalLength, 0.0f, -4.0f * invHorizontalLength};
+    const Point3 up = {
+        camera.y * right.z - camera.z * right.y,
+        camera.z * right.x - camera.x * right.z,
+        camera.x * right.y - camera.y * right.x
+    };
+    const float scale = static_cast<float>(size) * 0.72f;
+    const float centerX = static_cast<float>(x) + static_cast<float>(size) * 0.5f;
+    const float centerY = static_cast<float>(y) + static_cast<float>(size) * 0.57f;
+    const auto project = [&](Point3 point) {
+        const float localX = point.x - 0.5f;
+        const float localY = point.y - 0.5f;
+        const float localZ = point.z - 0.5f;
+        return Point2{
+            centerX + (right.x * localX + right.y * localY + right.z * localZ) * scale,
+            centerY - (up.x * localX + up.y * localY + up.z * localZ) * scale
+        };
+    };
+
+    // Collect every camera-facing element face (up +y, east +x, south +z —
+    // the same three quads addBlockItem draws), then emit far-to-near so
+    // overlapping elements (stairs, frames) layer correctly.
+    struct ItemQuad {
+        float depth;
+        std::string texture;
+        std::array<Point3, 4> points;
+        std::array<std::array<float, 2>, 4> uvs;
+    };
+    std::vector<ItemQuad> quads;
+    // dir order for sorting stability: far side (+z? camera sits at +x+y+z,
+    // so smaller x+y+z is farther) — depth key sorts ascending below.
+    for (const render::BlockModelElement& element : model.elements) {
+        if (element.rotAxis >= 0) continue; // unsupported rotation
+        const float lo[3] = {element.x0, element.y0, element.z0};
+        const float hi[3] = {element.x1, element.y1, element.z1};
+        for (const int dir : {0, 3, 5}) {
+            const auto& face = element.faces[dir];
+            if (!face || face->texture.empty()) continue;
+            const auto corners = itemElementFaceCorners(
+                element.x0, element.y0, element.z0,
+                element.x1, element.y1, element.z1, dir);
+            const ItemFaceUvAxes& axes = kItemFaceUvAxes[dir];
+            ItemQuad quad;
+            quad.texture = face->texture;
+            quad.depth = 0.0f;
+            for (int c = 0; c < 4; ++c) {
+                const float pv[3] = {corners[c][0], corners[c][1], corners[c][2]};
+                const float tU = itemAxisParam(pv[axes.uAxis],
+                                               lo[axes.uAxis], hi[axes.uAxis],
+                                               axes.uSign);
+                const float tV = itemAxisParam(pv[axes.vAxis],
+                                               lo[axes.vAxis], hi[axes.vAxis],
+                                               axes.vSign);
+                quad.uvs[c] = {face->u0 + tU * (face->u1 - face->u0),
+                               face->v0 + tV * (face->v1 - face->v0)};
+                quad.points[c] = {pv[0], pv[1], pv[2]};
+                quad.depth += pv[0] + pv[1] + pv[2];
+            }
+            quads.push_back(std::move(quad));
+        }
+    }
+    std::stable_sort(quads.begin(), quads.end(),
+                     [](const ItemQuad& a, const ItemQuad& b) {
+                         return a.depth < b.depth;
+                     });
+
+    for (const ItemQuad& quad : quads) {
+        const unsigned int textureId = loadTexture(quad.texture);
+        if (batchTexture_ != static_cast<int>(textureId)) {
+            flushGui();
+            batchTexture_ = static_cast<int>(textureId);
+            batchTextureKey_ = quad.texture;
+        }
+        std::array<Point2, 4> projected{};
+        for (std::size_t i = 0; i < 4; ++i) projected[i] = project(quad.points[i]);
+        const auto append = [&](int index) {
+            appendVertex(guiVertices_, projected[index].x, projected[index].y,
+                         1.0f, 1.0f, 1.0f, 1.0f,
+                         quad.uvs[index][0], quad.uvs[index][1]);
+        };
+        append(0); append(1); append(2);
+        append(0); append(2); append(3);
+    }
 }
 
 void Renderer::addText(const std::string& text, int x, int y, unsigned int color, bool centered, int scale) {

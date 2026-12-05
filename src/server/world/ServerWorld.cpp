@@ -126,7 +126,30 @@ bool ServerWorld::getBlockIfLoaded(int x, int y, int z, std::uint16_t& out) {
 
 bool ServerWorld::setBlock(int x, int y, int z, std::uint16_t blockId) {
     const bool changed = setBlockRaw(x, y, z, blockId);
-    if (changed) notifyFluidNeighbors(x, y, z);
+    if (changed) {
+        notifyFluidNeighbors(x, y, z);
+        // Java GrassPathBlock/FarmlandBlock.getStateForNeighborUpdate:
+        // when the block above changes to a solid material, the path
+        // schedules a tick that reverts it to dirt.
+        if (y > 0) {
+            const std::uint16_t below = getBlock(x, y - 1, z);
+            if (below != 0) {
+                const std::string& belowName =
+                    block::Blocks::fromRawId(below).name;
+                if (belowName == "minecraft:grass_path" ||
+                    belowName == "minecraft:dirt_path" ||
+                    belowName == "minecraft:farmland") {
+                    const auto& aboveDef = block::Blocks::fromRawId(blockId);
+                    const bool fenceGate =
+                        aboveDef.name.size() > 12 &&
+                        aboveDef.name.compare(aboveDef.name.size() - 12, 12,
+                                               "fence_gate") == 0;
+                    if (aboveDef.solid && !fenceGate)
+                        scheduleBlockTick(x, y - 1, z, 1);
+                }
+            }
+        }
+    }
     return changed;
 }
 
@@ -1090,6 +1113,65 @@ void ServerWorld::tickFires() {
         if (block::Blocks::fromRawId(current).name == "minecraft:fire")
             setBlock(pos.x, pos.y, pos.z, 0);
     }
+}
+
+void ServerWorld::scheduleBlockTick(int x, int y, int z, int delayTicks) {
+    const FluidPos pos{x, y, z};
+    std::lock_guard<std::mutex> lock(blockTickMutex_);
+    const int due = static_cast<int>(blockTickCounter_ + delayTicks);
+    const auto it = blockTickDue_.find(pos);
+    if (it != blockTickDue_.end() && it->second <= due) return;
+    blockTickDue_[pos] = due;
+    blockTickQueue_.push({due, pos});
+}
+
+void ServerWorld::tickBlockTicks() {
+    std::vector<std::array<int, 3>> work;
+    {
+        std::lock_guard<std::mutex> lock(blockTickMutex_);
+        ++blockTickCounter_;
+        int pops = 0;
+        while (!blockTickQueue_.empty() && work.size() < 256 &&
+               pops++ < 2048) {
+            const auto top = blockTickQueue_.top();
+            // Min-heap by due tick: once the earliest entry is in the
+            // future, everything behind it is too.
+            if (top.first > static_cast<int>(blockTickCounter_)) break;
+            blockTickQueue_.pop();
+            const auto it = blockTickDue_.find(top.second);
+            if (it == blockTickDue_.end() || it->second != top.first) continue;
+            blockTickDue_.erase(it);
+            work.push_back({top.second.x, top.second.y, top.second.z});
+        }
+    }
+    for (const auto& pos : work)
+        onBlockScheduledTick(pos[0], pos[1], pos[2]);
+}
+
+bool ServerWorld::pathCanPlaceAt(int x, int y, int z) {
+    if (y + 1 >= 256) return true;
+    const std::uint16_t above = getBlock(x, y + 1, z);
+    if (above == 0) return true;
+    const auto& def = block::Blocks::fromRawId(above);
+    if (!def.solid) return true;
+    return def.name.size() > 12 &&
+           def.name.compare(def.name.size() - 12, 12, "fence_gate") == 0;
+}
+
+void ServerWorld::onBlockScheduledTick(int x, int y, int z) {
+    const std::uint16_t id = getBlock(x, y, z);
+    if (id == 0) return;
+    const std::string& name = block::Blocks::fromRawId(id).name;
+    const bool isGrassPath = name == "minecraft:grass_path" ||
+                             name == "minecraft:dirt_path";
+    const bool isFarmland = name == "minecraft:farmland";
+    if (!isGrassPath && !isFarmland) return;
+    // FarmlandBlock.onScheduledTick re-checks canPlaceAt before reverting
+    // (its moisture/crop logic needs random ticks we don't run yet);
+    // GrassPathBlock reverts unconditionally once scheduled.
+    if (isFarmland && pathCanPlaceAt(x, y, z)) return;
+    setBlock(x, y, z,
+             static_cast<std::uint16_t>(block::BlockId::DIRT));
 }
 
 void ServerWorld::onFluidScheduledTick(int x, int y, int z) {

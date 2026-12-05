@@ -79,6 +79,8 @@ void WorldRenderer::initialize(const std::filesystem::path& assetRoot) {
     passiveAnimalRenderer_.initialize(assetRoot);
     itemEntityRenderer_.initialize(assetRoot);
     itemFrameRenderer_.initialize(assetRoot);
+    enchantBookRenderer_.initialize(assetRoot);
+    explosionRenderer_.initialize(assetRoot);
     initialized_ = true;
 }
 
@@ -110,36 +112,48 @@ void WorldRenderer::render(std::shared_ptr<const network::WorldSnapshot> world,
                            bool hasBreakingTarget, int breakingX, int breakingY, int breakingZ,
                            int breakingStage, bool showEntityHitboxes) {
     if (!initialized_ || width <= 0 || height <= 0) return;
+    const double cameraEyeY = cameraY + cameraEyeHeight;
     const Camera::Matrix4 viewProjection = Camera::makeViewProjection(
         static_cast<float>(width) / height,
-        cameraX, cameraY + cameraEyeHeight, cameraZ, cameraYaw, cameraPitch, fieldOfView);
+        cameraX, cameraEyeY, cameraZ, cameraYaw, cameraPitch, fieldOfView);
+    // Translation-free matrix: every world-space vertex/instance is made
+    // camera-relative on the CPU (or in-shader via camPosHi/Lo for the
+    // baked block meshes) so float32 stays precise at ~1e6 coords.
+    const CameraOffset camOffset = cameraOffset(cameraX, cameraEyeY, cameraZ);
     blockRenderer_->setBreakingOverlay(hasBreakingTarget ? breakingX : 0,
         hasBreakingTarget ? breakingY : 0, hasBreakingTarget ? breakingZ : 0,
         hasBreakingTarget ? breakingStage : -1);
-    blockRenderer_->render(world, width, height, renderEnv, cameraPitch, viewProjection);
-    passiveAnimalRenderer_.render(viewProjection, cameraX, cameraY + cameraEyeHeight,
-                                  cameraZ, animals);
-    itemFrameRenderer_.render(viewProjection, cameraX, cameraY + cameraEyeHeight,
-                              cameraZ, animals);
+    blockRenderer_->render(world, width, height, renderEnv, cameraPitch,
+                           viewProjection, camOffset);
+    passiveAnimalRenderer_.render(viewProjection, cameraX, cameraEyeY, cameraZ, animals);
+    itemFrameRenderer_.render(viewProjection, cameraX, cameraEyeY, cameraZ, animals);
+    enchantBookRenderer_.render(viewProjection, cameraX, cameraEyeY, cameraZ,
+                                world.get(), playerX, playerY, playerZ);
+    // Billboard basis from the same yaw/pitch convention as Camera —
+    // shared by dropped items and explosion particles.
+    constexpr float pi = 3.14159265358979323846f;
+    const float yaw = cameraYaw * pi / 180.0f;
+    const float pitch = cameraPitch * pi / 180.0f;
+    const float horizontalScale = std::cos(pitch);
+    const std::array<float, 3> forward = {
+        -std::sin(yaw) * horizontalScale, -std::sin(pitch),
+        std::cos(yaw) * horizontalScale};
+    const std::array<float, 3> right = {
+        -std::cos(yaw), 0.0f, -std::sin(yaw)};
+    // up = cross(right, forward)
+    const std::array<float, 3> up = {
+        right[1] * forward[2] - right[2] * forward[1],
+        right[2] * forward[0] - right[0] * forward[2],
+        right[0] * forward[1] - right[1] * forward[0]};
+    const double itemCamY = cameraEyeY;
     if (!droppedItems.empty()) {
-        // Billboard basis from the same yaw/pitch convention as Camera.
-        constexpr float pi = 3.14159265358979323846f;
-        const float yaw = cameraYaw * pi / 180.0f;
-        const float pitch = cameraPitch * pi / 180.0f;
-        const float horizontalScale = std::cos(pitch);
-        const std::array<float, 3> forward = {
-            -std::sin(yaw) * horizontalScale, -std::sin(pitch),
-            std::cos(yaw) * horizontalScale};
-        const std::array<float, 3> right = {
-            -std::cos(yaw), 0.0f, -std::sin(yaw)};
-        // up = cross(right, forward)
-        const std::array<float, 3> up = {
-            right[1] * forward[2] - right[2] * forward[1],
-            right[2] * forward[0] - right[0] * forward[2],
-            right[0] * forward[1] - right[1] * forward[0]};
-        const double itemCamY = cameraY + cameraEyeHeight;
         itemEntityRenderer_.render(viewProjection, right, up,
                                    cameraX, itemCamY, cameraZ, droppedItems);
+    }
+    if (!explosionParticles_.empty()) {
+        explosionRenderer_.render(viewProjection, right, up,
+                                  cameraX, itemCamY, cameraZ, explosionParticles_);
+        explosionParticles_.clear();
     }
     if (renderPlayer) {
         glEnable(GL_DEPTH_TEST);
@@ -147,6 +161,7 @@ void WorldRenderer::render(std::shared_ptr<const network::WorldSnapshot> world,
         // Third-person self: skin/armor/held items/head rotation come from
         // the local inventory when the caller supplies a self view.
         playerRenderer_.render(viewProjection, playerX, playerY, playerZ, playerYaw,
+                               cameraX, cameraEyeY, cameraZ,
                                limbAngle, limbDistance, playerSneaking,
                                selfView ? selfView->skinTexture : std::string{},
                                selfView ? selfView->armor
@@ -163,13 +178,14 @@ void WorldRenderer::render(std::shared_ptr<const network::WorldSnapshot> world,
     if (!remotePlayers.empty()) {
         glEnable(GL_DEPTH_TEST);
         glDepthFunc(GL_LEQUAL);
-        const double camY = cameraY + cameraEyeHeight;
+        const double camY = cameraEyeY;
         for (const auto& remote : remotePlayers) {
             // Frustum cull: entity-dense servers track hundreds of players;
             // off-screen ones cost a full model rebuild + several draw
             // calls each otherwise. Sphere covers the 0.6x1.8 player box.
-            if (!isSphereVisible(viewProjection, remote.x, remote.y + 0.9,
-                                 remote.z, 1.0)) continue;
+            if (!isSphereVisible(viewProjection, remote.x - cameraX,
+                                 remote.y + 0.9 - cameraEyeY,
+                                 remote.z - cameraZ, 1.0)) continue;
             // Distance LOD: past ~64 blocks (the nametag cutoff) armor and
             // held items are sub-pixel anyway — body only.
             const double ddx = remote.x - cameraX;
@@ -178,7 +194,8 @@ void WorldRenderer::render(std::shared_ptr<const network::WorldSnapshot> world,
             const bool fullDetail =
                 ddx * ddx + ddy * ddy + ddz * ddz <= 64.0 * 64.0;
             playerRenderer_.render(viewProjection, remote.x, remote.y, remote.z,
-                                   remote.yaw, remote.limbAngle, remote.limbDistance,
+                                   remote.yaw, cameraX, cameraEyeY, cameraZ,
+                                   remote.limbAngle, remote.limbDistance,
                                    remote.sneaking, remote.skinTexture, remote.armor,
                                    fullDetail ? remote.mainHandItem : 0,
                                    fullDetail ? remote.offHandItem : 0,
@@ -208,17 +225,23 @@ void WorldRenderer::render(std::shared_ptr<const network::WorldSnapshot> world,
         std::vector<float> greenVertices;
         std::vector<float> redVertices;
         std::vector<float> blueVertices;
-        auto appendBox = [](std::vector<float>& out, double x1, double y1, double z1,
+        auto appendBox = [&](std::vector<float>& out, double x1, double y1, double z1,
                             double x2, double y2, double z2) {
+            // Camera-relative in double: casting absolute ~1e6 coords to
+            // float first would reintroduce the precision loss we're
+            // removing.
+            const double ox = camOffset.hi[0] + camOffset.lo[0];
+            const double oy = camOffset.hi[1] + camOffset.lo[1];
+            const double oz = camOffset.hi[2] + camOffset.lo[2];
             const std::array<std::array<float, 3>, 8> corners = {{
-                {{static_cast<float>(x1), static_cast<float>(y1), static_cast<float>(z1)}},
-                {{static_cast<float>(x2), static_cast<float>(y1), static_cast<float>(z1)}},
-                {{static_cast<float>(x2), static_cast<float>(y1), static_cast<float>(z2)}},
-                {{static_cast<float>(x1), static_cast<float>(y1), static_cast<float>(z2)}},
-                {{static_cast<float>(x1), static_cast<float>(y2), static_cast<float>(z1)}},
-                {{static_cast<float>(x2), static_cast<float>(y2), static_cast<float>(z1)}},
-                {{static_cast<float>(x2), static_cast<float>(y2), static_cast<float>(z2)}},
-                {{static_cast<float>(x1), static_cast<float>(y2), static_cast<float>(z2)}}
+                {{static_cast<float>(x1 - ox), static_cast<float>(y1 - oy), static_cast<float>(z1 - oz)}},
+                {{static_cast<float>(x2 - ox), static_cast<float>(y1 - oy), static_cast<float>(z1 - oz)}},
+                {{static_cast<float>(x2 - ox), static_cast<float>(y1 - oy), static_cast<float>(z2 - oz)}},
+                {{static_cast<float>(x1 - ox), static_cast<float>(y1 - oy), static_cast<float>(z2 - oz)}},
+                {{static_cast<float>(x1 - ox), static_cast<float>(y2 - oy), static_cast<float>(z1 - oz)}},
+                {{static_cast<float>(x2 - ox), static_cast<float>(y2 - oy), static_cast<float>(z1 - oz)}},
+                {{static_cast<float>(x2 - ox), static_cast<float>(y2 - oy), static_cast<float>(z2 - oz)}},
+                {{static_cast<float>(x1 - ox), static_cast<float>(y2 - oy), static_cast<float>(z2 - oz)}}
             }};
             constexpr std::array<std::array<int, 2>, 12> edges = {{
                 {{0, 1}}, {{1, 2}}, {{2, 3}}, {{3, 0}},
@@ -244,12 +267,15 @@ void WorldRenderer::render(std::shared_ptr<const network::WorldSnapshot> world,
             const double dirY = -std::sin(pitch);
             const double dirZ = std::cos(yaw) * std::cos(pitch);
             const double ex = x, ey = y + eyeHeight, ez = z;
-            blueVertices.push_back(static_cast<float>(ex));
-            blueVertices.push_back(static_cast<float>(ey));
-            blueVertices.push_back(static_cast<float>(ez));
-            blueVertices.push_back(static_cast<float>(ex + dirX * 2.0));
-            blueVertices.push_back(static_cast<float>(ey + dirY * 2.0));
-            blueVertices.push_back(static_cast<float>(ez + dirZ * 2.0));
+            const double bx0 = ex - camOffset.hi[0] - camOffset.lo[0];
+            const double by0 = ey - camOffset.hi[1] - camOffset.lo[1];
+            const double bz0 = ez - camOffset.hi[2] - camOffset.lo[2];
+            blueVertices.push_back(static_cast<float>(bx0));
+            blueVertices.push_back(static_cast<float>(by0));
+            blueVertices.push_back(static_cast<float>(bz0));
+            blueVertices.push_back(static_cast<float>(bx0 + dirX * 2.0));
+            blueVertices.push_back(static_cast<float>(by0 + dirY * 2.0));
+            blueVertices.push_back(static_cast<float>(bz0 + dirZ * 2.0));
         };
         for (const auto& animal : animals) {
             if (!animal || animal->isDead()) continue;
@@ -326,12 +352,15 @@ void WorldRenderer::render(std::shared_ptr<const network::WorldSnapshot> world,
     }
     if (hasBlockTarget) {
         constexpr float expansion = 0.002f;
-        const float minX = static_cast<float>(targetX) - expansion;
-        const float minY = static_cast<float>(targetY) - expansion;
-        const float minZ = static_cast<float>(targetZ) - expansion;
-        const float maxX = static_cast<float>(targetX + 1) + expansion;
-        const float maxY = static_cast<float>(targetY + 1) + expansion;
-        const float maxZ = static_cast<float>(targetZ + 1) + expansion;
+        const float minX = static_cast<float>(
+            static_cast<double>(targetX) - camOffset.hi[0] - camOffset.lo[0]) - expansion;
+        const float minY = static_cast<float>(
+            static_cast<double>(targetY) - camOffset.hi[1] - camOffset.lo[1]) - expansion;
+        const float minZ = static_cast<float>(
+            static_cast<double>(targetZ) - camOffset.hi[2] - camOffset.lo[2]) - expansion;
+        const float maxX = minX + 1.0f + 2.0f * expansion;
+        const float maxY = minY + 1.0f + 2.0f * expansion;
+        const float maxZ = minZ + 1.0f + 2.0f * expansion;
         const std::array<std::array<float, 3>, 8> corners = {{
             {{minX, minY, minZ}}, {{maxX, minY, minZ}},
             {{maxX, minY, maxZ}}, {{minX, minY, maxZ}},
@@ -376,6 +405,8 @@ void WorldRenderer::shutdown() {
     passiveAnimalRenderer_.shutdown();
     itemEntityRenderer_.shutdown();
     itemFrameRenderer_.shutdown();
+    enchantBookRenderer_.shutdown();
+    explosionRenderer_.shutdown();
     playerRenderer_.shutdown();
     if (blockRenderer_) blockRenderer_->shutdown();
     blockRenderer_.reset();

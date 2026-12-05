@@ -48,6 +48,43 @@ void finish(EntityModel& model) {
     model.partsByTexture.resize(model.textures.size());
 }
 
+// Java's VillagerResemblingModel.setAngles poses the whole arms part
+// every frame: pivotY=3, pivotZ=-1 (px), pitch=-0.75 rad. That swings
+// the crossed forearms out from inside the robe. Our flat part list
+// cannot group-rotate, so the pose is baked onto the three arm cuboids
+// (identified by texture offset) here: absolute box coords in our
+// space, pivot (0,3,-1)px -> (0,1.3125,0.0625), pitch -> rotX -42.9718.
+void poseVillagerArms(EntityModel& model) {
+    for (auto& parts : model.partsByTexture) {
+        for (auto& p : parts) {
+            // Head-roll emote channel (Java sayNo headRollingTimeLeft):
+            // legPhase >= 90 marks head geometry; the shader applies the
+            // roll/pitch driven by the per-instance emote timer. Head
+            // cuboids are the only parts above y=1.4 (head, overlay,
+            // nose); pivot sits at the neck like Java's head pivot.
+            if (p.minY >= 1.4f && p.legPhase < 0.0f) {
+                p.legPhase = 100.0f;
+                p.pivotX = 0.0f; p.pivotY = 1.4375f; p.pivotZ = 0.0f;
+            }
+            const bool sleeve = p.u == 44 && p.v == 22;
+            const bool crossed = p.u == 40 && p.v == 38;
+            if (!sleeve && !crossed) continue;
+            p.pivotX = 0.0f; p.pivotY = 1.3125f; p.pivotZ = 0.0625f;
+            p.rotX = -42.9718f;
+            if (crossed) {
+                p.minX = -0.25f; p.minY = 0.9375f; p.minZ = -0.0625f;
+                p.maxX = 0.25f;  p.maxY = 1.1875f; p.maxZ = 0.1875f;
+            } else if (p.minX < 0.0f) {
+                p.minX = -0.5f; p.minY = 0.8125f; p.minZ = -0.0625f;
+                p.maxX = -0.25f; p.maxY = 1.4375f; p.maxZ = 0.1875f;
+            } else {
+                p.minX = 0.25f; p.minY = 0.8125f; p.minZ = -0.0625f;
+                p.maxX = 0.5f;  p.maxY = 1.4375f; p.maxZ = 0.1875f;
+            }
+        }
+    }
+}
+
 } // namespace
 
 std::filesystem::path EntityModels::assetRoot_;
@@ -170,6 +207,7 @@ bool EntityModels::loadJson(const std::string& name, EntityModel& out) {
         if (p.texture < 0 || p.texture >= static_cast<int>(model.textures.size())) p.texture = 0;
         model.partsByTexture[p.texture].push_back(p);
     }
+    if (name == "villager") poseVillagerArms(model);
     out = std::move(model);
     return true;
 }
