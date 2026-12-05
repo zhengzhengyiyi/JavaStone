@@ -36,6 +36,12 @@ public:
     // Java InGameHud.render: spectator mode swaps the item hotbar for the
     // SpectatorHud bar (same widgets.png sprites, empty command slots).
     void setSpectator(bool spectator) { spectator_ = spectator; }
+    // Java AttackIndicator.CROSSHAIR: provider returns the player's
+    // attack-charge progress (0..1); a bar is drawn under the crosshair
+    // while < 1.
+    void setAttackProgressProvider(std::function<float()> provider) {
+        attackProgressProvider_ = std::move(provider);
+    }
 
     // Java ClientBossBar: one entry per boss-bar uuid received via
     // BossBarS2CPacket. applyBossBar mirrors the packet actions.
@@ -63,6 +69,9 @@ public:
 
 private:
     void renderHotbar(const DrawContext& context, int screenWidth, int screenHeight);
+    // Java InGameHud.renderHeldItemTooltip: the held item's name (and
+    // enchant/book info lines) shown above the hotbar.
+    void renderHeldItemTooltip(const DrawContext& context, int screenWidth, int screenHeight);
     void renderSpectatorBar(const DrawContext& context, int screenWidth, int screenHeight);
     void renderStatusBars(const DrawContext& context, int screenWidth, int screenHeight);
     void renderExperienceBar(const DrawContext& context, int screenWidth, int screenHeight);
@@ -88,6 +97,10 @@ private:
     std::deque<AdvancementToast> advancementToasts_;
 
     std::shared_ptr<inventory::PlayerInventory> playerInventory_;
+    // Java InGameHud.currentStack/heldItemTooltipFade: the name overlay
+    // flashes for 40 ticks when the held item changes.
+    inventory::ItemStack heldStack_;
+    int heldItemTooltipFade_ = 0;
     float health_ = 20.0f;
     int food_ = 20;
     float saturation_ = 5.0f;
@@ -97,6 +110,7 @@ private:
     int totalExperience_ = 0;
     bool statusBarsVisible_ = true;
     bool spectator_ = false;
+    std::function<float()> attackProgressProvider_;
     // Java InGameHud field_2014/field_2033/field_2032: health shown through the
     // flash pass lags the server value briefly so lost hearts linger, and the
     // row blinks while the transition timer is active.

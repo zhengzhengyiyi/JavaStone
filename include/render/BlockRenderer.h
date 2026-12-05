@@ -39,7 +39,8 @@ public:
     void setBreakingOverlay(int x, int y, int z, int stage);
     void render(std::shared_ptr<const network::WorldSnapshot> world, int width, int height,
                 const RenderEnvironment& renderEnv, float cameraPitch,
-                const Camera::Matrix4& viewProjection);
+                const Camera::Matrix4& viewProjection,
+                const CameraOffset& camOffset = {});
     void shutdown();
 
     // True while a background mesh build is in progress
@@ -82,7 +83,13 @@ public:
     void requestNextChunkMesh(std::shared_ptr<const network::WorldSnapshot> world);
     void uploadCompletedChunkMesh(
         const std::shared_ptr<const network::WorldSnapshot>& worldSnapshot);
-    void renderBreakingOverlay(const Camera::Matrix4& viewProjection);
+    void renderBreakingOverlay(const Camera::Matrix4& viewProjection,
+                               const CameraOffset& camOffset = {});
+    // Java EndPortalBlockEntityRenderer: the end portal is not a block
+    // model — it draws layered animated portal quads at 3/4 height.
+    void renderEndPortals(const std::shared_ptr<const network::WorldSnapshot>& world,
+                          const Camera::Matrix4& viewProjection,
+                          const CameraOffset& camOffset);
     bool isChunkLoaded(const network::WorldSnapshot& world, int chunkX, int chunkZ) const;
 
 private:
@@ -120,6 +127,15 @@ private:
     // lighting off (fullbright), 1 = per-face flat, 2 = per-vertex smooth.
     // render() refreshes all chunks when the requested mode changes.
     int lightBakeMode_ = -1;
+    // End-portal block positions cached from the world snapshot; rescanned
+    // (throttled) when the snapshot revision changes.
+    std::vector<std::array<int, 3>> endPortalPositions_;
+    std::uint64_t endPortalScanRevision_ = 0;
+    double endPortalScanTime_ = -1.0;
+    // 1x1 opaque-black texture for the portal's base quad — the animated
+    // layers blend additively, so without it the portal shows whatever is
+    // behind it instead of Java's black interior.
+    unsigned int endPortalBlackTexture_ = 0;
 };
 
 }

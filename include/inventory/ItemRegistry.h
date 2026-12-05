@@ -74,6 +74,14 @@ BlockIconTextures blockIconTextures(block::BlockId id);
 struct ItemIcon {
     bool blockCube = false;
     BlockIconTextures block;
+    // Namespaced block name when the block model has real element geometry
+    // (frames, slabs, stairs) — drawItemIcon renders it via the baked-model
+    // path instead of the cube approximation. Empty = use block/sprite.
+    std::string blockModelName;
+    // Beds are Java builtin/entity items: the block model supplies the GUI
+    // geometry, while first/third-person rendering uses the 64x64 entity skin.
+    bool bedModel = false;
+    std::string bedTexture;
     std::string sprite; // asset path like "minecraft/textures/item/dirt.png"
 };
 ItemIcon iconForItem(int itemId);
@@ -101,9 +109,33 @@ int fuelBurnTimeTicks(int itemId);
 // 0 = the item has no durability (not anvil-repairable by damage).
 int itemMaxDamage(int itemId);
 
+// Java Item.getMaxStackSize: 64 for most items, 16 for pearls/snowballs/
+// eggs/bottles/signs/banners/beds/buckets, 1 for damageable gear,
+// books, potions, music discs, boats, minecarts and other unstackables.
+int itemMaxStackCount(int itemId);
+
 // Java anvil material repair (Item.canRepair / getRepairIngredient):
 // true when materialId is a valid repair material for targetId.
 // Same-item stack repair is handled separately by the caller.
 bool anvilMaterialRepairsItem(int targetId, int materialId);
+
+// Java EntityAttributes.ATTACK_DAMAGE / ATTACK_SPEED totals for the
+// held item: base values (1.0 damage, 4.0 speed) plus the item's
+// attribute modifier. SwordItem/AxeItem/MiningToolItem/HoeItem/
+// TridentItem contribute modifiers; everything else is the bare hand.
+struct CombatAttributes {
+    float attackDamage = 1.0f;
+    float attackSpeed = 4.0f;
+};
+CombatAttributes combatAttributesForItem(int itemId);
+// Java PlayerEntity.getAttackCooldownProgressPerTick equivalent:
+// ticks needed for a full attack-cooldown charge = 20 / attackSpeed.
+float attackCooldownTicks(const CombatAttributes& attrs);
+// True for items Java classes as SwordItem (sweep attacks apply).
+bool isSwordItem(int itemId);
+// True for items with main-hand attack attribute modifiers (swords, axes,
+// pickaxes, shovels, hoes, trident) — Java shows "When in main hand:"
+// attribute lines in their tooltip.
+bool hasAttackAttributes(int itemId);
 
 } // namespace inventory

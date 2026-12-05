@@ -274,6 +274,10 @@ public:
     static bool isPlacementReplaceable(std::uint16_t id);
     static std::string getName(BlockId id);
     static float getHardness(BlockId id);
+    // Java Block.getBlastResistance(): the second strength() argument.
+    // Drives Explosion's per-ray power drain (obsidian 1200, unbreakables
+    // 3600000, fluids 100, everything else ~= its hardness).
+    static float getBlastResistance(std::uint16_t rawId);
     static bool isOpaque(BlockId id);
     static bool isNaturalStone(BlockId id);
     static bool isNaturalDirt(BlockId id);

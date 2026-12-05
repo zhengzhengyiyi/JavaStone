@@ -247,8 +247,10 @@ TextFieldWidget::TextFieldWidget(int x, int y, int width, int height, std::strin
 void TextFieldWidget::render(const DrawContext& context, double mouseX, double mouseY) {
     if (!visible_) return;
     const bool hovered = isMouseOver(mouseX, mouseY) || focused_;
-    const unsigned int background = !active_ ? 0xff555555u : focused_ ? 0xff808080u : hovered ? 0xff777777u : 0xff333333u;
-    if (context.fill) context.fill(x_, y_, width_, height_, background);
+    if (drawBackground_ && context.fill) {
+        const unsigned int background = !active_ ? 0xff555555u : focused_ ? 0xff808080u : hovered ? 0xff777777u : 0xff333333u;
+        context.fill(x_, y_, width_, height_, background);
+    }
 
     if (context.text) {
         const int scale = std::max(textScale_, 1);
@@ -415,6 +417,42 @@ void TextFieldWidget::setText(std::string text) {
 }
 const std::string& TextFieldWidget::getLabel() const { return label_; }
 void TextFieldWidget::setTextScale(int scale) { textScale_ = std::max(scale, 1); }
+void TextFieldWidget::setDrawBackground(bool draw) { drawBackground_ = draw; }
+
+PageTurnWidget::PageTurnWidget(int x, int y, int width, int height,
+                               bool isNextPage, PressAction action)
+    : isNextPage_(isNextPage), action_(std::move(action)) {
+    setBounds(x, y, width, height);
+}
+
+void PageTurnWidget::render(const DrawContext& context, double mouseX,
+                            double mouseY) {
+    if (!visible_ || !context.image) return;
+    // Java PageTurnWidget.renderButton: u = 0 (+23 hovered), v = 192 next /
+    // 205 previous, sampled from book.png's 23x13 arrow region.
+    const int u = isMouseOver(mouseX, mouseY) ? 23 : 0;
+    const int v = isNextPage_ ? 192 : 205;
+    context.image("minecraft/textures/gui/book.png", x_, y_, width_, height_,
+                  u, v, 23, 13, 256, 256, 0xffffffffu);
+}
+
+bool PageTurnWidget::mouseClicked(double mouseX, double mouseY, int button) {
+    if (button != 0 || !isMouseOver(mouseX, mouseY)) return false;
+    if (action_) action_();
+    return true;
+}
+
+bool PageTurnWidget::keyPressed(int key) {
+    if (!active_ || !visible_ || !focused_ || (key != 257 && key != 32 && key != 335)) return false;
+    if (action_) action_();
+    return true;
+}
+
+bool PageTurnWidget::changeFocus(bool focused) {
+    if (!active_ || !visible_) return false;
+    focused_ = focused;
+    return focused_;
+}
 
 // KeyBindWidget implementation
 KeyBindWidget::KeyBindWidget(int x, int y, int width, int height, std::string label, int key, BindAction onBind)

@@ -31,6 +31,13 @@ struct SavedInventoryItem {
     int damage = 0;
     std::string identifier; // registry identifier, e.g. "minecraft:dirt"
     std::string customName; // anvil rename (empty = default name)
+    std::string enchants;   // "id:lvl,s_id:lvl" enchantment encoding
+    // Book payload (writable_book/written_book): pages joined with \x1f,
+    // title, author, generation — mirrors ItemStack's book* fields.
+    std::string bookPages;
+    std::string bookTitle;
+    std::string bookAuthor;
+    int bookGeneration = 0;
 };
 
 struct SavedPlayerPosition {
@@ -64,6 +71,7 @@ struct SavedEntity {
     int itemId = 0;
     int count = 0;
     std::string itemIdentifier;
+    std::string itemEnchants; // "id:lvl,s_id:lvl" for dropped items
     // Villager trading state (identifier == "minecraft:villager"), saved
     // Java-style under a "VillagerData" compound.
     bool villager = false;
@@ -81,6 +89,11 @@ struct SavedChestItem {
     int count = 0;
     int damage = 0;
     std::string customName; // anvil rename (empty = default name)
+    std::string enchants;   // "id:lvl,s_id:lvl" enchantment encoding
+    std::string bookPages;
+    std::string bookTitle;
+    std::string bookAuthor;
+    int bookGeneration = 0;
 };
 struct SavedChest {
     int x = 0;

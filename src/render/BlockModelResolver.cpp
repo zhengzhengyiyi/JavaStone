@@ -1028,9 +1028,15 @@ BlockModelTextures resolveBlock(const std::string& namespacedName,
             BlockModelElementFace face;
             face.texture = path;
             face.u0 = sourceFace->u0 / 16.0f;
-            face.v0 = sourceFace->v0 / 16.0f;
+            // Authored uv v is measured from the texture's top edge (Java
+            // convention), but our atlas/GUI textures are stored bottom-up,
+            // so v must be flipped into bottom-up space here. Symmetric
+            // [0,1] rects are unaffected; asymmetric ones (end portal frame
+            // sides skip the top 3 transparent texels) would otherwise sample
+            // the wrong rows.
+            face.v0 = 1.0f - sourceFace->v1 / 16.0f;
             face.u1 = sourceFace->u1 / 16.0f;
-            face.v1 = sourceFace->v1 / 16.0f;
+            face.v1 = 1.0f - sourceFace->v0 / 16.0f;
             face.tintIndex = sourceFace->tintIndex;
             face.cullDir = sourceFace->cullDir;
             element.faces[dir] = face;
@@ -1039,6 +1045,212 @@ BlockModelTextures resolveBlock(const std::string& namespacedName,
         if (hasFace) result.elements.push_back(std::move(element));
     }
     return result;
+}
+
+bool nameIsBed(const std::string& namespacedName) {
+    return namespacedName.size() > 4 &&
+           namespacedName.compare(namespacedName.size() - 4, 4, "_bed") == 0;
+}
+
+std::string bedColorName(const std::string& namespacedName) {
+    std::string color = namespacedName;
+    const auto colon = color.find(':');
+    if (colon != std::string::npos) color = color.substr(colon + 1);
+    if (color.size() > 4 && color.compare(color.size() - 4, 4, "_bed") == 0)
+        color.resize(color.size() - 4);
+    return color;
+}
+
+std::string bedStateValue(const std::string& key, const std::string& wanted) {
+    std::size_t pos = 0;
+    while (pos <= key.size()) {
+        const auto semi = key.find(';', pos);
+        const std::string kv = key.substr(
+            pos, semi == std::string::npos ? std::string::npos : semi - pos);
+        const auto eq = kv.find('=');
+        if (eq != std::string::npos && kv.substr(0, eq) == wanted)
+            return kv.substr(eq + 1);
+        if (semi == std::string::npos) break;
+        pos = semi + 1;
+    }
+    return {};
+}
+
+void bedFaceUV(BlockModelElementFace& face, float u0, float v0,
+               float u1, float v1) {
+    // Entity textures are 64x64. Authored v is top-origin; our faces store
+    // bottom-up normalized UVs (same flip as model JSON loading).
+    face.u0 = u0 / 64.0f;
+    face.u1 = u1 / 64.0f;
+    face.v0 = 1.0f - v1 / 64.0f;
+    face.v1 = 1.0f - v0 / 64.0f;
+}
+
+// UV layout mirrors Java's Cuboid/ModelPart box mapping: the top/bottom
+// faces sample the X-by-Z skin rect, sides sample Z-by-Y or X-by-Y.
+void appendBedCuboid(BlockModelTextures& out, float a0, float a1,
+                     float b0, float b1, float y0, float y1,
+                     const std::string& facing, float base,
+                     float texU, float texV, float sizeX, float sizeY,
+                     float sizeZ, const std::string& texture,
+                     bool flipHeadUV, float lengthScale = 1.0f) {
+    float alo = std::min(a0, a1) * lengthScale;
+    float ahi = std::max(a0, a1) * lengthScale;
+    const float blo = std::min(b0, b1), bhi = std::max(b0, b1);
+    BlockModelElement e;
+    e.y0 = y0;
+    e.y1 = y1;
+    const bool alongX = facing == "east" || facing == "west";
+    if (alongX) {
+        const float x0 = facing == "east" ? base + alo : base + 1.0f - ahi;
+        const float x1 = facing == "east" ? base + ahi : base + 1.0f - alo;
+        e.x0 = x0; e.x1 = x1; e.z0 = blo; e.z1 = bhi;
+    } else {
+        e.x0 = blo; e.x1 = bhi;
+        const float z0 = facing == "south" ? base + alo : base + 1.0f - ahi;
+        const float z1 = facing == "south" ? base + ahi : base + 1.0f - alo;
+        e.z0 = z0; e.z1 = z1;
+    }
+
+    const float U = texU, V = texV, X = sizeX, Y = sizeY, Z = sizeZ;
+    auto setFace = [&](int dir, float u0, float v0, float u1, float v1) {
+        BlockModelElementFace f;
+        f.texture = texture;
+        bedFaceUV(f, u0, v0, u1, v1);
+        e.faces[dir] = f;
+    };
+    setFace(0, U + Z + X, V,       U + Z + 2.0f * X, V + Z);       // up
+    setFace(1, U + Z,     V,       U + Z + X,       V + Z);       // down
+    setFace(2, U,         V + Z,   U + Z,           V + Z + Y);   // west
+    setFace(3, U + Z + X, V + Z,   U + Z + X + Z,   V + Z + Y);   // east
+    setFace(4, U + Z,     V + Z,   U + Z + X,       V + Z + Y);   // north
+    setFace(5, U + Z + X + Z, V + Z, U + Z + X + Z + X, V + Z + Y); // south
+    if (flipHeadUV && e.faces[0]) {
+        // The pillow is authored toward +a. For facings whose head points
+        // toward -x/-z, mirror the top-face UV so it still lands on the
+        // head end of the half.
+        const bool mirrorU = facing == "west";
+        const bool mirrorV = facing == "north";
+        auto& f = *e.faces[0];
+        if (mirrorU) std::swap(f.u0, f.u1);
+        if (mirrorV) std::swap(f.v0, f.v1);
+    }
+    out.elements.push_back(std::move(e));
+}
+
+// The bed mattress is Java's 16x16x6 cuboid, but the renderer's rotateX(90)
+// makes the cuboid's Z axis (thickness) vertical and its X/Y axes the two
+// 16px horizontal directions. The sleeping surface is therefore the cuboid's
+// zMin face (u=6..22, v=V+6..V+22), not the yMax end cap the generic box UV
+// table would produce. Side/end faces keep the matching Java Box strips.
+void appendBedMattress(BlockModelTextures& out, const std::string& texture,
+                       const std::string& facing, float base, float texV,
+                       float lengthScale) {
+    // Each bed half is a full block; only the sampled skin rows (head pillow
+    // vs foot) and the leg corners differ by part. Geometry is authored
+    // south-facing and the element rotation orients it, so the entity-skin
+    // UVs stay glued to the correct head-ward end for every facing.
+    const float y0 = 3.0f / 16.0f, y1 = 9.0f / 16.0f;
+    const float alo = 0.0f, ahi = 1.0f * lengthScale;
+    const float blo = 0.0f, bhi = 1.0f;
+
+    BlockModelElement e;
+    e.y0 = y0;
+    e.y1 = y1;
+    e.x0 = blo; e.x1 = bhi;
+    e.z0 = base + alo; e.z1 = base + ahi;
+
+    const float V = texV;
+    auto setFace = [&](int dir, float u0, float v0, float u1, float v1) {
+        BlockModelElementFace f;
+        f.texture = texture;
+        bedFaceUV(f, u0, v0, u1, v1);
+        e.faces[dir] = f;
+    };
+    // Sleeping surface (cuboid zMin) and underside (zMax): 16x16 skin rects.
+    setFace(0, 6.0f,  V + 6.0f,  22.0f, V + 22.0f);  // up
+    setFace(1, 28.0f, V + 6.0f,  44.0f, V + 22.0f);  // down
+    // Foot-ward end cap (cuboid yMin, north/-z) and head-ward end cap
+    // (yMax, south/+z): 16x6 strips.
+    setFace(4, 6.0f,  V,       22.0f, V + 6.0f);
+    setFace(5, 22.0f, V,       38.0f, V + 6.0f);
+    // Long sides (cuboid xMin/xMax): 6x16 wood strips on west/east.
+    setFace(2, 0.0f,  V + 6.0f, 6.0f,  V + 22.0f);  // west
+    setFace(3, 22.0f, V + 6.0f, 28.0f, V + 22.0f);  // east
+    // Orient the south-authored mattress to the block's facing. The chunk
+    // mesher rotates element corners while keeping per-corner UVs, so the
+    // pillow stays on the head-ward end for north/east/west too.
+    const float angle = facing == "east" ? 90.0f
+                     : facing == "north" ? 180.0f
+                     : facing == "west" ? 270.0f : 0.0f;
+    if (angle != 0.0f) {
+        e.rotAxis = 1;
+        e.rotAngleDeg = angle;
+        e.rotOrigin[0] = 0.5f; e.rotOrigin[1] = 0.5f; e.rotOrigin[2] = 0.5f;
+    }
+    out.elements.push_back(std::move(e));
+}
+
+void appendBedHalf(BlockModelTextures& out, const std::string& texture,
+                   const std::string& facing, const std::string& part,
+                   float base, float lengthScale = 1.0f) {
+    const bool head = part == "head";
+    const float leg = 3.0f / 16.0f;
+    const float inset = 13.0f / 16.0f;
+
+    // Mattress: Java's 16x16x6 bed cuboid. Head half samples the pillow
+    // rows at v=0; foot half samples v=22 of the same 64px entity skin.
+    appendBedMattress(out, texture, facing, base, head ? 0.0f : 22.0f,
+                      lengthScale);
+
+    // Two 3px legs per half on the outer corners. Foot legs use skin rows
+    // 0/12; head legs use rows 6/18 (Java BedEntityModel leg order).
+    const float a0 = head ? inset : 0.0f;
+    const float a1 = head ? 1.0f : leg;
+    const float vLow = head ? 6.0f : 0.0f;
+    const float vHigh = head ? 18.0f : 12.0f;
+    for (const float b : {0.0f, inset}) {
+        appendBedCuboid(out, a0, a1, b, b + leg, 0.0f, leg,
+                        facing, base, 50.0f, b == 0.0f ? vLow : vHigh,
+                        3.0f, 3.0f, 3.0f, texture, false, lengthScale);
+    }
+}
+
+// Beds have no block model in the assets (Java renders them through a
+// block-entity renderer). Build geometry from the 64x64 entity skin used by
+// BedBlockEntityRenderer: mattress rows plus the four corner legs.
+BlockModelTextures bedModelFor(const std::string& namespacedName,
+                               const std::string& canonicalStateKey) {
+    const std::string color = bedColorName(namespacedName);
+    const std::string texture =
+        "minecraft/textures/entity/bed/" + color + ".png";
+    const std::string facing = bedStateValue(canonicalStateKey, "facing");
+    const std::string part = bedStateValue(canonicalStateKey, "part");
+
+    BlockModelTextures out;
+    out.resolved = true;
+    out.uniform = true;
+    out.primary = texture;
+    for (int i = 0; i < 6; ++i) out.faces[i] = texture;
+
+    if (canonicalStateKey.empty()) {
+        // Inventory/held item: emit the complete bed as one 2:1 footprint.
+        // Java's builtin/entity bed is two block-lengths long; we keep that
+        // aspect by compressing each half to half a block along z and
+        // halving the width around the centre, so the icon reads as a bed
+        // instead of two square blocks.
+        appendBedHalf(out, texture, "south", "foot", 0.0f, 0.5f);
+        appendBedHalf(out, texture, "south", "head", 0.5f, 0.5f);
+        for (auto& element : out.elements) {
+            element.x0 = 0.25f + element.x0 * 0.5f;
+            element.x1 = 0.25f + element.x1 * 0.5f;
+        }
+    } else {
+        appendBedHalf(out, texture,
+                      facing.empty() ? "south" : facing,
+                      part.empty() ? "foot" : part, 0.0f);
+    }
+    return out;
 }
 
 } // namespace
@@ -1056,7 +1268,11 @@ const BlockModelTextures& BlockModelResolver::forBlock(const std::string& namesp
     std::lock_guard<std::recursive_mutex> lock(g_mutex);
     if (const auto it = g_cache.find(namespacedName); it != g_cache.end()) return it->second;
     BlockModelTextures entry;
-    if (!g_assetRoot.empty()) entry = resolveBlock(namespacedName);
+    if (!g_assetRoot.empty()) {
+        entry = nameIsBed(namespacedName)
+                    ? bedModelFor(namespacedName, "")
+                    : resolveBlock(namespacedName);
+    }
     return g_cache.emplace(namespacedName, std::move(entry)).first->second;
 }
 
@@ -1068,7 +1284,11 @@ const BlockModelTextures& BlockModelResolver::forBlockState(
     if (const auto it = g_stateCache.find(cacheKey); it != g_stateCache.end())
         return it->second;
     BlockModelTextures entry;
-    if (!g_assetRoot.empty()) entry = resolveBlock(namespacedName, canonicalStateKey);
+    if (!g_assetRoot.empty()) {
+        entry = nameIsBed(namespacedName)
+                    ? bedModelFor(namespacedName, canonicalStateKey)
+                    : resolveBlock(namespacedName, canonicalStateKey);
+    }
     return g_stateCache.emplace(cacheKey, std::move(entry)).first->second;
 }
 

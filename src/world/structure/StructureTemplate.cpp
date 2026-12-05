@@ -8,6 +8,7 @@
 #include <zlib.h>
 
 #include <algorithm>
+#include <cmath>
 #include <cstdint>
 #include <cstring>
 #include <map>
@@ -323,6 +324,23 @@ void StructureTemplate::place(StructureContext& context,
     const int minLZ = 0, maxLZ = context.depth - 1;
     const int minLY = context.minY, maxLY = context.minY + context.height - 1;
 
+    // Anchor the whole piece to ONE surface column (its centre). Java
+    // village pieces pick a single ground height per StructurePiece —
+    // per-column heightmap anchoring would make the quadrants of a house
+    // sit at different y levels on uneven terrain.
+    int anchorY = baseY;
+    if (terrainMatch) {
+        constexpr int kSeaLevel = 63;
+        const int surfaceY = world::ChunkSerializer::surfaceYAfterCaves(
+            context.worldSeed, centerWX, centerWZ);
+        const int groundY = world::ChunkSerializer::surfaceYAfterCavesSolid(
+            context.worldSeed, centerWX, centerWZ);
+        // Skip the piece entirely when its anchor column is seabed —
+        // Java never stamps village pieces on the ocean floor.
+        if (groundY < kSeaLevel && surfaceY > groundY) return;
+        anchorY = surfaceY;
+    }
+
     for (const auto& e : entries) {
         if (e.state >= pal.size()) continue;
         std::uint16_t id = pal[e.state];
@@ -352,22 +370,15 @@ void StructureTemplate::place(StructureContext& context,
             case 3: ox = rz; oz = -rx; break;
             default: break;
         }
-        const int wx = centerWX + static_cast<int>(std::lround(ox));
-        const int wz = centerWZ + static_cast<int>(std::lround(oz));
+        // Round half UP (floor(x+0.5)), not lround's half-away-from-zero:
+        // odd-sized templates give half-integer offsets, and lround would
+        // skip offset 0 entirely — leaving a 1-block empty cross through
+        // the structure's centre and splitting it into four quadrants.
+        const int wx = centerWX + static_cast<int>(std::floor(ox + 0.5));
+        const int wz = centerWZ + static_cast<int>(std::floor(oz + 0.5));
         int wy;
         if (terrainMatch) {
-            // Java's GravityStructureProcessor anchors every column to the
-            // world heightmap (WORLD_SURFACE_WG — topmost non-air, water
-            // included) so pieces conform to terrain. Skip columns whose
-            // topmost non-air is a fluid below sea level: Java never stamps
-            // village pieces on the seabed.
-            constexpr int kSeaLevel = 63;
-            const int surfaceY = world::ChunkSerializer::surfaceYAfterCaves(
-                context.worldSeed, wx, wz);
-            const int groundY = world::ChunkSerializer::surfaceYAfterCavesSolid(
-                context.worldSeed, wx, wz);
-            if (groundY < kSeaLevel && surfaceY > groundY) continue;
-            wy = surfaceY + e.y;
+            wy = anchorY + e.y;
         } else {
             wy = baseY + e.y;
         }

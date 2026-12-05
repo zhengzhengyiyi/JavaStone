@@ -18,7 +18,10 @@
 #include "network/packet/CraftResultC2SPacket.h"
 #include "network/packet/DropItemStackC2SPacket.h"
 #include "network/packet/RenameItemC2SPacket.h"
+#include "network/packet/BookUpdateC2SPacket.h"
 #include "network/packet/MerchantTradeC2SPacket.h"
+#include "network/packet/SetEnchantingSlotC2SPacket.h"
+#include "network/packet/EnchantItemC2SPacket.h"
 #include "network/packet/TeleportConfirmC2SPacket.h"
 #include "network/Packet.h"
 #include "inventory/ItemStack.h"
@@ -55,9 +58,16 @@ public:
     using CloseContainerCallback = std::function<void()>;
     using DropItemStackCallback = std::function<void(const inventory::ItemStack&)>;
     using RenameItemCallback = std::function<void(const std::string&)>;
-    using EntityAttackCallback = std::function<bool(int, float, float, float, bool, bool, bool)>;
+    // Java ServerPlayNetworkHandler -> player.attack(entity): the server
+    // computes cooldown progress, damage, crits and knockback itself.
+    using EntityAttackCallback = std::function<bool(int)>;
     using EntityInteractCallback = std::function<void(int)>;
     using MerchantTradeCallback = std::function<void(int, int)>;
+    using SetEnchantingSlotCallback = std::function<void(int, const inventory::ItemStack&)>;
+    using EnchantItemCallback = std::function<void(int)>;
+    // Java BookUpdateC2SPacket -> written/writable book mutation. Args:
+    // edited stack, signed flag, hand (0 main / 1 off), player name.
+    using BookUpdateCallback = std::function<void(const inventory::ItemStack&, bool, int, const std::string&)>;
     using RespawnCallback = std::function<void()>;
     using TeleportConfirmCallback = std::function<void(std::int32_t)>;
 
@@ -87,6 +97,9 @@ public:
     void onDropItemStack(const ::network::packet::c2s::play::DropItemStackC2SPacket& packet);
     void onRenameItem(const ::network::packet::c2s::play::RenameItemC2SPacket& packet);
     void onMerchantTrade(const ::network::packet::c2s::play::MerchantTradeC2SPacket& packet);
+    void onSetEnchantingSlot(const ::network::packet::c2s::play::SetEnchantingSlotC2SPacket& packet);
+    void onEnchantItem(const ::network::packet::c2s::play::EnchantItemC2SPacket& packet);
+    void onBookUpdate(const ::network::packet::c2s::play::BookUpdateC2SPacket& packet);
 
     // Outgoing: send messages to client
     void sendChatMessage(const std::string& message);
@@ -118,6 +131,9 @@ public:
     void setEntityAttackCallback(EntityAttackCallback callback);
     void setEntityInteractCallback(EntityInteractCallback callback);
     void setMerchantTradeCallback(MerchantTradeCallback callback);
+    void setSetEnchantingSlotCallback(SetEnchantingSlotCallback callback);
+    void setEnchantItemCallback(EnchantItemCallback callback);
+    void setBookUpdateCallback(BookUpdateCallback callback);
     void setRespawnCallback(RespawnCallback callback);
     void setTeleportConfirmCallback(TeleportConfirmCallback callback);
 
@@ -142,6 +158,9 @@ private:
     EntityAttackCallback entityAttackCallback_;
     EntityInteractCallback entityInteractCallback_;
     MerchantTradeCallback merchantTradeCallback_;
+    SetEnchantingSlotCallback setEnchantingSlotCallback_;
+    EnchantItemCallback enchantItemCallback_;
+    BookUpdateCallback bookUpdateCallback_;
     RespawnCallback respawnCallback_;
     TeleportConfirmCallback teleportConfirmCallback_;
     double playerX_ = 0.0;

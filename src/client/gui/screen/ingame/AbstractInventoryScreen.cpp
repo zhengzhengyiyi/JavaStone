@@ -1,11 +1,15 @@
 #include "client/gui/screen/ingame/AbstractInventoryScreen.h"
 #include "client/MapTextureCache.h"
+#include "client/ItemCooldowns.h"
 #include "inventory/ItemRegistry.h"
 #include "item/Item.h"
+#include "enchantment/Enchantment.h"
+#include "util/text/TranslationStorage.h"
 #include "render/Window.h"
 
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
 #include <GLFW/glfw3.h>
 
 namespace Client::Gui::Screens::InGame {
@@ -13,6 +17,14 @@ namespace Client::Gui::Screens::InGame {
 namespace {
 
 constexpr int SLOT_PITCH = 18; // container pixels, like Minecraft's 18px slots
+
+// ItemStack.areItemsEqual + NBT equality: two stacks "match" for merge/
+// pickup purposes only when id, damage and all stack extras agree —
+// two enchanted books with different StoredEnchantments must not merge.
+bool stacksEquivalent(const inventory::ItemStack& a,
+                      const inventory::ItemStack& b) {
+    return inventory::itemStackDataEqual(a, b);
+}
 
 // Java ArmorItem.getSlotType: which armor slot (0-3) an item equips into.
 int armorSlotForItem(int itemId) {
@@ -88,6 +100,7 @@ int AbstractInventoryScreen::slotAt(double mouseX, double mouseY) const {
 
 inventory::ItemStack AbstractInventoryScreen::stackForSlot(const SlotRect& slot) const {
     if (slot.slotIndex >= 0) return getSlotStack(slot.slotIndex);
+    if (!slot.creativeStack.isEmpty()) return slot.creativeStack;
     return inventory::ItemStack(slot.itemId, 64);
 }
 
@@ -118,16 +131,15 @@ inventory::ItemStack AbstractInventoryScreen::moveStackToSlots(
         for (int i = begin; i < end && !stack.isEmpty(); ++i) {
             const inventory::ItemStack cur = getSlotStack(i);
             const bool merge = pass == 0 && !cur.isEmpty() &&
-                cur.item == stack.item && cur.damage == stack.damage &&
-                cur.customName == stack.customName &&
-                cur.count < maxStack;
+                stacksEquivalent(cur, stack) && cur.count < maxStack;
             const bool empty = pass == 1 && cur.isEmpty();
             if (!merge && !empty) continue;
             const int room = merge ? maxStack - cur.count : maxStack;
             const int moved = std::min(room, stack.count);
-            inventory::ItemStack next = merge ? cur
-                : inventory::ItemStack(stack.item, 0, stack.damage);
-            next.count += moved;
+            // Copy the full stack — enchants, book pages, custom name and
+            // map id must survive the move, not just id/damage.
+            inventory::ItemStack next = merge ? cur : stack;
+            next.count = merge ? cur.count + moved : moved;
             setSlotStack(i, next);
             syncSlot(i);
             stack.count -= moved;
@@ -143,12 +155,20 @@ void AbstractInventoryScreen::activateSlot(int viewIndex, int button) {
 
     // Creative source slot: pick up an infinite stack.
     if (slot.slotIndex < 0) {
-        const int amount = button == 1 ? 1 : 64;
-        const inventory::ItemStack give(slot.itemId, amount);
+        inventory::ItemStack give = stackForSlot(slot);
+        const int maxCount = give.getMaxCount();
+        give.count = std::min(button == 1 ? 1 : 64, maxCount);
+        if (give.count <= 0) give.count = 1;
         if (cursorStack_.isEmpty()) {
             cursorStack_ = give;
-        } else if (cursorStack_.item == give.item && cursorStack_.count < 64) {
-            cursorStack_.count = 64;
+        } else if (stacksEquivalent(cursorStack_, give)) {
+            cursorStack_.count = maxCount;
+        } else {
+            // Different item/NBT on the cursor: creative source slots are
+            // infinite templates, so the held stack is simply replaced —
+            // Java's CreativeInventoryScreen swaps cursor and slot the
+            // same way (the old cursor stack has nowhere to go back to).
+            cursorStack_ = give;
         }
         return;
     }
@@ -189,15 +209,15 @@ void AbstractInventoryScreen::activateSlot(int viewIndex, int button) {
                 setSlotStack(idx, inventory::ItemStack());
                 syncSlot(idx);
             }
-        } else if (current.isEmpty() || (current.item == cursorStack_.item &&
-                   current.customName == cursorStack_.customName && current.count < 64)) {
+        } else if (current.isEmpty() || (stacksEquivalent(current, cursorStack_) &&
+                   current.count < current.getMaxCount())) {
+            const int maxStack = cursorStack_.getMaxCount();
             const int moved = current.isEmpty()
-                ? std::min(cursorStack_.count, 64)
-                : std::min(64 - current.count, cursorStack_.count);
-            inventory::ItemStack next = current.isEmpty()
-                ? inventory::ItemStack(cursorStack_.item, moved, cursorStack_.damage)
-                : current;
-            if (!current.isEmpty()) next.count += moved;
+                ? std::min(cursorStack_.count, maxStack)
+                : std::min(maxStack - current.count, cursorStack_.count);
+            // Full-stack copy keeps enchants/book data on the placed stack.
+            inventory::ItemStack next = current.isEmpty() ? cursorStack_ : current;
+            next.count = current.isEmpty() ? moved : next.count + moved;
             cursorStack_.count -= moved;
             if (cursorStack_.count <= 0) cursorStack_ = inventory::ItemStack();
             setSlotStack(idx, next);
@@ -214,16 +234,18 @@ void AbstractInventoryScreen::activateSlot(int viewIndex, int button) {
     if (cursorStack_.isEmpty()) {
         if (!current.isEmpty()) {
             const int taken = (current.count + 1) / 2;
-            cursorStack_ = inventory::ItemStack(current.item, taken, current.damage);
+            inventory::ItemStack take = current;
+            take.count = taken;
+            cursorStack_ = take;
             inventory::ItemStack next = current;
             next.count -= taken;
             setSlotStack(idx, next);
             syncSlot(idx);
         }
-    } else if (current.isEmpty() || (current.item == cursorStack_.item &&
-               current.customName == cursorStack_.customName && current.count < 64)) {
-        inventory::ItemStack next = current.isEmpty() ? inventory::ItemStack(cursorStack_.item, 0, cursorStack_.damage) : current;
-        next.count += 1;
+    } else if (current.isEmpty() || (stacksEquivalent(current, cursorStack_) &&
+               current.count < current.getMaxCount())) {
+        inventory::ItemStack next = current.isEmpty() ? cursorStack_ : current;
+        next.count = current.isEmpty() ? 1 : next.count + 1;
         cursorStack_.count -= 1;
         if (cursorStack_.count <= 0) cursorStack_ = inventory::ItemStack();
         setSlotStack(idx, next);
@@ -234,6 +256,20 @@ void AbstractInventoryScreen::activateSlot(int viewIndex, int button) {
 bool AbstractInventoryScreen::mouseClicked(double mouseX, double mouseY, int button) {
     const int viewIndex = slotAt(mouseX, mouseY);
     hoveredViewIndex_ = viewIndex;
+    // Java ScreenHandler slot -999: clicking anywhere outside a slot
+    // drops the carried stack — the whole stack on left click, a single
+    // item on right click. Private protocol only; the Java protocol
+    // path reports slot clicks through onSlotClick_ instead.
+    if (viewIndex < 0 && !cursorStack_.isEmpty() && !onSlotClick_ &&
+        onDropStack_ && (button == 0 || button == 1)) {
+        const int n = button == 0 ? cursorStack_.count : 1;
+        inventory::ItemStack drop = cursorStack_;
+        drop.count = n;
+        cursorStack_.count -= n;
+        if (cursorStack_.count <= 0) cursorStack_ = inventory::ItemStack();
+        onDropStack_(drop);
+        return true;
+    }
     // Java ScreenHandler.onSlotClick mapping: middle-click clones (creative),
     // shift-click quick-moves, everything else is a pickup.
     int actionType = 0; // PICKUP
@@ -301,10 +337,26 @@ bool AbstractInventoryScreen::keyPressed(int key) {
     // holds a stack or no slot is focused.
     if (cursorStack_.isEmpty() && hoveredViewIndex_ >= 0 &&
         hoveredViewIndex_ < static_cast<int>(slots_.size()) &&
-        slots_[hoveredViewIndex_].slotIndex >= 0 &&
         key >= GLFW_KEY_1 && key <= GLFW_KEY_9) {
         const int idx = key - GLFW_KEY_1;
         const int wIdx = hotbarWindowIndex(idx);
+        const int hoveredSlot = slots_[hoveredViewIndex_].slotIndex;
+        if (hoveredSlot < 0) {
+            // Creative source slot: the grid holds infinite templates, so a
+            // number key overwrites the hotbar slot with the hovered item —
+            // whatever was there is deleted. Only the private protocol can
+            // do this locally; on the Java protocol the server owns slots.
+            if (!onSlotClick_) {
+                inventory::ItemStack give =
+                    stackForSlot(slots_[hoveredViewIndex_]);
+                if (give.count > give.getMaxCount())
+                    give.count = give.getMaxCount();
+                if (give.count <= 0) give.count = 1;
+                setSlotStack(wIdx, give);
+                syncSlot(wIdx);
+            }
+            return true;
+        }
         if (onSlotClick_) {
             // Server-authoritative: Java sends ClickWindow SWAP with the
             // hotbar index as `button` and the hovered slot as `slot`.
@@ -313,7 +365,6 @@ bool AbstractInventoryScreen::keyPressed(int key) {
         }
         // Java SWAP exchanges the focused slot's stack with the hotbar slot;
         // the cursor is empty here so it stays untouched.
-        const int hoveredSlot = slots_[hoveredViewIndex_].slotIndex;
         const inventory::ItemStack hoveredStack = getSlotStack(hoveredSlot);
         const inventory::ItemStack hotbarStack = getSlotStack(wIdx);
         setSlotStack(wIdx, hoveredStack);
@@ -339,7 +390,7 @@ bool AbstractInventoryScreen::keyPressed(int key) {
         if (!stack.isEmpty()) {
             const int dropped = dropAll ? stack.count : 1;
             if (onDropStack_) {
-                onDropStack_(inventory::ItemStack(stack.item, dropped, stack.damage));
+                onDropStack_(inventory::itemStackWithCount(stack, dropped));
             }
             stack.count -= dropped;
             if (stack.count <= 0) stack = inventory::ItemStack();
@@ -368,12 +419,144 @@ void AbstractInventoryScreen::drawItemIcon(const DrawContext& context, const inv
         }
     }
     const inventory::ItemIcon icon = inventory::iconForItem(stack.item);
-    if (icon.blockCube && context.blockItem) {
+    if (icon.blockCube && context.blockModel && !icon.blockModelName.empty()) {
+        context.blockModel(icon.blockModelName, x, y, size);
+    } else if (icon.blockCube && context.blockItem) {
         context.blockItem(icon.block.top, icon.block.xSide, icon.block.zSide, x, y, size);
     } else if (!icon.sprite.empty() && context.image) {
         context.image(icon.sprite, x, y, size, size,
                       0, 0, 16, 16, 16, 16, 0xffffffffu);
     }
+    // Java ItemStack.hasGlint: enchanted items get the scrolling
+    // enchanted_item_glint overlay.
+    if (stackHasGlint(stack)) drawItemGlint(context, x, y, size);
+    // Java ItemRenderer.renderGuiItem cooldown overlay: translucent white
+    // fill covering the bottom `progress` fraction of the item.
+    const float cd = client::ItemCooldowns::progress(stack.item);
+    if (cd > 0.0f && context.fill) {
+        const int top = y + static_cast<int>(std::floor(size * (1.0f - cd)));
+        const int h = static_cast<int>(std::ceil(size * cd));
+        if (h > 0) context.fill(x, top, size, h, 0x7fffffffU);
+    }
+}
+
+bool AbstractInventoryScreen::stackHasGlint(const inventory::ItemStack& stack) {
+    return !stack.enchantments.empty() || !stack.storedEnchantments.empty();
+}
+
+void AbstractInventoryScreen::drawItemGlint(const DrawContext& context,
+                                            int x, int y, int size) {
+    // Preferred path: Renderer::drawGlint, a faithful port of Java's
+    // ItemRenderer.renderGlint (rotated texture matrix, additive blend).
+    if (context.glint) {
+        context.glint(x, y, size, size);
+        return;
+    }
+    // Fallback for contexts without GL glint support: 4x4 scrolling tiles.
+    if (!context.image) return;
+    const double t = glfwGetTime();
+    constexpr int kTiles = 4;
+    const int tw = (size + kTiles - 1) / kTiles;
+    const int th = (size + kTiles - 1) / kTiles;
+    for (int ty = 0; ty < kTiles; ++ty) {
+        for (int tx = 0; tx < kTiles; ++tx) {
+            const int dx = x + tx * tw;
+            const int dy = y + ty * th;
+            const int dw = std::min(tw, x + size - dx);
+            const int dh = std::min(th, y + size - dy);
+            if (dw <= 0 || dh <= 0) continue;
+            const int u = static_cast<int>(
+                std::fmod(t * 22.0 + tx * 19.0, 48.0));
+            const int v = static_cast<int>(
+                std::fmod(t * 15.0 + ty * 23.0, 48.0));
+            context.image("minecraft/textures/misc/enchanted_item_glint_alpha.png",
+                          dx, dy, dw, dh, u, v, 16, 16, 64, 64,
+                          0xffffffffu);
+        }
+    }
+}
+
+std::vector<std::pair<std::string, unsigned int>>
+AbstractInventoryScreen::tooltipLinesFor(const inventory::ItemStack& stack,
+                                         bool includeCount) {
+    const std::string baseName = !stack.customName.empty()
+        ? stack.customName
+        : itemName(stack.item);
+    const std::string label = baseName +
+        (includeCount && stack.count > 1
+             ? " x" + std::to_string(stack.count) : "");
+    // Java ItemStack.getTooltip: enchantment names render under the item
+    // name (stored enchants on books too). Enchantment.getName colors the
+    // whole line GRAY, or RED for curses; the roman level suffix is
+    // appended unless level == 1 && maxLevel == 1.
+    std::vector<std::pair<std::string, unsigned int>> lines;
+    lines.emplace_back(label, 0xFFFFFFFFu);
+    auto addEnchants = [&](const std::vector<enchantment::Slot>& slots) {
+        for (const auto& slot : slots) {
+            if (slot.id < 0 || slot.id >= enchantment::COUNT) continue;
+            lines.emplace_back(enchantment::displayName(slot.id, slot.level),
+                               enchantment::def(slot.id).cursed
+                                   ? 0xFFFF5555u : 0xFFAAAAAAu);
+        }
+    };
+    addEnchants(stack.enchantments);
+    addEnchants(stack.storedEnchantments);
+    // Java WrittenBookItem.appendTooltip: "by <author>" and the
+    // generation label in gray under the title.
+    const auto* def = inventory::ItemRegistry::byId(stack.item);
+    if (def && def->identifier == "minecraft:written_book") {
+        if (!stack.bookAuthor.empty())
+            lines.emplace_back("by " + stack.bookAuthor, 0xFFAAAAAAu);
+        static const char* const kGenerations[] = {
+            "Original", "Copy of Original", "Copy of a Copy",
+            "Copy of a Copy of a Copy"};
+        const int gen = std::clamp(stack.bookGeneration, 0, 3);
+        lines.emplace_back(kGenerations[gen], 0xFFAAAAAAu);
+    }
+    // Java ItemStack.getTooltip attribute section: blank line, gray
+    // "When in main hand:" header, then dark-green " = total" lines for
+    // attack damage (base 1.0 + item modifier + sharpness vs default) and
+    // attack speed (base 4.0 + modifier).
+    if (inventory::hasAttackAttributes(stack.item)) {
+        const auto attrs = inventory::combatAttributesForItem(stack.item);
+        auto fmt = [](float v) {
+            char buf[32];
+            if (std::fabs(v - std::round(v)) < 0.005f)
+                std::snprintf(buf, sizeof(buf), "%d", static_cast<int>(std::round(v)));
+            else
+                std::snprintf(buf, sizeof(buf), "%.2f", static_cast<double>(v));
+            std::string s = buf;
+            while (!s.empty() && s.back() == '0') s.pop_back();
+            if (!s.empty() && s.back() == '.') s.pop_back();
+            return s;
+        };
+        const float dmg = attrs.attackDamage +
+            enchantment::attackDamageBonus(
+                stack, enchantment::MobGroup::kDefault);
+        lines.emplace_back("", 0xFFFFFFFFu);
+        lines.emplace_back(
+            Texts::I18n::hasTranslation("item.modifiers.mainhand")
+                ? Texts::I18n::translate("item.modifiers.mainhand")
+                : "When in main hand:",
+            0xFFAAAAAAu);
+        lines.emplace_back(
+            Texts::I18n::translate("attribute.modifier.equals.0",
+                {fmt(dmg), Texts::I18n::hasTranslation(
+                     "attribute.name.generic.attackDamage")
+                     ? Texts::I18n::translate(
+                           "attribute.name.generic.attackDamage")
+                     : "Attack Damage"}),
+            0xFF00AA00u);
+        lines.emplace_back(
+            Texts::I18n::translate("attribute.modifier.equals.0",
+                {fmt(attrs.attackSpeed), Texts::I18n::hasTranslation(
+                     "attribute.name.generic.attackSpeed")
+                     ? Texts::I18n::translate(
+                           "attribute.name.generic.attackSpeed")
+                     : "Attack Speed"}),
+            0xFF00AA00u);
+    }
+    return lines;
 }
 
 std::string AbstractInventoryScreen::itemName(int itemId) {
@@ -470,17 +653,23 @@ void AbstractInventoryScreen::render(const DrawContext& context, double mouseX, 
     // Hover tooltip.
     if (hovered >= 0 && !hoveredStack.isEmpty() && context.fill && context.text) {
         constexpr int tooltipScale = 2;
-        const std::string baseName = !hoveredStack.customName.empty()
-            ? hoveredStack.customName
-            : itemName(hoveredStack.item);
-        const std::string label = baseName +
-            (hoveredStack.count > 1 ? " x" + std::to_string(hoveredStack.count) : "");
-        const int tw = context.textWidth ? context.textWidth(label, tooltipScale)
-                                         : static_cast<int>(label.size()) * 6 * tooltipScale;
+        const auto lines = tooltipLinesFor(hoveredStack, true);
+        int maxW = 0;
+        for (const auto& line : lines)
+            maxW = std::max(maxW, context.textWidth
+                ? context.textWidth(line.first, tooltipScale)
+                : static_cast<int>(line.first.size()) * 6 * tooltipScale);
         const int tx = static_cast<int>(mouseX) + 16;
         const int ty = static_cast<int>(mouseY) - 10;
-        context.fill(tx - 3, ty - 3, tw + 6, 22, 0xFF000000u);
-        context.text(label, tx, ty, 0xFFFFFFFFu, false, tooltipScale);
+        const int lineH = 12;
+        const int boxH = static_cast<int>(lines.size()) * lineH + 6;
+        context.fill(tx - 3, ty - 3, maxW + 6, boxH, 0xFF000000u);
+        int ly = ty;
+        for (const auto& line : lines) {
+            context.text(line.first, tx, ly, line.second, false,
+                         tooltipScale);
+            ly += lineH;
+        }
     }
 }
 

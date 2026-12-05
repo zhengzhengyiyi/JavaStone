@@ -37,6 +37,10 @@ public:
         int itemId = 0;       // creative source item id (slotIndex == -1)
         int x = 0;            // container-space origin
         int y = 0;
+        // Full stack for creative sources that aren't plain item ids —
+        // enchanted_book variants carry StoredEnchantments, the hotbar
+        // tab keeps real counts. Empty means "ItemStack(itemId, 64)".
+        inventory::ItemStack creativeStack;
     };
 
     AbstractInventoryScreen(std::string title,
@@ -63,10 +67,19 @@ public:
         setSlotStack(windowIndex, stack);
     }
 
-    // Item icon helpers shared with CreativeInventoryScreen.
+    // Item icon helpers shared with CreativeInventoryScreen and the HUD.
     static void drawItemIcon(const DrawContext& context, const inventory::ItemStack& stack,
                              int x, int y, int size);
+    // Java ItemStack.hasGlint / renderGlint: scrolling sparkle overlay for
+    // enchanted stacks. Draws over the [x,y,size] item rect.
+    static void drawItemGlint(const DrawContext& context, int x, int y, int size);
+    static bool stackHasGlint(const inventory::ItemStack& stack);
     static std::string itemName(int itemId);
+    // Java ItemStack.getTooltip lines: item name, enchant names (gray, red
+    // for curses, roman level suffix), written-book author/generation.
+    // First line may carry " xN" when includeCount is set.
+    static std::vector<std::pair<std::string, unsigned int>>
+    tooltipLinesFor(const inventory::ItemStack& stack, bool includeCount);
 
 protected:
     // Container-space slot layout; overridden by CreativeInventoryScreen.

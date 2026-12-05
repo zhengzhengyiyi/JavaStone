@@ -49,7 +49,14 @@
 #include "network/packet/RenameItemC2SPacket.h"
 #include "network/packet/OpenMerchantS2CPacket.h"
 #include "network/packet/EntityVariantS2CPacket.h"
+#include "network/packet/EntityEmoteS2CPacket.h"
 #include "network/packet/MerchantTradeC2SPacket.h"
+#include "network/packet/OpenEnchantingTableS2CPacket.h"
+#include "network/packet/OpenWrittenBookS2CPacket.h"
+#include "network/packet/CooldownUpdateS2CPacket.h"
+#include "network/packet/SetEnchantingSlotC2SPacket.h"
+#include "network/packet/EnchantItemC2SPacket.h"
+#include "network/packet/BookUpdateC2SPacket.h"
 
 namespace network {
 
@@ -210,6 +217,32 @@ void initializePacketRegistry() {
             return std::make_unique<packet::s2c::play::EntityVariantS2CPacket>();
         });
 
+    // Private C++ extension: entity emote (villager trade rejection
+    // head-roll, Java sayNo()). 0x8F follows the other private ids.
+    registry.registerPacket(NetworkState::PLAY, NetworkSide::CLIENTBOUND, 0x8F,
+        []() -> std::unique_ptr<Packet> {
+            return std::make_unique<packet::s2c::play::EntityEmoteS2CPacket>();
+        });
+
+    // Private C++ extension: enchanting-table container (item+lapis slots,
+    // three generated offers). 0x90 follows the other private ids.
+    registry.registerPacket(NetworkState::PLAY, NetworkSide::CLIENTBOUND, 0x90,
+        []() -> std::unique_ptr<Packet> {
+            return std::make_unique<packet::s2c::play::OpenEnchantingTableS2CPacket>();
+        });
+
+    // Private C++ extension: written-book reader open (hand payload).
+    registry.registerPacket(NetworkState::PLAY, NetworkSide::CLIENTBOUND, 0x91,
+        []() -> std::unique_ptr<Packet> {
+            return std::make_unique<packet::s2c::play::OpenWrittenBookS2CPacket>();
+        });
+
+    // Java CooldownUpdateS2CPacket — real protocol id 0x17.
+    registry.registerPacket(NetworkState::PLAY, NetworkSide::CLIENTBOUND, 0x17,
+        []() -> std::unique_ptr<Packet> {
+            return std::make_unique<packet::s2c::play::CooldownUpdateS2CPacket>();
+        });
+
     // PLAY state - SERVERBOUND
     registry.registerPacket(NetworkState::PLAY, NetworkSide::SERVERBOUND, 0x03,
         []() -> std::unique_ptr<Packet> {
@@ -330,6 +363,20 @@ void initializePacketRegistry() {
     registry.registerPacket(NetworkState::PLAY, NetworkSide::SERVERBOUND, 0x85,
         []() -> std::unique_ptr<Packet> {
             return std::make_unique<packet::c2s::play::MerchantTradeC2SPacket>();
+        });
+
+    // Private C++ extensions: enchanting-table slot sync + offer click.
+    registry.registerPacket(NetworkState::PLAY, NetworkSide::SERVERBOUND, 0x86,
+        []() -> std::unique_ptr<Packet> {
+            return std::make_unique<packet::c2s::play::SetEnchantingSlotC2SPacket>();
+        });
+    registry.registerPacket(NetworkState::PLAY, NetworkSide::SERVERBOUND, 0x87,
+        []() -> std::unique_ptr<Packet> {
+            return std::make_unique<packet::c2s::play::EnchantItemC2SPacket>();
+        });
+    registry.registerPacket(NetworkState::PLAY, NetworkSide::SERVERBOUND, 0x88,
+        []() -> std::unique_ptr<Packet> {
+            return std::make_unique<packet::c2s::play::BookUpdateC2SPacket>();
         });
 
     // Bundled Java NetworkState reference catalog. Entries below are comments

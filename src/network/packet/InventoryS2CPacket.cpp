@@ -1,4 +1,5 @@
 #include "network/packet/InventoryS2CPacket.h"
+#include "network/ItemStackIO.h"
 #include "network/PacketByteBuf.h"
 
 namespace network::packet::s2c::play {
@@ -15,6 +16,7 @@ void InventoryS2CPacket::read(PacketByteBuf& buf) {
         stack.count = buf.readByte();
         stack.damage = buf.readVarInt();
         stack.customName = buf.readString(32767);
+        readStackEnchants(buf, stack);
         slots.emplace_back(slot, stack);
     }
 }
@@ -28,6 +30,7 @@ void InventoryS2CPacket::write(PacketByteBuf& buf) const {
         buf.writeByte(static_cast<std::int8_t>(entry.second.count));
         buf.writeVarInt(entry.second.damage);
         buf.writeString(entry.second.customName, 32767);
+        writeStackEnchants(buf, entry.second);
     }
 }
 

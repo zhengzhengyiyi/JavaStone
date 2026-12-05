@@ -2,6 +2,7 @@
 
 #include "block/Blocks.h"
 #include "inventory/ItemStack.h"
+#include "render/BlockModelResolver.h"
 #include "render/ShaderProgram.h"
 #include "render/TextureManager.h"
 
@@ -350,10 +351,15 @@ struct HeldItemTextures {
     std::string top;
     std::string side;
     bool sprite = false;
+    bool bed = false;
+    std::string model;
 };
 
 HeldItemTextures heldItemTexturesFor(int itemId) {
     const inventory::ItemIcon icon = inventory::iconForItem(itemId);
+    if (icon.bedModel) {
+        return {icon.bedTexture, "", false, true, icon.blockModelName};
+    }
     if (icon.blockCube) {
         return {icon.block.top, icon.block.xSide, false};
     }
@@ -391,6 +397,76 @@ void appendUnitItemCube(std::vector<float>& caps, std::vector<float>& sides) {
     appendItemFace(sides, {{{x0,y0,z0},{x0,y0,z1},{x0,y1,z1},{x0,y1,z0}}});
     appendItemFace(caps, {{{x0,y1,z1},{x1,y1,z1},{x1,y1,z0},{x0,y1,z0}}});
     appendItemFace(caps, {{{x0,y0,z0},{x1,y0,z0},{x1,y0,z1},{x0,y0,z1}}});
+}
+
+// Baked block-model geometry for held items (beds). Mirrors
+// Renderer::addBlockModelItem's corner/UV mapping so first/third-person
+// items match the inventory icon.
+struct ItemModelUvAxes { int uAxis, vAxis; float uSign, vSign; };
+constexpr ItemModelUvAxes kItemModelUvAxes[6] = {
+    {0, 2,  1.0f,  1.0f},  // up
+    {0, 2,  1.0f, -1.0f},  // down
+    {2, 1,  1.0f,  1.0f},  // west
+    {2, 1, -1.0f,  1.0f},  // east
+    {0, 1, -1.0f,  1.0f},  // north
+    {0, 1,  1.0f,  1.0f},  // south
+};
+
+float itemModelAxisParam(float value, float lo, float hi, float sign) {
+    if (hi - lo < 1e-6f) return 0.0f;
+    const float t = (value - lo) / (hi - lo);
+    return sign < 0.0f ? 1.0f - t : t;
+}
+
+std::array<Position, 4> itemModelFaceCorners(
+    float x0, float y0, float z0, float x1, float y1, float z1, int dir) {
+    switch (dir) {
+    case 0: return {{{x0,y1,z0}, {x0,y1,z1}, {x1,y1,z1}, {x1,y1,z0}}};
+    case 1: return {{{x0,y0,z1}, {x0,y0,z0}, {x1,y0,z0}, {x1,y0,z1}}};
+    case 2: return {{{x0,y0,z0}, {x0,y0,z1}, {x0,y1,z1}, {x0,y1,z0}}};
+    case 3: return {{{x1,y0,z1}, {x1,y0,z0}, {x1,y1,z0}, {x1,y1,z1}}};
+    case 4: return {{{x1,y0,z0}, {x0,y0,z0}, {x0,y1,z0}, {x1,y1,z0}}};
+    default:return {{{x0,y0,z1}, {x1,y0,z1}, {x1,y1,z1}, {x0,y1,z1}}};
+    }
+}
+
+void appendModelQuad(std::vector<float>& vertices,
+                     const std::array<Position, 4>& positions,
+                     const std::array<std::array<float, 2>, 4>& uvs) {
+    constexpr int order[6] = {0, 1, 2, 0, 2, 3};
+    for (const int i : order) {
+        appendVertex(vertices, positions[i], uvs[i][0], uvs[i][1]);
+    }
+}
+
+void appendBlockModelItemVertices(
+    std::vector<float>& vertices, const render::BlockModelTextures& model) {
+    for (const render::BlockModelElement& element : model.elements) {
+        if (element.rotAxis >= 0) continue;
+        const float lo[3] = {element.x0, element.y0, element.z0};
+        const float hi[3] = {element.x1, element.y1, element.z1};
+        for (int dir = 0; dir < 6; ++dir) {
+            const auto& face = element.faces[dir];
+            if (!face || face->texture.empty()) continue;
+            const auto corners = itemModelFaceCorners(
+                element.x0, element.y0, element.z0,
+                element.x1, element.y1, element.z1, dir);
+            const ItemModelUvAxes& axes = kItemModelUvAxes[dir];
+            std::array<std::array<float, 2>, 4> uvs;
+            for (int c = 0; c < 4; ++c) {
+                const float pv[3] = {corners[c][0], corners[c][1], corners[c][2]};
+                const float tU = itemModelAxisParam(pv[axes.uAxis],
+                                                     lo[axes.uAxis], hi[axes.uAxis],
+                                                     axes.uSign);
+                const float tV = itemModelAxisParam(pv[axes.vAxis],
+                                                     lo[axes.vAxis], hi[axes.vAxis],
+                                                     axes.vSign);
+                uvs[c] = {face->u0 + tU * (face->u1 - face->u0),
+                          face->v0 + tV * (face->v1 - face->v0)};
+            }
+            appendModelQuad(vertices, corners, uvs);
+        }
+    }
 }
 
 std::vector<float> buildFirstPersonHandModel(float equipProgress, float swingProgress,
@@ -523,17 +599,24 @@ std::vector<float> buildArmorVertices(const ArmorPieceView& piece,
     return out;
 }
 
-void transformModelToWorld(std::vector<float>& vertices, double x, double y, double z, float yaw) {
+void transformModelToWorld(std::vector<float>& vertices, double x, double y, double z,
+                            float yaw, double camX, double camY, double camZ) {
     constexpr float pi = 3.14159265358979323846f;
     const float radians = yaw * pi / 180.0f;
     const float cosine = std::cos(radians);
     const float sine = std::sin(radians);
+    // Bake camera-relative positions (double math) so the translation-free
+    // viewProjection keeps sub-block precision at world coords ~1e6.
+    const double rx = x - camX, ry = y - camY, rz = z - camZ;
     for (std::size_t index = 0; index < vertices.size(); index += 8) {
-        const float localX = vertices[index];
-        const float localZ = vertices[index + 2];
-        vertices[index] = static_cast<float>(x) + localX * cosine - localZ * sine;
-        vertices[index + 1] += static_cast<float>(y);
-        vertices[index + 2] = static_cast<float>(z) + localX * sine + localZ * cosine;
+        const double localX = vertices[index];
+        const double localY = vertices[index + 1];
+        const double localZ = vertices[index + 2];
+        vertices[index] = static_cast<float>(
+            rx + localX * cosine - localZ * sine);
+        vertices[index + 1] = static_cast<float>(ry + localY);
+        vertices[index + 2] = static_cast<float>(
+            rz + localX * sine + localZ * cosine);
     }
 }
 
@@ -592,6 +675,7 @@ void PlayerEntityRenderer::ensureGpuResources() {
 
 void PlayerEntityRenderer::render(const Camera::Matrix4& viewProjection,
                                   double x, double y, double z, float yaw,
+                                  double camX, double camY, double camZ,
                                   float limbAngle, float limbDistance, bool sneaking,
                                   const std::string& skinTexture,
                                   const std::array<ArmorPieceView, 4>& armor,
@@ -628,7 +712,7 @@ void PlayerEntityRenderer::render(const Camera::Matrix4& viewProjection,
         while (netHeadYaw < -180.0f) netHeadYaw += 360.0f;
         rotateHeadVertices(vertices, 0, 576, netHeadYaw, headPitch);
     }
-    transformModelToWorld(vertices, x, y, z, yaw);
+    transformModelToWorld(vertices, x, y, z, yaw, camX, camY, camZ);
 
     program_->use();
     program_->setUniform("blockTexture", 0);
@@ -679,7 +763,7 @@ void PlayerEntityRenderer::render(const Camera::Matrix4& viewProjection,
                 while (netHeadYaw < -180.0f) netHeadYaw += 360.0f;
                 rotateHeadVertices(armorVertices, 0, 576, netHeadYaw, headPitch);
             }
-            transformModelToWorld(armorVertices, x, y, z, yaw);
+            transformModelToWorld(armorVertices, x, y, z, yaw, camX, camY, camZ);
             addPass(piece.texture, std::move(armorVertices), false);
         }
 
@@ -745,13 +829,20 @@ void PlayerEntityRenderer::render(const Camera::Matrix4& viewProjection,
             auto drawItemPass = [&](std::vector<float>& verts, const std::string& tex) {
                 if (verts.empty() || tex.empty()) return;
                 transformItemVertices(verts, 0, total);
-                transformModelToWorld(verts, x, y, z, yaw);
+                transformModelToWorld(verts, x, y, z, yaw, camX, camY, camZ);
                 addPass(tex, std::move(verts), false);
             };
             if (texturesFor.sprite) {
                 std::vector<float> quad;
                 appendUnitItemQuad(quad);
                 drawItemPass(quad, texturesFor.top);
+                return;
+            }
+            if (texturesFor.bed && !texturesFor.model.empty()) {
+                std::vector<float> bed;
+                appendBlockModelItemVertices(
+                    bed, render::BlockModelResolver::forBlock(texturesFor.model));
+                drawItemPass(bed, texturesFor.top);
                 return;
             }
             std::vector<float> caps, sides;
@@ -888,6 +979,14 @@ void PlayerEntityRenderer::renderFirstPersonHand(const Camera::Matrix4& projecti
             }
             transformItemVertices(quad, 0, total);
             drawVertices(quad, texturesFor.top.c_str());
+            return;
+        }
+        if (texturesFor.bed && !texturesFor.model.empty()) {
+            std::vector<float> bed;
+            appendBlockModelItemVertices(
+                bed, render::BlockModelResolver::forBlock(texturesFor.model));
+            transformItemVertices(bed, 0, total);
+            drawVertices(bed, texturesFor.top.c_str());
             return;
         }
         std::vector<float> caps;

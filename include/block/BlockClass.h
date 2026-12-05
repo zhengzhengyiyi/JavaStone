@@ -214,6 +214,16 @@ public:
     BlockTraits traits() const override;
 };
 
+// Java: BedBlock — facing=north|east|south|west picks the head direction,
+// part=head|foot picks which half of the two-block bed this is, and
+// occupied tracks sleeping occupancy. Rotation only turns facing
+// (inherited from HorizontalBlock), matching Java.
+class BedBlock : public HorizontalBlock {
+public:
+    const std::vector<std::pair<std::string, std::vector<std::string>>>&
+    properties() const override;
+};
+
 // Java: small decor blocks — signs, buttons, pressure plates, carpets,
 // beds, lanterns, wall heads/skulls.
 class DecorBlock : public BlockClass {
@@ -285,6 +295,13 @@ bool materialAllowsMovement(const std::string& namespacedName);
 // the non-solid material families above (except cobweb, whose material is
 // solid but movement-allowing).
 bool materialIsSolid(const std::string& namespacedName);
+
+// Java Material.isReplaceable() approximation: air/structure-void, fluids,
+// fire, snow layers, seagrass and the REPLACEABLE_PLANT family (grass,
+// fern, tall_grass, large_fern, dead_bush, vine). Block-level overrides
+// (TallFlowerBlock.canReplace -> false, SnowBlock layer count) are handled
+// by the caller where block state is available.
+bool materialIsReplaceable(const std::string& namespacedName);
 
 // BaseFluid.canFill — whether a fluid can occupy the cell containing the
 // named block: material allows movement and the block is not in Java's

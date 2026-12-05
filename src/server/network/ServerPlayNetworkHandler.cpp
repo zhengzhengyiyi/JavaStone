@@ -1,6 +1,9 @@
 #include "server/network/ServerPlayNetworkHandler.h"
 #include "util/Logger.h"
 #include "network/packet/ChatMessageS2CPacket.h"
+#include "network/packet/SetEnchantingSlotC2SPacket.h"
+#include "network/packet/EnchantItemC2SPacket.h"
+#include "network/packet/BookUpdateC2SPacket.h"
 #include "network/packet/PlayerPositionLookS2CPacket.h"
 #include "network/packet/GameStateChangeS2CPacket.h"
 #include "inventory/PlayerInventory.h"
@@ -46,6 +49,12 @@ void ServerPlayNetworkHandler::handlePacket(const ::network::Packet& packet) {
         onRenameItem(*renameItem);
     } else if (auto merchantTrade = dynamic_cast<const ::network::packet::c2s::play::MerchantTradeC2SPacket*>(&packet)) {
         onMerchantTrade(*merchantTrade);
+    } else if (auto enchSlot = dynamic_cast<const ::network::packet::c2s::play::SetEnchantingSlotC2SPacket*>(&packet)) {
+        onSetEnchantingSlot(*enchSlot);
+    } else if (auto enchantItem = dynamic_cast<const ::network::packet::c2s::play::EnchantItemC2SPacket*>(&packet)) {
+        onEnchantItem(*enchantItem);
+    } else if (auto bookUpdate = dynamic_cast<const ::network::packet::c2s::play::BookUpdateC2SPacket*>(&packet)) {
+        onBookUpdate(*bookUpdate);
     } else if (auto command = dynamic_cast<const ::network::packet::c2s::play::ClientCommandC2SPacket*>(&packet)) {
         onClientCommand(*command);
     } else if (auto interactEntity = dynamic_cast<const ::network::packet::c2s::play::PlayerInteractEntityC2SPacket*>(&packet)) {
@@ -264,6 +273,37 @@ void ServerPlayNetworkHandler::onMerchantTrade(
         merchantTradeCallback_(packet.entityId, packet.offerIndex);
 }
 
+void ServerPlayNetworkHandler::onSetEnchantingSlot(
+    const ::network::packet::c2s::play::SetEnchantingSlotC2SPacket& packet) {
+    if (packet.slot < 0 || packet.slot > 1) return;
+    if (packet.stack.count < 0 || packet.stack.count > 64) return;
+    if (packet.stack.item < 0) return;
+    if (packet.stack.count == 0) {
+        if (setEnchantingSlotCallback_) setEnchantingSlotCallback_(packet.slot, inventory::ItemStack());
+        return;
+    }
+    if (setEnchantingSlotCallback_) setEnchantingSlotCallback_(packet.slot, packet.stack);
+}
+
+void ServerPlayNetworkHandler::onEnchantItem(
+    const ::network::packet::c2s::play::EnchantItemC2SPacket& packet) {
+    if (enchantItemCallback_ && packet.buttonIndex >= 0 && packet.buttonIndex <= 2)
+        enchantItemCallback_(packet.buttonIndex);
+}
+
+void ServerPlayNetworkHandler::onBookUpdate(
+    const ::network::packet::c2s::play::BookUpdateC2SPacket& packet) {
+    // Java WritableBookItem.isValid: "pages" list, every page <= 32767.
+    if (packet.book.isEmpty() || packet.book.bookPages.size() > 100)
+        return;
+    for (const auto& page : packet.book.bookPages)
+        if (page.size() > 32767) return;
+    if (packet.hand < 0 || packet.hand > 1) return;
+    if (bookUpdateCallback_)
+        bookUpdateCallback_(packet.book, packet.signedBook, packet.hand,
+                            playerName_);
+}
+
 void ServerPlayNetworkHandler::onClientCommand(
     const ::network::packet::c2s::play::ClientCommandC2SPacket& packet) {
     using Mode = ::network::packet::c2s::play::ClientCommandC2SPacket::Mode;
@@ -286,7 +326,11 @@ void ServerPlayNetworkHandler::onPlayerInteractEntity(
     //     " cb=" + std::string(entityAttackCallback_ ? "1" : "0"));
     if (!hasPlayerPosition_ || gameModeId_ == 3) return;
     if (packet.type == InteractionType::ATTACK) {
-        if (!entityAttackCallback_) return;
+        // Java ServerPlayNetworkHandler: attack delegates to
+        // player.attack(entity) — cooldown progress, damage, crits and
+        // knockback are all computed server-side from the held item.
+        if (entityAttackCallback_) entityAttackCallback_(packet.entityId);
+        return;
     } else if (packet.type == InteractionType::INTERACT ||
                packet.type == InteractionType::INTERACT_AT) {
         // Java ServerPlayNetworkHandler.onPlayerInteractEntity INTERACT:
@@ -296,28 +340,6 @@ void ServerPlayNetworkHandler::onPlayerInteractEntity(
     } else {
         return;
     }
-
-    constexpr auto cooldownPeriod = std::chrono::milliseconds(250);
-    const auto now = std::chrono::steady_clock::now();
-    const double elapsed = hasAttacked_
-        ? std::chrono::duration<double>(now - lastAttackTime_).count()
-        : std::chrono::duration<double>(cooldownPeriod).count();
-    const double cooldown = std::clamp(elapsed / std::chrono::duration<double>(cooldownPeriod).count(), 0.0, 1.0);
-    const bool strong = cooldown > 0.9;
-    float damage = static_cast<float>(0.2 + cooldown * cooldown * 0.8);
-    const bool sprintKnockback = sprinting_ && strong;
-    const bool critical = strong && fallDistance_ > 0.0 && !onGround_ && !sprinting_;
-    if (critical) damage *= 1.5f;
-    const float knockback = sprintKnockback ? 0.5f : 0.25f;
-    const float yawRadians = playerYaw_ * (3.14159265358979323846f / 180.0f);
-    const float knockbackX = -std::sin(yawRadians) * knockback;
-    const float knockbackZ = std::cos(yawRadians) * knockback;
-    if (!entityAttackCallback_(packet.entityId, damage, knockbackX, knockbackZ,
-                               critical, strong, sprintKnockback)) return;
-    lastAttackTime_ = now;
-    hasAttacked_ = true;
-    fallDistance_ = 0.0;
-    if (sprintKnockback) sprinting_ = false;
 }
 
 void ServerPlayNetworkHandler::sendChatMessage(const std::string& message) {
@@ -413,6 +435,18 @@ void ServerPlayNetworkHandler::setEntityInteractCallback(EntityInteractCallback 
 
 void ServerPlayNetworkHandler::setMerchantTradeCallback(MerchantTradeCallback callback) {
     merchantTradeCallback_ = std::move(callback);
+}
+
+void ServerPlayNetworkHandler::setSetEnchantingSlotCallback(SetEnchantingSlotCallback callback) {
+    setEnchantingSlotCallback_ = std::move(callback);
+}
+
+void ServerPlayNetworkHandler::setEnchantItemCallback(EnchantItemCallback callback) {
+    enchantItemCallback_ = std::move(callback);
+}
+
+void ServerPlayNetworkHandler::setBookUpdateCallback(BookUpdateCallback callback) {
+    bookUpdateCallback_ = std::move(callback);
 }
 
 void ServerPlayNetworkHandler::setRespawnCallback(RespawnCallback callback) {

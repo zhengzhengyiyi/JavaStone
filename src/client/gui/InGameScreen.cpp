@@ -1,5 +1,6 @@
 #include "client/gui/InGameScreen.h"
 #include "client/MapTextureCache.h"
+#include "client/ItemCooldowns.h"
 #include "entity/EntityType.h"
 #include "entity/EndCrystalEntity.h"
 #include "entity/ItemFrameEntity.h"
@@ -18,10 +19,15 @@
 #include "client/gui/screen/ingame/CraftingScreen.h"
 #include "client/gui/screen/ingame/FurnaceScreen.h"
 #include "client/gui/screen/ingame/MerchantScreen.h"
+#include "client/gui/screen/ingame/EnchantScreen.h"
+#include "client/gui/screen/ingame/BookEditScreen.h"
+#include "client/gui/screen/ingame/BookScreen.h"
+#include "network/packet/BookUpdateC2SPacket.h"
 #include "client/gui/hud/InGameHud.h"
 #include "client/gui/StatsScreen.h"
 #include "client/gui/AdvancementsScreen.h"
 #include "client/IntegratedClient.h"
+#include "enchantment/Enchantment.h"
 #include "stat/Stats.h"
 #include "block/Blocks.h"
 #include "render/EnvironmentState.h"
@@ -40,6 +46,8 @@
 #include "network/packet/CraftResultC2SPacket.h"
 #include "network/packet/CloseContainerC2SPacket.h"
 #include "network/packet/MerchantTradeC2SPacket.h"
+#include "network/packet/SetEnchantingSlotC2SPacket.h"
+#include "network/packet/EnchantItemC2SPacket.h"
 #include "network/packet/DropItemStackC2SPacket.h"
 #include "network/packet/ClickWindowC2SPacket.h"
 #include "network/JavaProtocolMapping.h"
@@ -152,7 +160,14 @@ InGameScreen::InGameScreen(Render::Window& window,
                 }
             }
             if (!inventory::ItemRegistry::byId(itemId)) continue;
-            playerInventory_->setSlotByIndex(item.slot, inventory::ItemStack(itemId, item.count));
+            inventory::ItemStack stack(itemId, item.count, item.damage);
+            stack.customName = item.customName;
+            enchantment::decodeEnchants(stack, item.enchants);
+            stack.bookPages = inventory::decodeBookPages(item.bookPages);
+            stack.bookTitle = item.bookTitle;
+            stack.bookAuthor = item.bookAuthor;
+            stack.bookGeneration = item.bookGeneration;
+            playerInventory_->setSlotByIndex(item.slot, stack);
         }
         playerInventory_->setSelectedSlot(std::clamp(
             savedPlayer->selectedSlot, 0, inventory::PlayerInventory::HOTBAR_SIZE - 1));
@@ -189,6 +204,12 @@ InGameScreen::InGameScreen(Render::Window& window,
         recentAttacks_[entityId] = std::chrono::steady_clock::now();
         if (recentAttacks_.size() > 256) recentAttacks_.clear();
     });
+    // Java ClientPlayerEntity.openEditBookScreen: right-clicking a
+    // writable_book opens the BookEditScreen for that hand.
+    interactionManager_->setBookEditorOpener(
+        [this](const inventory::ItemStack& book, int hand) {
+            openBookEditScreen(book, hand);
+        });
 
     // Java ServerStatHandler persists stats to stats/<uuid>.json — load on
     // world entry, save on destruction and every ~5 minutes in tick().
@@ -205,6 +226,16 @@ InGameScreen::InGameScreen(Render::Window& window,
 
     // Initialize HUD
     inGameHud_ = std::make_unique<Client::Gui::Hud::InGameHud>(playerInventory_);
+    // Java AttackIndicator.CROSSHAIR: progress = ticks since last attack
+    // over the held item's charge time (20 / ATTACK_SPEED).
+    inGameHud_->setAttackProgressProvider([this]() {
+        int itemId = -1;
+        const int sel = playerInventory_->getSelectedSlot();
+        if (sel >= 0 && sel < inventory::PlayerInventory::HOTBAR_SIZE)
+            itemId = playerInventory_->main[sel].item;
+        const auto attrs = inventory::combatAttributesForItem(itemId);
+        return player_.attackCooldownProgress(attrs.attackSpeed);
+    });
 
     player_.setPosition(spawnX, spawnY, spawnZ, spawnYaw, spawnPitch);
     // Java player NBT Dimension tag decides which world snapshot the client
@@ -286,6 +317,10 @@ InGameScreen::InGameScreen(Render::Window& window,
             packet.x, packet.y, packet.z, packet.velocityX, packet.velocityY, packet.velocityZ,
             packet.critical, packet.strong, packet.sprintKnockback});
     });
+    integratedClient_->getNetworkHandler()->setCooldownUpdateCallback(
+        [](int itemId, int cooldown) {
+            client::ItemCooldowns::set(itemId, cooldown);
+        });
     integratedClient_->getNetworkHandler()->setEntityPositionCallback([chunkLoadQueue](const auto& packet) {
         std::lock_guard<std::mutex> lock(chunkLoadQueue->mutex);
         chunkLoadQueue->entityPositionUpdates.push_back({packet.id, packet.x, packet.y, packet.z,
@@ -311,7 +346,8 @@ InGameScreen::InGameScreen(Render::Window& window,
     });
     integratedClient_->getNetworkHandler()->setExplosionCallback([chunkLoadQueue](const auto& packet) {
         std::lock_guard<std::mutex> lock(chunkLoadQueue->mutex);
-        chunkLoadQueue->explosionUpdates.push_back({packet.playerVelocityX,
+        chunkLoadQueue->explosionUpdates.push_back({packet.x, packet.y, packet.z,
+                                                    packet.radius, packet.playerVelocityX,
                                                     packet.playerVelocityY,
                                                     packet.playerVelocityZ});
     });
@@ -330,6 +366,12 @@ InGameScreen::InGameScreen(Render::Window& window,
             std::lock_guard<std::mutex> lock(chunkLoadQueue->mutex);
             chunkLoadQueue->entityVariantUpdates.push_back(
                 {packet.entityId, packet.variant});
+        });
+    integratedClient_->getNetworkHandler()->setEntityEmoteCallback(
+        [chunkLoadQueue](const auto& packet) {
+            std::lock_guard<std::mutex> lock(chunkLoadQueue->mutex);
+            chunkLoadQueue->entityEmoteUpdates.push_back(
+                {packet.entityId, packet.emote});
         });
     integratedClient_->getNetworkHandler()->setEntityDespawnCallback([chunkLoadQueue](const auto& packet) {
         std::lock_guard<std::mutex> lock(chunkLoadQueue->mutex);
@@ -530,6 +572,20 @@ InGameScreen::InGameScreen(Render::Window& window,
             update.offers = packet.offers;
             chunkLoadQueue->merchantUpdates.push_back(std::move(update));
         });
+    integratedClient_->getNetworkHandler()->setOpenEnchantingCallback(
+        [chunkLoadQueue](const auto& packet) {
+            std::lock_guard<std::mutex> lock(chunkLoadQueue->mutex);
+            ChunkLoadQueue::EnchantUpdate update;
+            update.packet = packet;
+            chunkLoadQueue->enchantUpdates.push_back(std::move(update));
+        });
+    integratedClient_->getNetworkHandler()->setOpenWrittenBookCallback(
+        [chunkLoadQueue](const auto& packet) {
+            std::lock_guard<std::mutex> lock(chunkLoadQueue->mutex);
+            ChunkLoadQueue::OpenBookUpdate update;
+            update.hand = packet.hand;
+            chunkLoadQueue->openBookUpdates.push_back(std::move(update));
+        });
 
     if (snapshot_) {
         snapshot_->revision = nextRevision_++;
@@ -558,6 +614,7 @@ void InGameScreen::init(int width, int height) {
 }
 
 InGameScreen::~InGameScreen() {
+    client::ItemCooldowns::clearAll();
     // Java counts LEAVE_GAME server-side (PlayerManager) and syncs it back;
     // for local play we count it once per world session here. The screen
     // object survives pause-menu swaps (the menu holds a shared_ptr) and is
@@ -591,6 +648,13 @@ void InGameScreen::removed() {
                 item.slot = slot;
                 item.itemId = stack.item;
                 item.count = stack.count;
+                item.damage = stack.damage;
+                item.customName = stack.customName;
+                item.enchants = enchantment::encodeEnchants(stack);
+                item.bookPages = inventory::encodeBookPages(stack.bookPages);
+                item.bookTitle = stack.bookTitle;
+                item.bookAuthor = stack.bookAuthor;
+                item.bookGeneration = stack.bookGeneration;
                 if (const auto* def = inventory::ItemRegistry::byId(stack.item)) {
                     item.identifier = def->identifier;
                 }
@@ -625,6 +689,11 @@ void InGameScreen::tick() {
     // servers re-sync via WorldTimeUpdateS2CPacket; single-player just
     // runs the cycle locally.
     worldTimeTicks_ = std::fmod(worldTimeTicks_ + 1.0, 24000.0);
+    // Sleep overlay lifetime (~5s at 20 TPS): fade in, hold, fade out.
+    if (sleepOverlayTicks_ >= 0.0) {
+        sleepOverlayTicks_ += 1.0;
+        if (sleepOverlayTicks_ > 100.0) sleepOverlayTicks_ = -1.0;
+    }
     // Java World.tickWeather: rain/thunder gradients ease toward targets.
     // Java ServerWorld.tickWeather eases gradients linearly at 0.01/tick;
     // reason 7/8 packets override with the server's exact value anyway.
@@ -890,8 +959,15 @@ void InGameScreen::tick() {
         if (!animal || animal->isDead()) continue;
         const int animalChunkX = static_cast<int>(std::floor(animal->getX() / 16.0));
         const int animalChunkZ = static_cast<int>(std::floor(animal->getZ() / 16.0));
-        if (std::abs(animalChunkX - playerChunkX) > tickChunkRadius ||
-            std::abs(animalChunkZ - playerChunkZ) > tickChunkRadius) continue;
+        // Java ticks the ender dragon (a boss) regardless of distance —
+        // it orbits the island far from the player, so the 2-chunk
+        // passive-mob radius would freeze its flight animation.
+        const auto* animalType = animal->getType();
+        const bool isDragon = animalType &&
+            animalType->identifier == "minecraft:ender_dragon";
+        if (!isDragon &&
+            (std::abs(animalChunkX - playerChunkX) > tickChunkRadius ||
+             std::abs(animalChunkZ - playerChunkZ) > tickChunkRadius)) continue;
         const auto netIt = animalNetTargets_.find(animal->getId());
         // Server-owned entities (spawn packet seen, or any position update
         // received) are never simulated locally — like Java's remote
@@ -902,16 +978,40 @@ void InGameScreen::tick() {
         // keep local prediction.
         const bool serverOwned = serverSpawnedAnimalIds_.count(animal->getId()) != 0 ||
                                  netIt != animalNetTargets_.end();
+        bool usedNetWalkAnim = false;
         if (serverOwned) {
             if (netIt != animalNetTargets_.end()) {
                 // Server-authoritative: ease toward the latest reported
                 // transform. Local AI is skipped so the two simulations
                 // can't fight each other.
-                const auto& target = netIt->second;
+                auto& target = netIt->second;
                 constexpr double correction = 0.4;
                 animal->setPosition(animal->getX() + (target.x - animal->getX()) * correction,
                                     animal->getY() + (target.y - animal->getY()) * correction,
                                     animal->getZ() + (target.z - animal->getZ()) * correction);
+                // Drive the walk cycle from the authoritative target's own
+                // displacement — easing corrections otherwise register as
+                // speed and make idle animals' limbs shake.
+                if (!target.primed) {
+                    target.primed = true;
+                    target.lx = target.x; target.ly = target.y; target.lz = target.z;
+                }
+                const double tdx = target.x - target.lx;
+                const double tdy = target.y - target.ly;
+                const double tdz = target.z - target.lz;
+                target.lx = target.x; target.ly = target.y; target.lz = target.z;
+                const double inst = std::sqrt(tdx * tdx + tdy * tdy + tdz * tdz);
+                target.smoothSpeed += (inst - target.smoothSpeed) * 0.35;
+                if (target.smoothSpeed < 0.0005) target.smoothSpeed = 0.0;
+                animal->updateWalkAnimationNet(
+                    static_cast<float>(target.smoothSpeed));
+                // The dragon's flap phase and yaw/y history ring live in
+                // updateWalkAnimation, which server-owned animals skip —
+                // without this its body segments freeze and it looks like
+                // it teleports. speed comes from the smoothed net target.
+                animal->updateDragonAnimation(
+                    static_cast<float>(target.smoothSpeed));
+                usedNetWalkAnim = true;
                 float yawDiff = target.yaw - animal->getYaw();
                 while (yawDiff > 180.0f) yawDiff -= 360.0f;
                 while (yawDiff < -180.0f) yawDiff += 360.0f;
@@ -923,7 +1023,7 @@ void InGameScreen::tick() {
             // fall back to local prediction.
             animal->tickWithCollision(animalContext.collides, animalContext);
         }
-        animal->updateWalkAnimation();
+        if (!usedNetWalkAnim) animal->updateWalkAnimation();
     }
     passiveAnimals_.erase(std::remove_if(passiveAnimals_.begin(), passiveAnimals_.end(),
         [](const auto& animal) { return !animal || animal->isDead(); }), passiveAnimals_.end());
@@ -993,6 +1093,7 @@ void InGameScreen::tick() {
     applyEntitySpawnUpdates();
     applyEntityDespawnUpdates();
     applyEntityVariantUpdates();
+    applyEntityEmoteUpdates();
     tickPhase = "apply-inventory-held-dropped-bossbar";
     applyInventorySlotUpdates();
     applyHeldItemUpdate();
@@ -1725,8 +1826,107 @@ void InGameScreen::applyExplosionUpdates() {
     // Java ClientPlayNetworkHandler.onExplosion: playerVelocity is ADDED
     // to the player's current velocity (unlike EntityVelocity which sets).
     for (const auto& update : updates) {
-        player_.addVelocity(update.x, update.y, update.z);
+        player_.addVelocity(update.velX, update.velY, update.velZ);
+        spawnExplosionParticles(update.x, update.y, update.z, update.radius);
     }
+}
+
+void InGameScreen::spawnExplosionParticles(double x, double y, double z,
+                                           float radius) {
+    // Java ExplosionParticleManager: a burst of fireball particles plus
+    // slower-rising smoke, scattered through the blast sphere.
+    std::uniform_real_distribution<float> unit(0.0f, 1.0f);
+    const float power = std::max(1.0f, radius);
+    const int blastCount = static_cast<int>(power * power * 1.6f);
+    const int smokeCount = static_cast<int>(power * power * 0.8f);
+    auto spawn = [&](int kind, int count, float spread, float speed,
+                     float lifeMin, float lifeMax, float sizeScale) {
+        for (int i = 0; i < count; ++i) {
+            ExplosionParticleFx p;
+            p.kind = kind;
+            // Random point in a sphere of `spread` blocks.
+            const float theta = unit(explosionRng_) * 6.2831853f;
+            const float phi = std::acos(2.0f * unit(explosionRng_) - 1.0f);
+            const float r = spread * std::cbrt(unit(explosionRng_));
+            p.x = x + r * std::sin(phi) * std::cos(theta);
+            p.y = y + r * std::cos(phi);
+            p.z = z + r * std::sin(phi) * std::sin(theta);
+            const float vx = std::sin(phi) * std::cos(theta);
+            const float vy = std::cos(phi);
+            const float vz = std::sin(phi) * std::sin(theta);
+            const float s = speed * (0.4f + unit(explosionRng_));
+            p.vx = vx * s;
+            p.vy = vy * s + (kind == 1 ? 0.8f : 0.4f) * unit(explosionRng_);
+            p.vz = vz * s;
+            p.life = lifeMin + unit(explosionRng_) * (lifeMax - lifeMin);
+            const float base = sizeScale * (0.6f + 0.8f * unit(explosionRng_));
+            if (kind == 0) {
+                p.size0 = base * 0.6f;
+                p.size1 = base * 2.2f;
+            } else {
+                p.size0 = base;
+                p.size1 = base * 3.0f;
+            }
+            explosionParticles_.push_back(p);
+        }
+    };
+    spawn(0, blastCount, power * 0.7f, 3.0f, 0.25f, 0.45f, power * 0.35f);
+    spawn(1, smokeCount, power * 0.6f, 1.4f, 0.8f, 1.6f, power * 0.3f);
+}
+
+void InGameScreen::updateExplosionParticles() {
+    const auto now = std::chrono::steady_clock::now();
+    const double dtSec = lastExplosionFxTime_.time_since_epoch().count() == 0
+        ? 0.016
+        : std::min(0.1, std::chrono::duration<double>(now - lastExplosionFxTime_).count());
+    lastExplosionFxTime_ = now;
+    explosionViews_.clear();
+    explosionParticles_.erase(std::remove_if(explosionParticles_.begin(),
+        explosionParticles_.end(), [&](ExplosionParticleFx& p) {
+            p.age += static_cast<float>(dtSec);
+            if (p.age >= p.life) return true;
+            const float t = p.age / p.life;
+            // Blast particles decelerate and fall; smoke drifts upward.
+            const double drag = p.kind == 0 ? 2.2 : 0.6;
+            p.vx -= p.vx * drag * dtSec;
+            p.vy -= p.vy * drag * dtSec;
+            p.vz -= p.vz * drag * dtSec;
+            if (p.kind == 0) p.vy -= 3.0 * dtSec;
+            else p.vy += 0.6 * dtSec;
+            p.x += p.vx * dtSec;
+            p.y += p.vy * dtSec;
+            p.z += p.vz * dtSec;
+            Render::ExplosionParticleView view;
+            view.x = p.x;
+            view.y = p.y;
+            view.z = p.z;
+            view.size = p.size0 + (p.size1 - p.size0) * t;
+            if (p.kind == 0) {
+                // 8-frame blast sheet, warm tint, fast fade.
+                const int frame = std::min(7, static_cast<int>(t * 8.0f));
+                view.texture = "minecraft/textures/particle/explosion_" +
+                               std::to_string(frame) + ".png";
+                const float fade = 1.0f - t * t;
+                view.r = 1.0f;
+                view.g = 0.85f + 0.15f * (1.0f - t);
+                view.b = 0.55f + 0.45f * (1.0f - t);
+                view.a = fade;
+            } else {
+                // 12-frame smoke sheet, gray, slow fade.
+                const int frame = std::min(11, static_cast<int>(t * 12.0f));
+                view.texture = "minecraft/textures/particle/big_smoke_" +
+                               std::to_string(frame) + ".png";
+                const float shade = 0.55f - 0.25f * t;
+                view.r = view.g = view.b = shade;
+                view.a = 0.6f * (1.0f - t);
+            }
+            explosionViews_.push_back(std::move(view));
+            return false;
+        }), explosionParticles_.end());
+    if (explosionViews_.empty() && explosionParticles_.empty())
+        gameRenderer_->setExplosionParticles({});
+    else
+        gameRenderer_->setExplosionParticles(explosionViews_);
 }
 
 void InGameScreen::applyChunkUnloadUpdates() {
@@ -1849,6 +2049,22 @@ void InGameScreen::applyEntityVariantUpdates() {
             // the skin is right from the first rendered frame.
             pendingEntityVariants_[update.entityId] = update.variant;
         }
+    }
+}
+
+void InGameScreen::applyEntityEmoteUpdates() {
+    std::deque<ChunkLoadQueue::EntityEmoteUpdate> updates;
+    {
+        std::lock_guard<std::mutex> lock(chunkLoadQueue_->mutex);
+        updates.swap(chunkLoadQueue_->entityEmoteUpdates);
+    }
+    for (const auto& update : updates) {
+        const auto animal = std::find_if(passiveAnimals_.begin(), passiveAnimals_.end(),
+            [&](const auto& candidate) {
+                return candidate && candidate->getId() == update.entityId;
+            });
+        if (animal != passiveAnimals_.end())
+            (*animal)->triggerEmote(update.emote);
     }
 }
 
@@ -2236,7 +2452,18 @@ void InGameScreen::applyWorldTimeUpdate() {
         timeOfDay = chunkLoadQueue_->worldTimeOfDay;
         chunkLoadQueue_->worldTimeOfDay.reset();
     }
-    if (timeOfDay) worldTimeTicks_ = *timeOfDay;
+    if (timeOfDay) {
+        // Sleeping skips the rest of the night in one update — a forward
+        // jump of thousands of ticks (normal advance is +1/tick) means a
+        // bed was used; show the sleep overlay.
+        if (worldTimeSeen_) {
+            const double delta = std::fmod(
+                *timeOfDay - worldTimeTicks_ + 24000.0, 24000.0);
+            if (delta > 4000.0) sleepOverlayTicks_ = 0.0;
+        }
+        worldTimeTicks_ = *timeOfDay;
+        worldTimeSeen_ = true;
+    }
 }
 
 void InGameScreen::applyWeatherUpdates() {
@@ -2319,6 +2546,8 @@ void InGameScreen::drainScreenSync() {
     applyCraftingResultUpdates();
     applyCraftingCursorUpdates();
     applyMerchantUpdates();
+    applyEnchantUpdates();
+    applyOpenBookUpdates();
 }
 
 void InGameScreen::applyMerchantUpdates() {
@@ -2337,6 +2566,150 @@ void InGameScreen::applyMerchantUpdates() {
             openMerchantScreen(update);
         }
     }
+}
+
+void InGameScreen::applyEnchantUpdates() {
+    std::deque<ChunkLoadQueue::EnchantUpdate> updates;
+    {
+        std::lock_guard<std::mutex> lock(chunkLoadQueue_->mutex);
+        updates.swap(chunkLoadQueue_->enchantUpdates);
+    }
+    for (const auto& update : updates) {
+        // Java EnchantingTableContainer.sendContentUpdates: the server
+        // resends item/lapis/offers whenever a container slot changes.
+        if (auto screen = enchantScreen_.lock()) {
+            screen->setState(update.packet);
+        } else {
+            openEnchantScreen(update);
+        }
+    }
+}
+
+void InGameScreen::applyOpenBookUpdates() {
+    std::deque<ChunkLoadQueue::OpenBookUpdate> updates;
+    {
+        std::lock_guard<std::mutex> lock(chunkLoadQueue_->mutex);
+        updates.swap(chunkLoadQueue_->openBookUpdates);
+    }
+    for (const auto& update : updates) {
+        // Java ClientPlayNetworkHandler.onOpenWrittenBook: only opens
+        // when the hand actually holds a written_book.
+        if (!playerInventory_) continue;
+        const inventory::ItemStack stack = update.hand == 0
+            ? playerInventory_->getMainHandStack()
+            : playerInventory_->getSlotByIndex(
+                inventory::PlayerInventory::OFFHAND_INDEX);
+        const auto* def = stack.isEmpty()
+            ? nullptr : inventory::ItemRegistry::byId(stack.item);
+        if (def && def->identifier == "minecraft:written_book") {
+            openWrittenBookScreen(update.hand);
+        }
+    }
+}
+
+void InGameScreen::openBookEditScreen(const inventory::ItemStack& book,
+                                      int hand) {
+    // Java ClientPlayerEntity.openEditBookScreen: only writable_book
+    // opens the editor.
+    if (!openScreen_ || !playerInventory_ || gameMode_ == "spectator") return;
+    const auto* def = inventory::ItemRegistry::byId(book.item);
+    if (!def || def->identifier != "minecraft:writable_book") return;
+    window_.setCursorLocked(false);
+
+    auto self = shared_from_this();
+    auto onBookUpdate =
+        [this](const inventory::ItemStack& updated, bool signedBook,
+               int updateHand) {
+            if (!integratedClient_) return;
+            auto packet = std::make_shared<
+                network::packet::c2s::play::BookUpdateC2SPacket>();
+            packet->book = updated;
+            packet->signedBook = signedBook;
+            packet->hand = updateHand;
+            integratedClient_->getNetworkHandler()->sendPacket(packet);
+        };
+    auto onClose = [this, self]() { openScreen_(self); };
+
+    const std::string playerName =
+        gameOptions_.playerName.empty()
+            ? player_.getName() : gameOptions_.playerName;
+    openScreen_(std::make_shared<
+        Client::Gui::Screens::InGame::BookEditScreen>(
+            "Edit Book", book, hand, playerName,
+            std::move(onBookUpdate), std::move(onClose)));
+}
+
+void InGameScreen::openWrittenBookScreen(int hand) {
+    if (!openScreen_ || !playerInventory_ || gameMode_ == "spectator") return;
+    const inventory::ItemStack stack = hand == 0
+        ? playerInventory_->getMainHandStack()
+        : playerInventory_->getSlotByIndex(
+            inventory::PlayerInventory::OFFHAND_INDEX);
+    if (stack.isEmpty()) return;
+    window_.setCursorLocked(false);
+
+    auto self = shared_from_this();
+    auto onClose = [this, self]() { openScreen_(self); };
+    openScreen_(std::make_shared<
+        Client::Gui::Screens::InGame::BookScreen>(stack, std::move(onClose)));
+}
+
+void InGameScreen::openEnchantScreen(
+    const ChunkLoadQueue::EnchantUpdate& update) {
+    if (!openScreen_ || !playerInventory_ || gameMode_ == "spectator") return;
+    window_.setCursorLocked(false);
+
+    auto self = shared_from_this();
+    auto onEnchantSlot = [this](int slot, const inventory::ItemStack& stack) {
+        if (slot < 0 || slot > 1 || !integratedClient_) return;
+        auto packet = std::make_shared<
+            network::packet::c2s::play::SetEnchantingSlotC2SPacket>();
+        packet->slot = slot;
+        packet->stack = stack;
+        integratedClient_->getNetworkHandler()->sendPacket(packet);
+    };
+    auto onEnchant = [this](int buttonIndex) {
+        if (!integratedClient_) return;
+        auto packet = std::make_shared<
+            network::packet::c2s::play::EnchantItemC2SPacket>();
+        packet->buttonIndex = buttonIndex;
+        integratedClient_->getNetworkHandler()->sendPacket(packet);
+    };
+    auto onInvSlot = [this](int slot, const inventory::ItemStack& stack) {
+        if (slot < 0 || slot >= inventory::PlayerInventory::MAIN_SIZE ||
+            !integratedClient_) return;
+        auto packet = std::make_shared<
+            network::packet::c2s::play::SetInventorySlotC2SPacket>();
+        packet->slot = slot;
+        packet->stack = stack;
+        integratedClient_->getNetworkHandler()->sendPacket(packet);
+    };
+    auto onDropStack = [this](const inventory::ItemStack& stack) {
+        if (stack.isEmpty() || !integratedClient_) return;
+        auto packet = std::make_shared<
+            network::packet::c2s::play::DropItemStackC2SPacket>();
+        packet->stack = stack;
+        integratedClient_->getNetworkHandler()->sendPacket(packet);
+    };
+    auto onClose = [this, self]() {
+        // Java ClientPlayerEntity.closeContainer: GuiClose makes the
+        // server return the enchanting slots' contents.
+        if (integratedClient_)
+            integratedClient_->getNetworkHandler()->sendPacket(
+                std::make_shared<
+                    network::packet::c2s::play::CloseContainerC2SPacket>());
+        enchantScreen_.reset();
+        openScreen_(self);
+    };
+
+    auto screen = std::make_shared<
+        Client::Gui::Screens::InGame::EnchantScreen>(
+            "Enchant", playerInventory_, std::move(onEnchantSlot),
+            std::move(onEnchant), std::move(onInvSlot),
+            std::move(onDropStack), std::move(onClose));
+    screen->setState(update.packet);
+    enchantScreen_ = screen;
+    openScreen_(screen);
 }
 
 void InGameScreen::openChestScreen(const ChunkLoadQueue::OpenChestUpdate& update) {
@@ -2781,10 +3154,29 @@ void InGameScreen::openMerchantScreen(
         merchantScreen_.reset();
         openScreen_(self);
     };
+    // Player-inventory edits inside the trade GUI: unified slot index ->
+    // SetInventorySlotC2SPacket (same mapping as the inventory screen).
+    auto onSlotChanged = [this](int slot, const inventory::ItemStack& stack) {
+        if (slot < 0 || slot >= inventory::PlayerInventory::MAIN_SIZE ||
+            !integratedClient_) return;
+        auto packet = std::make_shared<
+            network::packet::c2s::play::SetInventorySlotC2SPacket>();
+        packet->slot = slot;
+        packet->stack = stack;
+        integratedClient_->getNetworkHandler()->sendPacket(packet);
+    };
+    auto onDropStack = [this](const inventory::ItemStack& stack) {
+        if (stack.isEmpty() || !integratedClient_) return;
+        auto packet = std::make_shared<
+            network::packet::c2s::play::DropItemStackC2SPacket>();
+        packet->stack = stack;
+        integratedClient_->getNetworkHandler()->sendPacket(packet);
+    };
 
     auto screen = std::make_shared<Client::Gui::Screens::InGame::MerchantScreen>(
         update.title.empty() ? "Villager" : update.title, entityId,
-        playerInventory_, std::move(onTrade), std::move(onClose));
+        playerInventory_, std::move(onTrade), std::move(onClose),
+        std::move(onSlotChanged), std::move(onDropStack));
     screen->setOffers(update.title, update.level, update.experience,
                       update.offers);
     merchantScreen_ = screen;
@@ -3019,6 +3411,8 @@ void InGameScreen::applyDimensionChange() {
     // dimension's chunks around the (already teleported) player.
     passiveAnimals_.clear();
     droppedItems_.clear();
+    explosionParticles_.clear();
+    explosionViews_.clear();
     spawnedAnimalChunks_.clear();
     animalNetTargets_.clear();
     serverSpawnedAnimalIds_.clear();
@@ -3189,6 +3583,34 @@ void InGameScreen::renderWorld() {
             camZ -= forwardZ * thirdPersonDistance;
         }
 
+        // Frame-rate easing toward the latest server transform. tick()
+        // only runs at 20 Hz, so without this remote animals step between
+        // ticks — very visible on fast movers like the ender dragon.
+        // Java interpolates entity positions every rendered frame too.
+        {
+            const auto now = std::chrono::steady_clock::now();
+            const double dtSec = lastNetEaseTime_.time_since_epoch().count() == 0
+                ? 0.0
+                : std::min(0.1, std::chrono::duration<double>(now - lastNetEaseTime_).count());
+            lastNetEaseTime_ = now;
+            if (dtSec > 0.0) {
+                const double ease = 1.0 - std::exp(-dtSec / 0.08);
+                for (const auto& animal : passiveAnimals_) {
+                    if (!animal || animal->isDead()) continue;
+                    const auto it = animalNetTargets_.find(animal->getId());
+                    if (it == animalNetTargets_.end()) continue;
+                    const auto& t = it->second;
+                    animal->setPosition(
+                        animal->getX() + (t.x - animal->getX()) * ease,
+                        animal->getY() + (t.y - animal->getY()) * ease,
+                        animal->getZ() + (t.z - animal->getZ()) * ease);
+                    float yawDiff = t.yaw - animal->getYaw();
+                    while (yawDiff > 180.0f) yawDiff -= 360.0f;
+                    while (yawDiff < -180.0f) yawDiff += 360.0f;
+                    animal->setRotation(animal->getYaw() + yawDiff * static_cast<float>(ease), t.pitch);
+                }
+            }
+        }
         // Only draw entities whose chunk blocks have actually arrived —
         // spawn packets routinely beat chunk data during streaming.
         renderableAnimals_.clear();
@@ -3269,6 +3691,7 @@ void InGameScreen::renderWorld() {
         renderEnv.dynamicLighting = gameOptions_.dynamicLighting;
         renderEnv.smoothLighting = gameOptions_.smoothLighting;
         renderEnv.skyTimeEffects = gameOptions_.skyTimeEffects;
+        updateExplosionParticles();
         gameRenderer_->render(snapshot_, width_, height_, renderEnv,
                       camX, camY, camZ, camYaw, camPitch,
                       static_cast<float>(gameOptions_.fov),
@@ -3303,6 +3726,9 @@ void InGameScreen::renderWorld() {
             static_cast<float>(width_) / static_cast<float>(height_),
             camX, camY + player_.getStandingEyeHeight(), camZ,
             camYaw, camPitch, static_cast<float>(gameOptions_.fov));
+        lastCamX_ = camX;
+        lastCamY_ = camY + player_.getStandingEyeHeight();
+        lastCamZ_ = camZ;
         hasViewProjection_ = true;
         initialMeshSubmitted_ = true;
     }
@@ -3362,9 +3788,10 @@ void InGameScreen::render(const DrawContext& context, double /*mouseX*/, double 
             const double dy = remote.y - player_.getY();
             const double dz = remote.z - player_.getZ();
             if (dx * dx + dy * dy + dz * dz > 64.0 * 64.0) continue;
-            const double px = remote.x;
-            const double py = remote.y + 2.3; // above the 1.8-block model
-            const double pz = remote.z;
+            // Camera-relative: the stored matrix has no translation.
+            const double px = remote.x - lastCamX_;
+            const double py = remote.y + 2.3 - lastCamY_;
+            const double pz = remote.z - lastCamZ_;
             const double cx = m[0] * px + m[4] * py + m[8] * pz + m[12];
             const double cy = m[1] * px + m[5] * py + m[9] * pz + m[13];
             const double cw = m[3] * px + m[7] * py + m[11] * pz + m[15];
@@ -3447,6 +3874,33 @@ void InGameScreen::render(const DrawContext& context, double /*mouseX*/, double 
     }
     if (debugOverlay_) {
         renderDebugOverlay(context);
+    }
+
+    // Sleep overlay: fade to black while the bed skips the night, then
+    // fade back — triggered by the server's time jump (see
+    // applyWorldTimeUpdate).
+    if (sleepOverlayTicks_ >= 0.0 && context.fill) {
+        double t = sleepOverlayTicks_;
+        double fade;
+        if (t < 20.0) fade = t / 20.0;
+        else if (t > 80.0) fade = (100.0 - t) / 20.0;
+        else fade = 1.0;
+        fade = std::clamp(fade, 0.0, 1.0);
+        const auto alpha = static_cast<unsigned int>(fade * 255.0) << 24;
+        context.fill(0, 0, width_, height_, alpha);
+        if (context.text && fade > 0.35) {
+            const std::string msg = "You slept until morning";
+            const int scale = 3;
+            const int tw = context.textWidth
+                ? context.textWidth(msg, scale)
+                : static_cast<int>(msg.size()) * 6 * scale;
+            const unsigned int color =
+                (static_cast<unsigned int>(
+                     std::clamp((fade - 0.35) / 0.65 * 255.0, 0.0, 255.0))
+                 << 24) | 0x00ffffffu;
+            context.text(msg, (width_ - tw) / 2, height_ / 2 - 8, color,
+                         true, scale);
+        }
     }
 
     if (context.text) {

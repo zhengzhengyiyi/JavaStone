@@ -4,6 +4,7 @@
 #include "entity/EntityType.h"
 #include "entity/ai/goal/BlazeGoal.h"
 #include "entity/ai/goal/EndermanGoal.h"
+#include "entity/ai/goal/DoorInteractGoal.h"
 #include "entity/ai/goal/AcquireJobSiteGoal.h"
 #include "entity/ai/goal/GolemGoal.h"
 #include "entity/ai/goal/EatGrassGoal.h"
@@ -240,7 +241,11 @@ std::vector<PassiveAnimalSpawn> generateVillageSpawns(
             bestDist = std::min(bestDist, std::max(dx, dz));
         }
     }
-    if (bestDist > 2) return {};
+    // Java spawns villagers through village jigsaw pieces (the
+    // village/*/villagers pool elements): a handful clustered at the
+    // meeting point, never per chunk. Gate to the village start chunk
+    // (bestDist == 0) so a whole village gets ~3-5 villagers total.
+    if (bestDist != 0) return {};
 
     // Surface columns: topmost solid block with 3 air blocks above
     // (covers the 2.7-block golem). Village paths/gravel/grass all count.
@@ -267,7 +272,13 @@ std::vector<PassiveAnimalSpawn> generateVillageSpawns(
         }
     }
     if (surfaceColumns.empty()) return {};
-    std::shuffle(surfaceColumns.begin(), surfaceColumns.end(), random);
+    // Nearest-to-centre first so the villager cluster lands by the
+    // meeting point like Java's pool placement.
+    std::sort(surfaceColumns.begin(), surfaceColumns.end(),
+              [](const std::array<int, 3>& a, const std::array<int, 3>& b) {
+                  return std::max(std::abs(a[0] - 8), std::abs(a[1] - 8)) <
+                         std::max(std::abs(b[0] - 8), std::abs(b[1] - 8));
+              });
 
     std::vector<PassiveAnimalSpawn> spawns;
     auto nextId = [&](int wx, int wz) {
@@ -279,8 +290,9 @@ std::vector<PassiveAnimalSpawn> generateVillageSpawns(
         return 1000000000 + static_cast<std::int32_t>(idHash & 0x3fffffff);
     };
 
-    // Villagers: ~1-2 per village chunk, deterministic per chunk.
-    const int villagerCount = 1 + static_cast<int>(random() % 2);
+    // Villagers: Java's villagers pool places a few unemployed/nitwit
+    // elements near the meeting point — 3-5 per village.
+    const int villagerCount = 3 + static_cast<int>(random() % 3);
     for (int i = 0; i < villagerCount &&
                     i < static_cast<int>(surfaceColumns.size()); ++i) {
         const auto& col = surfaceColumns[static_cast<std::size_t>(i)];
@@ -290,17 +302,15 @@ std::vector<PassiveAnimalSpawn> generateVillageSpawns(
                           static_cast<double>(col[2]) + 1.0, wz + 0.5});
     }
 
-    // Iron golem: only near the village centre — Java spawns them at the
-    // village heart, so gate on bestDist and a per-chunk roll.
-    if (golemId >= 0 && !surfaceColumns.empty()) {
-        const int golemChance = bestDist == 0 ? 35 : (bestDist == 1 ? 12 : 0);
-        if (golemChance > 0 && static_cast<int>(random() % 100) < golemChance) {
-            const auto& col = surfaceColumns.back();
-            const int wx = chunkX * 16 + col[0];
-            const int wz = chunkZ * 16 + col[1];
-            spawns.push_back({nextId(wx ^ 0x5bd1e995, wz), golemId, wx + 0.5,
-                              static_cast<double>(col[2]) + 1.0, wz + 0.5});
-        }
+    // Iron golem: Java's common/iron_golem pool element places one near
+    // the village centre — ~45% of villages get one.
+    if (golemId >= 0 && !surfaceColumns.empty() &&
+        static_cast<int>(random() % 100) < 45) {
+        const auto& col = surfaceColumns.front();
+        const int wx = chunkX * 16 + col[0];
+        const int wz = chunkZ * 16 + col[1];
+        spawns.push_back({nextId(wx ^ 0x5bd1e995, wz), golemId, wx + 0.5,
+                          static_cast<double>(col[2]) + 1.0, wz + 0.5});
     }
     return spawns;
 }
@@ -382,6 +392,9 @@ void PassiveAnimalEntity::initGoals() {
         // claim it. Zombie villagers never had professions.
         if (id == "minecraft:villager") {
             goalSelector_.add(2, std::make_unique<ai::AcquireJobSiteGoal>(*this));
+            // Java OpenDoorsTask (priority-0 brain task): villagers swing
+            // wooden doors open while pathing and close them behind.
+            goalSelector_.add(3, std::make_unique<ai::DoorInteractGoal>(*this));
         }
         goalSelector_.add(6, std::make_unique<ai::WanderAroundFarGoal>(*this, 0.6));
         goalSelector_.add(7, std::make_unique<ai::LookAtEntityGoal>(*this, 6.0f));
@@ -473,6 +486,37 @@ void PassiveAnimalEntity::tickStatusEffects() {
     if (hurtTime_ > 0) --hurtTime_;
     if (fleeTime_ > 0) --fleeTime_;
     if (eatingGrassTimer_ > 0) --eatingGrassTimer_;
+    // Java Entity.baseTick fire damage: 1 damage per second on fire.
+    if (burnTicks_ > 0) {
+        --burnTicks_;
+        if (++burnDamageClock_ >= 20) {
+            burnDamageClock_ = 0;
+            damage(1.0f);
+        }
+    } else {
+        burnDamageClock_ = 0;
+    }
+}
+
+void PassiveAnimalEntity::updateWalkAnimationNet(float speed) {
+    // Server-authoritative displacement: skip the position-delta probe so
+    // network easing corrections can't register as limb swing.
+    walkPhase_ += speed * 1.9f;
+    if (walkPhase_ > 6.2831853f) walkPhase_ -= 6.2831853f;
+    walkSwing_ = static_cast<float>(std::clamp(speed / 0.18f, 0.0f, 1.0f));
+}
+
+void PassiveAnimalEntity::triggerEmote(const std::string& emote) {
+    emote_ = emote;
+    emoteStart_ = std::chrono::steady_clock::now();
+}
+
+float PassiveAnimalEntity::getEmoteSeconds() const {
+    // Java sayNo(): head roll lasts 40 ticks = 2 seconds.
+    if (emote_.empty() || emote_ != "no") return -1.0f;
+    const double elapsed = std::chrono::duration<double>(
+        std::chrono::steady_clock::now() - emoteStart_).count();
+    return elapsed < 2.0 ? static_cast<float>(elapsed) : -1.0f;
 }
 
 void PassiveAnimalEntity::updateWalkAnimation() {
@@ -485,34 +529,37 @@ void PassiveAnimalEntity::updateWalkAnimation() {
     if (walkPhase_ > 6.2831853f) walkPhase_ -= 6.2831853f;
     walkSwing_ = static_cast<float>(std::clamp(speed / 0.18, 0.0, 1.0));
 
+    updateDragonAnimation(static_cast<float>(speed));
+}
+
+void PassiveAnimalEntity::updateDragonAnimation(float speed) {
     // Ender dragon: Java EnderDragonEntity.tickMovement keeps a 64-entry
     // ring of (yaw, y) samples at the entity tick rate (~20 Hz) plus a
     // flap-phase accumulator. Sample on the same cadence here.
     const auto* type = getType();
-    if (type && type->identifier == "minecraft:ender_dragon") {
-        // Java's sitting phases (LANDING/HOVER/perch) hold the dragon
-        // nearly stationary over the fountain; detect that locally
-        // since phase state isn't synced to the client.
-        dragonSitting_ = speed < 0.1 &&
-            std::abs(x_) < 8.0 && std::abs(z_) < 8.0;
-        const auto now = std::chrono::steady_clock::now();
-        if (dragonLastSample_.time_since_epoch().count() == 0 ||
-            now - dragonLastSample_ >= std::chrono::milliseconds(50)) {
-            dragonPrevFlap_ = dragonFlap_;
-            // Java: sitting phases advance flapPhase by 0.1/tick; flying
-            // phases use a velocity-scaled increment (~0.005-0.05/tick).
-            dragonFlap_ += dragonSitting_ ? 0.1f : 0.03f;
-            if (dragonFlap_ > 1.0e6f) dragonFlap_ -= 1.0e6f;
-            dragonLastSample_ = now;
-            if (dragonHistoryIndex_ < 0) {
-                for (int i = 0; i < 64; ++i) {
-                    dragonHistory_[i] = {getYaw(), getY()};
-                }
-                dragonHistoryIndex_ = 0;
-            } else {
-                dragonHistoryIndex_ = (dragonHistoryIndex_ + 1) & 63;
-                dragonHistory_[dragonHistoryIndex_] = {getYaw(), getY()};
+    if (!type || type->identifier != "minecraft:ender_dragon") return;
+    // Java's sitting phases (LANDING/HOVER/perch) hold the dragon
+    // nearly stationary over the fountain; detect that locally
+    // since phase state isn't synced to the client.
+    dragonSitting_ = speed < 0.1 &&
+        std::abs(x_) < 8.0 && std::abs(z_) < 8.0;
+    const auto now = std::chrono::steady_clock::now();
+    if (dragonLastSample_.time_since_epoch().count() == 0 ||
+        now - dragonLastSample_ >= std::chrono::milliseconds(50)) {
+        dragonPrevFlap_ = dragonFlap_;
+        // Java: sitting phases advance flapPhase by 0.1/tick; flying
+        // phases use a velocity-scaled increment (~0.005-0.05/tick).
+        dragonFlap_ += dragonSitting_ ? 0.1f : 0.03f;
+        if (dragonFlap_ > 1.0e6f) dragonFlap_ -= 1.0e6f;
+        dragonLastSample_ = now;
+        if (dragonHistoryIndex_ < 0) {
+            for (int i = 0; i < 64; ++i) {
+                dragonHistory_[i] = {getYaw(), getY()};
             }
+            dragonHistoryIndex_ = 0;
+        } else {
+            dragonHistoryIndex_ = (dragonHistoryIndex_ + 1) & 63;
+            dragonHistory_[dragonHistoryIndex_] = {getYaw(), getY()};
         }
     }
 }

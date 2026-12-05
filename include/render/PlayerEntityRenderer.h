@@ -36,6 +36,7 @@ public:
 
     void initialize(const std::filesystem::path& assetRoot);
     void render(const Camera::Matrix4& viewProjection, double x, double y, double z, float yaw,
+                double camX, double camY, double camZ,
                 float limbAngle, float limbDistance, bool sneaking,
                 const std::string& skinTexture = {},
                 const std::array<ArmorPieceView, 4>& armor = {},

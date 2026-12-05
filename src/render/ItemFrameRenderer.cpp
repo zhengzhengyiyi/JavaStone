@@ -284,8 +284,9 @@ void ItemFrameRenderer::render(
         const double dy = frame->getY() - cameraY;
         const double dz = frame->getZ() - cameraZ;
         if (dx * dx + dy * dy + dz * dz > 96.0 * 96.0) continue;
-        if (!isSphereVisible(viewProjection, frame->getX(), frame->getY() + 0.5,
-                             frame->getZ(), 0.75)) continue;
+        if (!isSphereVisible(viewProjection, frame->getX() - cameraX,
+                             frame->getY() + 0.5 - cameraY,
+                             frame->getZ() - cameraZ, 0.75)) continue;
         bool isMap = false;
         if (frame->hasItem()) {
             if (const auto* def = inventory::ItemRegistry::byId(frame->getHeldItemId()))
@@ -311,9 +312,14 @@ void ItemFrameRenderer::render(
                 // Centre the cell model, rotate, translate to attach centre.
                 const Vec3 c = {p[0] - 0.5f, p[1] - 0.5f, p[2] - 0.5f};
                 const Vec3 w = matVec(inst.transform.m, c);
-                out.push_back(w[0] + inst.transform.center[0]);
-                out.push_back(w[1] + inst.transform.center[1]);
-                out.push_back(w[2] + inst.transform.center[2]);
+                // Camera-relative in double so far coords keep
+                // sub-block precision under the translation-free matrix.
+                out.push_back(static_cast<float>(
+                    static_cast<double>(w[0]) + inst.transform.center[0] - cameraX));
+                out.push_back(static_cast<float>(
+                    static_cast<double>(w[1]) + inst.transform.center[1] - cameraY));
+                out.push_back(static_cast<float>(
+                    static_cast<double>(w[2]) + inst.transform.center[2] - cameraZ));
                 out.push_back(cellVerts[i + 3]);
                 out.push_back(cellVerts[i + 4]);
             }
@@ -380,9 +386,12 @@ void ItemFrameRenderer::render(
         auto& out = itemGroups[itemTex];
         const int order[6] = {0, 1, 2, 0, 2, 3};
         for (const int i : order) {
-            out.push_back(corners[i][0]);
-            out.push_back(corners[i][1]);
-            out.push_back(corners[i][2]);
+            out.push_back(static_cast<float>(
+                static_cast<double>(corners[i][0]) - cameraX));
+            out.push_back(static_cast<float>(
+                static_cast<double>(corners[i][1]) - cameraY));
+            out.push_back(static_cast<float>(
+                static_cast<double>(corners[i][2]) - cameraZ));
             out.push_back(uvs[i][0]);
             out.push_back(uvs[i][1]);
         }

@@ -1,4 +1,5 @@
 #include "network/packet/AdvancementPackets.h"
+#include "network/ItemStackIO.h"
 #include "network/PacketByteBuf.h"
 
 namespace network::packet::s2c::play {
@@ -20,6 +21,7 @@ void writeAdvancementDefinition(PacketByteBuf& buf, const AdvancementDefinition&
             buf.writeVarInt(d.icon.damage);
             buf.writeVarInt(d.icon.mapId);
             buf.writeString(d.icon.customName, 32767);
+            writeStackEnchants(buf, d.icon);
         }
         buf.writeVarInt(d.frame);
         std::int32_t flags = 0;
@@ -54,6 +56,7 @@ AdvancementDefinition readAdvancementDefinition(PacketByteBuf& buf) {
             d.icon.damage = buf.readVarInt();
             d.icon.mapId = buf.readVarInt();
             d.icon.customName = buf.readString(32767);
+            readStackEnchants(buf, d.icon);
         }
         d.frame = buf.readVarInt();
         const std::int32_t flags = buf.readInt();

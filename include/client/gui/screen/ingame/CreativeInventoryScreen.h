@@ -50,7 +50,7 @@ private:
 
     int tabAt(double mouseX, double mouseY) const;
     bool scrollbarAt(double mouseX, double mouseY) const;
-    std::vector<int> itemsForSelectedTab() const;
+    std::vector<inventory::ItemStack> itemsForSelectedTab() const;
     int maxScrollRows() const;
     float scrollPosition() const;
     void setScrollPosition(float position);
@@ -58,6 +58,14 @@ private:
     int selectedTab_ = 0;
     std::string searchText_;
     bool scrollbarDragging_ = false;
+
+    // Java EnchantedBookItem.appendStacks: SEARCH gets every
+    // enchantment at every level; TOOLS/COMBAT get max-level books for
+    // enchantments whose type the tab lists. `needle` non-empty filters
+    // by enchant name (search tab text search).
+    void appendEnchantedBookVariants(
+        std::vector<inventory::ItemStack>& items,
+        const std::string& needle) const;
 };
 
 } // namespace Client::Gui::Screens::InGame

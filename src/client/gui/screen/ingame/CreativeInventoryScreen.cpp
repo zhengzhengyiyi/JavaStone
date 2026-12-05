@@ -1,5 +1,6 @@
 #include "client/gui/screen/ingame/CreativeInventoryScreen.h"
 
+#include "enchantment/Enchantment.h"
 #include "inventory/ItemRegistry.h"
 
 #include <GLFW/glfw3.h>
@@ -131,37 +132,106 @@ bool CreativeInventoryScreen::scrollbarAt(double mouseX, double mouseY) const {
     return mouseX >= x && mouseX < x + 12 * s && mouseY >= y && mouseY < y + 112 * s;
 }
 
-std::vector<int> CreativeInventoryScreen::itemsForSelectedTab() const {
+std::vector<inventory::ItemStack> CreativeInventoryScreen::itemsForSelectedTab() const {
     if (selectedTab_ == kHotbarTab) {
-        std::vector<int> items;
+        std::vector<inventory::ItemStack> items;
         for (int i = 0; i < inventory::PlayerInventory::HOTBAR_SIZE; ++i) {
             const inventory::ItemStack stack = inventory_->getSlotByIndex(i);
-            if (!stack.isEmpty()) items.push_back(stack.item);
+            if (!stack.isEmpty()) items.push_back(stack);
         }
         return items;
     }
     if (selectedTab_ == kSearchTab) {
         const std::string needle = lowercase(searchText_);
-        std::vector<int> items;
+        std::vector<inventory::ItemStack> items;
         for (const auto& def : inventory::ItemRegistry::all()) {
             if (needle.empty() || lowercase(def.identifier).find(needle) != std::string::npos ||
                 lowercase(def.displayName).find(needle) != std::string::npos) {
-                items.push_back(def.id);
+                items.emplace_back(def.id, 64);
             }
         }
+        appendEnchantedBookVariants(items, needle);
         return items;
     }
     const ItemTab& tab = kTabs[selectedTab_];
-    std::vector<int> items;
+    std::vector<inventory::ItemStack> items;
     for (const auto& def : inventory::ItemRegistry::all()) {
         for (int i = 0; i < tab.tabKeyCount; ++i) {
             if (def.creativeTab == tab.tabKeys[i]) {
-                items.push_back(def.id);
+                items.emplace_back(def.id, 64);
                 break;
             }
         }
     }
+    appendEnchantedBookVariants(items, "");
     return items;
+}
+
+void CreativeInventoryScreen::appendEnchantedBookVariants(
+    std::vector<inventory::ItemStack>& items, const std::string& needle) const {
+    using enchantment::Target;
+    const enchantment::Target kToolsMask =
+        Target::DIGGER | Target::FISHING_ROD | Target::BREAKABLE;
+    const enchantment::Target kCombatMask =
+        Target::ARMOR | Target::ARMOR_HEAD | Target::ARMOR_CHEST |
+        Target::ARMOR_LEGS | Target::ARMOR_FEET | Target::BOW | Target::SWORD |
+        Target::WEARABLE | Target::BREAKABLE | Target::TRIDENT |
+        Target::CROSSBOW;
+    const auto* bookDef =
+        inventory::ItemRegistry::byIdentifier("minecraft:enchanted_book");
+    if (!bookDef) return;
+
+    const bool isSearch = selectedTab_ == kSearchTab;
+    const bool isTools = selectedTab_ == 8;   // kTabs[8] = Tools
+    const bool isCombat = selectedTab_ == 9;  // kTabs[9] = Combat
+    if (!isSearch && !isTools && !isCombat) return;
+
+    for (int id = 0; id < enchantment::COUNT; ++id) {
+        const enchantment::Def& def = enchantment::def(id);
+        const Target type = enchantment::enchantmentType(id);
+        // Java containsEnchantments: tab lists the enchant's type; ALL
+        // (our NONE) only matches tabs that list EnchantmentTarget.ALL —
+        // TOOLS does, COMBAT doesn't.
+        bool matches;
+        if (isSearch) {
+            matches = true;
+        } else if (type == Target::NONE) {
+            matches = isTools; // Java ALL type -> TOOLS group only
+        } else {
+            const Target mask = isTools ? kToolsMask : kCombatMask;
+            matches = enchantment::hasTarget(mask, type);
+        }
+        if (!matches) continue;
+
+        if (!isSearch) {
+            // Tab (TOOLS/COMBAT): Java adds one book per enchant at its
+            // maximum level only.
+            inventory::ItemStack book(bookDef->id, 1);
+            enchantment::addStoredEnchantment(book, id, def.maxLevel);
+            items.push_back(book);
+            continue;
+        }
+        if (needle.empty()) {
+            // SEARCH with empty text: every level 1..maxLevel.
+            for (int level = 1; level <= def.maxLevel; ++level) {
+                inventory::ItemStack book(bookDef->id, 1);
+                enchantment::addStoredEnchantment(book, id, level);
+                items.push_back(book);
+            }
+        } else {
+            // Search text: Java's tooltip index matches enchant names.
+            std::string name = enchantment::def(id).name;
+            for (char& c : name) if (c == '_') c = ' ';
+            const bool hit = lowercase(name).find(needle) != std::string::npos ||
+                lowercase("enchanted book").find(needle) != std::string::npos;
+            if (!hit) continue;
+            for (int level = 1; level <= def.maxLevel; ++level) {
+                inventory::ItemStack book(bookDef->id, 1);
+                enchantment::addStoredEnchantment(book, id, level);
+                items.push_back(book);
+            }
+        }
+    }
 }
 
 int CreativeInventoryScreen::maxScrollRows() const {
@@ -194,14 +264,17 @@ std::vector<AbstractInventoryScreen::SlotRect> CreativeInventoryScreen::buildSlo
         }
     } else {
         // Scrollable creative grid: 9 columns x 5 visible rows at (9,18).
-        const std::vector<int> items = itemsForSelectedTab();
+        const std::vector<inventory::ItemStack> items = itemsForSelectedTab();
         const int maxScroll = std::max(0, (static_cast<int>(items.size()) + 8) / 9 - visibleGridRows());
         const int startRow = std::min(scrollOffset_, maxScroll);
         for (int row = startRow; row < startRow + visibleGridRows(); ++row) {
             for (int col = 0; col < 9; ++col) {
                 const int index = row * 9 + col;
                 if (index >= static_cast<int>(items.size())) break;
-                slots.push_back({-1, items[index], 9 + col * 18, 18 + (row - startRow) * 18});
+                SlotRect slot{-1, items[index].item,
+                              9 + col * 18, 18 + (row - startRow) * 18,
+                              items[index]};
+                slots.push_back(slot);
             }
         }
     }
@@ -252,7 +325,9 @@ bool CreativeInventoryScreen::mouseMoved(double mouseX, double mouseY) {
         setScrollPosition(std::clamp(p, 0.0f, 1.0f));
         return true;
     }
-    return Screen::mouseMoved(mouseX, mouseY);
+    // Delegate to the base so hoveredViewIndex_ tracks the slot under the
+    // cursor — the 1-9 swap and Q-drop keys depend on it.
+    return AbstractInventoryScreen::mouseMoved(mouseX, mouseY);
 }
 
 bool CreativeInventoryScreen::mouseReleased(double mouseX, double mouseY, int button) {

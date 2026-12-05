@@ -83,6 +83,11 @@ public:
     // Java LivingEntity.handleStatus hurt events (EntityStatusS2CPacket):
     // sets the red-flash timer without touching health.
     void triggerHurtFlash() { if (!dead_) hurtTime_ = 10; }
+    // Java Entity.setOnFireFor: burnTicks_ remaining; fire deals 1 damage
+    // per second while burning (fire aspect sets this on hit).
+    void setBurnTicks(int ticks) { if (!dead_) burnTicks_ = ticks; }
+    int getBurnTicks() const { return burnTicks_; }
+    bool isOnFire() const { return burnTicks_ > 0; }
     bool isOnGround() const { return onGround_; }
     double getVelocityX() const { return velocityX_; }
     double getVelocityY() const { return velocityY_; }
@@ -125,8 +130,24 @@ public:
 
     // Walk-cycle animation state, advanced once per tick from actual movement.
     void updateWalkAnimation();
+    // Server-driven variant: the caller supplies the authoritative
+    // per-tick displacement (smoothed) so network easing jitter doesn't
+    // read as limb swing. speed is blocks-per-tick.
+    void updateWalkAnimationNet(float speed);
+    // Ender-dragon visual sampling (flap phase + yaw/y history ring).
+    // Runs for both local and server-driven dragons — server-owned
+    // animals skip updateWalkAnimation, so without this the dragon's
+    // body segments freeze and the model looks like it teleports.
+    // speed is blocks-per-tick (used only for the sitting heuristic).
+    void updateDragonAnimation(float speed);
     float getWalkPhase() const { return walkPhase_; }
     float getWalkSwing() const { return walkSwing_; }
+
+    // Entity emote (EntityEmoteS2CPacket): "no" triggers Java's
+    // sayNo() — a 40-tick head roll rendered via the model's emote
+    // channel. getEmoteSeconds() returns elapsed emote time or <0.
+    void triggerEmote(const std::string& emote);
+    float getEmoteSeconds() const;
     // Decrements timed state (hurt flash, flee, eating) without running AI or
     // physics; used when the server drives movement and local prediction is off.
     void tickStatusEffects();
@@ -166,6 +187,8 @@ private:
     double velocityY_ = 0.0;
     double velocityZ_ = 0.0;
     int hurtTime_ = 0;
+    int burnTicks_ = 0;
+    int burnDamageClock_ = 0;
     bool onGround_ = true;
     bool dead_ = false;
     bool lootDropHandled_ = false;
@@ -186,6 +209,9 @@ private:
     float walkSwing_ = 0.0f;
     double lastAnimX_ = 0.0;
     double lastAnimZ_ = 0.0;
+
+    std::string emote_;
+    std::chrono::steady_clock::time_point emoteStart_{};
 
     std::array<DragonHistorySample, 64> dragonHistory_{};
     int dragonHistoryIndex_ = -1;

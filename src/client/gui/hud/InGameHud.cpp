@@ -1,5 +1,6 @@
 #include "client/gui/hud/InGameHud.h"
 #include "client/MapTextureCache.h"
+#include "client/ItemCooldowns.h"
 #include "client/gui/screen/ingame/AbstractInventoryScreen.h"
 #include "block/Blocks.h"
 #include "inventory/ItemRegistry.h"
@@ -52,11 +53,37 @@ void InGameHud::render(const DrawContext& context, int screenWidth, int screenHe
         renderSpectatorBar(context, screenWidth, screenHeight);
     } else {
         renderHotbar(context, screenWidth, screenHeight);
+        // Java InGameHud.renderHeldItemTooltip — held item name/info above
+        // the hotbar (survival/adventure only in Java; we show it whenever
+        // the hotbar is up).
+        renderHeldItemTooltip(context, screenWidth, screenHeight);
     }
     // Java InGameHud.renderBossBar — boss bars stack at the top center.
     renderBossBars(context, screenWidth, screenHeight);
     // Java InGameHud.renderScoreboardSidebar — objective scores, right edge.
     renderScoreboardSidebar(context, screenWidth, screenHeight);
+    // Java AttackIndicator.CROSSHAIR (InGameHud.renderCrosshair): dark
+    // backing sprite + fill sprite from icons.png at (w/2-8, h/2+9) GUI px,
+    // drawn 3x here. Source rects stay in texture pixels.
+    if (attackProgressProvider_ && context.image) {
+        const float prog = attackProgressProvider_();
+        if (prog >= 0.0f && prog < 1.0f) {
+            const int bx = screenWidth / 2 - 24;
+            const int by = screenHeight / 2 + 27;
+            context.image("minecraft/textures/gui/icons.png",
+                          bx, by, 48, 12,
+                          36, 94, 16, 4,
+                          256, 256, 0xCCffffffu);
+            // Java l = (int)(progress * 17) texture px of the fill sprite.
+            const int l = static_cast<int>(prog * 17.0f);
+            if (l > 0) {
+                context.image("minecraft/textures/gui/icons.png",
+                              bx, by, l * 3, 12,
+                              52, 94, l, 4,
+                              256, 256, 0xCCffffffu);
+            }
+        }
+    }
     // Java ToastManager — queued advancement-earned toasts, top-right.
     renderAdvancementToasts(context, screenWidth, screenHeight);
     // Java InGameHud.renderStatusBars — survival/adventure only.
@@ -283,6 +310,19 @@ void InGameHud::tick() {
         healthCatchUpPending_ = false;
         lastHealthChangeMs_ = nowMs();
     }
+    // Java InGameHud.tick: the held-item name overlay re-fades for 40
+    // ticks whenever the selected stack's item or name changes.
+    const inventory::ItemStack held =
+        playerInventory_->getStack(playerInventory_->getSelectedSlot());
+    if (held.isEmpty()) {
+        heldItemTooltipFade_ = 0;
+    } else if (heldStack_.isEmpty() || held.item != heldStack_.item ||
+               held.customName != heldStack_.customName) {
+        heldItemTooltipFade_ = 40;
+    } else if (heldItemTooltipFade_ > 0) {
+        --heldItemTooltipFade_;
+    }
+    heldStack_ = held;
 }
 
 void InGameHud::renderHotbar(const DrawContext& context, int screenWidth, int screenHeight) {
@@ -339,7 +379,9 @@ void InGameHud::renderHotbar(const DrawContext& context, int screenWidth, int sc
             }
             if (!drewMap) {
             const inventory::ItemIcon icon = inventory::iconForItem(stack.item);
-            if (icon.blockCube && context.blockItem) {
+            if (icon.blockCube && context.blockModel && !icon.blockModelName.empty()) {
+                context.blockModel(icon.blockModelName, slotX, slotY - 8, 48);
+            } else if (icon.blockCube && context.blockItem) {
                 context.blockItem(icon.block.top, icon.block.xSide, icon.block.zSide,
                                   slotX + 5, slotY - 5, 44);
             } else if (!icon.sprite.empty() && context.image) {
@@ -347,7 +389,25 @@ void InGameHud::renderHotbar(const DrawContext& context, int screenWidth, int sc
                               0, 0, 16, 16, 16, 16, 0xffffffffu);
             }
             }
-            
+
+            // Java ItemStack.hasGlint — enchanted hotbar items shimmer too.
+            if (!drewMap &&
+                Client::Gui::Screens::InGame::AbstractInventoryScreen::
+                    stackHasGlint(stack)) {
+                Client::Gui::Screens::InGame::AbstractInventoryScreen::
+                    drawItemGlint(context, slotX, slotY - 8, 48);
+            }
+
+            // Java ItemRenderer cooldown overlay: translucent white fill
+            // sweeping up the item as the use-cooldown elapses.
+            const float cd = client::ItemCooldowns::progress(stack.item);
+            if (cd > 0.0f && context.fill) {
+                const int top = slotY - 8 +
+                    static_cast<int>(std::floor(48.0f * (1.0f - cd)));
+                const int h = static_cast<int>(std::ceil(48.0f * cd));
+                if (h > 0) context.fill(slotX, top, 48, h, 0x7fffffffU);
+            }
+
             // Render item count if > 1 (scale-2 glyphs, bottom-right of icon)
             if (stack.count > 1 && context.text) {
                 const std::string countText = std::to_string(stack.count);
@@ -358,6 +418,53 @@ void InGameHud::renderHotbar(const DrawContext& context, int screenWidth, int sc
                              0xFFFFFFFF, false, 2);
             }
         }
+    }
+}
+
+void InGameHud::renderHeldItemTooltip(const DrawContext& context,
+                                      int screenWidth, int screenHeight) {
+    // Port of Java InGameHud.renderHeldItemTooltip, extended to show the
+    // full tooltip lines (enchants, book author/generation) like the
+    // inventory tooltip when the held stack carries that info.
+    if (!context.text || !context.textWidth || !context.fill) return;
+    const inventory::ItemStack& stack = heldStack_;
+    if (stack.isEmpty()) return;
+
+    const bool hasInfo =
+        !stack.enchantments.empty() || !stack.storedEnchantments.empty() ||
+        !stack.customName.empty() || !stack.bookTitle.empty() ||
+        !stack.bookAuthor.empty() || !stack.bookPages.empty();
+
+    int alpha = 255;
+    if (!hasInfo) {
+        // Java: name flashes for heldItemTooltipFade ticks after a switch,
+        // alpha = fade * 256 / 10 clamped to 255.
+        if (heldItemTooltipFade_ <= 0) return;
+        alpha = static_cast<int>(heldItemTooltipFade_ * 256.0f / 10.0f);
+        if (alpha > 255) alpha = 255;
+        if (alpha <= 0) return;
+    }
+
+    constexpr int kScale = 2;
+    constexpr int kLineH = 12;
+    const auto lines =
+        Client::Gui::Screens::InGame::AbstractInventoryScreen::
+            tooltipLinesFor(stack, false);
+    int maxW = 0;
+    for (const auto& line : lines)
+        maxW = std::max(maxW, context.textWidth(line.first, kScale));
+    const int boxH = static_cast<int>(lines.size()) * kLineH + 6;
+    // Java anchors the overlay just above the hotbar, centered.
+    const int tx = (screenWidth - maxW) / 2 - 3;
+    const int ty = screenHeight - 66 - boxH - 6;
+    context.fill(tx, ty, maxW + 6, boxH, 0xF0100010u);
+    int ly = ty + 3;
+    for (const auto& line : lines) {
+        const unsigned int color = hasInfo
+            ? line.second
+            : ((static_cast<unsigned int>(alpha) << 24) | 0x00FFFFFFu);
+        context.text(line.first, tx + 3, ly, color, false, kScale);
+        ly += kLineH;
     }
 }
 

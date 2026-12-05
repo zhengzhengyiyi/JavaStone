@@ -1,6 +1,8 @@
 #include "client/ClientPlayerEntity.h"
 #include "client/IntegratedClient.h"
 
+#include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <utility>
 
@@ -40,6 +42,23 @@ void ClientPlayerEntity::swingHand() { handSwingTicks_ = 8; }
 float ClientPlayerEntity::getHandSwingProgress() const {
     return handSwingTicks_ > 0
         ? 1.0f - static_cast<float>(handSwingTicks_) / 8.0f : 0.0f;
+}
+
+void ClientPlayerEntity::noteAttack() {
+    lastAttackTime_ = std::chrono::steady_clock::now();
+    hasAttacked_ = true;
+}
+
+float ClientPlayerEntity::attackCooldownProgress(float attackSpeed) const {
+    // Java getAttackCooldownProgress(0): elapsed ticks since the last
+    // attack over the charge time (20 / attackSpeed ticks), clamped 0..1.
+    if (!hasAttacked_ || attackSpeed <= 0.0f) return 1.0f;
+    const double chargeTicks = 20.0 / attackSpeed;
+    const double elapsedTicks =
+        std::chrono::duration<double>(
+            std::chrono::steady_clock::now() - lastAttackTime_).count() * 20.0;
+    return static_cast<float>(
+        std::clamp((elapsedTicks + 0.5) / chargeTicks, 0.0, 1.0));
 }
 
 void ClientPlayerEntity::tickMovement(const ClientWorld& world) {

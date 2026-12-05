@@ -111,6 +111,14 @@ const auto kPressurePlateProps = [] {
     return p;
 }();
 
+// Java BedBlock: FACING (horizontal) + PART = head|foot + OCCUPIED.
+const auto kBedProps = [] {
+    auto p = kHorizontalProps;
+    p.emplace_back("occupied", kBooleans);
+    p.emplace_back("part", std::vector<std::string>{"head", "foot"});
+    return p;
+}();
+
 const auto kSnowProps = [] {
     std::vector<std::pair<std::string, std::vector<std::string>>> p;
     p.emplace_back("layers", rangeStrings(1, 8));
@@ -235,6 +243,7 @@ PROPS_TABLE(EndPortalFrameBlock, kEndPortalFrameProps)
 PROPS_TABLE(ButtonBlock, kButtonProps)
 PROPS_TABLE(PressurePlateBlock, kPressurePlateProps)
 PROPS_TABLE(SpawnerBlock, kSpawnerProps)
+PROPS_TABLE(BedBlock, kBedProps)
 
 #undef PROPS_TABLE
 
@@ -377,6 +386,7 @@ const BlockClass& pick(const std::string& shortName) {
     static const ButtonBlock kButton;
     static const PressurePlateBlock kPressurePlate;
     static const TorchBlock kTorch;
+    static const BedBlock kBed;
     static const SpawnerBlock kSpawner;
 
     // Air variants must never be solid/occluding — the default class would
@@ -452,11 +462,15 @@ const BlockClass& pick(const std::string& shortName) {
     if (nameEndsWith(shortName, "_button")) return kButton;
     if (nameEndsWith(shortName, "_pressure_plate")) return kPressurePlate;
 
+    // Beds carry facing+part state (Java BedBlock) and get a procedural
+    // model in BlockModelResolver — must win over the "_bed" decor rule.
+    if (nameEndsWith(shortName, "_bed")) return kBed;
+
     // Small decor blocks (Java: SignBlock, ButtonBlock, CarpetBlock, ...).
     if (nameStartsWith(shortName, "lantern") ||
         nameEndsWith(shortName, "_sign") || nameEndsWith(shortName, "_wall_sign") ||
         nameEndsWith(shortName, "_button") ||
-        nameEndsWith(shortName, "_carpet") || nameEndsWith(shortName, "_bed") ||
+        nameEndsWith(shortName, "_carpet") ||
         nameEndsWith(shortName, "_wall_head") || nameEndsWith(shortName, "_wall_skull"))
         return kDecor;
 
@@ -568,6 +582,28 @@ bool materialIsSolid(const std::string& namespacedName) {
     // movement; every other movement-allowing material is non-solid.
     if (n == "cobweb") return true;
     return !isMovementAllowingName(n);
+}
+
+bool materialIsReplaceable(const std::string& namespacedName) {
+    const std::string n = shortNameOf(namespacedName);
+    // Material.AIR/STRUCTURE_VOID/WATER/LAVA/BUBBLE_COLUMN/FIRE are
+    // replaceable; SNOW and the plant/seagrass families are handled below.
+    if (n == "air" || n == "cave_air" || n == "void_air" ||
+        n == "structure_void" ||
+        n == "water" || n == "flowing_water" || n == "lava" ||
+        n == "flowing_lava" || n == "bubble_column" || n == "fire" ||
+        n == "seagrass" || n == "tall_seagrass")
+        return true;
+    // Material.REPLACEABLE_PLANT blocks using the default
+    // Block.canReplace (FernBlock, DeadBushBlock, VineBlock, TallPlantBlock).
+    // TallFlowerBlock (sunflower/lilac/rose_bush/peony) overrides
+    // canReplace to false and is intentionally absent.
+    static const char* kReplaceablePlants[] = {
+        "grass", "fern", "dead_bush", "tall_grass", "large_fern", "vine"};
+    for (const char* p : kReplaceablePlants) {
+        if (n == p) return true;
+    }
+    return false;
 }
 
 bool fluidCanEnter(const std::string& namespacedName) {

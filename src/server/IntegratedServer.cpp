@@ -1,7 +1,9 @@
 #include "server/IntegratedServer.h"
 #include "entity/EntityType.h"
+#include "util/text/TextPackage.h"
 #include "entity/EndCrystalEntity.h"
 #include "entity/FireballEntity.h"
+#include "enchantment/Enchantment.h"
 #include "item/Item.h"
 #include "util/Logger.h"
 #include "server/command/LocateCommand.h"
@@ -22,12 +24,18 @@
 #include "network/packet/BossBarS2CPacket.h"
 #include "network/packet/OpenChestS2CPacket.h"
 #include "network/packet/OpenCraftingTableS2CPacket.h"
+#include "network/packet/OpenEnchantingTableS2CPacket.h"
+#include "network/packet/OpenWrittenBookS2CPacket.h"
+#include "network/packet/CooldownUpdateS2CPacket.h"
 #include "network/packet/CraftingResultS2CPacket.h"
 #include "network/packet/OpenMerchantS2CPacket.h"
 #include "network/packet/ExperienceBarUpdateS2CPacket.h"
 #include "network/packet/EntityVariantS2CPacket.h"
+#include "network/packet/EntityEmoteS2CPacket.h"
 #include "village/PointOfInterest.h"
 #include "network/packet/CraftingCursorS2CPacket.h"
+#include "network/packet/ExplosionS2CPacket.h"
+#include "network/packet/WorldTimeUpdateS2CPacket.h"
 #include "world/ChestLoot.h"
 #include "world/LootTables.h"
 #include "world/RecipeManager.h"
@@ -462,6 +470,24 @@ void IntegratedServer::addExperience(float amount) {
             experienceProgress_ += 1.0f;
         }
     }
+    // Java MendingEnchantment: each XP point repairs 2 durability on a
+    // random mending item — we repair every equipped mending piece by
+    // 2*level (deterministic, no RNG needed for the private protocol).
+    if (amount > 0.0f) {
+        std::lock_guard<std::mutex> invLock(inventoryMutex_);
+        auto mend = [&](inventory::ItemStack& stack) {
+            if (stack.isEmpty() || stack.damage <= 0) return;
+            const int lvl = enchantment::effectiveLevel(stack, enchantment::MENDING);
+            if (lvl <= 0) return;
+            const int maxD = inventory::itemMaxDamage(stack.item);
+            if (maxD <= 0) return;
+            stack.damage = std::max(0, stack.damage - 2 * lvl);
+        };
+        const int sel = playerInventory_.getSelectedSlot();
+        if (sel >= 0 && sel < inventory::PlayerInventory::HOTBAR_SIZE)
+            mend(playerInventory_.main[sel]);
+        for (auto& stack : playerInventory_.armor) mend(stack);
+    }
     sendExperienceUpdate();
 }
 
@@ -483,6 +509,32 @@ void IntegratedServer::sendExperienceUpdate() {
     packet->totalExperience = total;
     std::lock_guard<std::mutex> sendLock(networkSendMutex_);
     networkHandler_->sendPacket(packet);
+}
+
+void IntegratedServer::setItemCooldown(
+    int itemId, std::chrono::steady_clock::time_point end) {
+    {
+        std::lock_guard<std::mutex> lock(cooldownMutex_);
+        itemCooldowns_[itemId] = end;
+    }
+    if (!networkHandler_) return;
+    // Java ServerItemCooldownManager.onCooldownUpdate: packet carries the
+    // duration in ticks (client derives progress from wall-clock time).
+    const auto remainingMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+        end - std::chrono::steady_clock::now()).count();
+    auto packet = std::make_shared<
+        ::network::packet::s2c::play::CooldownUpdateS2CPacket>();
+    packet->itemId = itemId;
+    packet->cooldown = static_cast<int>((remainingMs + 25) / 50);
+    std::lock_guard<std::mutex> sendLock(networkSendMutex_);
+    networkHandler_->sendPacket(packet);
+}
+
+bool IntegratedServer::isItemOnCooldown(int itemId) const {
+    std::lock_guard<std::mutex> lock(cooldownMutex_);
+    const auto it = itemCooldowns_.find(itemId);
+    return it != itemCooldowns_.end() &&
+           std::chrono::steady_clock::now() < it->second;
 }
 
 void IntegratedServer::tickPortalTravel() {
@@ -1614,8 +1666,18 @@ void IntegratedServer::configureHandlerCallbacks() {
         handleInteractItem(packet);
     });
     networkHandler_->setSelectedSlotCallback([this](int selectedSlot) {
-        std::lock_guard<std::mutex> lock(inventoryMutex_);
-        playerInventory_.setSelectedSlot(selectedSlot);
+        {
+            std::lock_guard<std::mutex> lock(inventoryMutex_);
+            playerInventory_.setSelectedSlot(selectedSlot);
+        }
+        // Weapon swap restarts the attack-charge meter (matches the
+        // client's noteAttack on UpdateSelectedSlotC2SPacket): the first
+        // hit after a swap is uncharged.
+        {
+            std::lock_guard<std::mutex> lock(playerStateMutex_);
+            lastAttackTime_ = std::chrono::steady_clock::now();
+            hasAttacked_ = true;
+        }
     });
     networkHandler_->setInventorySlotCallback([this](int slot, const inventory::ItemStack& stack) {
         std::lock_guard<std::mutex> lock(inventoryMutex_);
@@ -1639,11 +1701,8 @@ void IntegratedServer::configureHandlerCallbacks() {
     networkHandler_->setRenameItemCallback([this](const std::string& name) {
         handleRenameItem(name);
     });
-    networkHandler_->setEntityAttackCallback([this](int entityId, float damage, float knockbackX,
-                                                    float knockbackZ, bool critical, bool strong,
-                                                    bool sprintKnockback) {
-        return handleAnimalAttack(entityId, damage, knockbackX, knockbackZ,
-                                  critical, strong, sprintKnockback);
+    networkHandler_->setEntityAttackCallback([this](int entityId) {
+        return handleAnimalAttack(entityId);
     });
     networkHandler_->setEntityInteractCallback([this](int entityId) {
         handleEntityInteract(entityId);
@@ -1651,6 +1710,18 @@ void IntegratedServer::configureHandlerCallbacks() {
     networkHandler_->setMerchantTradeCallback([this](int entityId, int offerIndex) {
         handleMerchantTrade(entityId, offerIndex);
     });
+    networkHandler_->setSetEnchantingSlotCallback(
+        [this](int slot, const inventory::ItemStack& stack) {
+            handleSetEnchantingSlot(slot, stack);
+        });
+    networkHandler_->setEnchantItemCallback([this](int buttonIndex) {
+        handleEnchantItem(buttonIndex);
+    });
+    networkHandler_->setBookUpdateCallback(
+        [this](const inventory::ItemStack& book, bool signedBook, int hand,
+               const std::string& playerName) {
+            handleBookUpdate(book, signedBook, hand, playerName);
+        });
     networkHandler_->setRespawnCallback([this]() {
         respawnPlayer();
     });
@@ -1687,6 +1758,13 @@ void IntegratedServer::handlePlayerAction(
                 std::swap(playerInventory_.main[slot], playerInventory_.offHand[0]);
             }
         }
+        // Hand swap re-equips the main hand — restart the attack-charge
+        // meter like a hotbar slot change.
+        {
+            std::lock_guard<std::mutex> lock(playerStateMutex_);
+            lastAttackTime_ = std::chrono::steady_clock::now();
+            hasAttacked_ = true;
+        }
         sendInventorySync();
         return;
     }
@@ -1707,6 +1785,65 @@ void IntegratedServer::handlePlayerAction(
     }
     if (serverWorld_->setBlock(packet.blockX, packet.blockY, packet.blockZ, 0)) {
         sendBlockUpdate(packet.blockX, packet.blockY, packet.blockZ, 0, playerDimension_);
+        // Java DoorBlock.onBreak/onStateReplaced: breaking either half
+        // removes the whole door (one item drop, handled above).
+        const auto& targetDef = block::Blocks::fromRawId(targetId);
+        const std::string& targetName = targetDef.name;
+        if (targetName.size() >= 5 &&
+            targetName.compare(targetName.size() - 5, 5, "_door") == 0) {
+            const std::string key = block::Blocks::stateKeyOf(
+                static_cast<block::BlockId>(targetId));
+            const int otherY = packet.blockY +
+                (key.find("half=upper") != std::string::npos ? -1 : 1);
+            const std::uint16_t otherId =
+                serverWorld_->getBlock(packet.blockX, otherY, packet.blockZ);
+            if (block::Blocks::fromRawId(otherId).name == targetName &&
+                serverWorld_->setBlock(packet.blockX, otherY, packet.blockZ, 0)) {
+                sendBlockUpdate(packet.blockX, otherY, packet.blockZ, 0,
+                                playerDimension_);
+            }
+        } else if (targetName.size() >= 4 &&
+                   targetName.compare(targetName.size() - 4, 4, "_bed") == 0) {
+            // Java BedBlock.onBreak/onStateReplaced: breaking either half
+            // removes the whole bed. The head state's loot table is the only
+            // one that drops an item, so the other half is removed silently.
+            const std::string key = block::Blocks::stateKeyOf(
+                static_cast<block::BlockId>(targetId));
+            std::string facing = "south";
+            std::string part = "foot";
+            std::size_t start = 0;
+            while (start <= key.size()) {
+                const std::size_t sep = key.find(';', start);
+                const std::string kv = key.substr(
+                    start, sep == std::string::npos
+                               ? std::string::npos
+                               : sep - start);
+                const std::size_t eq = kv.find('=');
+                if (eq != std::string::npos) {
+                    const std::string prop = kv.substr(0, eq);
+                    const std::string value = kv.substr(eq + 1);
+                    if (prop == "facing") facing = value;
+                    else if (prop == "part") part = value;
+                }
+                if (sep == std::string::npos) break;
+                start = sep + 1;
+            }
+            int dx = 0, dz = 0;
+            if (facing == "north") dz = -1;
+            else if (facing == "south") dz = 1;
+            else if (facing == "west") dx = -1;
+            else dx = 1;
+            if (part == "head") { dx = -dx; dz = -dz; }
+            const int otherX = packet.blockX + dx;
+            const int otherZ = packet.blockZ + dz;
+            const std::uint16_t otherId =
+                serverWorld_->getBlock(otherX, packet.blockY, otherZ);
+            if (block::Blocks::fromRawId(otherId).name == targetName &&
+                serverWorld_->setBlock(otherX, packet.blockY, otherZ, 0)) {
+                sendBlockUpdate(otherX, packet.blockY, otherZ, 0,
+                                playerDimension_);
+            }
+        }
     }
 }
 
@@ -1804,6 +1941,67 @@ void IntegratedServer::handleBlockInteract(
                       packet.blockZ);
             return;
         }
+        // Java EnchantingTableBlock.activate: opens the enchanting
+        // container even with an empty hand.
+        if (doorName == "minecraft:enchanting_table") {
+            openEnchanting(playerDimension_, packet.blockX, packet.blockY,
+                           packet.blockZ);
+            return;
+        }
+        // Java BedBlock.activate: beds can't be used outside the
+        // Overworld (canPlayersSleep() is false in the Nether and the
+        // End) — using one removes it and triggers a power-5 explosion.
+        // In the Overworld the bed sleeps the player instead.
+        if (endsWith("_bed")) {
+            if (playerDimension_ == ::world::Dimension::Overworld) {
+                trySleepBed(packet.blockX, packet.blockY, packet.blockZ);
+                return;
+            }
+            const std::string bedKey = block::Blocks::stateKeyOf(
+                static_cast<block::BlockId>(doorId));
+            std::string facing = "south";
+            std::string part = "foot";
+            std::size_t keyStart = 0;
+            while (keyStart <= bedKey.size()) {
+                const std::size_t sep = bedKey.find(';', keyStart);
+                const std::string kv = bedKey.substr(
+                    keyStart, sep == std::string::npos
+                                  ? std::string::npos
+                                  : sep - keyStart);
+                const std::size_t eq = kv.find('=');
+                if (eq != std::string::npos) {
+                    const std::string prop = kv.substr(0, eq);
+                    const std::string value = kv.substr(eq + 1);
+                    if (prop == "facing") facing = value;
+                    else if (prop == "part") part = value;
+                }
+                if (sep == std::string::npos) break;
+                keyStart = sep + 1;
+            }
+            int otherDX = 0, otherDZ = 0;
+            if (facing == "north") otherDZ = -1;
+            else if (facing == "south") otherDZ = 1;
+            else if (facing == "west") otherDX = -1;
+            else otherDX = 1;
+            if (part == "head") { otherDX = -otherDX; otherDZ = -otherDZ; }
+            const int otherX = packet.blockX + otherDX;
+            const int otherZ = packet.blockZ + otherDZ;
+            const std::uint16_t otherBedId =
+                serverWorld_->getBlock(otherX, packet.blockY, otherZ);
+
+            serverWorld_->setBlock(packet.blockX, packet.blockY,
+                                   packet.blockZ, 0);
+            sendBlockUpdate(packet.blockX, packet.blockY, packet.blockZ, 0,
+                            playerDimension_);
+            if (block::Blocks::fromRawId(otherBedId).name == doorName &&
+                serverWorld_->setBlock(otherX, packet.blockY, otherZ, 0)) {
+                sendBlockUpdate(otherX, packet.blockY, otherZ, 0,
+                                playerDimension_);
+            }
+            explodeAt(packet.blockX + 0.5, packet.blockY + 0.5,
+                      packet.blockZ + 0.5, 5.0f);
+            return;
+        }
     }
 
     // Java: ServerPlayerInteractionManager.interactBlock — only the held
@@ -1827,6 +2025,9 @@ void IntegratedServer::handleBlockInteract(
 
     item::Item* itemObj = inventory::ItemRegistry::itemForId(stack.item);
     if (!itemObj) return;
+    // Java ServerPlayerInteractionManager.interactBlock: cooled-down items
+    // skip useOnBlock too.
+    if (isItemOnCooldown(stack.item)) return;
 
     item::ItemUsageContext context;
     context.world = serverWorld_;
@@ -1908,6 +2109,9 @@ void IntegratedServer::handleInteractItem(
 
     item::Item* itemObj = inventory::ItemRegistry::itemForId(stack.item);
     if (!itemObj) return;
+    // Java ServerPlayerInteractionManager.interactItem: items on cooldown
+    // ignore the interaction entirely.
+    if (isItemOnCooldown(stack.item)) return;
 
     item::ItemUsageContext context;
     context.world = serverWorld_;
@@ -1931,6 +2135,15 @@ void IntegratedServer::handleInteractItem(
     bool stackChanged = false;
     context.notifyStackChanged = [&stackChanged]() { stackChanged = true; };
     context.throwEyeOfEnder = [this]() { return throwEyeOfEnder(); };
+    // Java ServerPlayerEntity.openEditBookScreen: WrittenBookItem.use
+    // asks the client to open the BookScreen for this hand.
+    context.openWrittenBook = [this, hand]() {
+        if (!networkHandler_) return;
+        auto packet = std::make_shared<
+            ::network::packet::s2c::play::OpenWrittenBookS2CPacket>();
+        packet->hand = hand;
+        networkHandler_->sendPacket(packet);
+    };
 
     item::ActionResult result;
     {
@@ -1940,6 +2153,14 @@ void IntegratedServer::handleInteractItem(
     }
     if (stackChanged) sendInventorySync();
     if (result == item::ActionResult::SUCCESS) {
+        // Java ChorusFruitItem/EnderPearlItem: successful use starts the
+        // item cooldown (sends CooldownUpdateS2CPacket to the client).
+        const int cdTicks = itemObj->getUseCooldownTicks();
+        if (cdTicks > 0) {
+            setItemCooldown(stack.item,
+                std::chrono::steady_clock::now() +
+                    std::chrono::milliseconds(cdTicks * 50));
+        }
         if (itemObj->getMaxUseTime() > 0) {
             std::lock_guard<std::mutex> lock(playerStateMutex_);
             usingItemId_ = stack.item;
@@ -2085,6 +2306,42 @@ void IntegratedServer::respawnPlayer() {
     sendVitalsUpdate();
 }
 
+void IntegratedServer::tickWorldTime() {
+    if (!networkHandler_) return;
+    // Java ServerLevelData: world age and time-of-day advance once per
+    // tick; the Overworld is the only dimension with a day/night cycle.
+    ++worldAgeTicks_;
+    overworldTimeOfDay_ = (overworldTimeOfDay_ + 1) % 24000;
+    auto packet =
+        std::make_shared<::network::packet::s2c::play::WorldTimeUpdateS2CPacket>();
+    packet->time = worldAgeTicks_;
+    packet->timeOfDay = overworldTimeOfDay_;
+    std::lock_guard<std::mutex> sendLock(networkSendMutex_);
+    networkHandler_->sendPacket(packet);
+}
+
+void IntegratedServer::trySleepBed(int x, int y, int z) {
+    // Java ServerPlayerEntity.trySleep: the bed becomes the respawn
+    // point and the player wakes on top of it.
+    {
+        std::lock_guard<std::mutex> lock(playerStateMutex_);
+        saveSpawnX_ = x;
+        saveSpawnY_ = y + 1;
+        saveSpawnZ_ = z;
+    }
+    // Java ServerWorld.isNight: timeOfDay % 24000 > 12542.
+    const std::int64_t tod = overworldTimeOfDay_ % 24000;
+    if (tod <= 12542) {
+        if (networkHandler_) {
+            networkHandler_->sendChatMessage(
+                "You can sleep only at night or during thunderstorms");
+        }
+        return;
+    }
+    // Java wakeUp: the clock jumps to the next 06:00 (timeOfDay 0).
+    overworldTimeOfDay_ = 0;
+}
+
 float IntegratedServer::reduceDamageByArmor(float damage) {
     // Java LivingEntity.applyArmorToDamage / getDamageAgainst.
     int armorPoints = 0;
@@ -2104,7 +2361,21 @@ float IntegratedServer::reduceDamageByArmor(float damage) {
     const float reduction = std::min(
         20.0f, std::max(armor / 5.0f,
                         armor - damage / (2.0f + armorToughness / 4.0f)));
-    return damage * (1.0f - reduction / 25.0f);
+    float result = damage * (1.0f - reduction / 25.0f);
+    // Java EnchantmentHelper.getProtectionAmount: each protection-family
+    // level adds 1 EPF (capped at 20 total), giving an extra
+    // multiplicative reduction of epf/25.
+    int epf = 0;
+    for (const inventory::ItemStack& stack : playerInventory_.armor) {
+        if (stack.isEmpty()) continue;
+        epf += enchantment::effectiveLevel(stack, enchantment::PROTECTION);
+        epf += enchantment::effectiveLevel(stack, enchantment::FIRE_PROTECTION);
+        epf += enchantment::effectiveLevel(stack, enchantment::BLAST_PROTECTION);
+        epf += enchantment::effectiveLevel(stack, enchantment::PROJECTILE_PROTECTION);
+    }
+    epf = std::min(20, epf);
+    if (epf > 0) result *= 1.0f - epf / 25.0f;
+    return result;
 }
 
 void IntegratedServer::tickPlayerVitals() {
@@ -2381,21 +2652,68 @@ void IntegratedServer::sendInventorySync() {
     }
 }
 
-bool IntegratedServer::handleAnimalAttack(int entityId, float damage, float knockbackX, float knockbackZ,
-                                           bool critical, bool strong, bool sprintKnockback) {
+bool IntegratedServer::handleAnimalAttack(int entityId) {
     advanceAnimalsToNow();
+
+    // ---- Java PlayerEntity.attack(entity) port ----
+    // Player state needed for cooldown progress, crits and knockback.
     double playerX = 0.0;
     double playerY = 0.0;
     double playerZ = 0.0;
+    float playerYaw = 0.0f;
+    bool onGround = false;
+    double fallDist = 0.0;
     {
         std::lock_guard<std::mutex> lock(playerStateMutex_);
         playerX = playerX_;
         playerY = playerY_;
         playerZ = playerZ_;
+        playerYaw = playerYaw_;
+        onGround = playerOnGround_;
+        fallDist = fallDistance_;
     }
+    const bool sprinting = networkHandler_ && networkHandler_->isSprinting();
+    const bool creative = networkHandler_ && networkHandler_->gameModeId() == 1;
+
+    // Held item + Java attribute totals (ATTACK_DAMAGE/ATTACK_SPEED).
+    inventory::ItemStack held;
+    int heldSlot = -1;
+    {
+        std::lock_guard<std::mutex> lock(inventoryMutex_);
+        heldSlot = playerInventory_.getSelectedSlot();
+        if (heldSlot >= 0 && heldSlot < inventory::PlayerInventory::HOTBAR_SIZE)
+            held = playerInventory_.main[heldSlot];
+    }
+    const auto attrs = inventory::combatAttributesForItem(held.item);
+
+    // Java getAttackCooldownProgress(0.5): ticks since last attack over
+    // the item's charge time (20 / attackSpeed ticks).
+    const auto now = std::chrono::steady_clock::now();
+    double elapsedTicks = 1.0e9; // first attack counts as fully charged
+    {
+        std::lock_guard<std::mutex> lock(playerStateMutex_);
+        if (hasAttacked_)
+            elapsedTicks = std::chrono::duration<double>(
+                now - lastAttackTime_).count() * 20.0;
+    }
+    const float chargeTicks = inventory::attackCooldownTicks(attrs);
+    const float h = std::clamp(
+        static_cast<float>((elapsedTicks + 0.5) / chargeTicks), 0.0f, 1.0f);
+    const bool strong = h > 0.9f;
+    const bool sprintKb = sprinting && strong;
+    const bool crit = strong && fallDist > 0.0 && !onGround && !sprinting;
+
     ::network::packet::s2c::play::EntityDamageS2CPacket response;
+    std::vector<::network::packet::s2c::play::EntityDamageS2CPacket>
+        sweepResponses;
+    std::vector<std::tuple<std::string, double, double, double, float>>
+        sweepDeadLoot;
     std::string deadAnimalLootName;
     float deadMobExperience = 0.0f;
+    float totalDamage = 0.0f;
+    bool sweepHit = false;
+    bool weaponDamaged = false;
+    inventory::ItemStack weaponResult;
     {
         std::lock_guard<std::mutex> lock(animalsMutex_);
         const auto found = animals_.find(entityId);
@@ -2413,9 +2731,117 @@ bool IntegratedServer::handleAnimalAttack(int entityId, float damage, float knoc
             ::util::Logger::info("Combat", "handleAnimalAttack: entity " + std::to_string(entityId) + " too far");
             return false;
         }
-        animal.damage(std::clamp(damage, 0.0f, 2.0f));
-        const double knockbackStrength = std::hypot(knockbackX, knockbackZ);
-        animal.applyKnockback(knockbackX, knockbackStrength, knockbackZ);
+        // Attack accepted — restart the cooldown meter (Java
+        // resetLastAttackedTicks).
+        {
+            std::lock_guard<std::mutex> plock(playerStateMutex_);
+            lastAttackTime_ = now;
+            hasAttacked_ = true;
+        }
+
+        const auto* type = animal.getType();
+        const std::string mobId = type ? type->identifier : "";
+        const auto group = enchantment::mobGroupForId(mobId);
+        // Java: f = ATTACK_DAMAGE * (0.2 + h*h*0.8); g = enchantDamage * h;
+        // crit multiplies f by 1.5; total = f + g.
+        float f = attrs.attackDamage * (0.2f + h * h * 0.8f);
+        const float g = enchantment::attackDamageBonus(held, group) * h;
+        if (crit) f *= 1.5f;
+        totalDamage = f + g;
+        const int kbLevels =
+            enchantment::combatEnchantLevel(held, enchantment::KNOCKBACK) +
+            (sprintKb ? 1 : 0);
+        const int fireAspect =
+            enchantment::combatEnchantLevel(held, enchantment::FIRE_ASPECT);
+        const int sweepLevel =
+            enchantment::combatEnchantLevel(held, enchantment::SWEEPING_EDGE);
+        // Java sweep: strong, grounded, non-crit, non-sprint-knockback hit
+        // with a sword.
+        sweepHit = strong && !crit && !sprintKb && onGround &&
+                   inventory::isSwordItem(held.item);
+        const float yawRad = playerYaw * (3.14159265358979323846f / 180.0f);
+
+        const bool hitLanded = animal.damage(totalDamage);
+        if (hitLanded) {
+            // Java LivingEntity.damage: every damaging hit applies 0.4
+            // knockback radially away from the attacker; PlayerEntity.
+            // attack adds i*0.5 behind the player's facing on top when the
+            // knockback level (enchant + sprint) is > 0.
+            const double bdx = animal.getX() - playerX;
+            const double bdz = animal.getZ() - playerZ;
+            const double bl = std::hypot(bdx, bdz);
+            const double nx = bl > 1e-4 ? bdx / bl : -std::sin(yawRad);
+            const double nz = bl > 1e-4 ? bdz / bl :  std::cos(yawRad);
+            const float kbBonus = kbLevels * 0.5f;
+            animal.applyKnockback(
+                nx * 0.4f - std::sin(yawRad) * kbBonus,
+                std::max(0.4f, kbBonus),
+                nz * 0.4f + std::cos(yawRad) * kbBonus);
+            // Java fire aspect: setOnFireFor(max(1, level*4)) seconds.
+            if (fireAspect > 0)
+                animal.setBurnTicks(std::max(20, fireAspect * 4 * 20));
+            // Java itemStack.postHit: weapons lose durability; unbreaking
+            // gives a 1/(level+1) chance to skip the loss.
+            if (!creative && heldSlot >= 0 &&
+                inventory::itemMaxDamage(held.item) > 0) {
+                const int unb = enchantment::combatEnchantLevel(
+                    held, enchantment::UNBREAKING);
+                bool applyWear = true;
+                if (unb > 0) {
+                    std::mt19937 wearRng(std::random_device{}());
+                    std::uniform_int_distribution<int> wear(0, unb);
+                    applyWear = wear(wearRng) == 0;
+                }
+                if (applyWear) {
+                    weaponResult = held;
+                    ++weaponResult.damage;
+                    const int maxDmg = inventory::itemMaxDamage(held.item);
+                    if (weaponResult.damage >= maxDmg)
+                        weaponResult = inventory::ItemStack{};
+                    weaponDamaged = true;
+                }
+            }
+            // Java sweep attack: every other LivingEntity within 3
+            // blocks of the player takes 1 + sweeping*f damage.
+            if (sweepHit) {
+                const float sweepMult = sweepLevel > 0
+                    ? 1.0f - 1.0f / static_cast<float>(sweepLevel + 1)
+                    : 0.0f;
+                const float sweepDamage = 1.0f + sweepMult * f;
+                for (auto& [otherId, other] : animals_) {
+                    if (otherId == entityId || !other || other->isDead())
+                        continue;
+                    if (other->getDimension() != playerDimension_)
+                        continue;
+                    const double ox = other->getX() - playerX;
+                    const double oy = other->getY() - playerY;
+                    const double oz = other->getZ() - playerZ;
+                    if (ox * ox + oy * oy + oz * oz >= 9.0) continue;
+                    if (!other->damage(sweepDamage)) continue;
+                    other->applyKnockback(
+                        -std::sin(yawRad) * 0.4, 0.4,
+                        std::cos(yawRad) * 0.4);
+                    ::network::packet::s2c::play::EntityDamageS2CPacket sp;
+                    sp.entityId = otherId;
+                    sp.health = other->getHealth();
+                    sp.dead = other->isDead();
+                    sp.x = other->getX(); sp.y = other->getY(); sp.z = other->getZ();
+                    sp.velocityX = other->getVelocityX();
+                    sp.velocityY = other->getVelocityY();
+                    sp.velocityZ = other->getVelocityZ();
+                    sp.sweep = true;
+                    sp.damage = sweepDamage;
+                    sweepResponses.push_back(sp);
+                    if (other->isDead()) {
+                        if (const auto* ot = other->getType())
+                            sweepDeadLoot.emplace_back(
+                                ot->identifier, other->getX(),
+                                other->getY() + 0.5, other->getZ(),
+                                mobExperiencePoints(*ot));
+                    }
+                }
+            }
+        }
         response.entityId = entityId;
         response.health = animal.getHealth();
         response.dead = animal.isDead();
@@ -2425,9 +2851,10 @@ bool IntegratedServer::handleAnimalAttack(int entityId, float damage, float knoc
         response.velocityX = animal.getVelocityX();
         response.velocityY = animal.getVelocityY();
         response.velocityZ = animal.getVelocityZ();
-        response.critical = critical;
+        response.critical = crit;
         response.strong = strong;
-        response.sprintKnockback = sprintKnockback;
+        response.sprintKnockback = sprintKb;
+        response.damage = totalDamage;
         if (animal.isDead()) {
             if (const auto* type = animal.getType()) {
                 deadAnimalLootName = type->identifier;
@@ -2478,6 +2905,21 @@ bool IntegratedServer::handleAnimalAttack(int entityId, float damage, float knoc
     {
         std::lock_guard<std::mutex> sendLock(networkSendMutex_);
         networkHandler_->sendPacket(std::make_shared<::network::packet::s2c::play::EntityDamageS2CPacket>(response));
+        for (const auto& sp : sweepResponses)
+            networkHandler_->sendPacket(
+                std::make_shared<::network::packet::s2c::play::EntityDamageS2CPacket>(sp));
+    }
+    for (const auto& [name, x, y, z, xp] : sweepDeadLoot) {
+        dropEntityLoot(name, x, y, z);
+        if (xp > 0.0f) addExperience(xp);
+    }
+    if (weaponDamaged && heldSlot >= 0) {
+        {
+            std::lock_guard<std::mutex> lock(inventoryMutex_);
+            playerInventory_.setSlotByIndex(heldSlot, weaponResult);
+        }
+        // sendInventorySync locks inventoryMutex_ itself — call unlocked.
+        sendInventorySync();
     }
     if (response.dead && !deadAnimalLootName.empty()) {
         // Java: LivingEntity.dropLoot -> entity loot table.
@@ -2636,6 +3078,49 @@ bool IntegratedServer::claimJobSite(int entityId, const Math::Vec3d& pos) {
     return true;
 }
 
+bool IntegratedServer::setDoorOpenState(int x, int y, int z, bool open) {
+    if (!serverWorld_) return false;
+    const std::uint16_t id = serverWorld_->getBlock(x, y, z);
+    const auto& def = block::Blocks::fromRawId(id);
+    const std::string& name = def.name;
+    // Java DoorInteractGoal.isWoodenDoor: DoorBlock with Material.WOOD —
+    // every *_door except iron_door in 1.14.4.
+    if (name.size() < 5 ||
+        name.compare(name.size() - 5, 5, "_door") != 0 ||
+        name == "minecraft:iron_door") return false;
+
+    const auto setHalf = [&](int hx, int hy, int hz) {
+        const std::uint16_t hid = serverWorld_->getBlock(hx, hy, hz);
+        if (block::Blocks::fromRawId(hid).name != name) return;
+        const std::string key = block::Blocks::stateKeyOf(
+            static_cast<block::BlockId>(hid));
+        if (key.empty()) return;
+        std::unordered_map<std::string, std::string> props;
+        std::size_t start = 0;
+        while (start <= key.size()) {
+            const std::size_t sep = key.find(';', start);
+            const std::string kv = key.substr(
+                start, sep == std::string::npos ? std::string::npos : sep - start);
+            const std::size_t eq = kv.find('=');
+            if (eq != std::string::npos)
+                props[kv.substr(0, eq)] = kv.substr(eq + 1);
+            if (sep == std::string::npos) break;
+            start = sep + 1;
+        }
+        props["open"] = open ? "true" : "false";
+        const std::uint16_t next = static_cast<std::uint16_t>(
+            block::Blocks::stateId(name, props));
+        if (serverWorld_->setBlock(hx, hy, hz, next)) {
+            sendBlockUpdate(hx, hy, hz, next, playerDimension_);
+        }
+    };
+    setHalf(x, y, z);
+    // Doors are two blocks tall — apply to the other half as well.
+    const std::string key = block::Blocks::stateKeyOf(static_cast<block::BlockId>(id));
+    setHalf(x, y + (key.find("half=upper") != std::string::npos ? -1 : 1), z);
+    return true;
+}
+
 void IntegratedServer::sendMerchantOffers(
     int entityId, const village::VillagerTradeState& state) {
     auto packet = std::make_shared<::network::packet::s2c::play::OpenMerchantS2CPacket>();
@@ -2680,7 +3165,20 @@ void IntegratedServer::handleEntityInteract(int entityId) {
         if (last.time_since_epoch().count() != 0 &&
             now - last < std::chrono::milliseconds(500)) return;
         last = now;
-        sendMerchantOffers(entityId, villagerTradeState(entityId, 0, 0, 0));
+        // Java VillagerEntity.interactMob: an empty offer list (unemployed
+        // "none" or nitwit) means sayNo() — the head-roll emote — and NO
+        // merchant screen.
+        auto& state = villagerTradeState(entityId, 0, 0, 0);
+        if (village::generateOffers(state, entityId).empty()) {
+            auto emote = std::make_shared<
+                ::network::packet::s2c::play::EntityEmoteS2CPacket>();
+            emote->entityId = entityId;
+            emote->emote = "no";
+            std::lock_guard<std::mutex> sendLock(networkSendMutex_);
+            if (networkHandler_) networkHandler_->sendPacket(emote);
+            return;
+        }
+        sendMerchantOffers(entityId, state);
     }
 }
 
@@ -2700,25 +3198,11 @@ void IntegratedServer::handleMerchantTrade(int entityId, int offerIndex) {
             return;
         const auto& offer = offers[offerIndex];
         if (offer.disabled()) return;
-        // Java MerchantScreen: take the trade only if the player can pay.
-        {
-            std::lock_guard<std::mutex> invLock(inventoryMutex_);
-            if (countInventoryItem(playerInventory_, offer.buy1Item) <
-                    offer.buy1Count) return;
-            if (offer.buy2Item >= 0 &&
-                countInventoryItem(playerInventory_, offer.buy2Item) <
-                    offer.buy2Count) return;
-        }
-        // Phase 2 (inventoryMutex_): consume buy items, deliver sell stack.
-        {
-            std::lock_guard<std::mutex> invLock(inventoryMutex_);
-            if (!removeInventoryItem(playerInventory_, offer.buy1Item,
-                                     offer.buy1Count)) return;
-            if (offer.buy2Item >= 0 &&
-                !removeInventoryItem(playerInventory_, offer.buy2Item,
-                                     offer.buy2Count)) return;
-            addInventoryItem(playerInventory_, offer.sellItem, offer.sellCount);
-        }
+        // Item transfer is client-side: the merchant GUI escrows the buy
+        // items into its trade slots (synced via SetInventorySlot) and
+        // puts the sell stack on the cursor, like Java's
+        // TradeOutputSlot/TraderInventory. This packet only carries the
+        // completed-trade bookkeeping (uses/XP/level-up below).
         // Phase 3 (animalsMutex_): uses++, trader xp, level-up (Java
         // VillagerEntity.afterUsing -> canLevelUp -> fillRecipes).
         auto& mutableState = villagerTradeState(entityId, 0, 0, 0);
@@ -2766,6 +3250,270 @@ void IntegratedServer::sendBlockUpdate(int x, int y, int z, std::uint16_t blockS
     packet->blockZ = z;
     packet->blockState = blockState;
     packet->dimension = static_cast<int>(dimension);
+    std::lock_guard<std::mutex> sendLock(networkSendMutex_);
+    networkHandler_->sendPacket(packet);
+}
+
+void IntegratedServer::explodeAt(double x, double y, double z, float power) {
+    if (!serverWorld_ || !networkHandler_) return;
+
+    // Java Explosion.collectBlocksAndDamageEntities: 16^3 ray directions
+    // on the cube shell; each ray carries power h that drains 0.225 per
+    // 0.3-block step plus (blastResistance + 0.3) * 0.3 for every solid
+    // block it passes through. Blocks are collected while h > 0, so
+    // obsidian/anvils stop the ray and shield everything behind them.
+    std::unordered_set<std::uint64_t> affected;
+    std::mt19937 rng(std::random_device{}());
+    std::uniform_real_distribution<float> unit(0.0f, 1.0f);
+    auto isAirName = [](const std::string& n) {
+        return n == "minecraft:air" || n == "minecraft:cave_air" ||
+               n == "minecraft:void_air";
+    };
+    for (int j = 0; j < 16; ++j) {
+        for (int k = 0; k < 16; ++k) {
+            for (int l = 0; l < 16; ++l) {
+                // Interior directions are skipped — only the cube shell.
+                if (j != 0 && j != 15 && k != 0 && k != 15 &&
+                    l != 0 && l != 15) continue;
+                double d = static_cast<double>(j) / 15.0 * 2.0 - 1.0;
+                double e = static_cast<double>(k) / 15.0 * 2.0 - 1.0;
+                double f = static_cast<double>(l) / 15.0 * 2.0 - 1.0;
+                const double len = std::sqrt(d * d + e * e + f * f);
+                d /= len; e /= len; f /= len;
+                double m = x, n = y, o = z;
+                float h = power * (0.7f + unit(rng) * 0.6f);
+                while (h > 0.0f) {
+                    const int bx = static_cast<int>(std::floor(m));
+                    const int by = static_cast<int>(std::floor(n));
+                    const int bz = static_cast<int>(std::floor(o));
+                    const std::uint16_t id = serverWorld_->getBlock(bx, by, bz);
+                    const auto& def = block::Blocks::fromRawId(id);
+                    const bool air = isAirName(def.name);
+                    if (!air || def.fluid) {
+                        // Java takes max(block, fluid) blast resistance;
+                        // our fluids all report 100 like Water/LavaFluid.
+                        const float q = def.fluid
+                            ? 100.0f
+                            : block::Blocks::getBlastResistance(id);
+                        h -= (q + 0.3f) * 0.3f;
+                    }
+                    if (h > 0.0f && !air) {
+                        // 21 bits per axis, biased by 2^20 so negative
+                        // coordinates pack losslessly.
+                        constexpr std::int64_t kBias = 1LL << 20;
+                        affected.insert(
+                            ((static_cast<std::uint64_t>(
+                                  static_cast<std::int64_t>(bx) + kBias)) << 42) |
+                            ((static_cast<std::uint64_t>(
+                                  static_cast<std::int64_t>(by) + kBias)) << 21) |
+                            static_cast<std::uint64_t>(
+                                static_cast<std::int64_t>(bz) + kBias));
+                    }
+                    m += d * 0.3;
+                    n += e * 0.3;
+                    o += f * 0.3;
+                    h -= 0.225f;
+                }
+            }
+        }
+    }
+
+    // Destroy the collected set. Bed halves come down in pairs like
+    // Java's BedBlock.onStateReplaced.
+    auto removeBedPartner = [&](int bx, int by, int bz) {
+        const std::uint16_t id = serverWorld_->getBlock(bx, by, bz);
+        const std::string& name = block::Blocks::fromRawId(id).name;
+        if (name.size() < 4 ||
+            name.compare(name.size() - 4, 4, "_bed") != 0) return;
+        const std::string key = block::Blocks::stateKeyOf(
+            static_cast<block::BlockId>(id));
+        std::string facing = "south", part = "foot";
+        std::size_t start = 0;
+        while (start <= key.size()) {
+            const auto semi = key.find(';', start);
+            const std::string kv = key.substr(
+                start, semi == std::string::npos ? std::string::npos
+                                                 : semi - start);
+            const auto eq = kv.find('=');
+            if (eq != std::string::npos) {
+                if (kv.substr(0, eq) == "facing") facing = kv.substr(eq + 1);
+                if (kv.substr(0, eq) == "part") part = kv.substr(eq + 1);
+            }
+            if (semi == std::string::npos) break;
+            start = semi + 1;
+        }
+        int ox = 0, oz = 0;
+        if (facing == "north") oz = -1;
+        else if (facing == "south") oz = 1;
+        else if (facing == "west") ox = -1;
+        else ox = 1;
+        const bool head = part == "head";
+        const int px = bx + (head ? -ox : ox);
+        const int pz = bz + (head ? -oz : oz);
+        const std::uint16_t pid = serverWorld_->getBlock(px, by, pz);
+        if (block::Blocks::fromRawId(pid).name == name) {
+            serverWorld_->setBlock(px, by, pz, 0);
+            sendBlockUpdate(px, by, pz, 0, playerDimension_);
+        }
+    };
+    constexpr std::int64_t kBias = 1LL << 20;
+    for (const std::uint64_t key : affected) {
+        const int wx = static_cast<int>(
+            static_cast<std::int64_t>(key >> 42) - kBias);
+        const int wy = static_cast<int>(
+            static_cast<std::int64_t>((key >> 21) & 0x1FFFFF) - kBias);
+        const int wz = static_cast<int>(
+            static_cast<std::int64_t>(key & 0x1FFFFF) - kBias);
+        const std::uint16_t id = serverWorld_->getBlock(wx, wy, wz);
+        const std::string& name = block::Blocks::fromRawId(id).name;
+        if (name == "minecraft:air" || name == "minecraft:cave_air" ||
+            name == "minecraft:void_air") continue;
+        serverWorld_->setBlock(wx, wy, wz, 0);
+        sendBlockUpdate(wx, wy, wz, 0, playerDimension_);
+        removeBedPartner(wx, wy, wz);
+    }
+
+    // Java Explosion.collectBlocksAndDamageEntities: exposure is a raycast
+    // from the blast to the entity. Approximate it by sampling the segment
+    // and rejecting lines that pass through a solid block.
+    const double blastRadius = static_cast<double>(power) * 2.0;
+    const auto explosionExposure = [&](double tx, double ty, double tz) {
+        if (!serverWorld_) return 0.0;
+        const double ex = tx - x;
+        const double ey = ty - y;
+        const double ez = tz - z;
+        const double dist = std::sqrt(ex * ex + ey * ey + ez * ez);
+        if (dist < 1.0e-4) return 1.0;
+        const int steps = std::max(1, static_cast<int>(std::ceil(dist / 0.25)));
+        for (int i = 1; i < steps; ++i) {
+            const double t = static_cast<double>(i) / steps;
+            const int bx = static_cast<int>(std::floor(x + ex * t));
+            const int by = static_cast<int>(std::floor(y + ey * t));
+            const int bz = static_cast<int>(std::floor(z + ez * t));
+            const auto& def = block::Blocks::fromRawId(
+                serverWorld_->getBlock(bx, by, bz));
+            if (def.solid && !def.fluid) return 0.0;
+        }
+        return 1.0;
+    };
+
+    // Java Explosion damages every entity in the power*2 box. Damage and
+    // knockback use the same (1-x)*exposure falloff as LivingEntity hits.
+    std::vector<::network::packet::s2c::play::EntityDamageS2CPacket> blastDamagePackets;
+    std::vector<std::tuple<std::string, double, double, double, float>> blastDeadLoot;
+    {
+        std::lock_guard<std::mutex> animalsLock(animalsMutex_);
+        for (auto& [entityId, animal] : animals_) {
+            if (!animal || animal->isDead() ||
+                animal->getDimension() != playerDimension_) continue;
+            const Math::Box bounds = animal->getBoundingBox();
+            const double ex = (bounds.x1 + bounds.x2) * 0.5;
+            const double ey = (bounds.y1 + bounds.y2) * 0.5;
+            const double ez = (bounds.z1 + bounds.z2) * 0.5;
+            const double edx = ex - x;
+            const double edy = ey - y;
+            const double edz = ez - z;
+            const double dist = std::sqrt(edx * edx + edy * edy + edz * edz);
+            const double norm = dist / blastRadius;
+            if (norm > 1.0) continue;
+            const double exposure = explosionExposure(ex, ey, ez);
+            const double ad = (1.0 - norm) * exposure;
+            if (ad <= 0.0) continue;
+            const int damage = static_cast<int>(
+                ((ad * ad + ad) * 0.5) * 7.0 * blastRadius + 1.0);
+            if (damage <= 0 || !animal->damage(static_cast<float>(damage)))
+                continue;
+            const double inv = dist > 1.0e-4 ? 1.0 / dist : 0.0;
+            animal->setVelocity(animal->getVelocityX() + edx * inv * ad,
+                                animal->getVelocityY() + edy * inv * ad,
+                                animal->getVelocityZ() + edz * inv * ad);
+
+            ::network::packet::s2c::play::EntityDamageS2CPacket packet;
+            packet.entityId = entityId;
+            packet.health = animal->getHealth();
+            packet.dead = animal->isDead();
+            packet.x = animal->getX();
+            packet.y = animal->getY();
+            packet.z = animal->getZ();
+            packet.velocityX = animal->getVelocityX();
+            packet.velocityY = animal->getVelocityY();
+            packet.velocityZ = animal->getVelocityZ();
+            packet.damage = static_cast<float>(damage);
+            blastDamagePackets.push_back(packet);
+            if (animal->isDead()) {
+                if (const auto* type = animal->getType()) {
+                    blastDeadLoot.emplace_back(type->identifier,
+                                               animal->getX(),
+                                               animal->getY() + 0.5,
+                                               animal->getZ(),
+                                               mobExperiencePoints(*type));
+                }
+            }
+        }
+    }
+    for (const auto& packet : blastDamagePackets) {
+        std::lock_guard<std::mutex> sendLock(networkSendMutex_);
+        networkHandler_->sendPacket(
+            std::make_shared<::network::packet::s2c::play::EntityDamageS2CPacket>(packet));
+    }
+    for (const auto& [name, lx, ly, lz, xp] : blastDeadLoot) {
+        dropEntityLoot(name, lx, ly, lz);
+        if (xp > 0.0f) addExperience(xp);
+    }
+
+    // Java Explosion damages the player with the same exposure falloff;
+    // creative/spectator players are invulnerable but still get pushed.
+    double px = 0.0, py = 0.0, pz = 0.0;
+    {
+        std::lock_guard<std::mutex> lock(playerStateMutex_);
+        px = playerX_;
+        py = playerY_;
+        pz = playerZ_;
+    }
+    const double feetDist = std::sqrt(
+        (px - x) * (px - x) + (py - y) * (py - y) + (pz - z) * (pz - z));
+    const double feetNorm = feetDist / blastRadius;
+    double velX = 0.0f, velY = 0.0f, velZ = 0.0f;
+    if (feetNorm <= 1.0) {
+        // Direction is measured to the eye position like Java's LivingEntity
+        // knockback vector (entity.y + standingEyeHeight).
+        const double eyeX = px;
+        const double eyeY = py + 1.62;
+        const double eyeZ = pz;
+        const double ex = eyeX - x;
+        const double ey = eyeY - y;
+        const double ez = eyeZ - z;
+        const double eyeDist = std::sqrt(ex * ex + ey * ey + ez * ez);
+        const double exposure = explosionExposure(eyeX, eyeY, eyeZ);
+        const double ad = (1.0 - feetNorm) * exposure;
+        if (eyeDist > 1.0e-4 && ad > 0.0) {
+            velX = static_cast<float>(ex / eyeDist * ad);
+            velY = static_cast<float>(ey / eyeDist * ad);
+            velZ = static_cast<float>(ez / eyeDist * ad);
+        }
+        if (saveGameMode_ != "creative" && saveGameMode_ != "spectator" && ad > 0.0) {
+            const int damage = static_cast<int>(
+                ((ad * ad + ad) * 0.5) * 7.0 * blastRadius + 1.0);
+            if (damage > 0) {
+                {
+                    std::lock_guard<std::mutex> lock(playerStateMutex_);
+                    playerVitals_.health = std::max(
+                        0.0f, playerVitals_.health - reduceDamageByArmor(
+                            static_cast<float>(damage)));
+                }
+                syncVitalsIfChanged();
+            }
+        }
+    }
+
+    auto packet = std::make_shared<::network::packet::s2c::play::ExplosionS2CPacket>();
+    packet->x = static_cast<float>(x);
+    packet->y = static_cast<float>(y);
+    packet->z = static_cast<float>(z);
+    packet->radius = power;
+    packet->playerVelocityX = velX;
+    packet->playerVelocityY = velY;
+    packet->playerVelocityZ = velZ;
     std::lock_guard<std::mutex> sendLock(networkSendMutex_);
     networkHandler_->sendPacket(packet);
 }
@@ -3147,6 +3895,11 @@ void IntegratedServer::loadSavedInventory(const ::world::SavedPlayerPosition& sa
         if (!inventory::ItemRegistry::byId(itemId)) continue;
         inventory::ItemStack stack(itemId, item.count, item.damage);
         stack.customName = item.customName;
+        enchantment::decodeEnchants(stack, item.enchants);
+        stack.bookPages = inventory::decodeBookPages(item.bookPages);
+        stack.bookTitle = item.bookTitle;
+        stack.bookAuthor = item.bookAuthor;
+        stack.bookGeneration = item.bookGeneration;
         playerInventory_.setSlotByIndex(item.slot, stack);
     }
     playerInventory_.setSelectedSlot(
@@ -3424,6 +4177,11 @@ void IntegratedServer::saveBasicData() {
             item.count = stack.count;
             item.damage = stack.damage;
             item.customName = stack.customName;
+            item.enchants = enchantment::encodeEnchants(stack);
+            item.bookPages = inventory::encodeBookPages(stack.bookPages);
+            item.bookTitle = stack.bookTitle;
+            item.bookAuthor = stack.bookAuthor;
+            item.bookGeneration = stack.bookGeneration;
             if (const auto* def = inventory::ItemRegistry::byId(stack.item)) {
                 item.identifier = def->identifier;
             }
@@ -3624,6 +4382,9 @@ void IntegratedServer::advanceAnimalsToNow() {
     animalContext.claimJobSite = [this](int entityId, const Math::Vec3d& pos) {
         return claimJobSite(entityId, pos);
     };
+    animalContext.setDoorOpen = [this](int x, int y, int z, bool open) {
+        return setDoorOpenState(x, y, z, open);
+    };
     animalContext.getSlipperiness = [this](const Math::Box& box) -> float {
         if (!serverWorld_) return 0.6f;
         const double centerX = (box.x1 + box.x2) * 0.5;
@@ -3732,6 +4493,7 @@ void IntegratedServer::animalLoop() {
             }
             world->tickFluids();
             world->tickFires();
+            world->tickBlockTicks();
             // Fluid flow / reactions mutate world blocks without going
             // through the interact handlers — sync every change to the
             // client as block updates (Java sends chunk-section deltas).
@@ -3742,6 +4504,7 @@ void IntegratedServer::animalLoop() {
         tickPortalTravel();
         tickUsingItem();
         tickPlayerVitals();
+        tickWorldTime();
         tickDroppedItems();
         tickMobSpawners();
         tickPressurePlates();
@@ -4569,9 +5332,10 @@ void IntegratedServer::openAnvil(::world::Dimension dimension, int x, int y,
     }
 }
 
-// Java AnvilContainer.updateResult (subset): material/same-item repair,
-// rename, level cost. Enchantment merging is not modeled (no NBT
-// enchantments on ItemStack).
+// Java AnvilContainer.updateResult: material/same-item repair, enchantment
+// merging (books and same-item tools), rename, level cost, prior-work and
+// "Too Expensive" rules. Prior-work repair cost (AnvilRepairCost NBT) is
+// not modeled — every stack counts as fresh.
 void IntegratedServer::updateAnvilResult(AnvilData& data) {
     data.result = inventory::ItemStack{};
     data.levelCost = 0;
@@ -4582,30 +5346,36 @@ void IntegratedServer::updateAnvilResult(AnvilData& data) {
     if (left.isEmpty()) return;
 
     const int maxDamage = inventory::itemMaxDamage(left.item);
+    const bool creative = networkHandler_ &&
+        networkHandler_->gameModeId() == 1;
     inventory::ItemStack out = left;
-    int cost = 1;
+    int opCost = 0;   // Java 'i' — repair/enchant/rename operation cost
+
+    // Enchantments live in storedEnchantments on enchanted books and in
+    // enchantments everywhere else (Java EnchantmentHelper.getEnchantments).
+    auto enchList = [](inventory::ItemStack& s) -> std::vector<enchantment::Slot>& {
+        const auto* def = inventory::ItemRegistry::byId(s.item);
+        return (def && def->identifier == "minecraft:enchanted_book")
+            ? s.storedEnchantments : s.enchantments;
+    };
+    auto levelOf = [&](const std::vector<enchantment::Slot>& list, int id) {
+        for (const auto& e : list) if (e.id == id) return e.level;
+        return 0;
+    };
 
     if (!right.isEmpty()) {
-        const bool sameItem = right.item == left.item && maxDamage > 0;
-        if (sameItem) {
-            // Java: combine remaining durability + 12% maxDamage bonus.
-            const int remaining =
-                std::max(0, maxDamage - left.damage) +
-                std::max(0, maxDamage - right.damage) +
-                maxDamage * 12 / 100;
-            const int newDamage = std::max(0, maxDamage - remaining);
-            if (newDamage < left.damage) {
-                out.damage = newDamage;
-                cost += 2;
-                // Java field_7776 stays 0 here -> onTakeItem consumes
-                // the ENTIRE right stack.
-                data.rightConsumed = right.count;
-            }
-            // No improvement: fall through to rename (Java does too).
-        } else if (maxDamage > 0 &&
-                   inventory::anvilMaterialRepairsItem(left.item, right.item)) {
-            // Java: each material restores up to maxDamage/4; requires
-            // the left item to actually be damaged (l > 0 check).
+        const auto* rightDef = inventory::ItemRegistry::byId(right.item);
+        const bool rightBook = rightDef &&
+            rightDef->identifier == "minecraft:enchanted_book" &&
+            !right.storedEnchantments.empty();
+        const auto* leftDef = inventory::ItemRegistry::byId(left.item);
+        const bool leftBook = leftDef &&
+            leftDef->identifier == "minecraft:enchanted_book";
+
+        if (maxDamage > 0 &&
+            inventory::anvilMaterialRepairsItem(left.item, right.item)) {
+            // Java canRepair branch: material restores up to maxDamage/4
+            // per item; no enchantment merging happens here.
             if (left.damage <= 0) return;
             int damage = left.damage;
             int used = 0;
@@ -4617,36 +5387,113 @@ void IntegratedServer::updateAnvilResult(AnvilData& data) {
             }
             if (used == 0) return;
             out.damage = damage;
-            cost += used;
+            opCost += used;
             data.rightConsumed = used;
         } else {
-            // Invalid right input -> no result (Java early-out).
-            return;
+            const bool sameDamageable = right.item == left.item && maxDamage > 0;
+            if (!rightBook && !sameDamageable) return; // result stays empty
+
+            // Same-item damage combine (Java: damageable && !book).
+            if (maxDamage > 0 && !rightBook) {
+                const int remainingLeft = maxDamage - left.damage;
+                const int bonus = (maxDamage - right.damage) +
+                                  maxDamage * 12 / 100;
+                int newDamage = maxDamage - (remainingLeft + bonus);
+                if (newDamage < 0) newDamage = 0;
+                if (newDamage < left.damage) {
+                    out.damage = newDamage;
+                    opCost += 2;
+                }
+            }
+
+            // Java enchantment merge: map2 = right's enchantments
+            // (stored for books, regular otherwise).
+            const std::vector<enchantment::Slot>& rightEnchants = rightBook
+                ? right.storedEnchantments : right.enchantments;
+            if (!rightEnchants.empty()) {
+                auto& dst = enchList(out);
+                bool anyApplied = false;
+                bool anyRejected = false;
+                for (const auto& incoming : rightEnchants) {
+                    if (incoming.id < 0 || incoming.id >= enchantment::COUNT ||
+                        incoming.level <= 0) continue;
+                    const enchantment::Def& def = enchantment::def(incoming.id);
+                    const int q = levelOf(dst, incoming.id);
+                    int r = (q == incoming.level)
+                        ? incoming.level + 1
+                        : std::max(incoming.level, q);
+                    // Java bl4: acceptable on the left item, always true
+                    // for enchanted_book targets and creative players.
+                    bool acceptable = leftBook || creative ||
+                        enchantment::isAcceptableItem(incoming.id, left.item);
+                    // Same-family enchant already present -> reject the
+                    // incoming one (+1 cost per conflict, Java ++i).
+                    for (const auto& e : dst) {
+                        if (e.id == incoming.id) continue;
+                        if (!enchantment::compatible(incoming.id, e.id)) {
+                            acceptable = false;
+                            ++opCost;
+                        }
+                    }
+                    if (!acceptable) {
+                        anyRejected = true;
+                        continue;
+                    }
+                    anyApplied = true;
+                    if (r > def.maxLevel) r = def.maxLevel;
+                    auto it = std::find_if(dst.begin(), dst.end(),
+                        [&](const enchantment::Slot& s) {
+                            return s.id == incoming.id; });
+                    if (it != dst.end()) it->level = r;
+                    else dst.push_back({incoming.id, r});
+                    // Java cost: weight table * level, halved for book
+                    // right inputs (min 1).
+                    int s;
+                    switch (def.weight) {
+                        case 10: s = 1; break;
+                        case 5:  s = 2; break;
+                        case 2:  s = 4; break;
+                        default: s = 8; break;
+                    }
+                    if (rightBook) s = std::max(1, s / 2);
+                    opCost += s * r;
+                    if (left.count > 1) opCost = 40;
+                }
+                // Java: rejected enchants only -> no result.
+                if (anyRejected && !anyApplied) return;
+            }
+            // Merge path consumes the whole right stack (field_7776 == 0).
+            data.rightConsumed = right.count;
         }
     }
 
-    // Rename: applies when the field differs from the current display
-    // name. Empty field = no rename (Java would reset to the default
-    // name; we keep the existing name instead — see AnvilScreen).
-    if (!data.rename.empty()) {
-        std::string currentName;
+    // Java rename: blank field strips a custom name; a different name
+    // costs 1. Comparison is against the current display name.
+    const bool blank =
+        data.rename.find_first_not_of(" \t") == std::string::npos;
+    if (blank) {
         if (!left.customName.empty()) {
-            currentName = left.customName;
-        } else if (const auto* def = inventory::ItemRegistry::byId(left.item)) {
-            currentName = def->displayName;
+            out.customName.clear();
+            opCost += 1;
         }
-        if (data.rename != currentName) {
+    } else {
+        std::string display = left.customName;
+        if (display.empty()) {
+            if (const auto* def = inventory::ItemRegistry::byId(left.item))
+                display = def->displayName;
+        }
+        if (data.rename != display) {
             out.customName = data.rename;
-            cost += 1;
+            opCost += 1;
         }
     }
+
+    // Java: no operations -> no result.
+    if (opCost <= 0) return;
 
     data.result = out;
-    data.levelCost = cost;
-    // Java AnvilContainer.updateResult: at 40+ levels the result is
-    // "Too Expensive!" — cleared unless the player is creative.
-    const bool creative = networkHandler_ &&
-        networkHandler_->gameModeId() == 1;
+    data.levelCost = opCost;
+    // Java: at 40+ levels the result is "Too Expensive!" unless creative.
     if (data.levelCost >= 40 && !creative) {
         data.result = inventory::ItemStack{};
     }
@@ -4819,6 +5666,7 @@ void IntegratedServer::handleCloseContainer() {
         std::lock_guard<std::mutex> lock(chestMutex_);
         openChestKey_.reset();
     }
+    dropEnchantingContents();
     {
         // Furnace contents stay in the block entity (Java keeps them in
         // the world); only the open-session pointer clears.
@@ -4919,6 +5767,383 @@ void IntegratedServer::handleDropItemStack(const inventory::ItemStack& stack) {
         px = playerX_; py = playerY_; pz = playerZ_;
     }
     dropItemStack(stack.item, stack.count, px, py + 0.5, pz);
+}
+
+// ---- Enchanting-table container ----------------------------------------
+
+namespace {
+bool isLapisStack(const inventory::ItemStack& stack) {
+    if (stack.isEmpty()) return false;
+    const auto* def = inventory::ItemRegistry::byId(stack.item);
+    return def && def->identifier == "minecraft:lapis_lazuli";
+}
+bool isBookStack(const inventory::ItemStack& stack) {
+    if (stack.isEmpty()) return false;
+    const auto* def = inventory::ItemRegistry::byId(stack.item);
+    return def && def->identifier == "minecraft:book";
+}
+int enchantedBookItemId() {
+    if (const auto* def =
+            inventory::ItemRegistry::byIdentifier("minecraft:enchanted_book"))
+        return def->id;
+    return 0;
+}
+} // namespace
+
+int IntegratedServer::countBookshelves(int x, int y, int z) {
+    // Java EnchantingTableContainer.onContentChanged bookshelf scan: for
+    // each of the 8 horizontal neighbors the two cells toward the table
+    // must be air, then shelves are probed two blocks out (six probes for
+    // diagonal neighbors, two for axial ones).
+    world::ServerWorld* world = worldFor(enchantDimension_);
+    if (!world) return 0;
+    auto isAir = [&](int bx, int by, int bz) {
+        return world->getBlock(bx, by, bz) ==
+               static_cast<std::uint16_t>(block::BlockId::AIR);
+    };
+    auto isBookshelf = [&](int bx, int by, int bz) {
+        return block::Blocks::fromRawId(world->getBlock(bx, by, bz)).name ==
+               "minecraft:bookshelf";
+    };
+    int count = 0;
+    for (int j = -1; j <= 1; ++j) {
+        for (int k = -1; k <= 1; ++k) {
+            if ((j == 0 && k == 0) || !isAir(x + k, y, z + j) ||
+                !isAir(x + k, y + 1, z + j))
+                continue;
+            if (isBookshelf(x + k * 2, y, z + j * 2)) ++count;
+            if (isBookshelf(x + k * 2, y + 1, z + j * 2)) ++count;
+            if (k == 0 || j == 0) continue;
+            if (isBookshelf(x + k * 2, y, z + j)) ++count;
+            if (isBookshelf(x + k * 2, y + 1, z + j)) ++count;
+            if (isBookshelf(x + k, y, z + j * 2)) ++count;
+            if (isBookshelf(x + k, y + 1, z + j * 2)) ++count;
+        }
+    }
+    return count;
+}
+
+void IntegratedServer::updateEnchantingOffers() {
+    // Java EnchantingTableContainer.onContentChanged: recompute the three
+    // offer powers from the bookshelf count, then pick the displayed
+    // enchant for each. The full roll list is regenerated on click with
+    // the same seed, so nothing extra needs storing.
+    {
+        std::lock_guard<std::mutex> lock(enchantMutex_);
+        if (!enchantOpen_) return;
+        const bool ok = !enchantItem_.isEmpty() &&
+                        enchantment::isEnchantableStack(enchantItem_);
+        if (!ok) {
+            enchantBookshelves_ = 0;
+            for (int j = 0; j < 3; ++j) {
+                enchantPower_[j] = 0;
+                enchantId_[j] = -1;
+                enchantLevel_[j] = -1;
+            }
+        } else {
+            enchantBookshelves_ =
+                countBookshelves(enchantX_, enchantY_, enchantZ_);
+            std::mt19937 rng(static_cast<std::uint32_t>(enchantSeed_));
+            for (int j = 0; j < 3; ++j) {
+                enchantPower_[j] = enchantment::calculatePower(
+                    rng, j, enchantBookshelves_, enchantItem_);
+                enchantId_[j] = -1;
+                enchantLevel_[j] = -1;
+                if (enchantPower_[j] < j + 1) enchantPower_[j] = 0;
+            }
+            for (int j = 0; j < 3; ++j) {
+                if (enchantPower_[j] <= 0) continue;
+                // Java getRandomEnchantments: rng re-seeded per slot.
+                std::mt19937 slotRng(
+                    static_cast<std::uint32_t>(enchantSeed_ + j));
+                auto rolls = enchantment::rollEnchantments(
+                    slotRng, enchantItem_, enchantPower_[j], false);
+                if (isBookStack(enchantItem_) && rolls.size() > 1) {
+                    rolls.erase(rolls.begin() +
+                                slotRng() % rolls.size());
+                }
+                if (rolls.empty()) continue;
+                const auto& pick = rolls[slotRng() % rolls.size()];
+                enchantId_[j] = pick.enchId;
+                enchantLevel_[j] = pick.level;
+            }
+        }
+    }
+    sendEnchantingUpdate();
+}
+
+void IntegratedServer::sendEnchantingUpdate() {
+    if (!networkHandler_) return;
+    auto packet = std::make_shared<
+        ::network::packet::s2c::play::OpenEnchantingTableS2CPacket>();
+    {
+        std::lock_guard<std::mutex> lock(enchantMutex_);
+        if (!enchantOpen_) return;
+        packet->blockX = enchantX_;
+        packet->blockY = enchantY_;
+        packet->blockZ = enchantZ_;
+        packet->item = enchantItem_;
+        packet->lapis = enchantLapis_;
+        for (int j = 0; j < 3; ++j) {
+            packet->offers[j].power = enchantPower_[j];
+            packet->offers[j].enchId = enchantId_[j];
+            packet->offers[j].enchLevel = enchantLevel_[j];
+        }
+    }
+    {
+        std::lock_guard<std::mutex> lock(playerStateMutex_);
+        packet->playerXpLevel = experienceLevel_;
+    }
+    std::lock_guard<std::mutex> sendLock(networkSendMutex_);
+    networkHandler_->sendPacket(packet);
+}
+
+void IntegratedServer::openEnchanting(::world::Dimension dimension,
+                                      int x, int y, int z) {
+    {
+        std::lock_guard<std::mutex> lock(enchantMutex_);
+        enchantOpen_ = true;
+        enchantDimension_ = dimension;
+        enchantX_ = x;
+        enchantY_ = y;
+        enchantZ_ = z;
+        enchantItem_ = inventory::ItemStack{};
+        enchantLapis_ = inventory::ItemStack{};
+        if (enchantSeed_ == 0) {
+            std::mt19937 rng(std::random_device{}());
+            enchantSeed_ = static_cast<int>(rng());
+        }
+    }
+    updateEnchantingOffers();
+}
+
+void IntegratedServer::handleSetEnchantingSlot(
+    int slot, const inventory::ItemStack& stack) {
+    {
+        std::lock_guard<std::mutex> lock(enchantMutex_);
+        if (!enchantOpen_) return;
+        if (slot == 0) {
+            // Java Slot.getMaxStackAmount() == 1 for the item slot.
+            enchantItem_ = stack;
+            if (enchantItem_.count > 1) enchantItem_.count = 1;
+        } else if (slot == 1) {
+            // Java canInsert: lapis lazuli only.
+            if (!stack.isEmpty() && !isLapisStack(stack)) return;
+            enchantLapis_ = stack;
+        } else {
+            return;
+        }
+    }
+    updateEnchantingOffers();
+}
+
+void IntegratedServer::handleEnchantItem(int buttonIndex) {
+    inventory::ItemStack item;
+    inventory::ItemStack lapis;
+    int power = 0;
+    int lapisNeeded = buttonIndex + 1;
+    {
+        std::lock_guard<std::mutex> lock(enchantMutex_);
+        if (!enchantOpen_ || buttonIndex < 0 || buttonIndex > 2) return;
+        power = enchantPower_[buttonIndex];
+        item = enchantItem_;
+        lapis = enchantLapis_;
+    }
+    // Java onButtonClick gates.
+    if (power <= 0 || item.isEmpty()) return;
+    const bool creative = networkHandler_ &&
+                          networkHandler_->gameModeId() == 3;
+    int xpLevel = 0;
+    {
+        std::lock_guard<std::mutex> lock(playerStateMutex_);
+        xpLevel = experienceLevel_;
+    }
+    if (!creative) {
+        const int lapisCount = isLapisStack(lapis) ? lapis.count : 0;
+        if (lapisCount < lapisNeeded) return;
+        if (!(xpLevel >= lapisNeeded && xpLevel >= power)) return;
+    }
+
+    // Regenerate the offer's full roll list exactly like
+    // EnchantingTableContainer.getRandomEnchantments (seed + slot).
+    std::vector<enchantment::Roll> rolls;
+    {
+        std::lock_guard<std::mutex> lock(enchantMutex_);
+        std::mt19937 slotRng(
+            static_cast<std::uint32_t>(enchantSeed_ + buttonIndex));
+        rolls = enchantment::rollEnchantments(
+            slotRng, item, power, false);
+        if (isBookStack(item) && rolls.size() > 1) {
+            rolls.erase(rolls.begin() + slotRng() % rolls.size());
+        }
+    }
+    if (rolls.empty()) return;
+
+    // Java: books become enchanted_book items carrying
+    // StoredEnchantments; everything else gets regular Enchantments.
+    inventory::ItemStack result = item;
+    const bool book = isBookStack(item);
+    if (book) {
+        const int bookId = enchantedBookItemId();
+        if (bookId <= 0) return;
+        result = inventory::ItemStack(bookId, 1, 0);
+        for (const auto& roll : rolls)
+            enchantment::addStoredEnchantment(result, roll.enchId,
+                                              roll.level);
+    } else {
+        for (const auto& roll : rolls)
+            enchantment::addEnchantment(result, roll.enchId, roll.level);
+    }
+
+    if (!creative) {
+        // Java applyEnchantmentCosts(stack, id+1): deduct button-tier
+        // levels and reroll the player's enchantmentTableSeed.
+        {
+            std::lock_guard<std::mutex> lock(playerStateMutex_);
+            experienceLevel_ -= lapisNeeded;
+            if (experienceLevel_ < 0) {
+                experienceLevel_ = 0;
+                experienceProgress_ = 0.0f;
+                totalExperience_ = 0;
+            }
+        }
+        {
+            std::lock_guard<std::mutex> lock(enchantMutex_);
+            enchantLapis_.count -= lapisNeeded;
+            if (enchantLapis_.count <= 0) enchantLapis_ = inventory::ItemStack{};
+            std::mt19937 rng(std::random_device{}());
+            enchantSeed_ = static_cast<int>(rng());
+            enchantItem_ = result;
+        }
+        sendExperienceUpdate();
+        sendInventorySync();
+    } else {
+        std::lock_guard<std::mutex> lock(enchantMutex_);
+        enchantItem_ = result;
+    }
+    // Java onContentChanged after the enchant: seed already rerolled, so
+    // the offers refresh for the next click.
+    updateEnchantingOffers();
+}
+
+void IntegratedServer::handleBookUpdate(const inventory::ItemStack& book,
+                                        bool signedBook, int hand,
+                                        const std::string& playerName) {
+    // Java ServerPlayNetworkHandler.onBookUpdate.
+    const auto* writableDef =
+        inventory::ItemRegistry::byIdentifier("minecraft:writable_book");
+    const auto* writtenDef =
+        inventory::ItemRegistry::byIdentifier("minecraft:written_book");
+    if (!writableDef || !writtenDef) return;
+
+    inventory::ItemStack result;
+    int slotIndex = -1;
+    {
+        std::lock_guard<std::mutex> lock(inventoryMutex_);
+        slotIndex = hand == 0 ? playerInventory_.getSelectedSlot()
+                              : inventory::PlayerInventory::OFFHAND_INDEX;
+        const inventory::ItemStack held =
+            playerInventory_.getSlotByIndex(slotIndex);
+        // Java: the sent stack and the held stack must both be writable
+        // books or the update is ignored.
+        if (book.item != writableDef->id || held.item != writableDef->id)
+            return;
+        if (!signedBook) {
+            // Unsigned: only the "pages" tag is copied onto the held book.
+            inventory::ItemStack updated = held;
+            updated.bookPages = book.bookPages;
+            playerInventory_.setSlotByIndex(slotIndex, updated);
+            result = updated;
+        } else {
+            // Signed: writable_book -> written_book with author, title and
+            // pages converted to JSON text components.
+            inventory::ItemStack written(writtenDef->id, 1);
+            written.bookPages.reserve(book.bookPages.size());
+            for (const auto& page : book.bookPages) {
+                Texts::LiteralText literal(page);
+                written.bookPages.push_back(
+                    Texts::Text::Serializer::toJson(literal));
+            }
+            std::string title = book.bookTitle;
+            while (!title.empty() &&
+                   (title.back() == ' ' || title.back() == '\t'))
+                title.pop_back();
+            while (!title.empty() &&
+                   (title.front() == ' ' || title.front() == '\t'))
+                title.erase(title.begin());
+            written.bookTitle = title;
+            written.bookAuthor = playerName;
+            written.bookGeneration = 0;
+            // WrittenBookItem.getName shows the title — surface it through
+            // customName so tooltips/GUI labels pick it up.
+            written.customName = title;
+            playerInventory_.setSlotByIndex(slotIndex, written);
+            result = written;
+        }
+    }
+    (void)result;
+    sendInventorySync();
+}
+
+void IntegratedServer::dropEnchantingContents() {
+    // Java EnchantingTableContainer.close -> dropInventory: both slot
+    // contents drop as item entities at the player.
+    inventory::ItemStack item;
+    inventory::ItemStack lapis;
+    {
+        std::lock_guard<std::mutex> lock(enchantMutex_);
+        if (!enchantOpen_) return;
+        enchantOpen_ = false;
+        item = enchantItem_;
+        lapis = enchantLapis_;
+        enchantItem_ = inventory::ItemStack{};
+        enchantLapis_ = inventory::ItemStack{};
+    }
+    double px = playerX_, py = playerY_, pz = playerZ_;
+    {
+        std::lock_guard<std::mutex> lock(playerStateMutex_);
+        px = playerX_; py = playerY_; pz = playerZ_;
+    }
+    for (const auto& stack : {item, lapis}) {
+        if (stack.isEmpty()) continue;
+        // Merge into the inventory first (Java drops entities only for
+        // what doesn't fit — dropInventory uses addStack which merges).
+        bool fullyPlaced = false;
+        {
+            std::lock_guard<std::mutex> lock(inventoryMutex_);
+            inventory::ItemStack remaining = stack;
+            for (int i = 0; i < inventory::PlayerInventory::MAIN_SIZE &&
+                            !remaining.isEmpty(); ++i) {
+                auto& slot = playerInventory_.main[i];
+                if (!slot.isEmpty() && slot.item == remaining.item &&
+                    slot.count < slot.getMaxCount()) {
+                    const int moved = std::min(
+                        slot.getMaxCount() - slot.count, remaining.count);
+                    slot.count += moved;
+                    remaining.count -= moved;
+                }
+            }
+            for (int i = 0; i < inventory::PlayerInventory::MAIN_SIZE &&
+                            !remaining.isEmpty(); ++i) {
+                auto& slot = playerInventory_.main[i];
+                if (!slot.isEmpty()) continue;
+                const int moved =
+                    std::min(remaining.count, slot.getMaxCount());
+                slot = inventory::ItemStack(remaining.item, moved,
+                                            remaining.damage);
+                slot.customName = remaining.customName;
+                slot.enchantments = remaining.enchantments;
+                slot.storedEnchantments = remaining.storedEnchantments;
+                remaining.count -= moved;
+            }
+            fullyPlaced = remaining.isEmpty();
+            if (!fullyPlaced)
+                dropItemStack(remaining.item, remaining.count,
+                              px, py + 0.5, pz);
+        }
+        (void)fullyPlaced;
+    }
+    sendInventorySync();
 }
 
 // ---- Crafting-table container ------------------------------------------
@@ -5066,8 +6291,19 @@ void IntegratedServer::savePersistedChests() {
                 for (std::size_t i = 0; i < data.items.size(); ++i) {
                     const auto& s = data.items[i];
                     if (s.isEmpty()) continue;
-                    saved.items.push_back({static_cast<int>(i), s.item, s.count,
-                                           s.damage, s.customName});
+                    ::world::SavedChestItem savedItem;
+                    savedItem.slot = static_cast<int>(i);
+                    savedItem.item = s.item;
+                    savedItem.count = s.count;
+                    savedItem.damage = s.damage;
+                    savedItem.customName = s.customName;
+                    savedItem.enchants = enchantment::encodeEnchants(s);
+                    savedItem.bookPages =
+                        inventory::encodeBookPages(s.bookPages);
+                    savedItem.bookTitle = s.bookTitle;
+                    savedItem.bookAuthor = s.bookAuthor;
+                    savedItem.bookGeneration = s.bookGeneration;
+                    saved.items.push_back(std::move(savedItem));
                 }
                 chests.push_back(std::move(saved));
             }
@@ -5096,6 +6332,11 @@ void IntegratedServer::loadPersistedChests() {
                 if (item.slot < 0 || item.slot >= 27) continue;
                 inventory::ItemStack stack(item.item, item.count, item.damage);
                 stack.customName = item.customName;
+                enchantment::decodeEnchants(stack, item.enchants);
+                stack.bookPages = inventory::decodeBookPages(item.bookPages);
+                stack.bookTitle = item.bookTitle;
+                stack.bookAuthor = item.bookAuthor;
+                stack.bookGeneration = item.bookGeneration;
                 data.items[static_cast<std::size_t>(item.slot)] = stack;
             }
         }
@@ -5129,8 +6370,19 @@ void IntegratedServer::savePersistedFurnaces() {
                 for (std::size_t i = 0; i < data.items.size(); ++i) {
                     const auto& s = data.items[i];
                     if (s.isEmpty()) continue;
-                    saved.items.push_back({static_cast<int>(i), s.item,
-                                           s.count, s.damage, s.customName});
+                    ::world::SavedChestItem savedItem;
+                    savedItem.slot = static_cast<int>(i);
+                    savedItem.item = s.item;
+                    savedItem.count = s.count;
+                    savedItem.damage = s.damage;
+                    savedItem.customName = s.customName;
+                    savedItem.enchants = enchantment::encodeEnchants(s);
+                    savedItem.bookPages =
+                        inventory::encodeBookPages(s.bookPages);
+                    savedItem.bookTitle = s.bookTitle;
+                    savedItem.bookAuthor = s.bookAuthor;
+                    savedItem.bookGeneration = s.bookGeneration;
+                    saved.items.push_back(std::move(savedItem));
                 }
                 furnaces.push_back(std::move(saved));
             }
@@ -5163,6 +6415,11 @@ void IntegratedServer::loadPersistedFurnaces() {
                 if (item.slot < 0 || item.slot >= 3) continue;
                 inventory::ItemStack stack(item.item, item.count, item.damage);
                 stack.customName = item.customName;
+                enchantment::decodeEnchants(stack, item.enchants);
+                stack.bookPages = inventory::decodeBookPages(item.bookPages);
+                stack.bookTitle = item.bookTitle;
+                stack.bookAuthor = item.bookAuthor;
+                stack.bookGeneration = item.bookGeneration;
                 data.items[static_cast<std::size_t>(item.slot)] = stack;
             }
         }

@@ -17,7 +17,15 @@ struct DrawContext {
     std::function<void(const std::string&, int, int, unsigned int, int, int, int, int, int)> clippedText;
     std::function<int(const std::string&, int)> textWidth;
     std::function<void(const std::string&, int, int, int, int, int, int, int, int, int, int, unsigned int)> image;
+    // Java ItemRenderer.renderGlint: enchanted-item sparkle overlay drawn
+    // over the [x,y,w,h] item rect with the rotated glint texture matrix
+    // and additive (SRC_COLOR, ONE) blending. Args: x, y, w, h.
+    std::function<void(int, int, int, int)> glint;
     std::function<void(const std::string&, const std::string&, const std::string&, int, int, int)> blockItem;
+    // Java baked block-model item icon: renders the block's model elements
+    // isometrically (frames, slabs, stairs) instead of the cube approx.
+    // Arg: namespaced block name ("minecraft:end_portal_frame"), x, y, size.
+    std::function<void(const std::string&, int, int, int)> blockModel;
     // Vanilla crosshair: icons.png (0,0,15,15) at 3x with inverted blending.
     // Args: screen center x, y.
     std::function<void(int, int)> crosshair;
@@ -142,6 +150,8 @@ public:
     void setText(std::string text);
     const std::string& getLabel() const;
     void setTextScale(int scale);
+    // Java book screens show bare text on the page — no field background.
+    void setDrawBackground(bool draw);
 
 private:
     std::string label_;
@@ -150,6 +160,26 @@ private:
     int cursorPosition_ = 0;
     int scrollOffset_ = 0;
     int textScale_ = 2;
+    bool drawBackground_ = true;
+};
+
+// Java PageTurnWidget: the book page arrows are 23x13 glyphs drawn from
+// textures/gui/book.png (u=0/23 hover, v=192 next / 205 previous), not
+// widgets.png buttons.
+class PageTurnWidget final : public Widget {
+public:
+    using PressAction = std::function<void()>;
+
+    PageTurnWidget(int x, int y, int width, int height, bool isNextPage,
+                   PressAction action);
+    void render(const DrawContext& context, double mouseX, double mouseY) override;
+    bool mouseClicked(double mouseX, double mouseY, int button) override;
+    bool keyPressed(int key) override;
+    bool changeFocus(bool focused) override;
+
+private:
+    bool isNextPage_;
+    PressAction action_;
 };
 
 class KeyBindWidget final : public Widget {

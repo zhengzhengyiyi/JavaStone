@@ -19,6 +19,8 @@ public:
         return util::UseAction::EAT;
     }
     int getMaxUseTime() const override { return 32; } // ~1.6s like Java
+    // Java ChorusFruitItem.use: getItemCooldownManager().set(this, 20).
+    int getUseCooldownTicks() const override;
 };
 
 // Port of net.minecraft.item.FoodComponents — the vanilla food table.

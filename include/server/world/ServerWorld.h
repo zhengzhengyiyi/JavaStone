@@ -81,6 +81,11 @@ public:
     // registered here revert to air when their countdown expires.
     void igniteFire(int x, int y, int z, int ticksLeft);
     void tickFires();
+    // Java BlockTickScheduler subset: delayed block-state ticks. Used by
+    // GrassPathBlock/FarmlandBlock — a solid block appearing above them
+    // schedules a tick that reverts the path to dirt.
+    void scheduleBlockTick(int x, int y, int z, int delayTicks);
+    void tickBlockTicks();
     // One authoritative block change, drained by the server tick so fluid
     // flow (and any other world mutation) can be synced to the client.
     struct BlockChange {
@@ -196,6 +201,18 @@ private:
     };
     std::mutex fireMutex_;
     std::vector<FirePos> fires_;
+
+    // Scheduled block-state ticks: pos -> game tick when it should run.
+    std::mutex blockTickMutex_;
+    std::map<FluidPos, int> blockTickDue_;
+    std::priority_queue<std::pair<int, FluidPos>,
+                        std::vector<std::pair<int, FluidPos>>,
+                        FluidTickLater> blockTickQueue_;
+    std::uint64_t blockTickCounter_ = 0;
+    // Java GrassPathBlock/FarmlandBlock.canPlaceAt: the block above must
+    // not be a solid material (fence gates excepted).
+    bool pathCanPlaceAt(int x, int y, int z);
+    void onBlockScheduledTick(int x, int y, int z);
 
     // Fluid neighbor notifications are drained through a worklist so
     // lava/water reactions (which call setBlock -> notifyFluidNeighbors)
