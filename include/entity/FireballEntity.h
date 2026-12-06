@@ -16,6 +16,11 @@ public:
     // velocity is in blocks-per-tick, already scaled by the shooter.
     void launch(double vx, double vy, double vz) { velX_ = vx; velY_ = vy; velZ_ = vz; }
 
+    // Java DragonFireballEntity.onEntityHit additionally leaves a
+    // lingering dragon-breath cloud at the impact point. The server
+    // sets this for dragon_fireball shots; args are impact x,y,z.
+    std::function<void(double, double, double)> onImpact;
+
     void tickWithCollision(const std::function<bool(const Math::Box&)>& collides,
                            const ai::AiContext& context = {}) override;
 

@@ -40,6 +40,14 @@ struct SavedInventoryItem {
     int bookGeneration = 0;
 };
 
+// Java player-NBT "ActiveEffects" list entry (StatusEffectInstance).
+struct SavedStatusEffect {
+    int id = 0;               // effect::Id raw id
+    int amplifier = 0;
+    int durationTicks = 0;    // -1 = infinite
+    int maxDurationTicks = 0;
+};
+
 struct SavedPlayerPosition {
     double x = 0.0;
     double y = 0.0;
@@ -54,6 +62,15 @@ struct SavedPlayerPosition {
     float experienceProgress = 0.0f;
     int experienceLevel = 0;
     int totalExperience = 0;
+    // Java player NBT vitals: Health/Air/Fire/AbsorptionAmount + food.
+    float health = 20.0f;
+    int air = 300;
+    int fireTicks = 0;
+    float absorptionAmount = 0.0f;
+    int foodLevel = 20;
+    float saturation = 0.0f;
+    float foodExhaustionLevel = 0.0f;
+    std::vector<SavedStatusEffect> activeEffects;
     std::vector<SavedInventoryItem> inventory;
 };
 

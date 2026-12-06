@@ -20,6 +20,7 @@ public:
     bool sprintKnockback = false;
     bool sweep = false;
     float damage = 0.0f;
+    int fireTicks = 0;
 
     void read(PacketByteBuf& buf) override;
     void write(PacketByteBuf& buf) const override;

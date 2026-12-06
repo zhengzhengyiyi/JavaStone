@@ -2,6 +2,7 @@
 
 #include "inventory/ItemRegistry.h"
 #include "inventory/ItemStack.h"
+#include "inventory/PlayerInventory.h"
 #include "item/Item.h"
 #include "util/text/TranslationStorage.h"
 
@@ -352,6 +353,21 @@ int effectiveLevel(const inventory::ItemStack& stack, int enchId) {
     for (const auto& e : stack.storedEnchantments)
         if (e.id == enchId) return e.level;
     return 0;
+}
+
+int equipmentLevel(const inventory::PlayerInventory& inv, int enchId) {
+    // Java EnchantmentHelper.getEquipmentLevel: max level over the slots
+    // the enchant can occupy. We approximate "equipment" as armor + both
+    // hands — close enough since armor enchants only live on armor and
+    // tool enchants only on the held stacks.
+    int best = 0;
+    auto check = [&](const inventory::ItemStack& stack) {
+        best = std::max(best, effectiveLevel(stack, enchId));
+    };
+    for (const auto& stack : inv.armor) check(stack);
+    check(inv.getMainHandStack());
+    for (const auto& stack : inv.offHand) check(stack);
+    return best;
 }
 
 std::string encodeEnchants(const inventory::ItemStack& stack) {

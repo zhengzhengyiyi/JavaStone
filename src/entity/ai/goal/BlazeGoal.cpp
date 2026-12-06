@@ -28,10 +28,21 @@ void BlazeGoal::faceToward(double x, double z) {
     mob_.setRotation(turnTowards(mob_.getYaw(), desired, 20.0f), mob_.getPitch());
 }
 
+namespace {
+
+// Creative/spectator players provoke nothing and aren't attack targets.
+bool playerAttackable(const AiContext* context) {
+    return !context || !context->playerAttackable ||
+           context->playerAttackable();
+}
+
+} // namespace
+
 void BlazeGoal::pickTarget(bool nearPlayer) {
     auto& rng = mob_.getRandom();
     std::uniform_real_distribution<double> offset(-1.0, 1.0);
-    if (nearPlayer && context_ && context_->nearestPlayer) {
+    if (nearPlayer && playerAttackable(context_) &&
+        context_ && context_->nearestPlayer) {
         const auto player = context_->nearestPlayer();
         if (player) {
             // Hover at blaze-fight range around the player.
@@ -64,7 +75,7 @@ void BlazeGoal::stop() {
 
 void BlazeGoal::tick() {
     bool nearPlayer = false;
-    if (context_ && context_->nearestPlayer) {
+    if (playerAttackable(context_) && context_ && context_->nearestPlayer) {
         if (const auto player = context_->nearestPlayer()) {
             const double dx = player->x - mob_.getX();
             const double dy = player->y - mob_.getY();

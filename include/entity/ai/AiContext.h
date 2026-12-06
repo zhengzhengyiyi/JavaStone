@@ -31,9 +31,23 @@ struct AiContext {
     // Hostile-mob hooks (Java MobEntity.attack / EndermanEntity stare
     // aggro). playerLookAngles returns the player's (yaw, pitch); when
     // unset, stare-based aggro simply never triggers. hurtPlayer deals
-    // `amount` damage to the player (armor reduction is the impl's job).
+    // `amount` damage to the player (armor reduction is the impl's job);
+    // attackerId is the damaging entity's id (-1 = none, e.g. projectiles)
+    // so THORNS can reflect — Java EnchantmentHelper.onUserDamaged.
     std::function<std::optional<std::array<float, 2>>()> playerLookAngles;
-    std::function<void(float)> hurtPlayer;
+    // Java player targeting rules: spectators are invisible to mob AI
+    // entirely (the impl returns empty from nearestPlayer/lookAngles).
+    // Creative players can PROVOKE mobs (stare/hit aggro) but are not
+    // valid attack targets — chase/melee/fireball paths must check this
+    // before moving toward or hitting the player. Empty = attackable.
+    std::function<bool()> playerAttackable;
+    std::function<void(float, int)> hurtPlayer;
+    // Java EndermanEntity.isPlayerStaring extras: carved-pumpkin helmet
+    // check and the player.canSee(mob) raycast. Both empty = pumpkin never
+    // worn / always visible (graceful degradation).
+    std::function<bool()> playerWearingPumpkin;
+    std::function<bool(const Math::Vec3d&, const Math::Vec3d&)>
+        hasLineOfSight;
     // Iron-golem hooks (Java IronGolemEntity.attackMob): nearestHostile
     // returns the closest Category::Monster entity within maxDistance of
     // (x,y,z) — feet position + entity id; damageEntity deals `amount`

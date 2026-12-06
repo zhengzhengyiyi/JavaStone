@@ -1,7 +1,10 @@
 #include "render/PlayerEntityRenderer.h"
 
 #include "block/Blocks.h"
+#include "client/StatusEffects.h"
+#include "inventory/ItemRegistry.h"
 #include "inventory/ItemStack.h"
+#include "item/Item.h"
 #include "render/BlockModelResolver.h"
 #include "render/ShaderProgram.h"
 #include "render/TextureManager.h"
@@ -30,12 +33,16 @@ void appendVertex(std::vector<float>& vertices, const Position& position, float 
 
 void appendFace(std::vector<float>& vertices, const std::array<Position, 4>& positions,
                 float u0, float v0, float u1, float v1,
-                float tr = 1.0f, float tg = 1.0f, float tb = 1.0f) {
-    constexpr float textureScale = 1.0f / 64.0f;
-    const float left = u0 * textureScale;
-    const float right = u1 * textureScale;
-    const float top = 1.0f - v0 * textureScale;
-    const float bottom = 1.0f - v1 * textureScale;
+                float tr = 1.0f, float tg = 1.0f, float tb = 1.0f,
+                float vDivisor = 64.0f) {
+    // u always spans the 64px width; vDivisor is the texture height —
+    // skin textures are 64x64 but armor layers are 64x32.
+    const float uScale = 1.0f / 64.0f;
+    const float vScale = 1.0f / vDivisor;
+    const float left = u0 * uScale;
+    const float right = u1 * uScale;
+    const float top = 1.0f - v0 * vScale;
+    const float bottom = 1.0f - v1 * vScale;
     const bool horizontalFace = positions[0][1] == positions[1][1] &&
                                 positions[1][1] == positions[2][1] &&
                                 positions[2][1] == positions[3][1];
@@ -52,7 +59,8 @@ void appendFace(std::vector<float>& vertices, const std::array<Position, 4>& pos
 void appendBox(std::vector<float>& vertices, float minX, float minY, float minZ,
                float maxX, float maxY, float maxZ, int u, int v,
                int width, int height, int depth,
-               float tr = 1.0f, float tg = 1.0f, float tb = 1.0f) {
+               float tr = 1.0f, float tg = 1.0f, float tb = 1.0f,
+               float vDivisor = 64.0f) {
     constexpr float pixel = 1.0f / 16.0f;
     const float x0 = minX * pixel;
     const float y0 = minY * pixel;
@@ -64,17 +72,17 @@ void appendBox(std::vector<float>& vertices, float minX, float minY, float minZ,
     const float faceBottom = faceTop + height;
 
     appendFace(vertices, {{{x0,y0,z1}, {x1,y0,z1}, {x1,y1,z1}, {x0,y1,z1}}},
-               u + depth, faceTop, u + depth + width, faceBottom, tr, tg, tb);
+               u + depth, faceTop, u + depth + width, faceBottom, tr, tg, tb, vDivisor);
     appendFace(vertices, {{{x1,y0,z0}, {x0,y0,z0}, {x0,y1,z0}, {x1,y1,z0}}},
-               u + depth + width + depth, faceTop, u + depth + width + depth + width, faceBottom, tr, tg, tb);
+               u + depth + width + depth, faceTop, u + depth + width + depth + width, faceBottom, tr, tg, tb, vDivisor);
     appendFace(vertices, {{{x1,y0,z1}, {x1,y0,z0}, {x1,y1,z0}, {x1,y1,z1}}},
-               u, faceTop, u + depth, faceBottom, tr, tg, tb);
+               u, faceTop, u + depth, faceBottom, tr, tg, tb, vDivisor);
     appendFace(vertices, {{{x0,y0,z0}, {x0,y0,z1}, {x0,y1,z1}, {x0,y1,z0}}},
-               u + depth + width, faceTop, u + depth + width + depth, faceBottom, tr, tg, tb);
+               u + depth + width, faceTop, u + depth + width + depth, faceBottom, tr, tg, tb, vDivisor);
     appendFace(vertices, {{{x0,y1,z1}, {x1,y1,z1}, {x1,y1,z0}, {x0,y1,z0}}},
-               u + depth, v, u + depth + width, v + depth, tr, tg, tb);
+               u + depth, v, u + depth + width, v + depth, tr, tg, tb, vDivisor);
     appendFace(vertices, {{{x0,y0,z0}, {x1,y0,z0}, {x1,y0,z1}, {x0,y0,z1}}},
-               u + depth + width, v, u + depth + width + width, v + depth, tr, tg, tb);
+               u + depth + width, v, u + depth + width + width, v + depth, tr, tg, tb, vDivisor);
 }
 
 // Emits one quad with Java model Box/Quad's exact UV assignment: corner i
@@ -554,7 +562,8 @@ std::vector<float> buildArmorVertices(const ArmorPieceView& piece,
                    int u, int v, int w, int h, int d,
                    float pivotY, float swingPitch, bool crouch, bool headPart) {
         const std::size_t first = out.size();
-        appendBox(out, x0, y0, z0, x1, y1, z1, u, v, w, h, d, tr, tg, tb);
+        // Armor layer textures are 64x32 (vs the 64x64 skin).
+        appendBox(out, x0, y0, z0, x1, y1, z1, u, v, w, h, d, tr, tg, tb, 32.0f);
         if (swingPitch != 0.0f) rotatePart(out, first, 0.0f, pivotY, -swingPitch);
         if (crouch && sneaking) rotatePart(out, first, 0.0f, 1.5f, 0.5f);
         if (headPart && sneaking) {
@@ -968,8 +977,45 @@ void PlayerEntityRenderer::renderFirstPersonHand(const Camera::Matrix4& projecti
             local = matTranslate(cx, 0.78f, -0.10f);
             local = matMultiply(local, matRotateX(-35.0f));
         }
+        // Java HeldItemRenderer.applyEatOrDrinkTransformation: while the
+        // server reports this hand "using" an eat-action item, the item
+        // lifts to the face with the signature tremble (the cos bob
+        // while use progress g < 0.8) and a quick raise via 1 - g^27.
+        Mat4 eatTransform{};
+        {
+            constexpr float pi = 3.14159265358979323846f;
+            const int useHand = ::client::StatusEffects::useHand();
+            const int useTicksLeft = ::client::StatusEffects::useTicksLeft();
+            item::Item* useItem = inventory::ItemRegistry::itemForId(itemId);
+            const int maxUse = useItem ? useItem->getMaxUseTime() : 0;
+            if (useHand == (leftHand ? 1 : 0) && useTicksLeft > 0 &&
+                maxUse > 0 && useItem &&
+                useItem->getUseAction() == util::UseAction::EAT) {
+                const float f = static_cast<float>(useTicksLeft);
+                const float g = f / static_cast<float>(maxUse);
+                const float side = leftHand ? -1.0f : 1.0f;
+                float bobY = 0.0f;
+                if (g < 0.8f) {
+                    bobY = std::abs(std::cos(f / 4.0f * pi) * 0.1f);
+                }
+                const float h = 1.0f - std::pow(g, 27.0f);
+                eatTransform = matTranslate(0.0f, bobY, 0.0f);
+                eatTransform = matMultiply(eatTransform,
+                    matTranslate(h * 0.6f * side, h * -0.5f, 0.0f));
+                eatTransform = matMultiply(eatTransform,
+                    matRotateY(side * h * 90.0f));
+                eatTransform = matMultiply(eatTransform,
+                    matRotateX(h * 10.0f));
+                eatTransform = matMultiply(eatTransform,
+                    matRotateZ(side * h * 30.0f));
+            } else {
+                eatTransform = matTranslate(0.0f, 0.0f, 0.0f);
+            }
+        }
+        const Mat4 armTotal = firstPersonArmTotalMatrix(
+            leftHand, 0.0f, swingProgress);
         const Mat4 total = matMultiply(
-            firstPersonArmTotalMatrix(leftHand, 0.0f, swingProgress), local);
+            matMultiply(eatTransform, armTotal), local);
         if (texturesFor.sprite) {
             std::vector<float> quad;
             if (xf.valid) {

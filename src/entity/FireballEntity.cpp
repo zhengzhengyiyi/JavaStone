@@ -9,8 +9,10 @@ namespace entity {
 
 namespace {
 // Java blaze fireball: 5 damage on hit; ~6s lifetime is generous.
+// DragonFireballEntity deals 6 (its lingering cloud adds more).
 constexpr int MAX_AGE_TICKS = 120;
 constexpr float HIT_DAMAGE = 5.0f;
+constexpr float DRAGON_HIT_DAMAGE = 6.0f;
 constexpr double HIT_RADIUS = 1.5;
 } // namespace
 
@@ -30,7 +32,11 @@ bool FireballEntity::impact(const ai::AiContext& context,
             hurtPlayer = dx * dx + dy * dy + dz * dz < HIT_RADIUS * HIT_RADIUS;
         }
     }
-    if (hurtPlayer && context.hurtPlayer) context.hurtPlayer(HIT_DAMAGE);
+    const float hitDamage =
+        (getType() && getType()->identifier == "minecraft:dragon_fireball")
+            ? DRAGON_HIT_DAMAGE : HIT_DAMAGE;
+    if (hurtPlayer && context.hurtPlayer) context.hurtPlayer(hitDamage, -1);
+    if (onImpact) onImpact(x, y, z);
     // Self-destruct: isDead() removes it on the next advanceAnimalsToNow
     // sweep, which also emits the despawn packet.
     damage(1000.0f);

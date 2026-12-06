@@ -13,10 +13,13 @@ namespace {
 // Java enderman: melee attack ~7 damage, stare aggro within 64 blocks.
 constexpr double SPEED = 0.12;
 constexpr double STARE_RANGE = 64.0;
-constexpr double STARE_DOT = 0.99;   // ~8 degrees half-angle cone
+// Java TeleportTowardsPlayerGoal.lookAtPlayerWarmup.
+constexpr int STARE_WARMUP_TICKS = 5;
 constexpr int AGGRO_TICKS = 400;     // ~20s of anger after losing sight
 constexpr int ATTACK_COOLDOWN = 20;
 constexpr float ATTACK_DAMAGE = 7.0f;
+// Java EndermanEntity.getActiveEyeHeight.
+constexpr double MOB_EYE_HEIGHT = 2.55;
 
 // Player look convention (same as LookAtEntityGoal): yaw 0 faces +Z,
 // positive pitch looks down.
@@ -36,30 +39,55 @@ EndermanGoal::EndermanGoal(PassiveAnimalEntity& mob) : mob_(mob) {
 bool EndermanGoal::playerStaresAtMe() const {
     if (!context_ || !context_->nearestPlayer || !context_->playerLookAngles)
         return false;
+    // Java isPlayerStaring: a carved pumpkin on the head blocks the stare.
+    if (context_->playerWearingPumpkin && context_->playerWearingPumpkin())
+        return false;
     const auto player = context_->nearestPlayer();
     const auto angles = context_->playerLookAngles();
     if (!player || !angles) return false;
 
+    // Java: vector from the player's eye to the enderman's eye
+    // (bbox.y1 + standingEyeHeight 2.55).
     const double px = player->x, py = player->y + 1.62, pz = player->z;
-    const Math::Box bounds = mob_.getBoundingBox();
-    const double dx = mob_.getX() - px;
-    const double dy = (mob_.getY() + (bounds.y2 - bounds.y1) * 0.7) - py;
-    const double dz = mob_.getZ() - pz;
+    const double ex = mob_.getX();
+    const double ey = mob_.getY() + MOB_EYE_HEIGHT;
+    const double ez = mob_.getZ();
+    const double dx = ex - px;
+    const double dy = ey - py;
+    const double dz = ez - pz;
     const double dist = std::sqrt(dx * dx + dy * dy + dz * dz);
     if (dist > STARE_RANGE || dist < 1.0e-3) return false;
 
     const Math::Vec3d look = playerLookVector((*angles)[0], (*angles)[1]);
+    // Java: e > 1.0 - 0.025/d — the allowed angular miss shrinks with
+    // distance (a fixed ~linear offset tolerance, not a fixed cone).
     const double dot = (look.x * dx + look.y * dy + look.z * dz) / dist;
-    return dot > STARE_DOT;
+    if (dot <= 1.0 - 0.025 / dist) return false;
+    // Java player.canSee(this): opaque blocks between the eyes break the
+    // stare. The hook is optional; empty means "always visible".
+    if (context_->hasLineOfSight &&
+        !context_->hasLineOfSight(Math::Vec3d(px, py, pz),
+                                  Math::Vec3d(ex, ey, ez)))
+        return false;
+    return true;
 }
 
 bool EndermanGoal::canStart() {
     if (aggroTicks_ > 0) return true;
-    // Java: staring makes the enderman hostile; taking damage does too
-    // (applyKnockback sets fleeTime on every hit).
-    if (mob_.getFleeTime() > 0 || playerStaresAtMe()) {
+    // Java: taking damage aggros immediately; staring must be held for
+    // lookAtPlayerWarmup (5) consecutive ticks first.
+    if (mob_.getFleeTime() > 0) {
         aggroTicks_ = AGGRO_TICKS;
         return true;
+    }
+    if (playerStaresAtMe()) {
+        if (++stareTicks_ >= STARE_WARMUP_TICKS) {
+            stareTicks_ = 0;
+            aggroTicks_ = AGGRO_TICKS;
+            return true;
+        }
+    } else {
+        stareTicks_ = 0;
     }
     return false;
 }
@@ -143,12 +171,18 @@ void EndermanGoal::tick() {
                          mob_.getPitch());
     }
 
-    // Melee attack in reach (Java attack reach ~3 blocks for mobs).
-    if (distance < 2.2 && std::abs(dy) < 2.5) {
+    // Creative/spectator players provoke aggro (stare/hit) but aren't
+    // attack targets — no chase, no melee (Java abilities check).
+    const bool attackable =
+        !context_->playerAttackable || context_->playerAttackable();
+    if (!attackable) {
+        mob_.setSteerVelocity(0.0, 0.0);
+        if (attackCooldown_ > 0) --attackCooldown_;
+    } else if (distance < 2.2 && std::abs(dy) < 2.5) {
         mob_.setSteerVelocity(0.0, 0.0);
         if (attackCooldown_ <= 0 && context_->hurtPlayer) {
             attackCooldown_ = ATTACK_COOLDOWN;
-            context_->hurtPlayer(ATTACK_DAMAGE);
+            context_->hurtPlayer(ATTACK_DAMAGE, mob_.getId());
         }
     } else {
         mob_.setSteerVelocity(dx / std::max(distance, 1.0e-3) * SPEED,

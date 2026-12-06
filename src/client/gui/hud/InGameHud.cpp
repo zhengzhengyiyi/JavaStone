@@ -1,12 +1,15 @@
 #include "client/gui/hud/InGameHud.h"
 #include "client/MapTextureCache.h"
 #include "client/ItemCooldowns.h"
+#include "client/StatusEffects.h"
+#include "effect/StatusEffect.h"
 #include "client/gui/screen/ingame/AbstractInventoryScreen.h"
 #include "block/Blocks.h"
 #include "inventory/ItemRegistry.h"
 #include "item/Item.h"
 
 #include <algorithm>
+#include <cctype>
 #include <chrono>
 #include <cmath>
 
@@ -86,6 +89,8 @@ void InGameHud::render(const DrawContext& context, int screenWidth, int screenHe
     }
     // Java ToastManager — queued advancement-earned toasts, top-right.
     renderAdvancementToasts(context, screenWidth, screenHeight);
+    // Java InGameHud status-effect icons, top-right under the toasts.
+    renderStatusEffects(context, screenWidth, screenHeight);
     // Java InGameHud.renderStatusBars — survival/adventure only.
     if (statusBarsVisible_) {
         renderStatusBars(context, screenWidth, screenHeight);
@@ -515,6 +520,41 @@ void InGameHud::renderStatusBars(const DrawContext& context, int screenWidth, in
     const int flashHealth = std::clamp(flashHealth_, 0, 20);
     const bool healthFlash = healthFlashEndTick_ > ticks_ &&
         ((healthFlashEndTick_ - ticks_) / 3) % 2 == 1;
+
+    // Java armor row: shares the bubble row (one above hearts/food) on the
+    // left group; icons.png sprites bg (16,9), half (25,9), full (34,9).
+    int armor = 0;
+    if (playerInventory_) {
+        for (int i = 0; i < inventory::PlayerInventory::ARMOR_SIZE; ++i) {
+            const inventory::ItemStack& stack = playerInventory_->getSlotByIndex(
+                inventory::PlayerInventory::ARMOR_BASE + i);
+            if (stack.isEmpty()) continue;
+            if (const item::Item* itemObj =
+                    inventory::ItemRegistry::itemForId(stack.item)) {
+                armor += itemObj->getArmorPoints();
+            }
+        }
+    }
+
+    // Java absorption (golden) hearts: extra heart rows stack above the
+    // health row, right-aligned; icons.png full (160,0), half (169,0).
+    const float absorption = ::client::StatusEffects::absorptionHearts();
+    if (absorption > 0.0f) {
+        const int absY = rowY - 30;
+        int halves = static_cast<int>(std::ceil(absorption));
+        for (int i = 0; i < 10 && halves > 0; ++i) {
+            const int x = heartX0 + (9 - i) * step; // right-aligned
+            context.image(kIcons, x, absY, icon, icon, 16, 0, 9, 9, 256, 256, 0xffffffffu);
+            if (i == 0 && (halves & 1)) {
+                context.image(kIcons, x, absY, icon, icon, 169, 0, 9, 9, 256, 256, 0xffffffffu);
+                halves -= 1;
+            } else {
+                context.image(kIcons, x, absY, icon, icon, 160, 0, 9, 9, 256, 256, 0xffffffffu);
+                halves -= 2;
+            }
+        }
+    }
+
     for (int i = 0; i < 10; ++i) {
         const int x = heartX0 + i * step;
         context.image(kIcons, x, rowY, icon, icon, healthFlash ? 25 : 16, 0, 9, 9, 256, 256, 0xffffffffu);
@@ -547,22 +587,9 @@ void InGameHud::renderStatusBars(const DrawContext& context, int screenWidth, in
         }
     }
 
-    // Java armor row: shares the bubble row (one above hearts/food) on the
-    // left group; icons.png sprites bg (16,9), half (25,9), full (34,9).
-    int armor = 0;
-    if (playerInventory_) {
-        for (int i = 0; i < inventory::PlayerInventory::ARMOR_SIZE; ++i) {
-            const inventory::ItemStack& stack = playerInventory_->getSlotByIndex(
-                inventory::PlayerInventory::ARMOR_BASE + i);
-            if (stack.isEmpty()) continue;
-            if (const item::Item* itemObj =
-                    inventory::ItemRegistry::itemForId(stack.item)) {
-                armor += itemObj->getArmorPoints();
-            }
-        }
-    }
     if (armor > 0) {
-        const int armorY = rowY - 30;
+        // Java stacks armor above any extra (absorption) heart rows.
+        const int armorY = rowY - 30 - (absorption > 0.0f ? 30 : 0);
         for (int i = 0; i < 10; ++i) {
             const int x = heartX0 + i * step;
             context.image(kIcons, x, armorY, icon, icon, 16, 9, 9, 9, 256, 256, 0xffffffffu);
@@ -590,6 +617,53 @@ void InGameHud::renderStatusBars(const DrawContext& context, int screenWidth, in
         }
     }
     (void)saturation_;
+}
+
+void InGameHud::renderStatusEffects(const DrawContext& context,
+                                    int screenWidth, int screenHeight) {
+    // Port of Java InGameHud.renderStatusEffectOverlay (old-blit version):
+    // one 24x24 slot per visible effect, right-aligned at the top edge on
+    // a 25px pitch; the 18x18 mob_effect sprite sits at slot+3,+3. Like the
+    // rest of this HUD everything is drawn at 3x Java scale (72px slot,
+    // 54px icon, 9px inset). Effects with <= 200 ticks remaining blink
+    // like Java's pulsing alpha.
+    const auto effects = ::client::StatusEffects::list();
+    if (effects.empty() || !context.image || !context.fill) return;
+
+    int slot = 0;
+    for (const auto& e : effects) {
+        const effect::Id id = e.id;
+        if (!effect::showsIcon(id)) continue;
+        // Java: k = scaledWidth - 25 * ++i — first effect hugs the edge.
+        const int k = screenWidth - 75 * (++slot);
+        const int l = 3;
+        // Java blits a dark 24x24 background from inventory.png; a flat
+        // translucent fill approximates it.
+        context.fill(k, l, 72, 72, 0x60000000u);
+        // Java: duration <= 200 ticks pulses the icon alpha with a cosine.
+        float alpha = 1.0f;
+        if (e.durationTicks >= 0 && e.durationTicks <= 200) {
+            const int m = 10 - e.durationTicks / 20;
+            alpha = std::clamp(
+                        static_cast<float>(e.durationTicks) / 10.0f / 5.0f *
+                            0.5f,
+                        0.0f, 0.5f) +
+                    std::cos(static_cast<float>(e.durationTicks) *
+                             static_cast<float>(M_PI) / 5.0f) *
+                        std::clamp(static_cast<float>(m) / 10.0f * 0.25f,
+                                   0.0f, 0.25f);
+        }
+        const unsigned int tint =
+            (static_cast<unsigned int>(std::clamp(alpha, 0.0f, 1.0f) * 255.0f)
+             << 24) |
+            0x00FFFFFFu;
+        const std::string tex =
+            std::string("minecraft/textures/mob_effect/") +
+            std::string(effect::name(id)) + ".png";
+        context.image(tex, k + 9, l + 9, 54, 54, 0, 0, 18, 18, 18, 18,
+                      tint);
+    }
+    (void)screenHeight;
 }
 
 } // namespace Client::Gui::Hud

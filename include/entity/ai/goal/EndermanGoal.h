@@ -32,6 +32,9 @@ private:
 
     PassiveAnimalEntity& mob_;
     int aggroTicks_ = 0;        // remaining provoked time (Java angerTime)
+    // Java TeleportTowardsPlayerGoal.lookAtPlayerWarmup: the stare must be
+    // held continuously for this many ticks before the enderman aggros.
+    int stareTicks_ = 0;
     int attackCooldown_ = 0;
     int teleportCooldown_ = 0;
     int stuckTicks_ = 0;

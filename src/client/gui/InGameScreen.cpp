@@ -1,6 +1,9 @@
 #include "client/gui/InGameScreen.h"
 #include "client/MapTextureCache.h"
 #include "client/ItemCooldowns.h"
+#include "client/StatusEffects.h"
+#include "effect/StatusEffect.h"
+#include "enchantment/Enchantment.h"
 #include "entity/EntityType.h"
 #include "entity/EndCrystalEntity.h"
 #include "entity/ItemFrameEntity.h"
@@ -206,6 +209,18 @@ InGameScreen::InGameScreen(Render::Window& window,
     });
     // Java ClientPlayerEntity.openEditBookScreen: right-clicking a
     // writable_book opens the BookEditScreen for that hand.
+    // Java EnchantmentHelper.getEquipmentLevel: armor enchant lookup for
+    // client-side prediction (depth strider water speed).
+    player_.setEquipmentEnchantProvider([inv = playerInventory_](int enchId) {
+        int level = 0;
+        if (inv) {
+            for (const auto& stack : inv->armor) {
+                if (stack.isEmpty()) continue;
+                level = std::max(level, enchantment::effectiveLevel(stack, enchId));
+            }
+        }
+        return level;
+    });
     interactionManager_->setBookEditorOpener(
         [this](const inventory::ItemStack& book, int hand) {
             openBookEditScreen(book, hand);
@@ -233,7 +248,16 @@ InGameScreen::InGameScreen(Render::Window& window,
         const int sel = playerInventory_->getSelectedSlot();
         if (sel >= 0 && sel < inventory::PlayerInventory::HOTBAR_SIZE)
             itemId = playerInventory_->main[sel].item;
-        const auto attrs = inventory::combatAttributesForItem(itemId);
+        auto attrs = inventory::combatAttributesForItem(itemId);
+        // Java StatusEffects ATTACK_SPEED modifiers (HASTE/MINING_FATIGUE).
+        const int hasteAmp =
+            ::client::StatusEffects::amplifier(effect::Id::HASTE);
+        const int fatigueAmp =
+            ::client::StatusEffects::amplifier(effect::Id::MINING_FATIGUE);
+        if (hasteAmp >= 0) attrs.attackSpeed *= 1.0f + 0.1f * (hasteAmp + 1);
+        if (fatigueAmp >= 0)
+            attrs.attackSpeed = std::max(
+                0.0f, attrs.attackSpeed * (1.0f - 0.1f * (fatigueAmp + 1)));
         return player_.attackCooldownProgress(attrs.attackSpeed);
     });
 
@@ -315,7 +339,7 @@ InGameScreen::InGameScreen(Render::Window& window,
         std::lock_guard<std::mutex> lock(chunkLoadQueue->mutex);
         chunkLoadQueue->entityDamageUpdates.push_back({packet.entityId, packet.health, packet.dead,
             packet.x, packet.y, packet.z, packet.velocityX, packet.velocityY, packet.velocityZ,
-            packet.critical, packet.strong, packet.sprintKnockback});
+            packet.critical, packet.strong, packet.sprintKnockback, packet.fireTicks});
     });
     integratedClient_->getNetworkHandler()->setCooldownUpdateCallback(
         [](int itemId, int cooldown) {
@@ -690,10 +714,10 @@ void InGameScreen::tick() {
     // runs the cycle locally.
     worldTimeTicks_ = std::fmod(worldTimeTicks_ + 1.0, 24000.0);
     // Sleep overlay lifetime (~5s at 20 TPS): fade in, hold, fade out.
-    if (sleepOverlayTicks_ >= 0.0) {
-        sleepOverlayTicks_ += 1.0;
-        if (sleepOverlayTicks_ > 100.0) sleepOverlayTicks_ = -1.0;
-    }
+    // if (sleepOverlayTicks_ >= 0.0) {
+    //     sleepOverlayTicks_ += 1.0;
+    //     if (sleepOverlayTicks_ > 100.0) sleepOverlayTicks_ = -1.0;
+    // }
     // Java World.tickWeather: rain/thunder gradients ease toward targets.
     // Java ServerWorld.tickWeather eases gradients linearly at 0.01/tick;
     // reason 7/8 packets override with the server's exact value anyway.
@@ -701,11 +725,23 @@ void InGameScreen::tick() {
     thunderLevel_ += std::clamp(thunderTarget_ - thunderLevel_, -0.01f, 0.01f);
     tickPhase = "portal-death-input";
 
+    // Client-side status-effect bookkeeping: durations tick down once per
+    // client tick; visual strengths ease toward their targets.
+    ::client::StatusEffects::tick();
+    {
+        const bool nv = ::client::StatusEffects::has(effect::Id::NIGHT_VISION);
+        nightVisionStrength_ += ((nv ? 1.0f : 0.0f) - nightVisionStrength_) *
+                                0.05f;
+        const bool blind = ::client::StatusEffects::has(effect::Id::BLINDNESS);
+        blindnessAlpha_ += ((blind ? 1.0f : 0.0f) - blindnessAlpha_) * 0.05f;
+    }
+
     // Java ClientPlayerEntity.updateNausea: standing inside a nether portal
     // raises the portal-overlay strength (+0.0125/tick); leaving decays it
     // (-0.05/tick). The overlay itself is drawn in renderPortalOverlay.
+    // The NAUSEA status effect drives the same overlay in Java.
     {
-        bool insidePortal = false;
+        bool insidePortal = ::client::StatusEffects::has(effect::Id::NAUSEA);
         if (snapshot_) {
             const int bx = static_cast<int>(std::floor(player_.getX()));
             const int by = static_cast<int>(std::floor(player_.getY()));
@@ -718,7 +754,8 @@ void InGameScreen::tick() {
                 return block::Blocks::fromRawId(
                     snapshot_->getBlock(lx, wy, lz)).name == "minecraft:nether_portal";
             };
-            insidePortal = portalAt(bx, by, bz) || portalAt(bx, by + 1, bz);
+            insidePortal = insidePortal || portalAt(bx, by, bz) ||
+                           portalAt(bx, by + 1, bz);
         }
         if (insidePortal) {
             portalNausea_ = std::min(1.0f, portalNausea_ + 0.0125f);
@@ -943,6 +980,7 @@ void InGameScreen::tick() {
             auto animal = std::make_shared<entity::PassiveAnimalEntity>(
                 entity::EntityTypes::idForIdentifier(testAnimal), 987654,
                 ax, ay, az);
+            animal->setBurnDamageEnabled(false);
             animal->setRotation(player_.getYaw() + 180.0f, 0.0f);
             passiveAnimals_.push_back(std::move(animal));
             util::Logger::info("[TestAnimal] spawned " + std::string(testAnimal) +
@@ -1616,6 +1654,7 @@ void InGameScreen::applyEntityDamageUpdates() {
         const float healthBefore = (*animal)->getHealth();
         (*animal)->applyServerHit(update.health, update.dead, update.x, update.y, update.z,
                       update.velocityX, update.velocityY, update.velocityZ);
+        (*animal)->setBurnTicks(update.fireTicks);
         // Attribute damage/kills to the local player when the server reports
         // a hit within 10s of our attack (Java's ServerStatHandler window).
         const auto attackIt = recentAttacks_.find(update.entityId);
@@ -1637,17 +1676,17 @@ void InGameScreen::applyEntityDamageUpdates() {
             }
         }
         if (update.sprintKnockback) player_.applySuccessfulSprintAttack();
-        const std::string feedback = update.dead
-            ? std::string("The ") + animalName(**animal) + " died."
-            : std::string(update.critical ? "Critical hit: " : update.strong ? "Strong hit: " : "Hit ") +
-                animalName(**animal) + " (" +
-                std::to_string(static_cast<int>(update.health)) + "/" +
-                std::to_string(static_cast<int>((*animal)->getMaxHealth())) + ")";
-        ChatMessage feedbackMessage;
-        feedbackMessage.text = feedback;
-        chatMessages_.push_back(std::move(feedbackMessage));
-        if (chatMessages_.size() > 10) chatMessages_.erase(chatMessages_.begin());
-        ::util::Logger::info("Combat", feedback);
+        // const std::string feedback = update.dead
+        //     ? std::string("The ") + animalName(**animal) + " died."
+        //     : std::string(update.critical ? "Critical hit: " : update.strong ? "Strong hit: " : "Hit ") +
+        //         animalName(**animal) + " (" +
+        //         std::to_string(static_cast<int>(update.health)) + "/" +
+        //         std::to_string(static_cast<int>((*animal)->getMaxHealth())) + ")";
+        // ChatMessage feedbackMessage;
+        // feedbackMessage.text = feedback;
+        // chatMessages_.push_back(std::move(feedbackMessage));
+        // if (chatMessages_.size() > 10) chatMessages_.erase(chatMessages_.begin());
+        // ::util::Logger::info("Combat", feedback);
     }
 }
 
@@ -2011,6 +2050,7 @@ void InGameScreen::applyEntitySpawnUpdates() {
             animal = std::make_shared<entity::PassiveAnimalEntity>(
                 update.kind, update.entityId, update.x, update.y, update.z);
         }
+        animal->setBurnDamageEnabled(false);
         // A variant packet that beat the spawn applies now (villager
         // profession skin).
         if (const auto variantIt = pendingEntityVariants_.find(update.entityId);
@@ -2455,12 +2495,22 @@ void InGameScreen::applyWorldTimeUpdate() {
     if (timeOfDay) {
         // Sleeping skips the rest of the night in one update — a forward
         // jump of thousands of ticks (normal advance is +1/tick) means a
-        // bed was used; show the sleep overlay.
-        if (worldTimeSeen_) {
-            const double delta = std::fmod(
-                *timeOfDay - worldTimeTicks_ + 24000.0, 24000.0);
-            if (delta > 4000.0) sleepOverlayTicks_ = 0.0;
-        }
+        // bed was used; show the sleep overlay. Only the integrated
+        // server produces such jumps on purpose: remote servers re-sync
+        // time constantly and any drift vs the free-running local clock
+        // would look like a fake sleep.
+        // const bool integrated = integratedClient_ &&
+        //     integratedClient_->getNetworkHandler() &&
+        //     !integratedClient_->getNetworkHandler()->usesVanillaJavaProtocol();
+        // Sleep always lands at ~06:00 (timeOfDay near 0/24000 wrap), so
+        // on remote servers only trust jumps that actually arrive at
+        // morning — drift corrections land at arbitrary times.
+        // const bool plausibleSleep = integrated || *timeOfDay < 1500.0;
+        // if (plausibleSleep && worldTimeSeen_) {
+        //     const double delta = std::fmod(
+        //         *timeOfDay - worldTimeTicks_ + 24000.0, 24000.0);
+        //     if (delta > 4000.0) sleepOverlayTicks_ = 0.0;
+        // }
         worldTimeTicks_ = *timeOfDay;
         worldTimeSeen_ = true;
     }
@@ -3657,7 +3707,13 @@ void InGameScreen::renderWorld() {
         // PlayerRenderer path): armor, held items and head look come from
         // the local inventory so F5 shows the same gear other players see.
         Render::RemotePlayerView selfView;
-        const bool thirdPersonSelf = cameraPerspective_ != 0 && gameMode_ != "spectator";
+        // Java LivingEntityRenderer: isInvisibleTo() has no self-exception —
+        // an invisible player does not see their own third-person model.
+        const bool selfInvisible =
+            ::client::StatusEffects::has(effect::Id::INVISIBILITY);
+        const bool thirdPersonSelf = cameraPerspective_ != 0 &&
+                                     gameMode_ != "spectator" &&
+                                     !selfInvisible;
         if (thirdPersonSelf && playerInventory_) {
             selfView.x = player_.getX();
             selfView.y = player_.getY();
@@ -3688,6 +3744,7 @@ void InGameScreen::renderWorld() {
         renderEnv.env.rainLevel = rainLevel_;
         renderEnv.env.thunderLevel = thunderLevel_;
         renderEnv.env.dimension = dimension_;
+        renderEnv.env.nightVision = nightVisionStrength_;
         renderEnv.dynamicLighting = gameOptions_.dynamicLighting;
         renderEnv.smoothLighting = gameOptions_.smoothLighting;
         renderEnv.skyTimeEffects = gameOptions_.skyTimeEffects;
@@ -3698,7 +3755,8 @@ void InGameScreen::renderWorld() {
                       player_.getStandingEyeHeight(),
                       player_.getX(), player_.getY(), player_.getZ(), player_.getYaw(),
                       player_.getLimbAngle(), player_.getLimbDistance(),
-                      cameraPerspective_ != 0 && gameMode_ != "spectator",
+                      cameraPerspective_ != 0 && gameMode_ != "spectator" &&
+                          !selfInvisible,
                       player_.isSneaking(),
                       cameraPerspective_ == 0 && gameMode_ != "spectator",
                       playerInventory_ && !playerInventory_->getMainHandStack().isEmpty()
@@ -3862,6 +3920,32 @@ void InGameScreen::render(const DrawContext& context, double /*mouseX*/, double 
                       0, frame * 16, 16, 16, 16, 512, tint);
     }
 
+    // Java blindness: a dark overlay whose alpha follows the ramped
+    // strength (full darkness while BLINDNESS is active).
+    if (blindnessAlpha_ > 0.01f && context.fill) {
+        const auto alpha = static_cast<unsigned int>(
+            std::clamp(blindnessAlpha_ * 0.85f, 0.0f, 1.0f) * 255.0f) << 24;
+        context.fill(0, 0, width_, height_, alpha);
+    }
+
+    // On-fire overlay (Java 1.14 renders flame billboards on the entity;
+    // we approximate with the animated fire_0 strip tiled fullscreen).
+    // fire_0.png is a 16x512 strip — 32 frames at ~20 fps.
+    if (::client::StatusEffects::fireTicks() > 0 && context.image) {
+        const auto nowMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::steady_clock::now().time_since_epoch()).count();
+        const int frame = static_cast<int>(nowMs / 50) % 32;
+        const unsigned int tint = 0xccffffffu;
+        constexpr int tile = 96;
+        for (int ty = 0; ty < height_; ty += tile) {
+            for (int tx = 0; tx < width_; tx += tile) {
+                context.image("minecraft/textures/block/fire_0.png",
+                              tx, ty, tile, tile,
+                              0, frame * 16, 16, 16, 16, 512, tint);
+            }
+        }
+    }
+
     // Render hotbar and HUD
     if (inGameHud_) {
         inGameHud_->render(context, width_, height_);
@@ -3879,29 +3963,29 @@ void InGameScreen::render(const DrawContext& context, double /*mouseX*/, double 
     // Sleep overlay: fade to black while the bed skips the night, then
     // fade back — triggered by the server's time jump (see
     // applyWorldTimeUpdate).
-    if (sleepOverlayTicks_ >= 0.0 && context.fill) {
-        double t = sleepOverlayTicks_;
-        double fade;
-        if (t < 20.0) fade = t / 20.0;
-        else if (t > 80.0) fade = (100.0 - t) / 20.0;
-        else fade = 1.0;
-        fade = std::clamp(fade, 0.0, 1.0);
-        const auto alpha = static_cast<unsigned int>(fade * 255.0) << 24;
-        context.fill(0, 0, width_, height_, alpha);
-        if (context.text && fade > 0.35) {
-            const std::string msg = "You slept until morning";
-            const int scale = 3;
-            const int tw = context.textWidth
-                ? context.textWidth(msg, scale)
-                : static_cast<int>(msg.size()) * 6 * scale;
-            const unsigned int color =
-                (static_cast<unsigned int>(
-                     std::clamp((fade - 0.35) / 0.65 * 255.0, 0.0, 255.0))
-                 << 24) | 0x00ffffffu;
-            context.text(msg, (width_ - tw) / 2, height_ / 2 - 8, color,
-                         true, scale);
-        }
-    }
+    // if (sleepOverlayTicks_ >= 0.0 && context.fill) {
+    //     double t = sleepOverlayTicks_;
+    //     double fade;
+    //     if (t < 20.0) fade = t / 20.0;
+    //     else if (t > 80.0) fade = (100.0 - t) / 20.0;
+    //     else fade = 1.0;
+    //     fade = std::clamp(fade, 0.0, 1.0);
+    //     const auto alpha = static_cast<unsigned int>(fade * 255.0) << 24;
+    //     context.fill(0, 0, width_, height_, alpha);
+    //     if (context.text && fade > 0.35) {
+    //         const std::string msg = "You slept until morning";
+    //         const int scale = 3;
+    //         const int tw = context.textWidth
+    //             ? context.textWidth(msg, scale)
+    //             : static_cast<int>(msg.size()) * 6 * scale;
+    //         const unsigned int color =
+    //             (static_cast<unsigned int>(
+    //                  std::clamp((fade - 0.35) / 0.65 * 255.0, 0.0, 255.0))
+    //              << 24) | 0x00ffffffu;
+    //         context.text(msg, (width_ - tw) / 2, height_ / 2 - 8, color,
+    //                      true, scale);
+    //     }
+    // }
 
     if (context.text) {
         const std::string pos =
@@ -4404,6 +4488,7 @@ void InGameScreen::spawnPassiveAnimalsForChunk(
         if (exists) continue;
         auto animal = std::make_shared<entity::PassiveAnimalEntity>(
             spawn.typeId, spawn.entityId, spawn.x, spawn.y, spawn.z);
+        animal->setBurnDamageEnabled(false);
         if (clientWorld_->doesNotCollide(animal->getBoundingBox())) passiveAnimals_.push_back(std::move(animal));
     }
     spawnedAnimalChunks_.insert({chunkX, chunkZ});

@@ -28,6 +28,7 @@ public:
     void initialize(const std::filesystem::path& assetRoot);
     void render(const std::array<float, 16>& viewProjection,
                 double cameraX, double cameraY, double cameraZ,
+                float cameraYaw,
                 const std::vector<std::shared_ptr<entity::PassiveAnimalEntity>>& animals);
     void shutdown();
 
@@ -66,6 +67,13 @@ private:
     void renderFireball(const entity::PassiveAnimalEntity& fireball,
                         const std::array<float, 16>& viewProjection,
                         double cameraX, double cameraY, double cameraZ);
+    // Java EntityRenderDispatcher.renderFire: flame billboards around
+    // every burning entity, animated strip fire_0.png.
+    void renderEntityFire(
+        const std::vector<const entity::PassiveAnimalEntity*>& burning,
+        const std::array<float, 16>& viewProjection,
+        double cameraX, double cameraY, double cameraZ,
+        float cameraYaw);
 
     std::unique_ptr<ShaderProgram> program_;
     std::unique_ptr<TextureManager> textures_;

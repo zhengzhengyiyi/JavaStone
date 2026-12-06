@@ -125,7 +125,8 @@ void WorldRenderer::render(std::shared_ptr<const network::WorldSnapshot> world,
         hasBreakingTarget ? breakingStage : -1);
     blockRenderer_->render(world, width, height, renderEnv, cameraPitch,
                            viewProjection, camOffset);
-    passiveAnimalRenderer_.render(viewProjection, cameraX, cameraEyeY, cameraZ, animals);
+    passiveAnimalRenderer_.render(viewProjection, cameraX, cameraEyeY, cameraZ,
+                                  cameraYaw, animals);
     itemFrameRenderer_.render(viewProjection, cameraX, cameraEyeY, cameraZ, animals);
     enchantBookRenderer_.render(viewProjection, cameraX, cameraEyeY, cameraZ,
                                 world.get(), playerX, playerY, playerZ);

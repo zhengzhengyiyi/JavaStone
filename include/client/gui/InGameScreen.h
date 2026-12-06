@@ -146,6 +146,7 @@ private:
             bool critical = false;
             bool strong = false;
             bool sprintKnockback = false;
+            int fireTicks = 0;
         };
         struct EntityPositionUpdate {
             int entityId = 0;
@@ -626,6 +627,11 @@ private:
     // Java ClientPlayerEntity.nextNauseaStrength: portal overlay strength,
     // +0.0125/tick inside a nether portal, -0.05/tick outside.
     float portalNausea_ = 0.0f;
+    // Java status-effect client visuals: BLINDNESS darkens the screen
+    // (ramped overlay alpha), NIGHT_VISION boosts the sky ambient toward
+    // full brightness. Both ease toward their target each tick.
+    float blindnessAlpha_ = 0.0f;
+    float nightVisionStrength_ = 0.0f;
 
     // Stat recording (stat::StatHandler): stats are loaded from
     // minecraft/stats/<player>.json on world entry and saved on leave +

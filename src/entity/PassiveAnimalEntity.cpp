@@ -18,6 +18,7 @@
 #include <array>
 #include <cmath>
 #include <random>
+#include <unordered_set>
 
 namespace entity {
 
@@ -374,7 +375,8 @@ void PassiveAnimalEntity::initGoals() {
         goalSelector_.add(8, std::make_unique<ai::LookAroundGoal>(*this));
         return;
     }
-    if (id == "minecraft:small_fireball") {
+    if (id == "minecraft:small_fireball" ||
+        id == "minecraft:dragon_fireball") {
         // Projectile: FireballEntity::tickWithCollision drives motion.
         return;
     }
@@ -482,6 +484,19 @@ void PassiveAnimalEntity::tickWithCollision(const std::function<bool(const Math:
     if (std::abs(velocityZ_) < 0.003) velocityZ_ = 0.0;
 }
 
+bool PassiveAnimalEntity::isFireImmune() const {
+    // Java EntityType.makeFireImmune registrations that exist as
+    // PassiveAnimalEntity types.
+    static const std::unordered_set<std::string> kImmune = {
+        "minecraft:blaze", "minecraft:ender_dragon", "minecraft:ghast",
+        "minecraft:magma_cube", "minecraft:zombie_pigman",
+        "minecraft:shulker", "minecraft:vex", "minecraft:wither",
+        "minecraft:wither_skeleton",
+    };
+    const auto* type = getType();
+    return type && kImmune.count(type->identifier) != 0;
+}
+
 void PassiveAnimalEntity::tickStatusEffects() {
     if (hurtTime_ > 0) --hurtTime_;
     if (fleeTime_ > 0) --fleeTime_;
@@ -489,7 +504,7 @@ void PassiveAnimalEntity::tickStatusEffects() {
     // Java Entity.baseTick fire damage: 1 damage per second on fire.
     if (burnTicks_ > 0) {
         --burnTicks_;
-        if (++burnDamageClock_ >= 20) {
+        if (burnDamageEnabled_ && ++burnDamageClock_ >= 20) {
             burnDamageClock_ = 0;
             damage(1.0f);
         }

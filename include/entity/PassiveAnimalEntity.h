@@ -84,9 +84,15 @@ public:
     // sets the red-flash timer without touching health.
     void triggerHurtFlash() { if (!dead_) hurtTime_ = 10; }
     // Java Entity.setOnFireFor: burnTicks_ remaining; fire deals 1 damage
-    // per second while burning (fire aspect sets this on hit).
-    void setBurnTicks(int ticks) { if (!dead_) burnTicks_ = ticks; }
+    // per second while burning (fire aspect sets this on hit). Types
+    // registered makeFireImmune in Java never ignite.
+    void setBurnTicks(int ticks) { if (!dead_ && !isFireImmune()) burnTicks_ = ticks; }
+    // Java EntityType.isFireImmune (makeFireImmune registrations).
+    bool isFireImmune() const;
     int getBurnTicks() const { return burnTicks_; }
+    // Client-side copies render fire but must not take burn damage —
+    // health/death stay server-authoritative.
+    void setBurnDamageEnabled(bool enabled) { burnDamageEnabled_ = enabled; }
     bool isOnFire() const { return burnTicks_ > 0; }
     bool isOnGround() const { return onGround_; }
     double getVelocityX() const { return velocityX_; }
@@ -189,6 +195,7 @@ private:
     int hurtTime_ = 0;
     int burnTicks_ = 0;
     int burnDamageClock_ = 0;
+    bool burnDamageEnabled_ = true;
     bool onGround_ = true;
     bool dead_ = false;
     bool lootDropHandled_ = false;

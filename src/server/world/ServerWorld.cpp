@@ -124,6 +124,42 @@ bool ServerWorld::getBlockIfLoaded(int x, int y, int z, std::uint16_t& out) {
     return true;
 }
 
+bool ServerWorld::containsBlockName(const std::string& name,
+                                    int x0, int y0, int z0,
+                                    int x1, int y1, int z1) {
+    if (x1 < x0 || y1 < y0 || z1 < z0) return false;
+    const int cx0 = static_cast<int>(std::floor(x0 / 16.0));
+    const int cx1 = static_cast<int>(std::floor(x1 / 16.0));
+    const int cz0 = static_cast<int>(std::floor(z0 / 16.0));
+    const int cz1 = static_cast<int>(std::floor(z1 / 16.0));
+    const int cy0 = std::max(0, y0);
+    const int cy1 = std::min(255, y1);
+    if (cy1 < cy0) return false;
+    std::lock_guard<std::mutex> lock(chunksMutex_);
+    for (int cx = cx0; cx <= cx1; ++cx) {
+        for (int cz = cz0; cz <= cz1; ++cz) {
+            ChunkData* chunk = findChunkLocked(cx, cz);
+            if (!chunk) continue;
+            const int lx0 = std::max(x0 - cx * 16, 0);
+            const int lx1 = std::min(x1 - cx * 16, 15);
+            const int lz0 = std::max(z0 - cz * 16, 0);
+            const int lz1 = std::min(z1 - cz * 16, 15);
+            for (int y = cy0; y <= cy1; ++y) {
+                for (int lz = lz0; lz <= lz1; ++lz) {
+                    for (int lx = lx0; lx <= lx1; ++lx) {
+                        const std::size_t index =
+                            (static_cast<std::size_t>(y) * 16 + lz) * 16 + lx;
+                        if (block::Blocks::fromRawId(chunk->blocks[index]).name ==
+                            name)
+                            return true;
+                    }
+                }
+            }
+        }
+    }
+    return false;
+}
+
 bool ServerWorld::setBlock(int x, int y, int z, std::uint16_t blockId) {
     const bool changed = setBlockRaw(x, y, z, blockId);
     if (changed) {
@@ -1165,6 +1201,13 @@ void ServerWorld::onBlockScheduledTick(int x, int y, int z) {
     const bool isGrassPath = name == "minecraft:grass_path" ||
                              name == "minecraft:dirt_path";
     const bool isFarmland = name == "minecraft:farmland";
+    // FrostedIceBlock.onScheduledTick (frost walker melt): reverts to a
+    // water source once its 60-120 tick lifetime expires.
+    if (name == "minecraft:frosted_ice") {
+        setBlock(x, y, z, static_cast<std::uint16_t>(
+            block::Blocks::fromName("minecraft:water").id));
+        return;
+    }
     if (!isGrassPath && !isFarmland) return;
     // FarmlandBlock.onScheduledTick re-checks canPlaceAt before reverting
     // (its moisture/crop logic needs random ticks we don't run yet);

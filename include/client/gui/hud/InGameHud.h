@@ -78,6 +78,9 @@ private:
     void renderBossBars(const DrawContext& context, int screenWidth, int screenHeight);
     void renderScoreboardSidebar(const DrawContext& context, int screenWidth, int screenHeight);
     void renderAdvancementToasts(const DrawContext& context, int screenWidth, int screenHeight);
+    // Java InGameHud status-effect icons: one row per active effect at the
+    // top-right — name + level numeral + remaining time, tinted by kind.
+    void renderStatusEffects(const DrawContext& context, int screenWidth, int screenHeight);
 
     struct BossBarEntry {
         std::string title;

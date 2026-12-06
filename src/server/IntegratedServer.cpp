@@ -5,6 +5,7 @@
 #include "entity/FireballEntity.h"
 #include "enchantment/Enchantment.h"
 #include "item/Item.h"
+#include "item/FoodItem.h"
 #include "util/Logger.h"
 #include "server/command/LocateCommand.h"
 #include "network/PacketByteBuf.h"
@@ -32,6 +33,7 @@
 #include "network/packet/ExperienceBarUpdateS2CPacket.h"
 #include "network/packet/EntityVariantS2CPacket.h"
 #include "network/packet/EntityEmoteS2CPacket.h"
+#include "network/packet/StatusEffectsS2CPacket.h"
 #include "village/PointOfInterest.h"
 #include "network/packet/CraftingCursorS2CPacket.h"
 #include "network/packet/ExplosionS2CPacket.h"
@@ -439,6 +441,9 @@ village::VillagerProfession rollVillagerProfession(int entityId) {
 float mobExperiencePoints(const entity::EntityTypeDefinition& type) {
     if (type.category != entity::EntityTypeDefinition::Category::Monster)
         return 0.0f;
+    // Java EnderDragonEntity drops XP orbs worth 12000 (first kill) or
+    // 500 — awarded separately in the dead-entity sweep, not here.
+    if (type.identifier == "minecraft:ender_dragon") return 0.0f;
     if (type.identifier == "minecraft:blaze") return 10.0f;
     return 5.0f;
 }
@@ -791,7 +796,8 @@ void IntegratedServer::ensureEndDragonFight() {
             dragon->setDimension(::world::Dimension::End);
             animals_.emplace(entityId, std::move(dragon));
         }
-        dragonFight_[entityId] = DragonFightState{};
+        dragonMinds_[entityId] =
+            std::make_unique<server::EnderDragonBrain>(worldSeed_);
         {
             std::lock_guard<std::mutex> sendLock(networkSendMutex_);
             if (networkHandler_) {
@@ -1075,126 +1081,248 @@ void IntegratedServer::generateEndGateway() {
                         ::world::Dimension::End);
 }
 
-void IntegratedServer::tickEnderDragon(std::int32_t entityId,
-                                       entity::PassiveAnimalEntity& dragon) {
-    // Simplified EnderDragonEntity: orbits the exit-portal origin like
-    // Java's peacetime flight, and periodically DIVES at the player
-    // (Java's strafe/charge phases collapsed into one attack). Crystal
-    // healing is below; breath damage and part hitboxes are not.
-    DragonFightState& st = dragonFight_[entityId];
-    // Java EnderDragonEntity.tickWithEndCrystals: rescan the nearest
-    // living EnderCrystalEntity inside the 32-block cuboid every 10
-    // ticks; while connected, heal 1 HP every 10 ticks (0.5s).
-    if (++st.crystalScan >= 10) {
-        st.crystalScan = 0;
-        st.crystalId = -1;
-        double bestDist = std::numeric_limits<double>::max();
-        for (const auto& [cid, candidate] : animals_) {
-            if (!candidate || candidate->isDead()) continue;
-            const auto* ctype = candidate->getType();
-            if (!ctype || ctype->identifier != "minecraft:ender_crystal") continue;
-            if (candidate->getDimension() != ::world::Dimension::End) continue;
-            const double cdx = candidate->getX() - dragon.getX();
-            const double cdy = candidate->getY() - dragon.getY();
-            const double cdz = candidate->getZ() - dragon.getZ();
-            if (std::abs(cdx) > 32.0 || std::abs(cdy) > 32.0 ||
-                std::abs(cdz) > 32.0) continue;
-            const double d2 = cdx * cdx + cdy * cdy + cdz * cdz;
-            if (d2 < bestDist) { bestDist = d2; st.crystalId = cid; }
+const server::DragonFightHooks& IntegratedServer::dragonHooks() {
+    if (dragonHooksInit_) return dragonHooks_;
+    dragonHooksInit_ = true;
+    dragonHooks_.getBlock = [this](int x, int y, int z) -> std::uint16_t {
+        world::ServerWorld* end = ensureWorld(::world::Dimension::End);
+        return end ? end->getBlock(x, y, z)
+                   : static_cast<std::uint16_t>(block::BlockId::AIR);
+    };
+    dragonHooks_.setBlock = [this](int x, int y, int z,
+                                   std::uint16_t id) -> bool {
+        world::ServerWorld* end = ensureWorld(::world::Dimension::End);
+        if (!end || !end->setBlock(x, y, z, id)) return false;
+        sendBlockUpdate(x, y, z, id, ::world::Dimension::End);
+        return true;
+    };
+    dragonHooks_.nodeSurfaceY = [this](int x, int z) -> int {
+        return ::world::ChunkSerializer::endSurfaceY(worldSeed_, x, z);
+    };
+    dragonHooks_.topMotionY = [this](int x, int z) -> int {
+        // MOTION_BLOCKING_NO_LEAVES: highest solid non-leaves block in
+        // the column, scanning the live End world top-down.
+        world::ServerWorld* end = ensureWorld(::world::Dimension::End);
+        if (!end) return 0;
+        for (int y = 255; y >= 0; --y) {
+            const std::uint16_t id = end->getBlock(x, y, z);
+            if (id == static_cast<std::uint16_t>(block::BlockId::AIR))
+                continue;
+            const auto& def = block::Blocks::fromRawId(id);
+            if (def.solid && !def.fluid) return y;
         }
-    }
-    if (st.crystalId >= 0) {
-        const auto cit = animals_.find(st.crystalId);
-        if (cit == animals_.end() || !cit->second || cit->second->isDead()) {
-            st.crystalId = -1;
-        } else if (++st.healTicks >= 10) {
-            st.healTicks = 0;
-            if (dragon.getHealth() < dragon.getMaxHealth()) {
-                dragon.setHealth(std::min(dragon.getMaxHealth(),
-                                           dragon.getHealth() + 1.0f));
+        return 0;
+    };
+    // NOTE: animal-state hooks (aliveEndCrystals/nearestEndCrystal and
+    // everything reached through notifyCrystalDestroyed) run while the
+    // caller already holds animalsMutex_ — they must not lock it again.
+    dragonHooks_.aliveEndCrystals = [this]() -> int {
+        int count = 0;
+        for (const auto& [id, animal] : animals_) {
+            (void)id;
+            if (!animal || animal->isDead() ||
+                animal->getDimension() != ::world::Dimension::End) continue;
+            const auto* type = animal->getType();
+            if (type && type->identifier == "minecraft:ender_crystal")
+                ++count;
+        }
+        return count;
+    };
+    dragonHooks_.nearestEndCrystal =
+        [this](double x, double y, double z)
+        -> std::optional<std::pair<std::int32_t, Math::Vec3d>> {
+        std::optional<std::pair<std::int32_t, Math::Vec3d>> best;
+        double bestD2 = 32.0 * 32.0;
+        for (const auto& [id, animal] : animals_) {
+            if (!animal || animal->isDead() ||
+                animal->getDimension() != ::world::Dimension::End) continue;
+            const auto* type = animal->getType();
+            if (!type || type->identifier != "minecraft:ender_crystal")
+                continue;
+            const double dx = animal->getX() - x;
+            const double dy = animal->getY() - y;
+            const double dz = animal->getZ() - z;
+            if (std::abs(dx) > 32.0 || std::abs(dy) > 32.0 ||
+                std::abs(dz) > 32.0) continue;
+            const double d2 = dx * dx + dy * dy + dz * dz;
+            if (d2 < bestD2) {
+                bestD2 = d2;
+                best = {id, Math::Vec3d(animal->getX(), animal->getY(),
+                                       animal->getZ())};
             }
         }
-    }
-    // Boss bar progress mirrors the dragon's health fraction (Java's
-    // bossEvent(BossBar.Color...) updates on damage).
-    sendDragonBossBarProgress(dragon.getHealth(), dragon.getMaxHealth());
-    st.angle += 0.022;   // ~12.7s per orbit at 20 TPS
-    const double radius = 26.0 + std::sin(st.angle * 0.31) * 6.0;
-    const double orbitX = std::cos(st.angle) * radius;
-    const double orbitZ = std::sin(st.angle) * radius;
-    const double orbitY = 76.0 + std::sin(st.angle * 0.53) * 8.0;
-    const float orbitYaw = static_cast<float>(
-        std::atan2(std::sin(st.angle), std::cos(st.angle)) * 180.0 / M_PI);
+        return best;
+    };
+    dragonHooks_.playerPos = [this]() -> std::optional<Math::Vec3d> {
+        if (playerDimension_ != ::world::Dimension::End) return std::nullopt;
+        // Spectators are invisible to the dragon's targeting.
+        if (networkHandler_ && networkHandler_->gameModeId() == 3)
+            return std::nullopt;
+        std::lock_guard<std::mutex> lock(playerStateMutex_);
+        return Math::Vec3d(playerX_, playerY_, playerZ_);
+    };
+    dragonHooks_.playerInvulnerable = [this]() -> bool {
+        return saveGameMode_ == "creative" || saveGameMode_ == "spectator";
+    };
+    dragonHooks_.losClear = [this](double x1, double y1, double z1,
+                                   double x2, double y2, double z2) -> bool {
+        world::ServerWorld* end = ensureWorld(::world::Dimension::End);
+        if (!end) return true;
+        const double dx = x2 - x1, dy = y2 - y1, dz = z2 - z1;
+        const double len = std::sqrt(dx * dx + dy * dy + dz * dz);
+        const int steps = std::max(1, static_cast<int>(len / 0.4));
+        for (int i = 1; i < steps; ++i) {
+            const double t = static_cast<double>(i) / steps;
+            const int bx = static_cast<int>(std::floor(x1 + dx * t));
+            const int by = static_cast<int>(std::floor(y1 + dy * t));
+            const int bz = static_cast<int>(std::floor(z1 + dz * t));
+            const auto& def = block::Blocks::fromRawId(end->getBlock(bx, by, bz));
+            if (def.solid && !def.fluid) return false;
+        }
+        return true;
+    };
+    dragonHooks_.hurtPlayer = [this](float amount) {
+        {
+            std::lock_guard<std::mutex> lock(playerStateMutex_);
+            damagePlayerLocked(amount);
+        }
+        syncVitalsIfChanged();
+    };
+    dragonHooks_.spawnFireball = [this](double x, double y, double z,
+                                        double vx, double vy, double vz) {
+        const int fireballType = entity::EntityTypes::idForIdentifier(
+            "minecraft:dragon_fireball");
+        if (fireballType < 0) return;
+        pendingProjectiles_.push_back(
+            PendingProjectile{fireballType, x, y, z, vx, vy, vz,
+                              ::world::Dimension::End});
+    };
+    dragonHooks_.spawnBreathCloud =
+        [this](double x, double y, double z, float radius,
+               float radiusGrowth, int duration, float damage) -> int {
+        return spawnDragonBreathCloud(x, y, z, radius, radiusGrowth,
+                                      duration, damage);
+    };
+    dragonHooks_.removeBreathCloud = [this](int id) {
+        removeDragonBreathCloud(id);
+    };
+    dragonHooks_.mobGriefing = [this]() -> bool {
+        return ::server::command::GameRule::getBool("mobGriefing", true);
+    };
+    return dragonHooks_;
+}
 
+int IntegratedServer::spawnDragonBreathCloud(double x, double y, double z,
+                                             float radius, float radiusGrowth,
+                                             int duration, float damage) {
+    // Caller holds animalsMutex_ (brain ticks run inside it).
+    DragonBreathCloud cloud;
+    cloud.id = nextDragonCloudId_++;
+    cloud.x = x; cloud.y = y; cloud.z = z;
+    cloud.radius = radius;
+    cloud.radiusGrowth = radiusGrowth;
+    cloud.duration = duration;
+    cloud.damage = damage;
+    dragonBreathClouds_.push_back(cloud);
+    return cloud.id;
+}
+
+void IntegratedServer::removeDragonBreathCloud(int id) {
+    for (auto it = dragonBreathClouds_.begin();
+         it != dragonBreathClouds_.end(); ++it) {
+        if (it->id == id) {
+            dragonBreathClouds_.erase(it);
+            return;
+        }
+    }
+}
+
+void IntegratedServer::tickDragonBreathClouds() {
+    if (dragonBreathClouds_.empty() || playerDimension_ != ::world::Dimension::End)
+        return;
     double px = 0.0, py = 0.0, pz = 0.0;
+    bool invulnerable = false;
     {
         std::lock_guard<std::mutex> lock(playerStateMutex_);
         px = playerX_; py = playerY_; pz = playerZ_;
     }
-    const double pdx = px - orbitX, pdz = pz - orbitZ;
-    const bool playerNear = pdx * pdx + pdz * pdz < 48.0 * 48.0;
-    if (st.mode == 2) {
-        // Perched on the fountain (Java EnderDragonEntity.perch): holds
-        // position facing south for ~10s, then resumes orbiting.
-        ++st.modeTicks;
-        dragon.setPosition(0.0, st.perchY, 0.0, 0.0f, 0.0f);
-        if (st.modeTicks >= 200) {
-            st.mode = 0; st.modeTicks = 0; st.cooldown = 100;
+    invulnerable = saveGameMode_ == "creative" || saveGameMode_ == "spectator";
+    for (auto it = dragonBreathClouds_.begin();
+         it != dragonBreathClouds_.end();) {
+        DragonBreathCloud& cloud = *it;
+        ++cloud.age;
+        if (cloud.age >= cloud.waitTime + cloud.duration) {
+            it = dragonBreathClouds_.erase(it);
+            continue;
         }
-        return;
-    }
-
-    if (st.mode == 0) {
-        // Orbit; every ~12s near the player, start a 3s dive. Below half
-        // health the dragon also perches on the fountain like Java.
-        if (st.cooldown > 0) --st.cooldown;
-        else if (playerNear && (st.modeTicks++ % 240) == 0) {
-            st.mode = 1; st.modeTicks = 0; st.hitPlayer = false;
-            st.sx = orbitX; st.sy = orbitY; st.sz = orbitZ;
-            st.tx = px; st.ty = py + 1.0; st.tz = pz;
-        } else if (dragon.getMaxHealth() > 0.0f &&
-                   dragon.getHealth() <= dragon.getMaxHealth() * 0.5f &&
-                   (st.modeTicks++ % 600) == 0) {
-            const int fy = ::world::ChunkSerializer::endSurfaceY(worldSeed_, 0, 0);
-            st.perchY = (fy > 0 ? fy : 64) + 6.0;
-            st.mode = 2; st.modeTicks = 0;
-        }
-        dragon.setPosition(orbitX, orbitY, orbitZ, orbitYaw, 0.0f);
-        return;
-    }
-
-    // Dive: ease from the orbit point to the captured player position.
-    ++st.modeTicks;
-    constexpr int kDiveTicks = 60;
-    if (st.modeTicks >= kDiveTicks) {
-        st.mode = 0; st.cooldown = 200; st.modeTicks = 0;
-        dragon.setPosition(orbitX, orbitY, orbitZ, orbitYaw, 0.0f);
-        return;
-    }
-    const double t = st.modeTicks / static_cast<double>(kDiveTicks);
-    const double e = t * t * (3.0 - 2.0 * t);   // smoothstep
-    const double dx = st.tx - st.sx, dy = st.ty - st.sy, dz = st.tz - st.sz;
-    const double nx = st.sx + dx * e;
-    const double ny = std::max(30.0, st.sy + dy * e);
-    const double nz = st.sz + dz * e;
-    const float yaw = static_cast<float>(
-        std::atan2(-dx, dz) * 180.0 / M_PI);
-    dragon.setPosition(nx, ny, nz, yaw, 0.0f);
-
-    // Contact damage once per dive when the dragon reaches the player
-    // (Java EnderDragonEntity melee; 6.0 approximates its attack damage).
-    if (!st.hitPlayer) {
-        const double ddx = nx - px, ddz = nz - pz;
-        if (ddx * ddx + ddz * ddz < 25.0 && ny > py - 1.0 && ny < py + 6.0) {
-            st.hitPlayer = true;
-            {
-                std::lock_guard<std::mutex> lock(playerStateMutex_);
-                playerVitals_.health = std::max(
-                    0.0f, playerVitals_.health - reduceDamageByArmor(6.0f));
+        if (cloud.radiusGrowth != 0.0f) {
+            cloud.radius += cloud.radiusGrowth;
+            if (cloud.radius < 0.5f) {
+                it = dragonBreathClouds_.erase(it);
+                continue;
             }
-            syncVitalsIfChanged();
         }
+        // Java AreaEffectCloudEntity: effect checks every 5 ticks with a
+        // 20-tick per-entity reapplication delay -> damage every 20 ticks
+        // while inside the radius (XZ distance only — Java ignores Y).
+        // Instant Damage: 0.5 * (6 << amp) -> 3 for amp 0, 6 for amp 1.
+        if (!invulnerable && cloud.age >= cloud.waitTime &&
+            cloud.age % 20 == 0) {
+            const double dx = px - cloud.x;
+            const double dz = pz - cloud.z;
+            // Java pre-filters by the cloud's bounding box (|dy| <= r),
+            // then applies the XZ radius check.
+            if (std::abs(py - cloud.y) <= cloud.radius &&
+                dx * dx + dz * dz <= static_cast<double>(cloud.radius) * cloud.radius) {
+                dragonHooks_.hurtPlayer(cloud.damage);
+            }
+        }
+        ++it;
     }
+}
+
+server::EnderDragonBrain& IntegratedServer::dragonMindFor(
+    std::int32_t entityId, entity::PassiveAnimalEntity& dragon) {
+    auto it = dragonMinds_.find(entityId);
+    if (it == dragonMinds_.end()) {
+        it = dragonMinds_.emplace(
+            entityId,
+            std::make_unique<server::EnderDragonBrain>(worldSeed_)).first;
+    }
+    (void)dragon;
+    return *it->second;
+}
+
+bool IntegratedServer::damageDragonEntity(
+    std::int32_t entityId, entity::PassiveAnimalEntity& dragon,
+    float amount, server::EnderDragonBrain::DamageKind kind,
+    double hitX, double hitY, double hitZ) {
+    auto& brain = dragonMindFor(entityId, dragon);
+    return brain.damage(dragon, amount, kind, hitX, hitY, hitZ,
+                        dragonHooks());
+}
+
+void IntegratedServer::notifyCrystalDestroyed(std::int32_t crystalId,
+                                              double x, double y, double z) {
+    // Caller holds animalsMutex_ (the dead-entity sweep in
+    // advanceAnimalsToNow).
+    for (auto& [dragonId, brain] : dragonMinds_) {
+        const auto dit = animals_.find(dragonId);
+        if (dit == animals_.end() || !dit->second || dit->second->isDead())
+            continue;
+        brain->crystalDestroyed(*dit->second, crystalId, x, y, z,
+                                dragonHooks());
+        return;   // single dragon per fight
+    }
+}
+
+void IntegratedServer::tickEnderDragon(std::int32_t entityId,
+                                       entity::PassiveAnimalEntity& dragon) {
+    auto& brain = dragonMindFor(entityId, dragon);
+    brain.tick(dragon, dragonHooks());
+    // Boss bar progress mirrors the dragon's health fraction (Java's
+    // bossEvent(BossBar.Color...) updates on damage).
+    sendDragonBossBarProgress(dragon.getHealth(), dragon.getMaxHealth());
 }
 
 void IntegratedServer::tickBlazeAttack(
@@ -1205,6 +1333,8 @@ void IntegratedServer::tickBlazeAttack(
     int& cooldown = blazeShootCooldown_[entityId];
     if (cooldown > 0) { --cooldown; return; }
     cooldown = 10;   // re-check soon while out of range
+    // Creative/spectator players aren't attack targets.
+    if (context.playerAttackable && !context.playerAttackable()) return;
     if (!context.nearestPlayer) return;
     const auto player = context.nearestPlayer();
     if (!player) return;
@@ -1480,6 +1610,92 @@ void IntegratedServer::ensureNetherSpawn() {
         netherSpawnX_ = 0;
         netherSpawnY_ = 64;
         netherSpawnZ_ = 0;
+    }
+}
+
+int IntegratedServer::safeSpawnColumnY(world::ServerWorld* world,
+                                       int x, int z, bool requireGround) {
+    if (!world) return -1;
+    const int topY = 255;
+    const auto defAt = [&](int y) -> const block::BlockDefinition& {
+        return block::Blocks::fromRawId(world->getBlock(x, y, z));
+    };
+    // Highest solid, non-fluid block — Java's MOTION_BLOCKING heightmap.
+    int topSolid = -1;
+    for (int y = topY; y >= 0; --y) {
+        const auto& def = defAt(y);
+        if (def.solid && !def.fluid) { topSolid = y; break; }
+    }
+    if (topSolid < 0) return -1;
+    // Fluid sitting on top of the ground (ocean/river/pool) — Java rejects
+    // these columns via the WORLD_SURFACE vs OCEAN_FLOOR heightmap check.
+    for (int y = topSolid + 1; y <= topY; ++y) {
+        if (defAt(y).fluid) return -1;
+    }
+    const auto groundLike = [](const block::BlockDefinition& def) {
+        if (def.naturalDirt || def.naturalStone) return true;
+        return def.name.find("sand") != std::string::npos ||
+               def.name.find("gravel") != std::string::npos ||
+               def.name.find("snow") != std::string::npos;
+    };
+    const auto passable = [&](int y) {
+        const auto& def = defAt(y);
+        return !def.solid && !def.fluid;
+    };
+    // Walk down past buried/non-natural blocks to the standable surface,
+    // like OverworldDimension.getTopSpawningBlockPosition scanning down
+    // from the heightmap for the biome's top material. Bounded near the
+    // top so the scan can't descend into caves.
+    const int floor = std::max(1, topSolid - 8);
+    for (int y = topSolid; y >= floor; --y) {
+        const auto& def = defAt(y);
+        if (!def.solid || def.fluid) continue;
+        if (requireGround && !groundLike(def)) continue;
+        if (!passable(y + 1) || !passable(y + 2)) continue;
+        return y + 1;
+    }
+    return -1;
+}
+
+void IntegratedServer::findSafeSpawnPosition(world::ServerWorld* world,
+                                             double& x, double& y, double& z) {
+    if (!world) return;
+    const int sx = static_cast<int>(std::floor(x));
+    const int sz = static_cast<int>(std::floor(z));
+    int bestX = sx, bestZ = sz, feetY = -1;
+    // Java's searches (ServerWorld.init chunk spiral, bed wake-up positions)
+    // expand outward from the spawn point — same here, first on natural
+    // ground then on any solid surface (player-built platforms count).
+    for (int pass = 0; pass < 2 && feetY < 0; ++pass) {
+        const bool requireGround = pass == 0;
+        const int maxRadius = requireGround ? 16 : 8;
+        feetY = safeSpawnColumnY(world, sx, sz, requireGround);
+        if (feetY >= 0) break;
+        for (int radius = 1; radius <= maxRadius && feetY < 0; ++radius) {
+            for (int dx = -radius; dx <= radius && feetY < 0; ++dx) {
+                for (int dz = -radius; dz <= radius; ++dz) {
+                    if (std::max(std::abs(dx), std::abs(dz)) != radius) continue;
+                    const int candidate =
+                        safeSpawnColumnY(world, sx + dx, sz + dz, requireGround);
+                    if (candidate < 0) continue;
+                    feetY = candidate;
+                    bestX = sx + dx;
+                    bestZ = sz + dz;
+                    break;
+                }
+            }
+        }
+    }
+    x = bestX + 0.5;
+    z = bestZ + 0.5;
+    if (feetY >= 0) y = static_cast<double>(feetY);
+    // Java PlayerManager.respawnPlayer: while the player box still
+    // collides and y < 255, lift one block and retry.
+    for (int i = 0; i < 255 && y < 255.0; ++i) {
+        if (!world->collides(Math::Box(x - 0.3, y, z - 0.3,
+                                       x + 0.3, y + 1.8, z + 0.3)))
+            break;
+        y += 1.0;
     }
 }
 
@@ -1781,7 +1997,13 @@ void IntegratedServer::handlePlayerAction(
     // Java: breaking a block rolls its loot table and spawns item entities.
     // Creative/spectator players don't collect drops.
     if (saveGameMode_ != "creative" && saveGameMode_ != "spectator") {
-        dropBlockLoot(targetId, packet.blockX + 0.5, packet.blockY + 0.5, packet.blockZ + 0.5);
+        inventory::ItemStack held;
+        {
+            std::lock_guard<std::mutex> lock(inventoryMutex_);
+            held = playerInventory_.main[playerInventory_.getSelectedSlot()];
+        }
+        dropBlockLoot(targetId, packet.blockX + 0.5, packet.blockY + 0.5,
+                      packet.blockZ + 0.5, &held);
     }
     if (serverWorld_->setBlock(packet.blockX, packet.blockY, packet.blockZ, 0)) {
         sendBlockUpdate(packet.blockX, packet.blockY, packet.blockZ, 0, playerDimension_);
@@ -2087,6 +2309,7 @@ void IntegratedServer::handleBlockInteract(
             usingItemTicksLeft_ = itemObj->getMaxUseTime();
         }
         sendVitalsUpdate();
+        sendEffectsUpdate();
     }
 }
 
@@ -2150,6 +2373,13 @@ void IntegratedServer::handleInteractItem(
         std::lock_guard<std::mutex> lock(inventoryMutex_);
         result = itemObj->use(context);
         playerInventory_.setSlotByIndex(slotIndex, stack);
+        if (result == item::ActionResult::SUCCESS) {
+            ::util::Logger::info("Armor", "use() slot=" +
+                std::to_string(slotIndex) + " wrote item=" +
+                std::to_string(stack.item) + " count=" +
+                std::to_string(stack.count) + " hand=" +
+                std::to_string(hand));
+        }
     }
     if (stackChanged) sendInventorySync();
     if (result == item::ActionResult::SUCCESS) {
@@ -2168,6 +2398,7 @@ void IntegratedServer::handleInteractItem(
             usingItemTicksLeft_ = itemObj->getMaxUseTime();
         }
         sendVitalsUpdate();
+        sendEffectsUpdate();
     }
 }
 
@@ -2193,6 +2424,7 @@ void IntegratedServer::tickUsingItem() {
         usingItemSlot_ = -1;
         usingItemTicksLeft_ = 0;
     }
+    sendEffectsUpdate();
 
     item::ItemUsageContext context;
     context.world = serverWorld_;
@@ -2224,15 +2456,26 @@ void IntegratedServer::tickUsingItem() {
         itemObj->finishUsing(context);
         playerInventory_.setSlotByIndex(slotIndex, stack);
     }
+    // Java FoodComponent.statusEffect: golden/enchanted golden apple grant
+    // Absorption (golden hearts), Regeneration, etc. on finishUsing.
+    if (const auto* def = inventory::ItemRegistry::byId(itemId)) {
+        for (const auto& fe : item::foodEffectsFor(def->identifier)) {
+            std::string msg;
+            applyPlayerEffect(fe.id, fe.amplifier, fe.durationTicks, msg);
+        }
+    }
     sendVitalsUpdate();
     if (stackChanged) sendInventorySync();
 }
 
 void IntegratedServer::stopUsingItem() {
-    std::lock_guard<std::mutex> lock(playerStateMutex_);
-    usingItemId_ = 0;
-    usingItemSlot_ = -1;
-    usingItemTicksLeft_ = 0;
+    {
+        std::lock_guard<std::mutex> lock(playerStateMutex_);
+        usingItemId_ = 0;
+        usingItemSlot_ = -1;
+        usingItemTicksLeft_ = 0;
+    }
+    sendEffectsUpdate();
 }
 
 void IntegratedServer::killPlayer() {
@@ -2250,12 +2493,19 @@ void IntegratedServer::respawnPlayer() {
     // Java PlayerManager.respawnPlayer is called with DimensionType.OVERWORLD
     // hardcoded on PERFORM_RESPAWN: death always sends you back to the
     // Overworld spawn, never the Nether (beds can't be placed there anyway).
-    const double respawnX = saveSpawnX_ + 0.5;
-    const double respawnY = saveSpawnY_;
-    const double respawnZ = saveSpawnZ_ + 0.5;
+    double respawnX = saveSpawnX_ + 0.5;
+    double respawnY = saveSpawnY_;
+    double respawnZ = saveSpawnZ_ + 0.5;
     const bool dimensionSwitch = playerDimension_ != ::world::Dimension::Overworld;
+    // Java PlayerManager.respawnPlayer: the spawn point is resolved to a
+    // safe standable position (bed wake-up spot or nearby dry land) and
+    // the player box is lifted out of any residual collision — the stored
+    // Y is only a hint since terrain may have changed since it was set.
+    findSafeSpawnPosition(worldFor(::world::Dimension::Overworld),
+                          respawnX, respawnY, respawnZ);
     {
         std::lock_guard<std::mutex> lock(playerStateMutex_);
+        playerVitals_.maxHealth = 20.0f; // base before HEALTH_BOOST is cleared
         playerVitals_.health = playerVitals_.maxHealth;
         playerVitals_.foodLevel = 20;
         playerVitals_.saturation = 5.0f;
@@ -2267,6 +2517,14 @@ void IntegratedServer::respawnPlayer() {
         playerPitch_ = 0.0f;
         playerOnGround_ = false;
         fallDistance_ = 0.0;
+        // Java: the respawned ServerPlayerEntity starts with no status
+        // effects — clear the list plus the absorption/health-boost
+        // bonuses they granted.
+        playerEffects_.clear();
+        absorptionAmount_ = 0.0f;
+        absorptionBonus_ = 0.0f;
+        maxHealthBonus_ = 0.0f;
+        effectsDirty_ = true;
     }
     {
         std::lock_guard<std::mutex> lock(inventoryMutex_);
@@ -2342,7 +2600,8 @@ void IntegratedServer::trySleepBed(int x, int y, int z) {
     overworldTimeOfDay_ = 0;
 }
 
-float IntegratedServer::reduceDamageByArmor(float damage) {
+float IntegratedServer::reduceDamageByArmor(float damage,
+                                            PlayerDamageKind kind) {
     // Java LivingEntity.applyArmorToDamage / getDamageAgainst.
     int armorPoints = 0;
     float armorToughness = 0.0f;
@@ -2357,25 +2616,301 @@ float IntegratedServer::reduceDamageByArmor(float damage) {
             }
         }
     }
-    const float armor = std::min(20.0f, static_cast<float>(armorPoints));
-    const float reduction = std::min(
-        20.0f, std::max(armor / 5.0f,
-                        armor - damage / (2.0f + armorToughness / 4.0f)));
-    float result = damage * (1.0f - reduction / 25.0f);
-    // Java EnchantmentHelper.getProtectionAmount: each protection-family
-    // level adds 1 EPF (capped at 20 total), giving an extra
-    // multiplicative reduction of epf/25.
+    // Java DamageSources.FELL bypassesArmor: falls take no armor or
+    // toughness reduction (enchantment EPF below still applies —
+    // feather falling is the fall-specific protection).
+    float result = damage;
+    if (kind != PlayerDamageKind::kFall) {
+        const float armor = std::min(20.0f, static_cast<float>(armorPoints));
+        const float reduction = std::min(
+            20.0f, std::max(armor / 5.0f,
+                            armor - damage / (2.0f + armorToughness / 4.0f)));
+        result = damage * (1.0f - reduction / 25.0f);
+    }
+    // Java EnchantmentHelper.getProtectionAmount: PROTECTION counts its
+    // level against every source; the typed variants only count against
+    // their DamageSource (fire x2, fall x3 via feather falling, explosion
+    // x2, projectile x2). EPF caps at 20 -> extra epf/25 reduction.
     int epf = 0;
     for (const inventory::ItemStack& stack : playerInventory_.armor) {
         if (stack.isEmpty()) continue;
         epf += enchantment::effectiveLevel(stack, enchantment::PROTECTION);
-        epf += enchantment::effectiveLevel(stack, enchantment::FIRE_PROTECTION);
-        epf += enchantment::effectiveLevel(stack, enchantment::BLAST_PROTECTION);
-        epf += enchantment::effectiveLevel(stack, enchantment::PROJECTILE_PROTECTION);
+        switch (kind) {
+        case PlayerDamageKind::kFall:
+            epf += 3 * enchantment::effectiveLevel(stack, enchantment::FEATHER_FALLING);
+            break;
+        case PlayerDamageKind::kFire:
+            epf += 2 * enchantment::effectiveLevel(stack, enchantment::FIRE_PROTECTION);
+            break;
+        case PlayerDamageKind::kExplosion:
+            epf += 2 * enchantment::effectiveLevel(stack, enchantment::BLAST_PROTECTION);
+            break;
+        case PlayerDamageKind::kProjectile:
+            epf += 2 * enchantment::effectiveLevel(stack, enchantment::PROJECTILE_PROTECTION);
+            break;
+        case PlayerDamageKind::kGeneric:
+            break;
+        }
     }
     epf = std::min(20, epf);
     if (epf > 0) result *= 1.0f - epf / 25.0f;
     return result;
+}
+
+void IntegratedServer::wearArmor(float amount) {
+    // Java PlayerInventory.damageArmor: armor = amount/4 (min 1) wear per
+    // piece; ItemStack.damage(amount, random, player) applies per-point
+    // UNBREAKING prevention with the armor-specific rule.
+    if (amount <= 0.0f) return;
+    float wear = amount / 4.0f;
+    if (wear < 1.0f) wear = 1.0f;
+    const int points = static_cast<int>(wear);
+    bool changed = false;
+    {
+        std::lock_guard<std::mutex> lock(inventoryMutex_);
+        static thread_local std::mt19937 rng(std::random_device{}());
+        for (int i = 0; i < inventory::PlayerInventory::ARMOR_SIZE; ++i) {
+            inventory::ItemStack& stack = playerInventory_.armor[i];
+            if (stack.isEmpty()) continue;
+            const int maxD = inventory::itemMaxDamage(stack.item);
+            if (maxD <= 0) continue;
+            const int unb = enchantment::combatEnchantLevel(
+                stack, enchantment::UNBREAKING);
+            int applied = 0;
+            for (int k = 0; k < points; ++k) {
+                bool prevent = false;
+                if (unb > 0) {
+                    // Java UnbreakingEnchantment.shouldPreventDamage:
+                    // armor bypasses the level roll 60% of the time;
+                    // otherwise nextInt(level+1) > 0 prevents.
+                    if (std::uniform_real_distribution<float>(0.0f, 1.0f)(rng) >= 0.6f)
+                        prevent = std::uniform_int_distribution<int>(0, unb)(rng) > 0;
+                }
+                if (!prevent) ++applied;
+            }
+            if (applied <= 0) continue;
+            stack.damage += applied;
+            changed = true;
+            // Java ItemStack.damage -> break: stack empties, damage resets.
+            if (stack.damage >= maxD) stack = inventory::ItemStack{};
+        }
+    }
+    if (changed) sendInventorySync();
+}
+
+// Java LivingEntity.applyDamage ordering for the player: armor ->
+// enchantments (RESISTANCE lives in applyEnchantmentsToDamage) ->
+// absorption -> health. Call with playerStateMutex_ held.
+float IntegratedServer::damagePlayerLocked(float amount, bool useArmor,
+                                           bool useResistance,
+                                           PlayerDamageKind kind) {
+    // Java: creative/spectator players are invulnerable.
+    if (saveGameMode_ == "creative" || saveGameMode_ == "spectator")
+        return 0.0f;
+    if (amount <= 0.0f || playerVitals_.health <= 0.0f) return 0.0f;
+    // Java applyArmorToDamage: damageArmor(rawAmount) runs before the
+    // armor reduction, and only when the source doesn't bypass armor
+    // (falls do — DamageSources.FELL bypassesArmor).
+    const bool armorApplies = useArmor && kind != PlayerDamageKind::kFall;
+    if (armorApplies) wearArmor(amount);
+    if (useArmor) amount = reduceDamageByArmor(amount, kind);
+    if (useResistance) {
+        // Java: amount *= max((25 - (amp+1)*5) / 25, 0).
+        const int amp = effect::amplifier(playerEffects_, effect::Id::RESISTANCE);
+        if (amp >= 0) {
+            const float factor = std::max(
+                0.0f, 1.0f - 0.2f * static_cast<float>(amp + 1));
+            amount *= factor;
+        }
+    }
+    // Java: absorption hearts soak damage before health.
+    const float absorbed = std::min(absorptionAmount_, amount);
+    absorptionAmount_ -= absorbed;
+    const float healthDamage = amount - absorbed;
+    if (healthDamage <= 0.0f) return 0.0f;
+    playerVitals_.health = std::max(
+        0.0f, playerVitals_.health - healthDamage);
+    return healthDamage;
+}
+
+void IntegratedServer::tickStatusEffects() {
+    bool changed = false;
+    bool absorptionChanged = false;
+    {
+        std::lock_guard<std::mutex> lock(playerStateMutex_);
+        // Java: dead entities don't tick status effects.
+        if (playerVitals_.health <= 0.0f) return;
+        const float prevAbsorption = absorptionAmount_;
+        changed = effect::tick(playerEffects_);
+
+        // Java AbsorptionStatusEffect / HealthBoostStatusEffect attribute
+        // contributions: apply adds 4*(amp+1) hearts / +4 max health per
+        // level; expiry subtracts exactly the granted bonus.
+        const int absAmp =
+            effect::amplifier(playerEffects_, effect::Id::ABSORPTION);
+        const float desiredAbs =
+            absAmp >= 0 ? 4.0f * static_cast<float>(absAmp + 1) : 0.0f;
+        absorptionAmount_ = std::max(
+            0.0f, absorptionAmount_ + (desiredAbs - absorptionBonus_));
+        absorptionBonus_ = desiredAbs;
+        const int hbAmp =
+            effect::amplifier(playerEffects_, effect::Id::HEALTH_BOOST);
+        const float desiredMaxBonus =
+            hbAmp >= 0 ? 4.0f * static_cast<float>(hbAmp + 1) : 0.0f;
+        playerVitals_.maxHealth += desiredMaxBonus - maxHealthBonus_;
+        maxHealthBonus_ = desiredMaxBonus;
+        playerVitals_.health =
+            std::min(playerVitals_.health, playerVitals_.maxHealth);
+
+        // Java StatusEffect.canApplyUpdateEffect tick rates.
+        if (const auto* e =
+                effect::find(playerEffects_, effect::Id::REGENERATION)) {
+            // Heal 1 every 50>>amp ticks while below max health.
+            int interval = 50 >> e->amplifier;
+            if (interval <= 0) interval = 1;
+            if (e->durationTicks % interval == 0 &&
+                playerVitals_.health < playerVitals_.maxHealth) {
+                playerVitals_.health = std::min(
+                    playerVitals_.maxHealth, playerVitals_.health + 1.0f);
+            }
+        }
+        const bool invulnerable =
+            saveGameMode_ == "creative" || saveGameMode_ == "spectator";
+        if (!invulnerable) {
+            if (const auto* e =
+                    effect::find(playerEffects_, effect::Id::POISON)) {
+                // Poison: 1 magic damage every 25>>amp ticks, never below
+                // 1 HP (Java entity.heal floor).
+                int interval = 25 >> e->amplifier;
+                if (interval <= 0) interval = 1;
+                if (e->durationTicks % interval == 0 &&
+                    playerVitals_.health > 1.0f) {
+                    damagePlayerLocked(1.0f, false, true);
+                }
+            }
+            if (const auto* e =
+                    effect::find(playerEffects_, effect::Id::WITHER)) {
+                // Wither: 1 damage every 40>>amp ticks (can kill).
+                int interval = 40 >> e->amplifier;
+                if (interval <= 0) interval = 1;
+                if (e->durationTicks % interval == 0) {
+                    damagePlayerLocked(1.0f, false, true);
+                }
+            }
+        }
+        if (const auto* e =
+                effect::find(playerEffects_, effect::Id::HUNGER)) {
+            // Java: addExhaustion(0.005 * (amp+1)) every tick.
+            exhaustionLevel_ = std::min(
+                40.0f, exhaustionLevel_ +
+                           0.005f * static_cast<float>(e->amplifier + 1));
+        }
+        absorptionChanged = absorptionAmount_ != prevAbsorption;
+    }
+    if (changed) effectsDirty_ = true;
+    // Absorption can change without any effect-list change (damage soaked
+    // by hearts, bonus expiry) — the packet carries it, so resend on drift.
+    if (effectsDirty_ || absorptionChanged) {
+        effectsDirty_ = false;
+        sendEffectsUpdate();
+    }
+}
+
+void IntegratedServer::sendEffectsUpdate() {
+    if (!networkHandler_) return;
+    auto packet =
+        std::make_shared<::network::packet::s2c::play::StatusEffectsS2CPacket>();
+    {
+        std::lock_guard<std::mutex> lock(playerStateMutex_);
+        packet->effects.reserve(playerEffects_.size());
+        for (const auto& e : playerEffects_) {
+            if (!effect::showsIcon(static_cast<effect::Id>(e.id))) continue;
+            packet->effects.push_back(
+                {static_cast<std::uint8_t>(e.id),
+                 static_cast<std::uint8_t>(std::clamp(e.amplifier, 0, 255)),
+                 e.durationTicks, e.maxDurationTicks});
+        }
+        packet->absorptionHearts = absorptionAmount_;
+        packet->fireTicks = playerFireTicks_;
+        packet->useHand = usingItemTicksLeft_ > 0
+            ? (usingItemSlot_ == inventory::PlayerInventory::OFFHAND_INDEX ? 1 : 0)
+            : -1;
+        packet->useTicksLeft = usingItemTicksLeft_;
+    }
+    {
+        std::lock_guard<std::mutex> sendLock(networkSendMutex_);
+        networkHandler_->sendPacket(packet);
+    }
+    ::util::Logger::info("Fx", "sendEffectsUpdate: " +
+        std::to_string(packet->effects.size()) + " effects");
+}
+
+effect::EffectList IntegratedServer::playerEffectsSnapshot() {
+    std::lock_guard<std::mutex> lock(playerStateMutex_);
+    return playerEffects_;
+}
+
+bool IntegratedServer::applyPlayerEffect(effect::Id id, int amplifier,
+                                         int durationTicks,
+                                         std::string& outMessage) {
+    amplifier = std::clamp(amplifier, 0, 255);
+    durationTicks = std::max(-1, durationTicks);
+    {
+        std::lock_guard<std::mutex> lock(playerStateMutex_);
+        if (effect::isInstant(id)) {
+            // Java InstantStatusEffect.applyUpdateEffect: instant_health
+            // heals max(4<<amp, 0); instant_damage deals 6<<amp; saturation
+            // restores food. Players are never undead.
+            const int shift = amplifier > 8 ? 8 : amplifier;
+            switch (id) {
+            case effect::Id::INSTANT_HEALTH:
+                playerVitals_.health = std::min(
+                    playerVitals_.maxHealth,
+                    playerVitals_.health +
+                        static_cast<float>(4 << shift));
+                break;
+            case effect::Id::INSTANT_DAMAGE:
+                damagePlayerLocked(
+                    static_cast<float>(6 << shift), false, true);
+                break;
+            case effect::Id::SATURATION:
+                playerVitals_.foodLevel = std::min(
+                    20, playerVitals_.foodLevel + amplifier + 1);
+                playerVitals_.saturation = std::min(
+                    static_cast<float>(playerVitals_.foodLevel),
+                    playerVitals_.saturation + 1.0f);
+                break;
+            default:
+                break;
+            }
+        } else if (!effect::apply(playerEffects_, id, amplifier,
+                                  durationTicks)) {
+            outMessage = "Could not apply effect";
+            return false;
+        } else {
+            effectsDirty_ = true;
+        }
+    }
+    if (effectsDirty_) {
+        effectsDirty_ = false;
+        sendEffectsUpdate();
+    }
+    syncVitalsIfChanged();
+    const std::string level =
+        amplifier > 0 ? " " + std::to_string(amplifier + 1) : "";
+    outMessage = "Applied " + std::string(effect::name(id)) + level;
+    return true;
+}
+
+bool IntegratedServer::clearPlayerEffect(effect::Id id) {
+    {
+        std::lock_guard<std::mutex> lock(playerStateMutex_);
+        if (!effect::clear(playerEffects_, id)) return false;
+        effectsDirty_ = true;
+    }
+    effectsDirty_ = false;
+    sendEffectsUpdate();
+    return true;
 }
 
 void IntegratedServer::tickPlayerVitals() {
@@ -2386,8 +2921,6 @@ void IntegratedServer::tickPlayerVitals() {
         std::lock_guard<std::mutex> lock(playerStateMutex_);
         if (playerVitals_.health <= 0.0f) return; // Java: dead entities don't tick vitals
     }
-
-    const auto applyArmor = [this](float damage) { return reduceDamageByArmor(damage); };
 
     double px = 0.0, py = 0.0, pz = 0.0;
     {
@@ -2444,53 +2977,153 @@ void IntegratedServer::tickPlayerVitals() {
     // Java FireBlock/LavaBlock entityInside: standing inside fire or lava
     // deals damage (1.0 fire, 4.0 lava per half-second, approximated per 10
     // ticks like the other hazard checks).
-    bool inFire = false, inLava = false;
+    bool inFire = false, inLava = false, feetInWater = false;
     {
         const auto& feetDef = block::Blocks::fromRawId(serverWorld_->getBlock(
             static_cast<int>(std::floor(px)),
             static_cast<int>(std::floor(py)),
             static_cast<int>(std::floor(pz))));
-        inFire = feetDef.name == "minecraft:fire";
+        inFire = feetDef.name == "minecraft:fire" ||
+                 feetDef.name == "minecraft:magma_block" ||
+                 feetDef.name == "minecraft:campfire" ||
+                 feetDef.name == "minecraft:soul_campfire";
         inLava = feetDef.fluid && feetDef.name.find("lava") != std::string::npos;
+        feetInWater = feetDef.fluid &&
+                      feetDef.name.find("water") != std::string::npos;
     }
 
     {
         std::lock_guard<std::mutex> lock(playerStateMutex_);
+        const bool fireResist = effect::has(
+            playerEffects_, effect::Id::FIRE_RESISTANCE);
+        // Java StatusEffectUtil.hasWaterBreathing: WATER_BREATHING or
+        // CONDUIT_POWER both prevent drowning.
+        const bool waterBreath =
+            effect::has(playerEffects_, effect::Id::WATER_BREATHING) ||
+            effect::has(playerEffects_, effect::Id::CONDUIT_POWER);
         // Java Entity.baseTick: y < -64 -> destroy(); LivingEntity.destroy
         // deals 4.0 OUT_OF_WORLD damage per tick (the End's void floor).
+        // Void bypasses armor and resistance but not absorption.
         if (py < -64.0) {
-            playerVitals_.health = std::max(
-                0.0f, playerVitals_.health - applyArmor(4.0f));
+            damagePlayerLocked(4.0f, false, false);
         }
-        if (inFire || inLava) {
+        // Java: fire/lava damage sources are fire — FIRE_RESISTANCE
+        // negates them entirely.
+        if ((inFire || inLava) && !fireResist) {
             if (++hazardTicks_ % 10 == 0) {
-                playerVitals_.health = std::max(
-                    0.0f, playerVitals_.health - applyArmor(inLava ? 4.0f : 1.0f));
+                damagePlayerLocked(inLava ? 4.0f : 1.0f, true, true,
+                                   PlayerDamageKind::kFire);
             }
         } else {
             hazardTicks_ = 0;
         }
+
+        // Java Entity.baseTick fire model: fire sources ignite the entity
+        // (fireTicks counts to 0 then setOnFireFor — 8s for fire blocks,
+        // 15s refreshed every tick in lava), fireTicks>0 deals 1.0 ON_FIRE
+        // every 20 ticks, water extinguishes, fire resistance makes the
+        // entity fire-immune (burns out 4x faster). FIRE_PROTECTION
+        // shortens the ignition duration via transformFireDuration.
+        const int fireProt = [&] {
+            std::lock_guard<std::mutex> invLock(inventoryMutex_);
+            return enchantment::equipmentLevel(
+                playerInventory_, enchantment::FIRE_PROTECTION);
+        }();
+        const auto igniteTicks = [&](int seconds) {
+            int ticks = seconds * 20;
+            ticks -= static_cast<int>(std::floor(ticks * fireProt * 0.15f));
+            return ticks;
+        };
+        const int prevFireTicks = playerFireTicks_;
+        if (inLava && !fireResist) {
+            playerFireTicks_ =
+                std::max(playerFireTicks_, igniteTicks(15));
+        } else if (inFire && !fireResist && playerFireTicks_ <= 0) {
+            playerFireTicks_ = igniteTicks(8);
+        }
+        // Water extinguishes (Java isWet -> extinguish).
+        if (playerFireTicks_ > 0 && (submerged || feetInWater)) {
+            playerFireTicks_ = 0;
+        }
+        if (playerFireTicks_ > 0) {
+            if (fireResist) {
+                playerFireTicks_ -= 4;
+                if (playerFireTicks_ < 0) playerFireTicks_ = 0;
+            } else {
+                if (playerFireTicks_ % 20 == 0)
+                    damagePlayerLocked(1.0f, true, true,
+                                       PlayerDamageKind::kFire);
+                --playerFireTicks_;
+            }
+        }
+        // Resync only on the burning boundary — the client counts the
+        // remaining ticks down locally between packets.
+        if ((playerFireTicks_ > 0) != (prevFireTicks > 0)) effectsDirty_ = true;
         if (insideWall) {
             // Java deals 1.0 IN_WALL damage per tick; damage i-frames halve the
             // effective rate, approximated here as one hit every 2 ticks.
             if (++suffocateTicks_ % 2 == 0) {
-                playerVitals_.health = std::max(
-                    0.0f, playerVitals_.health - applyArmor(1.0f));
+                damagePlayerLocked(1.0f);
             }
         } else {
             suffocateTicks_ = 0;
         }
 
-        if (submerged) {
-            // Java LivingEntity: air-1/tick; at -20 reset to 0 and take 2 drown.
-            if (--playerVitals_.air == -20) {
+        if (submerged && !waterBreath) {
+            // Java LivingEntity.getNextAirUnderwater: air-1/tick unless
+            // RESPIRATION rolls rand(respiration+1) > 0, which keeps the
+            // current air (respiration I => 1/2 chance to not drain).
+            int respiration = 0;
+            {
+                std::lock_guard<std::mutex> invLock(inventoryMutex_);
+                respiration = enchantment::equipmentLevel(
+                    playerInventory_, enchantment::RESPIRATION);
+            }
+            bool keepAir = false;
+            if (respiration > 0) {
+                static thread_local std::mt19937 rng(
+                    std::random_device{}());
+                keepAir =
+                    std::uniform_int_distribution<int>(0, respiration)(rng) > 0;
+            }
+            if (!keepAir && --playerVitals_.air == -20) {
                 playerVitals_.air = 0;
-                playerVitals_.health = std::max(
-                    0.0f, playerVitals_.health - applyArmor(2.0f));
+                damagePlayerLocked(2.0f, false, true);
             }
         } else if (playerVitals_.air < 300) {
-            // Java getNextAirOnLand: +4/tick up to maxAir.
-            playerVitals_.air = std::min(300, playerVitals_.air + 4);
+            // Java getNextAirOnLand: +4/tick up to maxAir. Water breathing
+            // refills air like surfacing (Java sets air to max).
+            playerVitals_.air = waterBreath
+                ? 300
+                : std::min(300, playerVitals_.air + 4);
+        }
+    }
+
+    // Java ConduitBlockEntity.givePlayersEffects: a conduit grants
+    // CONDUIT_POWER (260 ticks) to players touching water within its
+    // activation range (32 blocks for a minimally-framed conduit, up to
+    // 96 fully framed — we use 32). Rescanned every 3s while in water;
+    // Java's "surrounded by water" activation check is approximated away.
+    if (serverWorld_ && ++conduitScanTicks_ >= 60) {
+        conduitScanTicks_ = 0;
+        const auto& feetDef = block::Blocks::fromRawId(serverWorld_->getBlock(
+            static_cast<int>(std::floor(px)),
+            static_cast<int>(std::floor(py)),
+            static_cast<int>(std::floor(pz))));
+        const bool feetInWater = feetDef.fluid &&
+            feetDef.name.find("water") != std::string::npos;
+        if (feetInWater || submerged) {
+            const int ix = static_cast<int>(std::floor(px));
+            const int iy = static_cast<int>(std::floor(py));
+            const int iz = static_cast<int>(std::floor(pz));
+            if (serverWorld_->containsBlockName(
+                    "minecraft:conduit",
+                    ix - 32, iy - 64, iz - 32,
+                    ix + 32, iy + 64, iz + 32)) {
+                std::string conduitMsg;
+                applyPlayerEffect(effect::Id::CONDUIT_POWER, 0, 260,
+                                  conduitMsg);
+            }
         }
     }
 
@@ -2684,7 +3317,32 @@ bool IntegratedServer::handleAnimalAttack(int entityId) {
         if (heldSlot >= 0 && heldSlot < inventory::PlayerInventory::HOTBAR_SIZE)
             held = playerInventory_.main[heldSlot];
     }
-    const auto attrs = inventory::combatAttributesForItem(held.item);
+    auto attrs = inventory::combatAttributesForItem(held.item);
+    const int lootingLevel =
+        enchantment::effectiveLevel(held, enchantment::LOOTING);
+    {
+        // Java StatusEffects attribute modifiers: STRENGTH +3 and
+        // WEAKNESS -4 per level on ATTACK_DAMAGE (additive); HASTE and
+        // MINING_FATIGUE scale ATTACK_SPEED by ±10% per level.
+        std::lock_guard<std::mutex> lock(playerStateMutex_);
+        const int strAmp =
+            effect::amplifier(playerEffects_, effect::Id::STRENGTH);
+        const int weakAmp =
+            effect::amplifier(playerEffects_, effect::Id::WEAKNESS);
+        if (strAmp >= 0) attrs.attackDamage += 3.0f * (strAmp + 1);
+        if (weakAmp >= 0) attrs.attackDamage -= 4.0f * (weakAmp + 1);
+        attrs.attackDamage = std::max(0.0f, attrs.attackDamage);
+        const int hasteAmp =
+            effect::amplifier(playerEffects_, effect::Id::HASTE);
+        const int fatigueAmp =
+            effect::amplifier(playerEffects_, effect::Id::MINING_FATIGUE);
+        if (hasteAmp >= 0)
+            attrs.attackSpeed *= 1.0f + 0.1f * (hasteAmp + 1);
+        if (fatigueAmp >= 0)
+            attrs.attackSpeed = std::max(
+                0.0f, attrs.attackSpeed *
+                          (1.0f - 0.1f * (fatigueAmp + 1)));
+    }
 
     // Java getAttackCooldownProgress(0.5): ticks since last attack over
     // the item's charge time (20 / attackSpeed ticks).
@@ -2718,17 +3376,24 @@ bool IntegratedServer::handleAnimalAttack(int entityId) {
         std::lock_guard<std::mutex> lock(animalsMutex_);
         const auto found = animals_.find(entityId);
         if (found == animals_.end() || found->second->isDead()) {
-            ::util::Logger::info("Combat", "handleAnimalAttack: entity " + std::to_string(entityId) +
-                                 (found == animals_.end() ? " not found (" + std::to_string(animals_.size()) + " animals)" : " is dead"));
+            // ::util::Logger::info("Combat", "handleAnimalAttack: entity " + std::to_string(entityId) +
+            //                      (found == animals_.end() ? " not found (" + std::to_string(animals_.size()) + " animals)" : " is dead"));
             return false;
         }
         if (found->second->getDimension() != playerDimension_) return false;
         auto& animal = *found->second;
-        const double dx = animal.getX() - playerX;
-        const double dy = animal.getY() - playerY;
-        const double dz = animal.getZ() - playerZ;
-        if (dx * dx + dy * dy + dz * dz >= 36.0) {
-            ::util::Logger::info("Combat", "handleAnimalAttack: entity " + std::to_string(entityId) + " too far");
+        // Java reaches the target's bounding box, not its origin —
+        // matters for the Ender Dragon whose body extends far past its
+        // position (Java hits its part entities instead).
+        const Math::Box& targetBox = animal.getBoundingBox();
+        const double nx = std::clamp(playerX, targetBox.x1, targetBox.x2);
+        const double ny = std::clamp(playerY, targetBox.y1, targetBox.y2);
+        const double nz = std::clamp(playerZ, targetBox.z1, targetBox.z2);
+        const double ddx = nx - playerX;
+        const double ddy = ny - playerY;
+        const double ddz = nz - playerZ;
+        if (ddx * ddx + ddy * ddy + ddz * ddz >= 36.0) {
+            // ::util::Logger::info("Combat", "handleAnimalAttack: entity " + std::to_string(entityId) + " too far");
             return false;
         }
         // Attack accepted — restart the cooldown meter (Java
@@ -2761,7 +3426,15 @@ bool IntegratedServer::handleAnimalAttack(int entityId) {
                    inventory::isSwordItem(held.item);
         const float yawRad = playerYaw * (3.14159265358979323846f / 180.0f);
 
-        const bool hitLanded = animal.damage(totalDamage);
+        // Java EnderDragonEntity.damagePart: the dragon routes damage
+        // through its phase brain (part approximation, sitting negation,
+        // killing blows divert to DYING at 1 HP).
+        const bool isDragonTarget = mobId == "minecraft:ender_dragon";
+        const bool hitLanded = isDragonTarget
+            ? damageDragonEntity(entityId, animal, totalDamage,
+                                 server::EnderDragonBrain::DamageKind::kMelee,
+                                 playerX, playerY + 1.2, playerZ)
+            : animal.damage(totalDamage);
         if (hitLanded) {
             // Java LivingEntity.damage: every damaging hit applies 0.4
             // knockback radially away from the attacker; PlayerEntity.
@@ -2817,7 +3490,16 @@ bool IntegratedServer::handleAnimalAttack(int entityId) {
                     const double oy = other->getY() - playerY;
                     const double oz = other->getZ() - playerZ;
                     if (ox * ox + oy * oy + oz * oz >= 9.0) continue;
-                    if (!other->damage(sweepDamage)) continue;
+                    const bool otherIsDragon =
+                        other->getType() &&
+                        other->getType()->identifier == "minecraft:ender_dragon";
+                    if (otherIsDragon
+                            ? !damageDragonEntity(otherId, *other, sweepDamage,
+                                                  server::EnderDragonBrain::
+                                                      DamageKind::kMelee,
+                                                  playerX, playerY + 1.2,
+                                                  playerZ)
+                            : !other->damage(sweepDamage)) continue;
                     other->applyKnockback(
                         -std::sin(yawRad) * 0.4, 0.4,
                         std::cos(yawRad) * 0.4);
@@ -2831,6 +3513,7 @@ bool IntegratedServer::handleAnimalAttack(int entityId) {
                     sp.velocityZ = other->getVelocityZ();
                     sp.sweep = true;
                     sp.damage = sweepDamage;
+                    sp.fireTicks = other->getBurnTicks();
                     sweepResponses.push_back(sp);
                     if (other->isDead()) {
                         if (const auto* ot = other->getType())
@@ -2855,24 +3538,14 @@ bool IntegratedServer::handleAnimalAttack(int entityId) {
         response.strong = strong;
         response.sprintKnockback = sprintKb;
         response.damage = totalDamage;
+        response.fireTicks = animal.getBurnTicks();
         if (animal.isDead()) {
             if (const auto* type = animal.getType()) {
                 deadAnimalLootName = type->identifier;
                 deadMobExperience = mobExperiencePoints(*type);
             }
-            // Java EnderCrystalEntity.onDestroyedBy: shattering the
-            // crystal the dragon is charging from deals it 10 damage.
-            const auto* deadType = animal.getType();
-            if (deadType && deadType->identifier == "minecraft:ender_crystal") {
-                for (auto& [dragonId, fight] : dragonFight_) {
-                    if (fight.crystalId != entityId) continue;
-                    const auto dit = animals_.find(dragonId);
-                    if (dit != animals_.end() && dit->second &&
-                        !dit->second->isDead()) {
-                        dit->second->damage(10.0f);
-                    }
-                }
-            }
+            // Java EnderDragonFight.crystalDestroyed is handled in the
+            // dead-entity sweep (covers every damage source).
         } else {
             // Java EndermanEntity: blinks to a nearby safe spot when hurt.
             const auto* hurtType = animal.getType();
@@ -2910,7 +3583,7 @@ bool IntegratedServer::handleAnimalAttack(int entityId) {
                 std::make_shared<::network::packet::s2c::play::EntityDamageS2CPacket>(sp));
     }
     for (const auto& [name, x, y, z, xp] : sweepDeadLoot) {
-        dropEntityLoot(name, x, y, z);
+        dropEntityLoot(name, x, y, z, lootingLevel);
         if (xp > 0.0f) addExperience(xp);
     }
     if (weaponDamaged && heldSlot >= 0) {
@@ -2923,7 +3596,8 @@ bool IntegratedServer::handleAnimalAttack(int entityId) {
     }
     if (response.dead && !deadAnimalLootName.empty()) {
         // Java: LivingEntity.dropLoot -> entity loot table.
-        dropEntityLoot(deadAnimalLootName, response.x, response.y + 0.5, response.z);
+        dropEntityLoot(deadAnimalLootName, response.x, response.y + 0.5, response.z,
+                       lootingLevel);
         // Java: killing a mob drops XP orbs worth experiencePoints —
         // awarded directly (no orb entity in this codebase).
         if (deadMobExperience > 0.0f) addExperience(deadMobExperience);
@@ -3129,6 +3803,25 @@ void IntegratedServer::sendMerchantOffers(
     packet->level = state.level;
     packet->experience = state.experience;
     packet->offers = village::generateOffers(state, entityId);
+    // Java VillagerEntity.prepareRecipesFor: HERO_OF_THE_VILLAGE discounts
+    // the first buy item by floor((0.3 + 0.0625*amp) * count), at least 1.
+    {
+        int heroAmp = -1;
+        {
+            std::lock_guard<std::mutex> lock(playerStateMutex_);
+            heroAmp = effect::amplifier(playerEffects_,
+                                        effect::Id::HERO_OF_THE_VILLAGE);
+        }
+        if (heroAmp >= 0) {
+            const double discountFrac = 0.3 + 0.0625 * heroAmp;
+            for (auto& offer : packet->offers) {
+                const int discount = std::max(
+                    1, static_cast<int>(std::floor(
+                           discountFrac * offer.buy1Count)));
+                offer.buy1Count = std::max(1, offer.buy1Count - discount);
+            }
+        }
+    }
     std::lock_guard<std::mutex> sendLock(networkSendMutex_);
     if (networkHandler_) networkHandler_->sendPacket(packet);
 }
@@ -3421,7 +4114,17 @@ void IntegratedServer::explodeAt(double x, double y, double z, float power) {
             if (ad <= 0.0) continue;
             const int damage = static_cast<int>(
                 ((ad * ad + ad) * 0.5) * 7.0 * blastRadius + 1.0);
-            if (damage <= 0 || !animal->damage(static_cast<float>(damage)))
+            const bool animalIsDragon =
+                animal->getType() &&
+                animal->getType()->identifier == "minecraft:ender_dragon";
+            if (damage <= 0 ||
+                (animalIsDragon
+                     ? !damageDragonEntity(entityId, *animal,
+                                           static_cast<float>(damage),
+                                           server::EnderDragonBrain::
+                                               DamageKind::kExplosion,
+                                           ex, ey, ez)
+                     : !animal->damage(static_cast<float>(damage))))
                 continue;
             const double inv = dist > 1.0e-4 ? 1.0 / dist : 0.0;
             animal->setVelocity(animal->getVelocityX() + edx * inv * ad,
@@ -3439,6 +4142,7 @@ void IntegratedServer::explodeAt(double x, double y, double z, float power) {
             packet.velocityY = animal->getVelocityY();
             packet.velocityZ = animal->getVelocityZ();
             packet.damage = static_cast<float>(damage);
+            packet.fireTicks = animal->getBurnTicks();
             blastDamagePackets.push_back(packet);
             if (animal->isDead()) {
                 if (const auto* type = animal->getType()) {
@@ -3497,9 +4201,8 @@ void IntegratedServer::explodeAt(double x, double y, double z, float power) {
             if (damage > 0) {
                 {
                     std::lock_guard<std::mutex> lock(playerStateMutex_);
-                    playerVitals_.health = std::max(
-                        0.0f, playerVitals_.health - reduceDamageByArmor(
-                            static_cast<float>(damage)));
+                    damagePlayerLocked(static_cast<float>(damage), true, true,
+                                       PlayerDamageKind::kExplosion);
                 }
                 syncVitalsIfChanged();
             }
@@ -3626,8 +4329,25 @@ void IntegratedServer::updatePlayerPosition(double x, double y, double z,
     // Java Entity.fall + LivingEntity.handleFallDamage: fallDistance grows
     // while airborne and descending; landing beyond 3 blocks deals
     // ceil(fallDistance - 3) damage (jumpBoost is always 0 for us).
+    // Java LivingEntity.travel: SLOW_FALLING zeroes fallDistance every
+    // tick while descending, so slow-falling falls deal no damage.
+    bool slowFalling = false;
+    bool levitating = false;
+    int jumpBoostAmp = -1;
+    {
+        std::lock_guard<std::mutex> lock(playerStateMutex_);
+        slowFalling = effect::has(playerEffects_, effect::Id::SLOW_FALLING);
+        levitating = effect::has(playerEffects_, effect::Id::LEVITATION);
+        jumpBoostAmp =
+            effect::amplifier(playerEffects_, effect::Id::JUMP_BOOST);
+    }
     if (!onGround) {
-        if (y < oldY) fallDistance_ += oldY - y;
+        if (y < oldY) {
+            // Java LivingEntity.travel: LEVITATION zeroes fallDistance
+            // every tick just like SLOW_FALLING.
+            if (slowFalling || levitating) fallDistance_ = 0.0;
+            else fallDistance_ += oldY - y;
+        }
     } else if (fallDistance_ > 0.0) {
         const double fall = fallDistance_;
         fallDistance_ = 0.0;
@@ -3640,20 +4360,29 @@ void IntegratedServer::updatePlayerPosition(double x, double y, double z,
             const auto& feetDef = block::Blocks::fromRawId(feetId);
             inWater = feetDef.fluid && feetDef.name.find("water") != std::string::npos;
         }
-        if (!inWater && fall > 3.0 && saveGameMode_ != "creative" &&
+        // Java LivingEntity.handleFallDamage: safe distance is 3 blocks
+        // plus (jumpBoostAmp+1) — JUMP_BOOST softens falls directly.
+        const double safeFall =
+            3.0 + (jumpBoostAmp >= 0 ? jumpBoostAmp + 1 : 0);
+        const double fallDamage = fall - safeFall;
+        if (!inWater && fallDamage > 0.0 && saveGameMode_ != "creative" &&
             saveGameMode_ != "spectator") {
-            float damage = static_cast<float>(std::ceil(fall - 3.0));
+            float damage = static_cast<float>(std::ceil(fallDamage));
             {
                 std::lock_guard<std::mutex> lock(playerStateMutex_);
                 if (playerVitals_.health > 0.0f) {
-                    playerVitals_.health = std::max(
-                        0.0f, playerVitals_.health - reduceDamageByArmor(damage));
+                    damagePlayerLocked(damage, true, true,
+                                       PlayerDamageKind::kFall);
                 }
             }
             syncVitalsIfChanged();
         }
     }
     (void)wasOnGround;
+
+    // Java FrostWalkerEnchantment: onGround entities freeze surface water
+    // around their feet into frosted ice (melt scheduled via block ticks).
+    if (onGround && serverWorld_) applyFrostWalker(x, y, z);
 
     // Update command source
     server::command::CommandSource source;
@@ -3849,6 +4578,14 @@ void IntegratedServer::updatePlayerPosition(double x, double y, double z,
         difficulty_.store(std::clamp(difficulty, 0, 3));
     };
     source.getDifficulty = [this]() { return difficulty_.load(); };
+    source.applyStatusEffect = [this](effect::Id id, int amplifier,
+                                      int durationTicks,
+                                      std::string& outMessage) {
+        return applyPlayerEffect(id, amplifier, durationTicks, outMessage);
+    };
+    source.clearStatusEffect = [this](effect::Id id) {
+        return clearPlayerEffect(id);
+    };
     networkHandler_->setCommandSource(source);
 }
 
@@ -3882,7 +4619,11 @@ void IntegratedServer::setSavedPlayer(std::string playerUuid, double x, double y
 }
 
 void IntegratedServer::loadSavedInventory(const ::world::SavedPlayerPosition& saved) {
-    std::lock_guard<std::mutex> lock(inventoryMutex_);
+    // unique_lock (not lock_guard) so the inventory mutex can be released
+    // before the sync sends — sendEffectsUpdate takes playerStateMutex_,
+    // and damage paths take it in the opposite order (playerState ->
+    // inventory via reduceDamageByArmor).
+    std::unique_lock<std::mutex> lock(inventoryMutex_);
     for (const ::world::SavedInventoryItem& item : saved.inventory) {
         if (item.slot < 0 || item.slot >= inventory::PlayerInventory::SLOT_COUNT ||
             item.count <= 0) continue;
@@ -3909,8 +4650,44 @@ void IntegratedServer::loadSavedInventory(const ::world::SavedPlayerPosition& sa
         experienceProgress_ = saved.experienceProgress;
         experienceLevel_ = saved.experienceLevel;
         totalExperience_ = saved.totalExperience;
+        // Java player NBT vitals + ActiveEffects restoration.
+        playerVitals_.health = std::max(0.0f, saved.health);
+        playerVitals_.air = std::clamp(saved.air, 0, 300);
+        playerVitals_.foodLevel = std::clamp(saved.foodLevel, 0, 20);
+        playerVitals_.saturation = std::max(0.0f, saved.saturation);
+        exhaustionLevel_ = std::max(0.0f, saved.foodExhaustionLevel);
+        playerFireTicks_ = std::max(0, saved.fireTicks);
+        absorptionAmount_ = std::max(0.0f, saved.absorptionAmount);
+        effect::clear(playerEffects_);
+        for (const auto& e : saved.activeEffects) {
+            const auto id = static_cast<effect::Id>(e.id);
+            if (effect::name(id).empty() ||
+                effect::name(id) == "unknown" ||
+                effect::isInstant(id)) continue;
+            playerEffects_.push_back(
+                {id, e.amplifier, e.durationTicks,
+                 e.durationTicks > 0 ? e.durationTicks : 0});
+        }
+        // Recompute attribute bonuses granted by restored effects
+        // (absorption hearts / health boost max health).
+        absorptionBonus_ = 0.0f;
+        maxHealthBonus_ = 0.0f;
+        for (const auto& e : playerEffects_) {
+            if (e.id == effect::Id::ABSORPTION)
+                absorptionBonus_ += 4.0f * (e.amplifier + 1);
+            else if (e.id == effect::Id::HEALTH_BOOST)
+                maxHealthBonus_ += 4.0f * (e.amplifier + 1);
+        }
+        playerVitals_.maxHealth = 20.0f + maxHealthBonus_;
+        playerVitals_.health =
+            std::min(playerVitals_.health, playerVitals_.maxHealth);
+        absorptionAmount_ =
+            std::min(absorptionAmount_, absorptionBonus_);
+        effectsDirty_ = true;
     }
+    lock.unlock();
     sendExperienceUpdate();
+    sendEffectsUpdate();
 }
 
 void IntegratedServer::savePersistedEntities() {
@@ -4164,6 +4941,21 @@ void IntegratedServer::saveBasicData() {
         player.experienceProgress = experienceProgress_;
         player.experienceLevel = experienceLevel_;
         player.totalExperience = totalExperience_;
+        // Java player NBT vitals + ActiveEffects persistence.
+        player.health = playerVitals_.health;
+        player.air = playerVitals_.air;
+        player.fireTicks = playerFireTicks_;
+        player.absorptionAmount = absorptionAmount_;
+        player.foodLevel = playerVitals_.foodLevel;
+        player.saturation = playerVitals_.saturation;
+        player.foodExhaustionLevel = exhaustionLevel_;
+        player.activeEffects.reserve(playerEffects_.size());
+        for (const auto& e : playerEffects_) {
+            if (!effect::showsIcon(static_cast<effect::Id>(e.id))) continue;
+            player.activeEffects.push_back(
+                {static_cast<int>(e.id), e.amplifier, e.durationTicks,
+                 e.maxDurationTicks});
+        }
     }
     {
         std::lock_guard<std::mutex> lock(inventoryMutex_);
@@ -4252,17 +5044,33 @@ void IntegratedServer::advanceAnimalsToNow() {
         // and despawns mobs only while their chunk is entity-ticking
         // (the checkDespawn rules in the tick loop below).
         if (animal->second->isDead()) {
+            // Java EnderDragonFight.crystalDestroyed: notify the dragon
+            // brain for ANY crystal death (melee, explosion, fire, ...).
+            {
+                const auto* deadType = animal->second->getType();
+                if (deadType &&
+                    deadType->identifier == "minecraft:ender_crystal") {
+                    notifyCrystalDestroyed(animal->first,
+                                           animal->second->getX(),
+                                           animal->second->getY(),
+                                           animal->second->getZ());
+                }
+            }
             if (animal->second->getDimension() == ::world::Dimension::End) {
                 const auto* type = animal->second->getType();
                 if (type && type->identifier == "minecraft:ender_dragon") {
-                    dragonFight_.erase(animal->first);
+                    dragonMinds_.erase(animal->first);
                     sendDragonBossBarRemove();   // EnderDragonFight.bossEvent end
+                    // Java EnderDragonEntity drops 12000 XP on the first
+                    // kill and 500 on respawned dragons (experienceReward);
+                    // the egg also only seats on the FIRST kill
+                    // (EnderDragonFight.previouslyKilled).
+                    const bool firstKill = !dragonKilledBefore_;
+                    addExperience(firstKill ? 12000.0f : 500.0f);
+                    dragonKilledBefore_ = true;
                     generateEndFountain(true);   // EnderDragonFight.dragonKilled
                     generateEndGateway();      // -> generateNewEndGateway
-                    // Java dragonKilled: first kill also seats a
-                    // DRAGON_EGG on top of the fountain (we don't track
-                    // previouslyKilled, so it is placed on every kill).
-                    if (endFountainPosY_ > 0 && endWorld_) {
+                    if (firstKill && endFountainPosY_ > 0 && endWorld_) {
                         const int eggY = endFountainPosY_ + 4;
                         const std::uint16_t eggId = static_cast<std::uint16_t>(
                             block::Blocks::fromName("minecraft:dragon_egg").id);
@@ -4300,7 +5108,14 @@ void IntegratedServer::advanceAnimalsToNow() {
         sendBlockUpdate(x, y, z, blockId, playerDimension_);
         return true;
     };
-    animalContext.nearestPlayer = [this, playerX, playerZ]() -> std::optional<Math::Vec3d> {
+    // Java player targeting: spectators are invisible to mob AI; creative
+    // players provoke but aren't attack targets (playerAttackable).
+    const auto playerGameModeId = [this]() -> int {
+        return networkHandler_ ? networkHandler_->gameModeId() : -1;
+    };
+    animalContext.nearestPlayer = [this, playerX, playerZ, playerGameModeId]() -> std::optional<Math::Vec3d> {
+        // Java: spectator players can't be targeted or seen by mobs.
+        if (playerGameModeId() == 3) return std::nullopt;
         double y = 0.0;
         {
             std::lock_guard<std::mutex> playerLock(playerStateMutex_);
@@ -4311,17 +5126,60 @@ void IntegratedServer::advanceAnimalsToNow() {
     animalContext.mobGriefing = ::server::command::GameRule::getBool("mobGriefing", true);
     // Hostile-mob hooks: enderman stare aggro reads the player's look
     // angles; melee/fireball damage goes through hurtPlayer.
-    animalContext.playerLookAngles = [this]() -> std::optional<std::array<float, 2>> {
+    animalContext.playerLookAngles = [this, playerGameModeId]() -> std::optional<std::array<float, 2>> {
+        if (playerGameModeId() == 3) return std::nullopt;
         std::lock_guard<std::mutex> lock(playerStateMutex_);
         return std::array<float, 2>{playerYaw_, playerPitch_};
     };
-    animalContext.hurtPlayer = [this](float amount) {
+    animalContext.playerAttackable = [playerGameModeId]() -> bool {
+        const int mode = playerGameModeId();
+        return mode != 1 && mode != 3;   // creative / spectator
+    };
+    // Java EndermanEntity.isPlayerStaring: a carved pumpkin worn as a
+    // helmet prevents the stare from registering.
+    animalContext.playerWearingPumpkin = [this]() -> bool {
+        std::lock_guard<std::mutex> lock(inventoryMutex_);
+        const auto& helmet = playerInventory_.armor[0]; // head slot
+        if (helmet.isEmpty()) return false;
+        const auto* def = inventory::ItemRegistry::byId(helmet.item);
+        return def && def->identifier.find("carved_pumpkin") != std::string::npos;
+    };
+    // Java Entity.canSee: sample the segment between the eyes for opaque
+    // blocks. Runs on the animal thread — serverWorld_ reads only.
+    animalContext.hasLineOfSight = [this](const Math::Vec3d& from,
+                                          const Math::Vec3d& to) -> bool {
+        if (!serverWorld_) return true;
+        const double dx = to.x - from.x, dy = to.y - from.y, dz = to.z - from.z;
+        const double dist = std::sqrt(dx * dx + dy * dy + dz * dz);
+        const int steps = std::max(1, static_cast<int>(dist / 0.25));
+        for (int i = 1; i < steps; ++i) {
+            const double t = static_cast<double>(i) / steps;
+            const int bx = static_cast<int>(std::floor(from.x + dx * t));
+            const int by = static_cast<int>(std::floor(from.y + dy * t));
+            const int bz = static_cast<int>(std::floor(from.z + dz * t));
+            const auto& def = block::Blocks::fromRawId(
+                serverWorld_->getBlock(bx, by, bz));
+            if (def.solid && !def.fluid) {
+                const std::string& n = def.name;
+                if (n.find("glass") == std::string::npos &&
+                    n.find("leaves") == std::string::npos &&
+                    n.find("bars") == std::string::npos)
+                    return false;
+            }
+        }
+        return true;
+    };
+    animalContext.hurtPlayer = [this](float amount, int attackerId) {
+        float healthDamage = 0.0f;
         {
             std::lock_guard<std::mutex> lock(playerStateMutex_);
-            playerVitals_.health = std::max(
-                0.0f, playerVitals_.health - reduceDamageByArmor(amount));
+            healthDamage = damagePlayerLocked(amount);
         }
         syncVitalsIfChanged();
+        // Java EnchantmentHelper.onUserDamaged -> ThornsEnchantment: any
+        // damage dealt wears thorns armor (3 on a reflect proc, else 1);
+        // the attacker takes 1-4 thorns damage with p = 0.15*level.
+        if (healthDamage > 0.0f) triggerThorns(attackerId);
     };
     // Iron-golem hooks (Java IronGolemEntity.attackMob): nearestHostile
     // scans animals_ for the closest Category::Monster; damageEntity
@@ -4420,7 +5278,8 @@ void IntegratedServer::advanceAnimalsToNow() {
             // Fireballs are projectiles: they must keep flying even when
             // they leave the 2-chunk entity-tick radius mid-flight.
             const bool isFireball = type &&
-                type->identifier == "minecraft:small_fireball";
+                (type->identifier == "minecraft:small_fireball" ||
+                 type->identifier == "minecraft:dragon_fireball");
             // The dragon always ticks while the player is in the End —
             // it orbits the origin far from the (100,0) arrival point.
             if (!isDragon && !isFireball &&
@@ -4449,6 +5308,9 @@ void IntegratedServer::advanceAnimalsToNow() {
             }
         }
     }
+    // Java AreaEffectCloudEntity ticking: dragon-breath clouds deal
+    // damage while the player stands inside (animalsMutex_ held).
+    tickDragonBreathClouds();
     // Instantiate fireballs queued during the tick loops (inserting into
     // animals_ mid-iteration could rehash and invalidate the iterators).
     while (!pendingProjectiles_.empty()) {
@@ -4460,6 +5322,15 @@ void IntegratedServer::advanceAnimalsToNow() {
             shot.typeId, fireballId, shot.x, shot.y, shot.z);
         fireball->setDimension(shot.dimension);
         fireball->launch(shot.vx, shot.vy, shot.vz);
+        // Java DragonFireballEntity.onCollision: radius 3 growing to 7
+        // over 600 ticks, Instant Damage amp 1 -> 6 dmg per application.
+        if (shot.typeId == entity::EntityTypes::idForIdentifier(
+                "minecraft:dragon_fireball")) {
+            fireball->onImpact = [this](double x, double y, double z) {
+                spawnDragonBreathCloud(x, y, z, 3.0f,
+                                       (7.0f - 3.0f) / 600.0f, 600, 6.0f);
+            };
+        }
         animals_.emplace(fireballId, std::move(fireball));
         auto packet = std::make_shared<
             ::network::packet::s2c::play::EntitySpawnS2CPacket>();
@@ -4504,6 +5375,7 @@ void IntegratedServer::animalLoop() {
         tickPortalTravel();
         tickUsingItem();
         tickPlayerVitals();
+        tickStatusEffects();
         tickWorldTime();
         tickDroppedItems();
         tickMobSpawners();
@@ -4695,10 +5567,26 @@ bool IntegratedServer::throwEyeOfEnder() {
     return true;
 }
 
-void IntegratedServer::dropBlockLoot(std::uint16_t blockState, double x, double y, double z) {
+void IntegratedServer::dropBlockLoot(std::uint16_t blockState, double x, double y, double z,
+                                     const inventory::ItemStack* tool) {
     const auto& def = block::Blocks::fromRawId(blockState);
     if (def.name.empty() || def.name == "minecraft:air") return;
     std::string shortName = def.name.substr(def.name.find(':') + 1);
+    const int silkTouch =
+        tool ? enchantment::effectiveLevel(*tool, enchantment::SILK_TOUCH) : 0;
+    const int fortune =
+        tool ? enchantment::effectiveLevel(*tool, enchantment::FORTUNE) : 0;
+    // Java silk_touch loot condition: the block drops itself instead of
+    // its processed loot (ore -> ore block, stone -> stone not cobble).
+    if (silkTouch > 0) {
+        for (const auto& itemDef : inventory::ItemRegistry::all()) {
+            if (itemDef.block == def.name) {
+                dropItemStack(itemDef.id, 1, x, y, z);
+                return;
+            }
+        }
+        // No block item (e.g. torch): fall through to the normal table.
+    }
     auto drops = ::world::LootTables::rollForBlock(def.name);
     if (drops.empty() && !::world::LootTables::hasTable("blocks/" + shortName)) {
         // No loot table authored: blocks drop themselves like Java's default
@@ -4710,13 +5598,116 @@ void IntegratedServer::dropBlockLoot(std::uint16_t blockState, double x, double 
             }
         }
     }
-    for (const auto& drop : drops) {
+    static thread_local std::mt19937 rng(std::random_device{}());
+    for (auto drop : drops) {
+        // Java ApplyBonusLootFunction ore_drops (fortune): multiplier
+        // 1 + max(0, rand(level+2)-1) per drop entry.
+        if (fortune > 0) {
+            const int bonus = static_cast<int>(rng() % (fortune + 2)) - 1;
+            drop.count *= std::max(0, bonus) + 1;
+        }
         dropItemStack(drop.itemId, drop.count, x, y, z);
     }
 }
 
-void IntegratedServer::dropEntityLoot(const std::string& entityName, double x, double y, double z) {
-    for (const auto& drop : ::world::LootTables::rollForEntity(entityName)) {
+void IntegratedServer::triggerThorns(int attackerId) {
+    // Java ThornsEnchantment.onUserDamaged: needs THORNS on any armor
+    // piece; every damaging hit wears a random thorns piece (3 on a
+    // reflect proc, else 1). Reflect: p = 0.15*level, damage
+    // level>10 ? level-10 : 1+rand(4).
+    int thornsLevel = 0;
+    {
+        std::lock_guard<std::mutex> lock(inventoryMutex_);
+        thornsLevel = enchantment::equipmentLevel(
+            playerInventory_, enchantment::THORNS);
+        if (thornsLevel <= 0) return;
+        static thread_local std::mt19937 rng(std::random_device{}());
+        const bool proc =
+            std::uniform_real_distribution<float>(0.0f, 1.0f)(rng) <
+            0.15f * static_cast<float>(thornsLevel);
+        // Pick a random armor piece that actually has thorns.
+        std::vector<int> candidates;
+        for (int i = 0; i < inventory::PlayerInventory::ARMOR_SIZE; ++i) {
+            if (enchantment::effectiveLevel(
+                    playerInventory_.armor[i], enchantment::THORNS) > 0)
+                candidates.push_back(i);
+        }
+        if (!candidates.empty()) {
+            std::uniform_int_distribution<int> pick(
+                0, static_cast<int>(candidates.size()) - 1);
+            inventory::ItemStack& piece =
+                playerInventory_.armor[candidates[pick(rng)]];
+            const int wear = proc ? 3 : 1;
+            const int maxD = inventory::itemMaxDamage(piece.item);
+            if (maxD > 0) {
+                piece.damage += wear;
+                if (piece.damage >= maxD) piece = inventory::ItemStack();
+            }
+        }
+        // Reflect damage to the attacker (animals_ is locked by caller).
+        if (proc && attackerId >= 0) {
+            const auto it = animals_.find(attackerId);
+            if (it != animals_.end() && it->second && !it->second->isDead()) {
+                const int dmg = thornsLevel > 10
+                    ? thornsLevel - 10
+                    : 1 + static_cast<int>(rng() % 4);
+                it->second->damage(static_cast<float>(dmg));
+            }
+        }
+    }
+}
+
+void IntegratedServer::applyFrostWalker(double x, double y, double z) {
+    // Java FrostWalkerEnchantment.freezeWater: onGround entities freeze
+    // water source blocks around their feet into frosted ice, radius
+    // min(16, 2+level), melting again after 60-120 ticks. We drop the
+    // strict onGround gate (our flag lags while swimming) but keep the
+    // "air above" check, which limits freezing to the surface layer.
+    if (!serverWorld_) return;
+    int level = 0;
+    {
+        std::lock_guard<std::mutex> lock(inventoryMutex_);
+        level = enchantment::equipmentLevel(
+            playerInventory_, enchantment::FROST_WALKER);
+    }
+    if (level <= 0) return;
+    const int radius = std::min(16, 2 + level);
+    const int feetX = static_cast<int>(std::floor(x));
+    const int feetY = static_cast<int>(std::floor(y));
+    const int feetZ = static_cast<int>(std::floor(z));
+    const std::uint16_t waterId = static_cast<std::uint16_t>(
+        block::Blocks::fromName("minecraft:water").id);
+    const std::uint16_t frostId = static_cast<std::uint16_t>(
+        block::Blocks::stateId("minecraft:frosted_ice",
+                               {{"age", "0"}}));
+    if (waterId == 0 || frostId == 0) return;
+    static thread_local std::mt19937 rng(std::random_device{}());
+    for (int dx = -radius; dx <= radius; ++dx) {
+        for (int dz = -radius; dz <= radius; ++dz) {
+            if (dx * dx + dz * dz > radius * radius) continue;
+            for (int cy = feetY - 1; cy <= feetY; ++cy) {
+                const int cx = feetX + dx;
+                const int cz = feetZ + dz;
+                if (serverWorld_->getBlock(cx, cy, cz) != waterId) continue;
+                // Only exposed surface water: the cell above must be air.
+                if (serverWorld_->getBlock(cx, cy + 1, cz) != 0) continue;
+                if (!serverWorld_->setBlock(cx, cy, cz, frostId)) continue;
+                sendBlockUpdate(cx, cy, cz, frostId, playerDimension_);
+                serverWorld_->scheduleBlockTick(
+                    cx, cy, cz, 60 + static_cast<int>(rng() % 61));
+            }
+        }
+    }
+}
+
+void IntegratedServer::dropEntityLoot(const std::string& entityName, double x, double y, double z,
+                                      int lootingLevel) {
+    static thread_local std::mt19937 rng(std::random_device{}());
+    for (auto drop : ::world::LootTables::rollForEntity(entityName)) {
+        // Java ApplyBonusLootFunction uniform_bonus_count (looting):
+        // count += rand(0..level).
+        if (lootingLevel > 0)
+            drop.count += static_cast<int>(rng() % (lootingLevel + 1));
         dropItemStack(drop.itemId, drop.count, x, y, z);
     }
 }

@@ -71,15 +71,15 @@ ActionResult EyeOfEnderItem::useOnBlock(ItemUsageContext& context) {
         context.world->getBlock(context.blockX, context.blockY, context.blockZ);
     if (clicked == 0) return ActionResult::PASS;
     const std::string name = defOf(clicked).name;
-    ::util::Logger::info("EyeOfEnder",
-        "useOnBlock at (" + std::to_string(context.blockX) + "," +
-        std::to_string(context.blockY) + "," + std::to_string(context.blockZ) +
-        ") block=" + name);
+    // ::util::Logger::info("EyeOfEnder",
+    //     "useOnBlock at (" + std::to_string(context.blockX) + "," +
+    //     std::to_string(context.blockY) + "," + std::to_string(context.blockZ) +
+    //     ") block=" + name);
     if (name != "minecraft:end_portal_frame") return ActionResult::PASS;
 
     const std::string key = stateKeyOf(clicked);
     if (hasEye(key)) {
-        ::util::Logger::info("EyeOfEnder", "frame already has eye: " + key);
+        // ::util::Logger::info("EyeOfEnder", "frame already has eye: " + key);
         return ActionResult::FAIL;   // already filled
     }
 
@@ -89,10 +89,10 @@ ActionResult EyeOfEnderItem::useOnBlock(ItemUsageContext& context) {
         "minecraft:end_portal_frame",
         {{"eye", "true"}, {"facing", facing}}));
     context.world->setBlock(context.blockX, context.blockY, context.blockZ, filled);
-    ::util::Logger::info("EyeOfEnder",
-        "inserted eye at (" + std::to_string(context.blockX) + "," +
-        std::to_string(context.blockY) + "," + std::to_string(context.blockZ) +
-        ") state=" + std::to_string((unsigned)filled));
+    // ::util::Logger::info("EyeOfEnder",
+    //     "inserted eye at (" + std::to_string(context.blockX) + "," +
+    //     std::to_string(context.blockY) + "," + std::to_string(context.blockZ) +
+    //     ") state=" + std::to_string((unsigned)filled));
     if (context.notifyBlockChanged)
         context.notifyBlockChanged(context.blockX, context.blockY,
                                    context.blockZ, filled);
@@ -145,14 +145,14 @@ ActionResult EyeOfEnderItem::useOnBlock(ItemUsageContext& context) {
                 bx = ccx; bz = ccz;
             }
         }
-    if (bestFrames >= 6) {
-        ::util::Logger::info("EyeOfEnder",
-            "portal check failed near (" + std::to_string(bx) + "," +
-            std::to_string(context.blockY) + "," + std::to_string(bz) +
-            "): frames=" + std::to_string(bestFrames) + "/12 eyes=" +
-            std::to_string(bestEyes) + "/12 facingMismatches=" +
-            std::to_string(bestFaceBad));
-    }
+    // if (bestFrames >= 6) {
+    //     ::util::Logger::info("EyeOfEnder",
+    //         "portal check failed near (" + std::to_string(bx) + "," +
+    //         std::to_string(context.blockY) + "," + std::to_string(bz) +
+    //         "): frames=" + std::to_string(bestFrames) + "/12 eyes=" +
+    //         std::to_string(bestEyes) + "/12 facingMismatches=" +
+    //         std::to_string(bestFaceBad));
+    // }
     return ActionResult::SUCCESS;
 }
 
