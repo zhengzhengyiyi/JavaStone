@@ -5,6 +5,7 @@
 #include "util/math/Box.h"
 
 #include <chrono>
+#include <functional>
 
 namespace client {
 
@@ -20,6 +21,15 @@ public:
     void sendMovementPackets(IntegratedClient& network);
     std::uint64_t movementPacketsSent() const { return movementPacketsSent_; }
     void setPositionFromServer(double x, double y, double z, float yaw, float pitch, int flags = 0);
+    // Java EnchantmentHelper.getEquipmentLevel: armor enchant lookup used
+    // by movement code (depth strider). Wired by the screen to the local
+    // inventory; absent provider means level 0.
+    void setEquipmentEnchantProvider(std::function<int(int enchId)> fn) {
+        equipmentEnchantProvider_ = std::move(fn);
+    }
+    int equipmentEnchantLevel(int enchId) const {
+        return equipmentEnchantProvider_ ? equipmentEnchantProvider_(enchId) : 0;
+    }
     void setGameMode(int gameMode);
     void setSpectator(bool spectator);
     // Java ClientPlayerEntity hunger gate: sprint requires foodLevel > 6
@@ -37,6 +47,9 @@ public:
     // ADDED to the current velocity, unlike setVelocityClient which replaces.
     void addVelocity(double x, double y, double z);
     bool isOnGround() const;
+    // Java Entity.isInFluid(WATER)-ish: set each tickMovement from
+    // ClientWorld::isTouchingWater — used for dig-speed penalties.
+    bool isInWater() const { return inWater_; }
     bool isSprinting() const;
     bool isSneaking() const;
     // Java PlayerEntity.lastAttackedTicks + getAttackCooldownProgress:
@@ -83,10 +96,14 @@ private:
     double spectatorSpeedMultiplier_ = 1.0;
     bool onGround_ = false;
     bool wasOnGround_ = false;
+    bool inWater_ = false;
     // Java LivingEntity.hurtTime (damage flash timer).
     int hurtTime_ = 0;
     // Java LivingEntity.handSwingTicks: >0 while the arm swing anim plays.
     int handSwingTicks_ = 0;
+    // Java getHandSwingDuration result for the current swing (haste/
+    // fatigue modify it).
+    int handSwingDuration_ = 6;
     // Java PlayerEntity.lastAttackedTicks (steady-clock equivalent).
     std::chrono::steady_clock::time_point lastAttackTime_{};
     bool hasAttacked_ = false;
@@ -98,6 +115,7 @@ private:
     float lastReportedYaw_ = 0.0f;
     float lastReportedPitch_ = 0.0f;
     bool lastReportedOnGround_ = false;
+    std::function<int(int enchId)> equipmentEnchantProvider_;
     int ticksSincePositionPacket_ = 0;
     // Diagnostic: total movement packets handed to the network layer.
     std::uint64_t movementPacketsSent_ = 0;

@@ -15,6 +15,9 @@ public:
     int getArmorSlot() const override { return slot_; }
     int getArmorPoints() const override { return protection_; }
     float getArmorToughness() const override { return toughness_; }
+    // Java ArmorItem.use: right-click equips into the preferred slot
+    // when it's empty (FAIL when occupied).
+    ActionResult use(ItemUsageContext& context) override;
 
 private:
     int slot_ = -1;

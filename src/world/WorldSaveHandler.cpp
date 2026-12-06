@@ -198,6 +198,28 @@ public:
                 position.dimension = value;
             } else if (type == 9 && name == "Inventory") {
                 if (!readInventory(position.inventory)) return false;
+            } else if (type == 9 && name == "ActiveEffects") {
+                if (!readActiveEffects(position.activeEffects)) return false;
+            } else if (type == 5 && name == "Health") {
+                if (!readFloat(position.health)) return false;
+            } else if (type == 2 && name == "Air") {
+                std::int16_t value = 0;
+                if (!readShort(value)) return false;
+                position.air = value;
+            } else if (type == 2 && name == "Fire") {
+                std::int16_t value = 0;
+                if (!readShort(value)) return false;
+                position.fireTicks = value;
+            } else if (type == 5 && name == "AbsorptionAmount") {
+                if (!readFloat(position.absorptionAmount)) return false;
+            } else if (type == 1 && name == "foodLevel") {
+                std::uint8_t value = 0;
+                if (!readByte(value)) return false;
+                position.foodLevel = value;
+            } else if (type == 5 && name == "Saturation") {
+                if (!readFloat(position.saturation)) return false;
+            } else if (type == 5 && name == "foodExhaustionLevel") {
+                if (!readFloat(position.foodExhaustionLevel)) return false;
             } else if (!skipPayload(type)) {
                 return false;
             }
@@ -554,6 +576,45 @@ private:
             }
             if (childType != 0) return false;
             if (item.slot >= 0 && item.count > 0) items.push_back(item);
+        }
+        return true;
+    }
+
+    // Java player NBT "ActiveEffects": list of compounds {Id,Amplifier,
+    // Duration,ShowParticles,ShowIcon}.
+    bool readActiveEffects(std::vector<SavedStatusEffect>& effects) {
+        std::uint8_t elementType = 0;
+        std::int32_t length = 0;
+        if (!readByte(elementType) || !readInt(length) ||
+            length < 0 || length > 256) {
+            return false;
+        }
+        for (int i = 0; i < length; ++i) {
+            if (elementType != 10) {
+                if (!skipPayload(elementType)) return false;
+                continue;
+            }
+            SavedStatusEffect effect;
+            std::uint8_t childType = 0;
+            while (readByte(childType) && childType != 0) {
+                std::string field;
+                if (!readString(field)) return false;
+                if (childType == 1 && field == "Id") {
+                    std::uint8_t value = 0;
+                    if (!readByte(value)) return false;
+                    effect.id = value;
+                } else if (childType == 1 && field == "Amplifier") {
+                    std::uint8_t value = 0;
+                    if (!readByte(value)) return false;
+                    effect.amplifier = value;
+                } else if (childType == 3 && field == "Duration") {
+                    if (!readInt(effect.durationTicks)) return false;
+                } else if (!skipPayload(childType)) {
+                    return false;
+                }
+            }
+            if (childType != 0) return false;
+            effects.push_back(effect);
         }
         return true;
     }
@@ -991,9 +1052,9 @@ void writePlayerNbt(NbtWriter& writer, const std::string& playerUuid,
     writer.tag(5, "FallDistance");
     writer.floatValue(0.0f);
     writer.tag(2, "Fire");
-    writer.shortValue(-1);
+    writer.shortValue(static_cast<std::int16_t>(position.fireTicks));
     writer.tag(2, "Air");
-    writer.shortValue(300);
+    writer.shortValue(static_cast<std::int16_t>(position.air));
     writer.tag(1, "OnGround");
     writer.byte(position.onGround ? 1 : 0);
     writer.tag(3, "Dimension");
@@ -1003,9 +1064,35 @@ void writePlayerNbt(NbtWriter& writer, const std::string& playerUuid,
     writer.tag(3, "PortalCooldown");
     writer.intValue(0);
     writer.tag(5, "AbsorptionAmount");
-    writer.floatValue(0.0f);
+    writer.floatValue(position.absorptionAmount);
     writer.tag(5, "Health");
-    writer.floatValue(20.0f);
+    writer.floatValue(position.health);
+    // Java food NBT: foodLevel byte, Saturation + foodExhaustionLevel floats.
+    writer.tag(1, "foodLevel");
+    writer.byte(static_cast<std::uint8_t>(
+        std::clamp(position.foodLevel, 0, 20)));
+    writer.tag(5, "Saturation");
+    writer.floatValue(position.saturation);
+    writer.tag(5, "foodExhaustionLevel");
+    writer.floatValue(position.foodExhaustionLevel);
+    // Java ActiveEffects: list of compounds {Id,Amplifier,Duration,
+    // ShowParticles,ShowIcon}.
+    writer.tag(9, "ActiveEffects");
+    writer.byte(10);
+    writer.intValue(static_cast<std::int32_t>(position.activeEffects.size()));
+    for (const SavedStatusEffect& e : position.activeEffects) {
+        writer.tag(1, "Id");
+        writer.byte(static_cast<std::uint8_t>(e.id));
+        writer.tag(1, "Amplifier");
+        writer.byte(static_cast<std::uint8_t>(e.amplifier));
+        writer.tag(3, "Duration");
+        writer.intValue(e.durationTicks);
+        writer.tag(1, "ShowParticles");
+        writer.byte(1);
+        writer.tag(1, "ShowIcon");
+        writer.byte(1);
+        writer.endCompound();
+    }
     writer.tag(2, "HurtTime");
     writer.shortValue(0);
     writer.tag(2, "DeathTime");

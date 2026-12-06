@@ -84,9 +84,10 @@ struct SafeSpawnPoint {
 };
 
 // Port of Java ServerWorld.init() + OverworldDimension.getTopSpawningBlockPosition:
-// scan columns in expanding rings around the origin for dry land whose surface
-// is natural ground, with two passable blocks above for the player's body.
-SafeSpawnPoint findSafeSpawnPoint(const network::WorldSnapshot& snapshot) {
+// scan columns in expanding rings around the spawn point for dry land whose
+// surface is natural ground, with two passable blocks above for the player's body.
+SafeSpawnPoint findSafeSpawnPoint(const network::WorldSnapshot& snapshot,
+                                  int centerX, int centerZ) {
     SafeSpawnPoint result;
     if (!snapshot.isValid()) return result;
 
@@ -119,7 +120,11 @@ SafeSpawnPoint findSafeSpawnPoint(const network::WorldSnapshot& snapshot) {
         for (int y = topSolid + 1; y < topY; ++y) {
             if (defAt(worldX, y, worldZ).fluid) return -1;
         }
-        for (int y = topSolid; y > minY; --y) {
+        // Surface material sits within a few blocks of the heightmap —
+        // bounding the walk keeps the scan on the surface instead of
+        // descending through cover into caves.
+        const int floor = std::max(minY + 1, topSolid - 8);
+        for (int y = topSolid; y >= floor; --y) {
             const auto& def = defAt(worldX, y, worldZ);
             if (!def.solid || def.fluid) continue;
             if (requireGroundLike && !groundLike(def)) continue;
@@ -144,8 +149,8 @@ SafeSpawnPoint findSafeSpawnPoint(const network::WorldSnapshot& snapshot) {
             for (int dx = -ring; dx <= ring && !result.found; ++dx) {
                 for (int dz = -ring; dz <= ring && !result.found; ++dz) {
                     if (std::max(std::abs(dx), std::abs(dz)) != ring) continue;
-                    const int wx = clampX(dx);
-                    const int wz = clampZ(dz);
+                    const int wx = clampX(centerX + dx);
+                    const int wz = clampZ(centerZ + dz);
                     const int feetY = columnSpawnY(wx, wz, requireGroundLike);
                     if (feetY < 0) continue;
                     result.x = wx;
@@ -153,6 +158,59 @@ SafeSpawnPoint findSafeSpawnPoint(const network::WorldSnapshot& snapshot) {
                     result.z = wz;
                     result.found = true;
                 }
+            }
+        }
+    }
+    return result;
+}
+
+// New-world spawn search with no fixed range: spiral chunk offsets outward
+// from the spawn chunk like Java ServerWorld.init, but keep expanding until
+// a safe column exists. Chunks whose biome map is entirely ocean/river are
+// rejected cheaply before paying for block generation, so even a spawn
+// inside a huge ocean keeps scanning until it reaches land.
+SafeSpawnPoint findSafeSpawnPointStreaming(
+    world::WorldSaveHandler& saveHandler, std::int64_t worldSeed,
+    int centerChunkX, int centerChunkZ, world::Dimension dimension) {
+    SafeSpawnPoint result;
+    for (int radius = 0; radius <= 256 && !result.found; ++radius) {
+        for (int dx = -radius; dx <= radius && !result.found; ++dx) {
+            for (int dz = -radius; dz <= radius; ++dz) {
+                if (std::max(std::abs(dx), std::abs(dz)) != radius) continue;
+                const int cx = centerChunkX + dx;
+                const int cz = centerChunkZ + dz;
+
+                const auto biomes = world::ChunkSerializer::generateBiomeMap(
+                    worldSeed, cx * 16, cz * 16, 16, 16);
+                bool allWater = biomes.size() == 256;
+                for (std::uint8_t raw : biomes) {
+                    const std::string& name =
+                        world::gen::BiomeRegistry::fromRawId(raw).name;
+                    if (name.find("ocean") == std::string::npos &&
+                        name.find("river") == std::string::npos) {
+                        allWater = false;
+                        break;
+                    }
+                }
+                if (allWater) continue;
+
+                network::WorldSnapshot chunkSnap;
+                chunkSnap.originX = cx * 16;
+                chunkSnap.originZ = cz * 16;
+                chunkSnap.minY = 0;
+                chunkSnap.width = 16;
+                chunkSnap.depth = 16;
+                chunkSnap.height = 256;
+                chunkSnap.blocks.assign(
+                    static_cast<std::size_t>(16) * 16 * 256, 0);
+                chunkSnap.biomes.assign(256, 0);
+                if (!saveHandler.loadOrGenerateChunks(
+                        chunkSnap, worldSeed, cx, cz, 0, false, {}, dimension))
+                    continue;
+
+                const SafeSpawnPoint hit = findSafeSpawnPoint(
+                    chunkSnap, cx * 16 + 8, cz * 16 + 8);
+                if (hit.found) result = hit;
             }
         }
     }
@@ -767,11 +825,19 @@ void MinecraftClient::showInGameScreen(Render::Window& window,
         return;
     }
 
-	// Java ServerWorld.init(): a new world picks a safe surface spawn near the
-	// origin instead of the fixed fallback position. Only applies to the
-	// Overworld — Nether players keep their saved position.
-	if (!hasWorldMetadata && playerDimension == world::Dimension::Overworld) {
-		const SafeSpawnPoint safeSpawn = findSafeSpawnPoint(snapshot);
+	// Java ServerPlayerEntity.method_14245(): a player with no saved
+	// position (first join) spawns at a safe surface column near the world
+	// spawn — ServerWorld.init picked that spawn the same way for new
+	// worlds. Only the Overworld has sky-light spawn logic; Nether/End
+	// players keep their saved position.
+	if (!hasSavedPosition && playerDimension == world::Dimension::Overworld) {
+		// Spiral outward from the spawn chunk, generating chunks on demand,
+		// until a safe dry-land column is found — no fixed scan range.
+		const SafeSpawnPoint safeSpawn = findSafeSpawnPointStreaming(
+			*saveHandler, worldSeed,
+			static_cast<int>(std::floor(spawnX / 16.0)),
+			static_cast<int>(std::floor(spawnZ / 16.0)),
+			playerDimension);
 		if (safeSpawn.found) {
 			spawnX = safeSpawn.x;
 			spawnY = safeSpawn.y;

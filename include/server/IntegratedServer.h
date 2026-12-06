@@ -10,8 +10,10 @@
 #include "inventory/PlayerInventory.h"
 #include "entity/PassiveAnimalEntity.h"
 #include "entity/ItemEntity.h"
+#include "server/DragonFight.h"
 #include "item/Item.h"
 #include "village/VillagerData.h"
+#include "effect/StatusEffect.h"
 
 #include <array>
 #include <atomic>
@@ -100,6 +102,33 @@ private:
     void respawnPlayer();
     // Java LivingEntity.baseTick: drowning air supply + suffocation damage.
     void tickPlayerVitals();
+    // Java LivingEntity.tickStatusEffects + StatusEffect.applyUpdateEffect:
+    // ticks the player's active status effects (durations, regeneration,
+    // poison/wither, hunger drain, absorption/health-boost bookkeeping)
+    // and pushes StatusEffectsS2CPacket when the list changes.
+    void tickStatusEffects();
+    // Java EffectCommand (/effect give|clear) for the executing player.
+    // Instant effects (instant_health, instant_damage, saturation) apply
+    // once and return true without persisting. durationTicks < 0 = infinite.
+    bool applyPlayerEffect(effect::Id id, int amplifier, int durationTicks,
+                           std::string& outMessage);
+    bool clearPlayerEffect(effect::Id id);
+    effect::EffectList playerEffectsSnapshot();
+    // Pushes the full StatusEffectsS2CPacket when effectsDirty_ is set.
+    void sendEffectsUpdate();
+    // Java DamageSource category for enchantment protection: each
+    // ProtectionEnchantment.Type only reduces its matching source
+    // (PROTECTION counts vs everything; the typed ones are 2x/3x their
+    // level — feather falling is lvl*3 vs falls).
+    enum class PlayerDamageKind {
+        kGeneric, kFall, kFire, kExplosion, kProjectile
+    };
+    // Java LivingEntity.applyDamage pipeline for the player: armor ->
+    // resistance -> absorption -> health. Call with playerStateMutex_
+    // held; returns the health actually lost (0 for creative/spectator).
+    float damagePlayerLocked(float amount, bool useArmor = true,
+                             bool useResistance = true,
+                             PlayerDamageKind kind = PlayerDamageKind::kGeneric);
     // Java ServerLevel.tickTime: advances the Overworld day/night cycle
     // (worldAge + timeOfDay) and pushes WorldTimeUpdateS2CPacket.
     void tickWorldTime();
@@ -115,6 +144,13 @@ private:
     void sendExperienceUpdate();
     static int nextLevelExperience(int level);
     void sendInventorySync();
+    // Java EnchantmentHelper.onUserDamaged / ThornsEnchantment: rolls the
+    // thorns reflect against `attackerId` (-1 = none) and wears the
+    // thorns armor piece. Caller must hold animalsMutex_.
+    void triggerThorns(int attackerId);
+    // Java FrostWalkerEnchantment.freezeWater: freezes surface water
+    // around the player's feet into frosted ice (melt scheduled).
+    void applyFrostWalker(double x, double y, double z);
     // Java PlayerEntity.attack(entity): computes attack-cooldown progress
     // from the held item's attack speed, weapon/enchantment damage,
     // crits, knockback, sweep attacks and fire aspect, then applies it.
@@ -126,13 +162,24 @@ private:
     void sendBlockUpdate(int x, int y, int z, std::uint16_t blockState,
                          ::world::Dimension dimension);
     // Java: LivingEntity.applyArmorToDamage — shared by vitals/fall damage.
-    float reduceDamageByArmor(float damage);
+    float reduceDamageByArmor(float damage,
+                              PlayerDamageKind kind = PlayerDamageKind::kGeneric);
+    // Java LivingEntity.damageArmor / PlayerInventory.damageArmor: raw
+    // (pre-reduction) damage wears each armor piece by amount/4 (min 1)
+    // with per-point UNBREAKING rolls (armor bypasses the roll 60% of
+    // the time). Call with playerStateMutex_ held; sends an inventory
+    // sync when a piece changed or broke.
+    void wearArmor(float amount);
     // Java: loot drops spawn ItemEntity objects (entity::ItemEntity,
     // registered as "minecraft:item") that fall, sit on the ground, and are
     // picked up by players walking over them.
     void dropItemStack(int itemId, int count, double x, double y, double z);
-    void dropBlockLoot(std::uint16_t blockState, double x, double y, double z);
-    void dropEntityLoot(const std::string& entityName, double x, double y, double z);
+    // `tool` is the held stack used to break the block (silk touch /
+    // fortune); `looting` is the attacker's looting level for mob drops.
+    void dropBlockLoot(std::uint16_t blockState, double x, double y, double z,
+                       const inventory::ItemStack* tool = nullptr);
+    void dropEntityLoot(const std::string& entityName, double x, double y,
+                        double z, int lootingLevel = 0);
     // Java World.createExplosion: destroys blocks in the blast radius
     // without drops (Explosion.DestructionType.DESTROY), applies knockback
     // + damage to the player, and sends ExplosionS2CPacket so the client
@@ -339,11 +386,44 @@ private:
     // EnderDragonFight.generateNewEndGateway: pops one shuffled index and
     // places EndGatewayFeature at radius 96, y=75 (one per dragon kill).
     void generateEndGateway();
-    // Per-tick EnderDragonEntity substitute: orbits the origin like
-    // Java's circling flight phase, with EnderDragonEntity's crystal
-    // healing (nearest crystal within 32 blocks, +1 HP per 10 ticks).
+    // Per-tick EnderDragonEntity substitute: delegates to the dragon's
+    // EnderDragonBrain (Java PhaseManager port — orbit/strafe/charge/
+    // landing/sitting/dying phases, crystal healing, breath clouds).
     void tickEnderDragon(std::int32_t entityId,
                          entity::PassiveAnimalEntity& dragon);
+    server::EnderDragonBrain& dragonMindFor(
+        std::int32_t entityId, entity::PassiveAnimalEntity& dragon);
+    // Java EnderDragonEntity.damagePart routing: applies the brain's
+    // phase/damage rules for dragon hits (melee, explosion, sweep).
+    // Returns the dragon.damage() result for knockback/death handling.
+    bool damageDragonEntity(std::int32_t entityId,
+                            entity::PassiveAnimalEntity& dragon,
+                            float amount,
+                            server::EnderDragonBrain::DamageKind kind,
+                            double hitX, double hitY, double hitZ);
+    // Java EnderDragonFight.crystalDestroyed: notifies the dragon's
+    // brain when any EnderCrystalEntity dies (any damage source).
+    void notifyCrystalDestroyed(std::int32_t crystalId,
+                                double x, double y, double z);
+    // DragonFightHooks bound once (lazily) for EnderDragonBrain ticks.
+    const server::DragonFightHooks& dragonHooks();
+    // Dragon-breath area-effect clouds (Java AreaEffectCloudEntity):
+    // spawned by SITTING_FLAMING and dragon_fireball impacts; they deal
+    // Instant Damage to the player standing inside while active.
+    struct DragonBreathCloud {
+        int id = 0;
+        double x = 0.0, y = 0.0, z = 0.0;
+        float radius = 1.0f;
+        float radiusGrowth = 0.0f;
+        int age = 0;
+        int waitTime = 20;      // Java AreaEffectCloudEntity.waitTime
+        int duration = 200;     // Java AreaEffectCloudEntity.duration
+        float damage = 3.0f;    // Instant Damage: 6<<amp, *0.5 proximity
+    };
+    int spawnDragonBreathCloud(double x, double y, double z, float radius,
+                               float radiusGrowth, int duration, float damage);
+    void removeDragonBreathCloud(int id);
+    void tickDragonBreathClouds();
     // Java BlazeEntity attack: every ~2s a blaze near the player lobs a
     // small fireball (entity::FireballEntity) at them.
     void tickBlazeAttack(std::int32_t entityId,
@@ -360,6 +440,19 @@ private:
     // Nether respawn point: safe surface column near the origin, computed
     // lazily like Java's per-dimension spawn search.
     void ensureNetherSpawn();
+    // Java ServerWorld.init / PlayerManager.respawnPlayer: finds a safe
+    // standable position near a spawn point — dry land with headroom —
+    // then lifts the player box out of any remaining collision like
+    // Java's `while (!doesNotCollide && y < 255) y++` loop. Used for
+    // world spawn and every respawn so players never materialize inside
+    // terrain.
+    void findSafeSpawnPosition(world::ServerWorld* world,
+                               double& x, double& y, double& z);
+    // Feet-Y of the highest standable surface column at (x,z), or -1.
+    // requireGround restricts to natural surface blocks (Java's biome
+    // top-material check); the fallback pass accepts any solid ground.
+    int safeSpawnColumnY(world::ServerWorld* world, int x, int z,
+                         bool requireGround);
     // Re-send entity spawn packets for the dimension the player just
     // entered (client cleared its entity lists on the dimension swap).
     void resendEntitiesForDimension(::world::Dimension dimension);
@@ -431,6 +524,15 @@ private:
     // Java: LivingEntity food stats — health/food/saturation synced via
     // HealthUpdateS2CPacket. Guarded by playerStateMutex_.
     item::PlayerVitals playerVitals_;
+    // Java LivingEntity.activeStatusEffects + absorptionAmount. Guarded
+    // by playerStateMutex_; absorptionBonus_/maxHealthBonus_ track the
+    // attribute contributions so expiry can subtract exactly what the
+    // effect granted.
+    effect::EffectList playerEffects_;
+    float absorptionAmount_ = 0.0f;
+    float absorptionBonus_ = 0.0f;
+    float maxHealthBonus_ = 0.0f;
+    bool effectsDirty_ = false;
     // Java PlayerEntity experience fields (experienceProgress is a
     // fraction of the current level's requirement). Guarded by
     // playerStateMutex_.
@@ -485,6 +587,12 @@ private:
     bool vitalsSyncInit_ = false;
     int suffocateTicks_ = 0;
     int hazardTicks_ = 0;
+    // Java Entity.fireTicks: ticks remaining while burning (>0), 0 = out.
+    // Ignition from fire/lava blocks, extinguished by water; synced to the
+    // client through StatusEffectsS2CPacket for the fire overlay.
+    int playerFireTicks_ = 0;
+    // Conduit-aura rescan counter (Java ConduitBlockEntity tick).
+    int conduitScanTicks_ = 0;
     std::mutex inventoryMutex_;
     // Last inventory state pushed to the client; sendInventorySync diffs
     // against this so a stack change sends one slot packet instead of all
@@ -518,25 +626,17 @@ private:
         ::world::Dimension dimension = ::world::Dimension::Overworld;
     };
     std::deque<PendingProjectile> pendingProjectiles_;
-    // EnderDragonFight per-dragon state: orbit phase plus a simple
-    // orbit/dive attack cycle (Java's strafe/charge phases simplified).
-    struct DragonFightState {
-        double angle = 0.0;      // orbit phase, radians
-        int mode = 0;            // 0 = orbit, 1 = dive, 2 = perch on fountain
-        int modeTicks = 0;
-        int cooldown = 0;
-        double sx = 0, sy = 0, sz = 0;   // position where the dive began
-        double tx = 0, ty = 0, tz = 0;   // dive target (player pos)
-        bool hitPlayer = false;          // dive contact damage applied
-        double perchY = 0.0;             // fountain-top height while perched
-        // Java EnderDragonEntity.connectedCrystal / heal timer: the
-        // nearest living crystal within 32 blocks rescanned every 10
-        // ticks; while connected the dragon heals 1 HP per 10 ticks.
-        std::int32_t crystalId = -1;
-        int crystalScan = 0;
-        int healTicks = 0;
-    };
-    std::unordered_map<std::int32_t, DragonFightState> dragonFight_;
+    // EnderDragonFight per-dragon phase brains (Java PhaseManager),
+    // keyed by entity id. Created at fight spawn or lazily on first tick.
+    std::unordered_map<std::int32_t, std::unique_ptr<server::EnderDragonBrain>>
+        dragonMinds_;
+    server::DragonFightHooks dragonHooks_;
+    bool dragonHooksInit_ = false;
+    std::deque<DragonBreathCloud> dragonBreathClouds_;
+    int nextDragonCloudId_ = 1;
+    // Java EnderDragonFight.previouslyKilled: first dragon kill drops
+    // 12000 XP, respawned dragons only 500.
+    bool dragonKilledBefore_ = false;
     // Y of the 0,0 fountain floor block (Java exitPortalLocation), set by
     // generateEndFountain; used to seat the dragon egg on top after a kill.
     int endFountainPosY_ = -1;

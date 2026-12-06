@@ -2,6 +2,9 @@
 
 #include "block/Blocks.h"
 #include "client/ClientPlayerEntity.h"
+#include "client/StatusEffects.h"
+#include "effect/StatusEffect.h"
+#include "enchantment/Enchantment.h"
 #include "inventory/ItemRegistry.h"
 #include "inventory/PlayerInventory.h"
 #include "item/Item.h"
@@ -563,10 +566,46 @@ void ClientPlayerInteractionManager::updateBlockBreakingProgress() {
     const block::BlockDefinition& definition = block::Blocks::fromRawId(blockId);
     const inventory::ItemStack heldItem = inventory_->getMainHandStack();
     const item::Item* heldTool = inventory::ItemRegistry::itemForId(heldItem.item);
-    // Java PlayerEntity.getBlockBreakingSpeed: item mining speed, then /5
-    // while airborne (water/enchant/status modifiers are not modelled here).
+    // Java PlayerEntity.getBlockBreakingSpeed: tool speed, then EFFICIENCY
+    // adds level^2+1 when the tool is effective (f > 1), /5 in water
+    // unless AQUA_AFFINITY, /5 while airborne.
     float blockBreakingSpeed =
         heldTool ? heldTool->getMiningSpeed(definition) : 1.0f;
+    if (blockBreakingSpeed > 1.0f && !heldItem.isEmpty()) {
+        const int efficiency =
+            enchantment::effectiveLevel(heldItem, enchantment::EFFICIENCY);
+        if (efficiency > 0) blockBreakingSpeed += efficiency * efficiency + 1;
+    }
+    // Java PlayerEntity.getBlockBreakingSpeed status modifiers: HASTE
+    // multiplies by 1 + 0.2*(amp+1); MINING_FATIGUE by the per-level
+    // table {0.3, 0.09, 0.0027, 8.1e-4}.
+    {
+        // Java StatusEffectUtil.getHasteAmplifier: max of HASTE and
+        // CONDUIT_POWER amplifiers — conduit power counts as haste.
+        const int hasteAmp = std::max(
+            ::client::StatusEffects::amplifier(effect::Id::HASTE),
+            ::client::StatusEffects::amplifier(effect::Id::CONDUIT_POWER));
+        const int fatigueAmp =
+            ::client::StatusEffects::amplifier(effect::Id::MINING_FATIGUE);
+        if (hasteAmp >= 0)
+            blockBreakingSpeed *= 1.0f + 0.2f * (hasteAmp + 1);
+        if (fatigueAmp >= 0) {
+            static const float kFatigue[] = {0.3f, 0.09f, 0.0027f, 8.1e-4f};
+            blockBreakingSpeed *= kFatigue[std::min(fatigueAmp, 3)];
+        }
+    }
+    // Java: isInFluid(WATER) && !hasAquaAffinity -> /5. Aqua affinity is
+    // checked on the armor (helmet) like EnchantmentHelper.getEquipmentLevel.
+    bool aquaAffinity = false;
+    if (inventory_) {
+        for (const auto& stack : inventory_->armor) {
+            if (enchantment::effectiveLevel(stack, enchantment::AQUA_AFFINITY) > 0) {
+                aquaAffinity = true;
+                break;
+            }
+        }
+    }
+    if (player_.isInWater() && !aquaAffinity) blockBreakingSpeed /= 5.0f;
     if (!player_.isOnGround()) blockBreakingSpeed /= 5.0f;
     // Java PlayerEntity.isUsingEffectiveTool: Material.canBreakByHand() or the
     // held stack being effective on the block chooses the 30/100 divisor.

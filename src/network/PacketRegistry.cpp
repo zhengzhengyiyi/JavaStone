@@ -57,6 +57,7 @@
 #include "network/packet/SetEnchantingSlotC2SPacket.h"
 #include "network/packet/EnchantItemC2SPacket.h"
 #include "network/packet/BookUpdateC2SPacket.h"
+#include "network/packet/StatusEffectsS2CPacket.h"
 
 namespace network {
 
@@ -235,6 +236,12 @@ void initializePacketRegistry() {
     registry.registerPacket(NetworkState::PLAY, NetworkSide::CLIENTBOUND, 0x91,
         []() -> std::unique_ptr<Packet> {
             return std::make_unique<packet::s2c::play::OpenWrittenBookS2CPacket>();
+        });
+
+    // Private C++ extension: status-effect list sync (/effect, clouds).
+    registry.registerPacket(NetworkState::PLAY, NetworkSide::CLIENTBOUND, 0x92,
+        []() -> std::unique_ptr<Packet> {
+            return std::make_unique<packet::s2c::play::StatusEffectsS2CPacket>();
         });
 
     // Java CooldownUpdateS2CPacket — real protocol id 0x17.

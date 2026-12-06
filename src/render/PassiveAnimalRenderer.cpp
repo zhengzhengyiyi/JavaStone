@@ -392,6 +392,7 @@ PassiveAnimalRenderer::ModelBatch& PassiveAnimalRenderer::batchFor(const EntityM
 
 void PassiveAnimalRenderer::render(const std::array<float, 16>& viewProjection,
                                    double cameraX, double cameraY, double cameraZ,
+                                   float cameraYaw,
                                    const std::vector<std::shared_ptr<entity::PassiveAnimalEntity>>& animals) {
     if (!program_ || !textures_ || animals.empty()) {
         dragonPartBoxes_.clear();
@@ -406,14 +407,17 @@ void PassiveAnimalRenderer::render(const std::array<float, 16>& viewProjection,
     std::vector<const entity::PassiveAnimalEntity*> dragons;
     std::vector<const entity::PassiveAnimalEntity*> crystals;
     std::vector<const entity::PassiveAnimalEntity*> fireballs;
+    std::vector<const entity::PassiveAnimalEntity*> burning;
     for (const auto& animal : animals) {
         const auto* type = animal ? animal->getType() : nullptr;
         if (!type) continue;
+        if (animal->isOnFire()) burning.push_back(animal.get());
         if (type->identifier == "minecraft:ender_dragon") {
             dragons.push_back(animal.get());
         } else if (type->identifier == "minecraft:ender_crystal") {
             crystals.push_back(animal.get());
-        } else if (type->identifier == "minecraft:small_fireball") {
+        } else if (type->identifier == "minecraft:small_fireball" ||
+                   type->identifier == "minecraft:dragon_fireball") {
             fireballs.push_back(animal.get());
         }
     }
@@ -422,7 +426,8 @@ void PassiveAnimalRenderer::render(const std::array<float, 16>& viewProjection,
         const auto* type = animal->getType();
         if (!type || type->identifier == "minecraft:ender_dragon" ||
             type->identifier == "minecraft:ender_crystal" ||
-            type->identifier == "minecraft:small_fireball") continue;
+            type->identifier == "minecraft:small_fireball" ||
+            type->identifier == "minecraft:dragon_fireball") continue;
         const std::string_view modelId = type->model.empty()
             ? std::string_view(type->identifier) : std::string_view(type->model);
         const EntityModel* model = EntityModels::forModelId(modelId);
@@ -577,6 +582,8 @@ void PassiveAnimalRenderer::render(const std::array<float, 16>& viewProjection,
             renderFireball(*fireball, viewProjection, cameraX, cameraY, cameraZ);
         }
     }
+    renderEntityFire(burning, viewProjection, cameraX, cameraY, cameraZ,
+                     cameraYaw);
     glDisable(GL_BLEND);
     glBindVertexArray(0);
     ShaderProgram::stopUsing();
@@ -897,6 +904,153 @@ void PassiveAnimalRenderer::renderFireball(
     glDrawArraysInstanced(GL_TRIANGLES, 0,
         static_cast<GLsizei>(fxVertices_.size() / 9), 1);
     glDepthMask(GL_TRUE);
+    (void)viewProjection;
+}
+
+// Literal port of Java EntityRenderer.renderEntityOnFire
+// (minecraftsource/net/minecraft/client/render/entity/EntityRenderer.java:114).
+// Geometry is built in entity-local space:
+//   T(entity) * S(g) * R_y(-cameraYaw) * T(0,0,-0.3+int(j)*0.02)
+// then a stack of quads that shrink 0.9x and rise 0.45 per layer,
+// alternating fire_0/fire_1 sprites with a U-flip every other pair.
+void PassiveAnimalRenderer::renderEntityFire(
+    const std::vector<const entity::PassiveAnimalEntity*>& burning,
+    const std::array<float, 16>& viewProjection,
+    double cameraX, double cameraY, double cameraZ,
+    float cameraYaw) {
+    fxVertices_.clear();
+    std::vector<float> oddVertices;
+    if (burning.empty()) return;
+
+    // The fire strips are 32-frame animations (fire_0.png.mcmeta /
+    // fire_1.png.mcmeta, frame size 16x16, frametime 1 tick = 20 fps).
+    // Java's Sprite uploads one frame at a time, so getMinV/getMaxV
+    // span a SINGLE 16px frame — not the whole strip. Map the current
+    // frame's band into our row-flipped V space: frame f occupies PNG
+    // rows [16f,16f+16), i.e. GL v in [(31-f)/32, (32-f)/32].
+    const double animTicks = std::chrono::duration<double>(
+        std::chrono::steady_clock::now().time_since_epoch()).count() * 20.0;
+    const int animPos = static_cast<int>(std::floor(animTicks));
+    // fire_0's mcmeta plays frames [16..31,0..15]; fire_1 is sequential.
+    const int frame0 = (animPos + 16) % 32;
+    const int frame1 = ((animPos % 32) + 32) % 32;
+    const float vBot0 = (31 - frame0) / 32.0f, vTop0 = (32 - frame0) / 32.0f;
+    const float vBot1 = (31 - frame1) / 32.0f, vTop1 = (32 - frame1) / 32.0f;
+
+    constexpr double pi = 3.14159265358979323846;
+    const double theta = -static_cast<double>(cameraYaw) * pi / 180.0;
+    const double ct = std::cos(theta);
+    const double st = std::sin(theta);
+
+    // local -> camera-relative world position, Java transform order:
+    // translate z by pull, rotate about Y, scale by g, add entity pos.
+    auto toWorld = [&](double lx, double ly, double lz,
+                       double g, double pullZ,
+                       double ex, double ey, double ez,
+                       double out[3]) {
+        const double pz = lz + pullZ;
+        const double rx = lx * ct + pz * st;
+        const double rz = -lx * st + pz * ct;
+        out[0] = ex + rx * g - cameraX;
+        out[1] = ey + ly * g - cameraY;
+        out[2] = ez + rz * g - cameraZ;
+    };
+    auto emitLayer = [&](std::vector<float>& verts, const double p[4][3],
+                         const float uvs[4][2]) {
+        const int tris[6] = {0, 1, 2, 0, 2, 3};
+        for (int i : tris) {
+            verts.push_back(static_cast<float>(p[i][0]));
+            verts.push_back(static_cast<float>(p[i][1]));
+            verts.push_back(static_cast<float>(p[i][2]));
+            verts.push_back(uvs[i][0]);
+            verts.push_back(uvs[i][1]);
+            verts.push_back(-1.0f);
+            verts.push_back(0.0f);
+            verts.push_back(0.0f);
+            verts.push_back(0.0f);
+        }
+    };
+
+    for (const auto* animal : burning) {
+        if (!animal || animal->isDead() || !animal->isOnFire()) continue;
+        const Math::Box box = animal->getBoundingBox();
+        const double ex = animal->getX();
+        const double ey = animal->getY();
+        const double ez = animal->getZ();
+        const double g = (box.x2 - box.x1) * 1.4;
+        const double height = box.y2 - box.y1;
+        if (g <= 1.0e-4 || height <= 1.0e-4) continue;
+        double j = height / g;
+        double k = ey - box.y1;
+        const double pullZ = -0.3 + static_cast<int>(j) * 0.02;
+        double h = 0.5;
+        double l = 0.0;
+        int m = 0;
+        while (j > 0.0) {
+            // Java: m%2 picks the sprite, m/2%2==0 swaps U.
+            const bool flipU = (m / 2) % 2 == 0;
+            const float uRight = flipU ? 0.0f : 1.0f;
+            const float uLeft = flipU ? 1.0f : 0.0f;
+            // Quad corners in local space (Java vertex order):
+            // bottom verts sample the image bottom (v=0 after our
+            // row-flipped upload), top verts v=1.
+            const double lc[4][3] = {
+                { h,    -k,     l},
+                {-h,    -k,     l},
+                {-h, 1.4 - k,    l},
+                { h,  1.4 - k,    l},
+            };
+            const bool evenLayer = (m % 2) == 0;
+            const float vBot = evenLayer ? vBot0 : vBot1;
+            const float vTop = evenLayer ? vTop0 : vTop1;
+            const float uvs[4][2] = {
+                {uRight, vBot}, {uLeft, vBot},
+                {uLeft, vTop},  {uRight, vTop},
+            };
+            double p[4][3];
+            for (int c = 0; c < 4; ++c) {
+                toWorld(lc[c][0], lc[c][1], lc[c][2], g, pullZ,
+                        ex, ey, ez, p[c]);
+            }
+            auto& verts = evenLayer ? fxVertices_ : oddVertices;
+            emitLayer(verts, p, uvs);
+            j -= 0.45;
+            k -= 0.45;
+            h *= 0.9;
+            l += 0.03;
+            ++m;
+        }
+    }
+
+    auto drawBatch = [&](std::vector<float>& verts, const char* tex) {
+        if (verts.empty()) return;
+        if (!textures_->getTexture(tex)) textures_->loadTexture(tex);
+        glBindBuffer(GL_ARRAY_BUFFER, dragonVertexBuffer_);
+        glBufferData(GL_ARRAY_BUFFER,
+            static_cast<GLsizeiptr>(verts.size() * sizeof(float)),
+            verts.data(), GL_STREAM_DRAW);
+        setVertexAttribs();
+        const float instance[8] = {0.0f, 0.0f, 0.0f, 0.0f,
+                                   0.0f, 0.0f, 0.0f, -1.0f};
+        glBindBuffer(GL_ARRAY_BUFFER, instanceBuffer_);
+        glBufferData(GL_ARRAY_BUFFER, sizeof(instance), instance,
+                     GL_STREAM_DRAW);
+        setInstanceAttribs();
+        glDepthMask(GL_FALSE);
+        textures_->bindTexture(tex);
+        if (const auto* bound = textures_->getTexture(tex)) {
+            glBindTexture(GL_TEXTURE_2D, bound->getId());
+            glGenerateMipmap(GL_TEXTURE_2D);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER,
+                            GL_LINEAR_MIPMAP_LINEAR);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+        }
+        glDrawArraysInstanced(GL_TRIANGLES, 0,
+            static_cast<GLsizei>(verts.size() / 9), 1);
+        glDepthMask(GL_TRUE);
+    };
+    drawBatch(fxVertices_, "minecraft/textures/block/fire_0.png");
+    drawBatch(oddVertices, "minecraft/textures/block/fire_1.png");
     (void)viewProjection;
 }
 

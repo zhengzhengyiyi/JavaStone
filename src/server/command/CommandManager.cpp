@@ -1,5 +1,6 @@
 #include "server/command/CommandManager.h"
 #include "server/command/ClearCommand.h"
+#include "server/command/EffectCommand.h"
 #include "server/command/SummonCommand.h"
 #include "util/Logger.h"
 
@@ -75,6 +76,13 @@ void CommandManager::init() {
         },
         [](const std::string& command, int cursorPos, const CommandSource& source) {
             return DifficultyCommand::suggest(command, cursorPos, source);
+        }});
+    commands.push_back({"effect", {"effects"}, "Applies or removes status effects",
+        [](const CommandSource& source, const std::vector<std::string>& arguments) {
+            return EffectCommand::execute(source, arguments);
+        },
+        [](const std::string& command, int cursorPos, const CommandSource& source) {
+            return EffectCommand::suggest(command, cursorPos, source);
         }});
 }
 

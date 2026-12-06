@@ -1,10 +1,14 @@
 #include "client/ClientPlayerEntity.h"
 #include "client/IntegratedClient.h"
+#include "client/StatusEffects.h"
+#include "effect/StatusEffect.h"
+#include "enchantment/Enchantment.h"
 
 #include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <utility>
+#include "util/Logger.h"
 
 namespace client {
 
@@ -35,13 +39,28 @@ bool ClientPlayerEntity::isOnGround() const { return onGround_; }
 float ClientPlayerEntity::getLimbAngle() const { return limbAngle_; }
 float ClientPlayerEntity::getLimbDistance() const { return limbDistance_; }
 
-// Java LivingEntity.swingHand: starts the arm-swing animation.
-void ClientPlayerEntity::swingHand() { handSwingTicks_ = 8; }
+// Java LivingEntity.swingHand + getHandSwingDuration: HASTE (or
+// CONDUIT_POWER via StatusEffectUtil.hasHaste) shortens the swing to
+// 6-(1+amp) ticks, MINING_FATIGUE lengthens it to 6+(1+amp)*2.
+void ClientPlayerEntity::swingHand() {
+    const int hasteAmp = std::max(
+        ::client::StatusEffects::amplifier(effect::Id::HASTE),
+        ::client::StatusEffects::amplifier(effect::Id::CONDUIT_POWER));
+    const int fatigueAmp =
+        ::client::StatusEffects::amplifier(effect::Id::MINING_FATIGUE);
+    int duration = 6;
+    if (hasteAmp >= 0) duration = 6 - (1 + hasteAmp);
+    else if (fatigueAmp >= 0) duration = 6 + (1 + fatigueAmp) * 2;
+    handSwingDuration_ = std::max(1, duration);
+    handSwingTicks_ = handSwingDuration_;
+}
 // Same progress curve the renderer used when the counter lived in the
 // screen: 0 at swing start rising toward 1 as the ticks run out.
 float ClientPlayerEntity::getHandSwingProgress() const {
     return handSwingTicks_ > 0
-        ? 1.0f - static_cast<float>(handSwingTicks_) / 8.0f : 0.0f;
+        ? 1.0f - static_cast<float>(handSwingTicks_) /
+                   static_cast<float>(handSwingDuration_)
+        : 0.0f;
 }
 
 void ClientPlayerEntity::noteAttack() {
@@ -92,10 +111,14 @@ void ClientPlayerEntity::tickMovement(const ClientWorld& world) {
     // which re-jumps on every landing so holding space auto-hops. The old
     // !wasOnGround_ edge meant space did nothing while standing still.
     // Java LivingEntity.jump SETS velocity.y = jumpVelocity unconditionally
-    // (setVelocity(x, f, z)) — it does not max() with the current vy. The
-    // jump boost effect would raise f; we have no status effects.
+    // (setVelocity(x, f, z)) — it does not max() with the current vy.
+    // Java: JUMP_BOOST adds 0.1 * (amplifier+1) to the jump velocity.
+    const int jumpBoostAmp =
+        ::client::StatusEffects::amplifier(effect::Id::JUMP_BOOST);
+    const double jumpVelocity = kJumpVelocity +
+        (jumpBoostAmp >= 0 ? 0.1 * (jumpBoostAmp + 1) : 0.0);
     if (jumpDown_ && onGround_) {
-        velocity_.y = kJumpVelocity;
+        velocity_.y = jumpVelocity;
         // Add sprint momentum when jumping (matching Java lines 1544-1547)
         if (sprintToggled_) {
             const double yawRadians = yaw_ * (M_PI / 180.0);
@@ -178,6 +201,7 @@ void ClientPlayerEntity::tickMovement(const ClientWorld& world) {
     // weaker acceleration than land/air, and creative flight is exempt.
     const bool inWater = !(creative_ && creativeFlying_) &&
                          world.isTouchingWater(getBoundingBox());
+    inWater_ = inWater;
 
     const bool wasOnGround = onGround_;
     // p = slipperiness of the block below feet (Java BlockPos at y1-1).
@@ -212,15 +236,54 @@ void ClientPlayerEntity::tickMovement(const ClientWorld& world) {
     // physics, so ANY deviation — faster OR slower — desyncs our predicted
     // position from theirs and gets flagged. kSpeedScale stays 1.0.
     constexpr double kSpeedScale = 1.0;
+    // Java StatusEffects MOVEMENT_SPEED attribute modifiers (MULTIPLY_TOTAL):
+    // SPEED +20%/level, SLOWNESS -15%/level, summed inside one factor.
+    // Only scales the ground movementSpeed attribute (method_18802) —
+    // air control stays the flat 0.02 like vanilla.
+    float speedEffectFactor = 1.0f;
+    {
+        const int speedAmp =
+            ::client::StatusEffects::amplifier(effect::Id::SPEED);
+        const int slowAmp =
+            ::client::StatusEffects::amplifier(effect::Id::SLOWNESS);
+        if (speedAmp >= 0) speedEffectFactor += 0.2f * (speedAmp + 1);
+        if (slowAmp >= 0) speedEffectFactor -= 0.15f * (slowAmp + 1);
+        speedEffectFactor = std::max(0.0f, speedEffectFactor);
+        if (speedEffectFactor != 1.0f) {
+            static bool fxLogged = false;
+            if (!fxLogged) {
+                fxLogged = true;
+                ::util::Logger::info("Fx", "client speed factor=" +
+                    std::to_string(speedEffectFactor));
+            }
+        }
+    }
+    // Java LivingEntity.travel water branch: DEPTH_STRIDER (max level
+    // across armor, capped at 3, halved while airborne) blends the XZ
+    // drag f toward 0.54600006 and acceleration g toward movementSpeed;
+    // DOLPHINS_GRACE then pins f to 0.96.
+    double waterDragXZ = isSprinting ? kWaterSprintDrag : kWaterDrag;
     double acceleration;
     if (inWater) {
-        acceleration = kWaterMoveAcceleration;
+        float depthStrider = static_cast<float>(
+            equipmentEnchantLevel(static_cast<int>(enchantment::DEPTH_STRIDER)));
+        depthStrider = std::min(depthStrider, 3.0f);
+        if (!wasOnGround) depthStrider *= 0.5f;
+        double waterAccel = kWaterMoveAcceleration;
+        if (depthStrider > 0.0f) {
+            const double blend = depthStrider / 3.0;
+            waterDragXZ += (0.54600006 - waterDragXZ) * blend;
+            waterAccel += (kMovementSpeed - waterAccel) * blend;
+        }
+        if (::client::StatusEffects::has(effect::Id::DOLPHINS_GRACE))
+            waterDragXZ = 0.96;
+        acceleration = waterAccel;
     } else if (wasOnGround) {
         // Java method_18802 is float math: movementSpeed(float attr) *
         // (0.21600002f / p^3). Replicate the float rounding exactly.
         const float speedF = static_cast<float>(
             kMovementSpeed * (isSprinting ? kSprintSpeedMultiplier : 1.0) *
-            kSpeedScale);
+            kSpeedScale * speedEffectFactor);
         acceleration = static_cast<double>(
             speedF * (0.21600002f / (pF * pF * pF)));
     } else {
@@ -291,14 +354,14 @@ void ClientPlayerEntity::tickMovement(const ClientWorld& world) {
                 (bounds.z1 + bounds.z2) * 0.5))) {
             velocity_.y += kSwimUpVelocity;
         }
-        // Java travel water branch: velocity *= (f, 0.8, f) where f is 0.9
-        // while sprinting and 0.8 otherwise; non-sprinters sink slowly.
+        // Java travel water branch: velocity *= (f, 0.8, f) where f is
+        // 0.9 sprint / 0.8 walk — depth strider and dolphins grace were
+        // already blended into waterDragXZ above.
         // Java ClientPlayerEntity: sneaking while touching water calls
         // method_6093 — a steady -0.04/tick descent.
         if (sneakDown_) velocity_.y -= 0.04;
-        const double waterDrag = isSprinting ? kWaterSprintDrag : kWaterDrag;
-        velocity_.x *= waterDrag;
-        velocity_.z *= waterDrag;
+        velocity_.x *= waterDragXZ;
+        velocity_.z *= waterDragXZ;
         velocity_.y *= kWaterVerticalDrag;
         if (!isSprinting) velocity_.y -= kWaterSinkSpeed;
     } else {
@@ -312,16 +375,30 @@ void ClientPlayerEntity::tickMovement(const ClientWorld& world) {
         // accelerate normally. The reset value must stay < 0 —
         // ClientWorld::move only reports onGround when the downward move
         // is blocked by collision. Creative flight is exempt.
-        if (!(creative_ && creativeFlying_)) {
+        // Java LivingEntity.travel: SLOW_FALLING drops gravity to 0.01
+        // while descending; LEVITATION replaces gravity with a spring
+        // toward 0.05*(amp+1) upward velocity (fallDistance reset there
+        // too — the server mirrors it for fall damage).
+        const int levitationAmp =
+            ::client::StatusEffects::amplifier(effect::Id::LEVITATION);
+        const bool slowFalling =
+            ::client::StatusEffects::has(effect::Id::SLOW_FALLING);
+        if (creative_ && creativeFlying_) {
+            if (movement.verticalCollision) velocity_.y = 0.0;
+        } else if (levitationAmp >= 0) {
+            const double target = 0.05 * (levitationAmp + 1);
+            velocity_.y = (velocity_.y + (target - velocity_.y) * 0.2) *
+                          kAirDrag;
+        } else {
+            const double gravity =
+                (slowFalling && velocity_.y <= 0.0) ? 0.01 : kGravity;
             if (onGround_) {
-                velocity_.y = -kGravity * kAirDrag;
+                velocity_.y = -gravity * kAirDrag;
             } else if (world.isGroundBlockLoaded(getBoundingBox())) {
-                velocity_.y = (velocity_.y - kGravity) * kAirDrag;
+                velocity_.y = (velocity_.y - gravity) * kAirDrag;
             } else {
                 velocity_.y = (y_ > 0.0 ? -0.1 : 0.0) * kAirDrag;
             }
-        } else if (movement.verticalCollision) {
-            velocity_.y = 0.0;
         }
     }
 

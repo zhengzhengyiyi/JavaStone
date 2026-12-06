@@ -13,6 +13,10 @@ struct EnvironmentState {
     float rainLevel = 0.0f;
     float thunderLevel = 0.0f;
     int dimension = 0; // world::Dimension ordinal
+    // Night-vision status effect strength (0..1): when > 0 the sky
+    // ambient is raised to at least this value, like Java's lightmap
+    // boost while NIGHT_VISION is active.
+    float nightVision = 0.0f;
 
     // 0..1 daylight factor: 1 at noon, ~0 at midnight, 0.5 at dawn/dusk.
     // Mirrors the shape of Java's sky-angle brightness curve.
@@ -26,10 +30,15 @@ struct EnvironmentState {
     // factor). Floors above zero so nights stay readable, dims under
     // rain/thunder like Java's getRainGradient darkening.
     float skyAmbient() const {
-        if (dimension == 1) return 0.10f;  // Nether: no sky
-        if (dimension == 2) return 0.06f;  // End: near dark
-        float ambient = 0.10f + 0.90f * daylight();
-        ambient *= 1.0f - 0.45f * rainLevel - 0.25f * thunderLevel;
+        float ambient;
+        if (dimension == 1) ambient = 0.10f;  // Nether: no sky
+        else if (dimension == 2) ambient = 0.06f;  // End: near dark
+        else {
+            ambient = 0.10f + 0.90f * daylight();
+            ambient *= 1.0f - 0.45f * rainLevel - 0.25f * thunderLevel;
+        }
+        // Night vision raises the ambient floor in every dimension.
+        ambient = std::max(ambient, nightVision);
         return std::max(0.03f, ambient);
     }
 

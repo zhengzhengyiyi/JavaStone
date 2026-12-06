@@ -79,13 +79,23 @@ util::Registry<EntityTypeDefinition>& EntityTypes::registry() {
             {"minecraft:small_fireball", PassiveAnimalKind::PIG, "Small Fireball",
              Category::Monster, Group::None,
              0.5f, 0.5f, 1.0f, false, true, "small_fireball"});
+        // Java DRAGON_FIREBALL — the Ender Dragon's strafe projectile.
+        // Same FireballEntity flight; 6 damage + lingering breath cloud
+        // on impact (see FireballEntity::onImpact).
+        reg.registerObject("minecraft:dragon_fireball",
+            {"minecraft:dragon_fireball", PassiveAnimalKind::PIG, "Dragon Fireball",
+             Category::Monster, Group::None,
+             0.5f, 0.5f, 1.0f, false, true, "dragon_fireball"});
         // Java ENDER_DRAGON — the End boss. SpawnGroup::None: it only
         // exists through the EnderDragonFight spawn, never naturally.
         // 200 HP like Java; fire-immune and flying.
+        // Java ENDER_DRAGON — setDimensions(16, 8); attacks in Java
+        // target the dragon's part entities, approximated here by the
+        // full-size bounding box.
         reg.registerObject("minecraft:ender_dragon",
             {"minecraft:ender_dragon", PassiveAnimalKind::COW, "Ender Dragon",
              Category::Monster, Group::None,
-             8.0f, 5.0f, 200.0f, true, true, "ender_dragon"});
+             16.0f, 8.0f, 200.0f, true, true, "ender_dragon"});
         // Java END_CRYSTAL — decorative End crystal atop guarded spikes;
         // damageable like Java (crystals are attackable entities).
         reg.registerObject("minecraft:ender_crystal",

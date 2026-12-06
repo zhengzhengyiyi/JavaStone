@@ -27,6 +27,8 @@
 #include "network/packet/EntityVariantS2CPacket.h"
 #include "network/packet/ResourcePackSendS2CPacket.h"
 #include "network/packet/MapUpdateS2CPacket.h"
+#include "network/packet/StatusEffectsS2CPacket.h"
+#include "client/StatusEffects.h"
 #include "network/packet/KeepAliveC2SPacket.h"
 #include "network/packet/AdvancementTabC2SPacket.h"
 #include "inventory/PlayerInventory.h"
@@ -231,6 +233,22 @@ void ClientPlayNetworkHandler::handlePacket(const ::network::Packet& packet) {
         auto response = std::make_shared<::network::packet::c2s::play::KeepAliveC2SPacket>();
         response->id = keepAlive->id;
         sendPacket(response);
+    } else if (auto effects = dynamic_cast<const ::network::packet::s2c::play::StatusEffectsS2CPacket*>(&packet)) {
+        // Private extension: replace the whole client-side effect list.
+        std::vector<::client::StatusEffects::Entry> entries;
+        entries.reserve(effects->effects.size());
+        for (const auto& e : effects->effects) {
+            const auto id = static_cast<effect::Id>(e.id);
+            if (!effect::name(id).empty() && effect::name(id) != "unknown") {
+                entries.push_back({id, static_cast<int>(e.amplifier),
+                                   e.durationTicks, e.maxDurationTicks});
+            }
+        }
+        ::client::StatusEffects::set(entries, effects->absorptionHearts,
+                                     effects->fireTicks, effects->useHand,
+                                     effects->useTicksLeft);
+        ::util::Logger::info("Fx", "client received " +
+            std::to_string(entries.size()) + " effects");
     } else if (auto resourcePack = dynamic_cast<const ::network::packet::s2c::play::ResourcePackSendS2CPacket*>(&packet)) {
         // Java opens a confirmation screen; we have no pack downloader, so
         // answer DECLINED like pressing "No" — servers that enforce packs
@@ -267,6 +285,9 @@ void ClientPlayNetworkHandler::flushInputBuffer() {
 }
 
 void ClientPlayNetworkHandler::onGameJoin(const ::network::packet::s2c::play::GameJoinS2CPacket& packet) {
+    // Fresh world session — drop any effects left over from a previous
+    // connection until the server pushes its own StatusEffectsS2CPacket.
+    ::client::StatusEffects::clear();
     if (gameJoinCallback_) gameJoinCallback_(packet);
     if (vanillaJavaProtocol_) {
         // Java ClientPlayNetworkHandler.onGameJoin sends the client brand on

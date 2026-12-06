@@ -1,11 +1,21 @@
 #pragma once
 
 #include "item/Item.h"
+#include "effect/StatusEffect.h"
 
 #include <optional>
 #include <string>
+#include <vector>
 
 namespace item {
+
+// Java FoodComponent.statusEffect — an effect granted when the food is
+// finished (golden apple -> Absorption + Regeneration).
+struct FoodEffect {
+    effect::Id id = effect::Id::SPEED;
+    int amplifier = 0;
+    int durationTicks = 0;
+};
 
 // Java: FoodItem / the food() item setting — edible items with a
 // FoodComponent (hunger + saturation).
@@ -26,5 +36,8 @@ public:
 // Port of net.minecraft.item.FoodComponents — the vanilla food table.
 // Returns nullopt for non-food items.
 std::optional<FoodComponent> foodComponentFor(const std::string& identifier);
+
+// Status effects granted on finishUsing (empty for most foods).
+const std::vector<FoodEffect>& foodEffectsFor(const std::string& identifier);
 
 } // namespace item

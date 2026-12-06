@@ -5,7 +5,7 @@
 #include <string>
 #include <vector>
 
-namespace inventory { class ItemStack; }
+namespace inventory { class ItemStack; class PlayerInventory; }
 
 namespace enchantment {
 
@@ -136,6 +136,9 @@ void addEnchantment(inventory::ItemStack& stack, int enchId, int level);
 void addStoredEnchantment(inventory::ItemStack& stack, int enchId, int level);
 // Effective level for gameplay: books read StoredEnchantments.
 int effectiveLevel(const inventory::ItemStack& stack, int enchId);
+// Java EnchantmentHelper.getEquipmentLevel: the highest level of `enchId`
+// across the player's armor, main hand and off hand.
+int equipmentLevel(const inventory::PlayerInventory& inv, int enchId);
 
 // Java Enchantment.type — the single EnchantmentTarget category used by
 // creative inventory tabs (ItemGroup.containsEnchantments). Returns a

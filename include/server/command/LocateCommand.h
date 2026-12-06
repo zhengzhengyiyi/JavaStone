@@ -1,5 +1,6 @@
 #pragma once
 
+#include "effect/StatusEffect.h"
 #include "inventory/PlayerInventory.h"
 #include "world/structure/StructureManager.h"
 
@@ -47,6 +48,13 @@ struct CommandSource {
     // 3=hard). Null on the client suggestion path.
     std::function<void(int difficulty)> setDifficulty;
     std::function<int()> getDifficulty;
+    // Status effects (Java /effect give|clear) on the executing player.
+    // applyStatusEffect returns false with outMessage set on failure;
+    // instant effects apply once without persisting. Null on the client
+    // suggestion path.
+    std::function<bool(effect::Id, int amplifier, int durationTicks,
+                       std::string& outMessage)> applyStatusEffect;
+    std::function<bool(effect::Id)> clearStatusEffect;
 };
 
 struct CommandResult {

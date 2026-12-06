@@ -1,5 +1,6 @@
 #include "item/FoodItem.h"
 
+#include "effect/StatusEffect.h"
 #include "inventory/ItemRegistry.h"
 
 #include <unordered_map>
@@ -33,6 +34,7 @@ const std::unordered_map<std::string, FoodComponent>& foodTable() {
         {"minecraft:cooked_rabbit",     food(5, 0.6f, true)},
         {"minecraft:dried_kelp",        food(1, 0.3f, false, false, true)},
         {"minecraft:golden_apple",      food(4, 1.2f, false, true)},
+        {"minecraft:enchanted_golden_apple", food(4, 1.2f, false, true)},
         {"minecraft:golden_carrot",     food(6, 1.2f)},
         {"minecraft:melon_slice",       food(2, 0.3f)},
         {"minecraft:mushroom_stew",     food(6, 0.6f)},
@@ -64,6 +66,40 @@ std::optional<FoodComponent> foodComponentFor(const std::string& identifier) {
     const auto it = foodTable().find(identifier);
     if (it == foodTable().end()) return std::nullopt;
     return it->second;
+}
+
+// Java FoodComponent.statusEffect entries (FoodComponents.java) — applied
+// server-side when finishUsing completes. {effect id, amplifier, ticks}.
+const std::vector<FoodEffect>& foodEffectsFor(const std::string& identifier) {
+    struct Row {
+        const char* id;
+        effect::Id effect;
+        int amplifier;
+        int durationTicks;
+    };
+    static const std::vector<Row> kRows = {
+        // GOLDEN_APPLE: REGENERATION 100t amp1, ABSORPTION 2400t amp0.
+        {"minecraft:golden_apple", effect::Id::REGENERATION, 1, 100},
+        {"minecraft:golden_apple", effect::Id::ABSORPTION, 0, 2400},
+        // ENCHANTED_GOLDEN_APPLE: REGENERATION 400t amp1,
+        // RESISTANCE 6000t amp0, FIRE_RESISTANCE 6000t amp0,
+        // ABSORPTION 2400t amp3.
+        {"minecraft:enchanted_golden_apple", effect::Id::REGENERATION, 1, 400},
+        {"minecraft:enchanted_golden_apple", effect::Id::RESISTANCE, 0, 6000},
+        {"minecraft:enchanted_golden_apple", effect::Id::FIRE_RESISTANCE, 0, 6000},
+        {"minecraft:enchanted_golden_apple", effect::Id::ABSORPTION, 3, 2400},
+    };
+    static const std::vector<FoodEffect> empty;
+    static std::unordered_map<std::string, std::vector<FoodEffect>> byId;
+    static bool built = false;
+    if (!built) {
+        built = true;
+        for (const Row& r : kRows) {
+            byId[r.id].push_back({r.effect, r.amplifier, r.durationTicks});
+        }
+    }
+    const auto it = byId.find(identifier);
+    return it == byId.end() ? empty : it->second;
 }
 
 } // namespace item
