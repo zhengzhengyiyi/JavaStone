@@ -20,12 +20,15 @@ public:
         std::array<inventory::ItemStack, 4> grid;
     };
 
+    using CraftDoneCallback = std::function<void(const std::string& recipeId)>;
+
     InventoryScreen(std::shared_ptr<inventory::PlayerInventory> inventory,
                     SlotChangedCallback onSlotChanged,
                     CloseCallback onClose,
                     SlotClickCallback onSlotClick = {},
                     DropStackCallback onDropStack = {},
-                    CraftState* craftState = nullptr);
+                    CraftState* craftState = nullptr,
+                    CraftDoneCallback onCraftDone = {});
 
 protected:
     void drawBackground(const DrawContext& context) const override;
@@ -42,6 +45,7 @@ private:
     void craft();
 
     CraftState* craftState_ = nullptr;
+    CraftDoneCallback onCraftDone_;
 };
 
 } // namespace Client::Gui::Screens::InGame

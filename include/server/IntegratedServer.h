@@ -6,11 +6,14 @@
 #include "network/InMemoryNetworkBridge.h"
 #include "network/Packet.h"
 #include "world/Dimension.h"
+#include "world/WorldSaveHandler.h"
 #include "world/gen/BiomeRegistry.h"
 #include "inventory/PlayerInventory.h"
 #include "entity/PassiveAnimalEntity.h"
 #include "entity/ItemEntity.h"
 #include "server/DragonFight.h"
+#include "server/advancement/PlayerAdvancements.h"
+#include "server/redstone/RedstoneEngine.h"
 #include "item/Item.h"
 #include "village/VillagerData.h"
 #include "effect/StatusEffect.h"
@@ -25,7 +28,9 @@
 #include <deque>
 #include <limits>
 #include <map>
+#include <unordered_set>
 #include <mutex>
+#include <set>
 #include <thread>
 #include <tuple>
 #include <unordered_map>
@@ -123,12 +128,27 @@ private:
     enum class PlayerDamageKind {
         kGeneric, kFall, kFire, kExplosion, kProjectile
     };
-    // Java LivingEntity.applyDamage pipeline for the player: armor ->
-    // resistance -> absorption -> health. Call with playerStateMutex_
-    // held; returns the health actually lost (0 for creative/spectator).
+    // Java LivingEntity.damage gate + applyDamage pipeline for the
+    // player: hurt-resistant-time i-frames (timeUntilRegen/lastDamage)
+    // then armor -> resistance -> absorption -> health. Call with
+    // playerStateMutex_ held; returns the health actually lost (0 for
+    // creative/spectator).
+    // outOfWorld mirrors DamageSource.isOutOfWorld — lethal void damage
+    // kills outright instead of triggering the totem of undying.
     float damagePlayerLocked(float amount, bool useArmor = true,
                              bool useResistance = true,
-                             PlayerDamageKind kind = PlayerDamageKind::kGeneric);
+                             PlayerDamageKind kind = PlayerDamageKind::kGeneric,
+                             bool outOfWorld = false);
+    // Java LivingEntity.applyDamage: the mitigation pipeline itself,
+    // called by damagePlayerLocked after the i-frame gate. Call with
+    // playerStateMutex_ held.
+    float applyDamageLocked(float amount, bool useArmor,
+                            bool useResistance, PlayerDamageKind kind,
+                            bool outOfWorld);
+    // Java LivingEntity.method_6095 (tryUseTotem): when health reaches 0
+    // a totem in either hand is consumed instead of dying. Call with
+    // playerStateMutex_ held.
+    bool tryUseTotemOfUndying();
     // Java ServerLevel.tickTime: advances the Overworld day/night cycle
     // (worldAge + timeOfDay) and pushes WorldTimeUpdateS2CPacket.
     void tickWorldTime();
@@ -142,8 +162,68 @@ private:
     // trades, furnace smelting and XP bottles.
     void addExperience(float amount);
     void sendExperienceUpdate();
+
+    // ---- Advancements (Java PlayerAdvancementTracker) ----
+    // Loaded once per handler attach from <world>/advancements/<uuid>.json;
+    // triggers fire from gameplay events; saved on autosave/disconnect.
+    // advancementsMutex_ is recursive because recipe-unlock rewards
+    // re-enter trigger() (Java ServerRecipeBook -> RECIPE_UNLOCKED).
+    void initPlayerAdvancements();
+    void fireAdvancements(const std::string& triggerName,
+                          const server::advancement::TriggerContext& ctx = {});
+    void triggerAdvancementRecipeUnlocked(const std::string& recipeId);
+    // Java ServerPlayerEntity.tick: LOCATION.trigger every 20 ticks.
+    void pollAdvancementLocation();
+    // Java Entity.updateMovement collision checks: ENTER_BLOCK.trigger
+    // when the block at the player's feet changes (water/lava/gateway).
+    void tickAdvancementEnterBlock();
+    // Base TriggerContext (position/dimension/biome/active effects)
+    // shared by the gameplay call sites.
+    server::advancement::TriggerContext advancementContext();
+    // Same as advancementContext() but for callers already holding
+    // playerStateMutex_ (damagePlayerLocked paths) — the public version
+    // would deadlock re-locking the non-recursive mutex.
+    server::advancement::TriggerContext advancementContextLocked();
+    server::advancement::PlayerAdvancements advancements_;
+    std::recursive_mutex advancementsMutex_;
+    std::string advancementWorldDir_;
+    std::string advancementPlayerUuid_;
+    int advancementLocationTicks_ = 0;
+    // Java ServerPlayerEntity.enteredNetherPos (overworld coords recorded
+    // on Nether entry) for the NETHER_TRAVEL distance check.
+    bool netherEntryValid_ = false;
+    double netherEntryX_ = 0.0, netherEntryZ_ = 0.0;
+    // entity_killed_player: last entity that damaged the player (Java
+    // LivingEntity.method_6124 kill credit). Resolved to a type id in the
+    // tick loop once the player is dead.
+    int pendingAttackerId_ = -1;
+    double pendingAttackerX_ = 0.0, pendingAttackerY_ = 0.0,
+           pendingAttackerZ_ = 0.0;
+    // Java ServerPlayerEntity.field_13992/field_13973: position + tick
+    // when LEVITATION was applied; the LEVITATION trigger measures
+    // distance from that point every tick while the effect lasts.
+    bool levitationTracking_ = false;
+    double levitationStartX_ = 0.0, levitationStartY_ = 0.0,
+           levitationStartZ_ = 0.0;
+    // ENTER_BLOCK: last feet-block id seen (canonical registry rawId).
+    int lastEnterBlockId_ = -1;
+    // SUMMONED_ENTITY: entity types spawned since the last tick (Java
+    // fires the trigger inside the spawning entity's code — deferred to
+    // the tick loop here to keep lock ordering simple).
+    std::mutex summonMutex_;
+    std::string pendingSummonedEntity_;
+    // Java ServerRecipeBook.recipes: recipe ids already unlocked, so
+    // RECIPE_UNLOCKED only fires on first unlock. Guarded by
+    // advancementsMutex_.
+    std::unordered_set<std::string> unlockedAdvancementRecipes_;
+
     static int nextLevelExperience(int level);
     void sendInventorySync();
+    // Same as sendInventorySync() but for callers already holding
+    // playerStateMutex_ (damagePlayerLocked paths) — the advancement
+    // context would otherwise re-lock the non-recursive mutex.
+    void sendInventorySyncLocked();
+    void sendInventorySyncImpl(bool playerStateHeld);
     // Java EnchantmentHelper.onUserDamaged / ThornsEnchantment: rolls the
     // thorns reflect against `attackerId` (-1 = none) and wears the
     // thorns armor piece. Caller must hold animalsMutex_.
@@ -178,12 +258,23 @@ private:
     // fortune); `looting` is the attacker's looting level for mob drops.
     void dropBlockLoot(std::uint16_t blockState, double x, double y, double z,
                        const inventory::ItemStack* tool = nullptr);
+    // Pushes the current worldAge/timeOfDay to the client (shared by the
+    // per-tick clock and /time commands).
+    void sendWorldTimeUpdate();
+    // /setblock + /fill world writes. `spec` is "name[prop=val,...]";
+    // mode is 0=replace 1=destroy 2=keep (air cells only). Returns false /
+    // -1 when the name is invalid, the area exceeds Java's 32768-block fill
+    // limit, or positions are unloaded.
+    bool setBlockForCommand(int x, int y, int z, const std::string& spec,
+                            int mode);
+    int fillBlocksForCommand(int x1, int y1, int z1, int x2, int y2, int z2,
+                             const std::string& spec, int mode);
     void dropEntityLoot(const std::string& entityName, double x, double y,
                         double z, int lootingLevel = 0);
     // Java World.createExplosion: destroys blocks in the blast radius
-    // without drops (Explosion.DestructionType.DESTROY), applies knockback
-    // + damage to the player, and sends ExplosionS2CPacket so the client
-    // spawns particles and adds the velocity.
+    // (each drops its loot-table stacks like Explosion.DESTROY), applies
+    // knockback + damage to entities/player, and sends ExplosionS2CPacket
+    // so the client renders the blast.
     void explodeAt(double x, double y, double z, float power);
     void tickDroppedItems();
     // Java MobSpawnerBaseLogic: monster_spawner blocks near the player
@@ -232,6 +323,13 @@ private:
     void savePersistedEntities();
     void loadPersistedEntities();
     bool entitiesLoaded_ = false;
+    // Spawns entities embedded in a just-loaded chunk's NBT "Entities"
+    // list (vanilla 1.14 format — only present in imported saves;
+    // JavaStone writes its own entities to entities/*.mca instead).
+    // Each (dimension, chunkX, chunkZ) is consumed once per session.
+    void spawnImportedChunkEntities(const std::vector<::world::SavedEntity>& entities,
+                                    ::world::Dimension dimension,
+                                    int chunkX, int chunkZ);
 
     // Chest containers: 27-slot inventories keyed by (dimension, x, y, z).
     // Loot tables recorded by worldgen (world::ChestLoot) roll lazily on
@@ -247,7 +345,8 @@ private:
     // CraftingTableContainer. Grid contents return to the player on close.
     void openCrafting(int x, int y, int z);
     void handleSetCraftingSlot(int slot, const inventory::ItemStack& stack);
-    void handleCraftResult(const inventory::ItemStack& carried);
+    void handleCraftResult(const inventory::ItemStack& carried,
+                           const std::string& recipeId = {});
     void handleCloseContainer();
     // Java PlayerEntity.dropSelectedItem (Q key): remove from the held
     // hotbar slot and spawn the item entity.
@@ -323,9 +422,41 @@ private:
     void tickFurnaces();
     void savePersistedFurnaces();
     void loadPersistedFurnaces();
+    void savePersistedBrewing();
+    void loadPersistedBrewing();
     std::mutex furnaceMutex_;
     std::map<std::tuple<int, int, int, int>, FurnaceData> furnaces_;
     std::optional<std::tuple<int, int, int, int>> openFurnaceKey_;
+    // Redstone engine (lever/dust/repeater/piston/... simulation) plus
+    // block-entity inventories for containers that have no GUI of their
+    // own yet (dispenser/dropper/hopper/brewing stand slots).
+    void initRedstoneEngine();
+    void spawnAnimalByType(::world::Dimension dimension,
+                           const std::string& identifier,
+                           double x, double y, double z);
+    std::unique_ptr<server::redstone::RedstoneEngine> redstone_;
+    std::mutex redstoneInvMutex_;
+    std::map<std::tuple<int, int, int, int>, std::vector<inventory::ItemStack>>
+        redstoneInvs_;
+    // Brewing stand block entities (Java BrewingStandBlockEntity +
+    // BrewingStandContainer): slot 0 = ingredient, slots 1-3 = potion
+    // inputs, slot 4 = blaze-powder fuel. brewTime counts to 400 like
+    // Java; each blaze powder fuels 20 brews. Contents are session-only
+    // (same policy as anvils).
+    struct BrewingStandData {
+        std::array<inventory::ItemStack, 5> items{};
+        int brewTime = 0;
+        int fuel = 0;
+        std::array<inventory::ItemStack, 5> syncedItems{};
+        int syncedBrewTime = -1;
+        int syncedFuel = -1;
+        bool syncedValid = false;
+    };
+    void openBrewing(::world::Dimension dimension, int x, int y, int z);
+    void tickBrewingStands();
+    std::mutex brewingMutex_;
+    std::map<std::tuple<int, int, int, int>, BrewingStandData> brewingStands_;
+    std::optional<std::tuple<int, int, int, int>> openBrewingKey_;
     // Anvil block entities (anvil/chipped_anvil/damaged_anvil), keyed
     // like furnaces_. Java AnvilContainer: slots 0/1 are inputs, slot 2
     // is the computed result; levelCost is container property 0.
@@ -431,6 +562,16 @@ private:
                          const entity::ai::AiContext& context);
     // EyeOfEnderItem use(): locate nearest stronghold, spawn homing eye.
     bool throwEyeOfEnder();
+    // EnderPearlItem.use: spawns the thrown-pearl projectile entity.
+    bool throwEnderPearl();
+    // Splash/LingeringPotionItem.use: spawns the thrown potion
+    // projectile carrying the stack's potionType (NBT "Potion").
+    bool throwPotion(const inventory::ItemStack& stack);
+    // ThrownPotionEntity.onHit: apply the potion's effects to the
+    // player (own dimension) and animals within the splash radius.
+    void applyPotionSplash(::world::Dimension dimension, double x,
+                           double y, double z,
+                           const std::string& potionType, bool lingering);
     // Java PortalForcer: find a lit portal near the target position, or
     // build a new obsidian frame portal when none exists.
     std::optional<std::array<int, 3>> findPortalNear(world::ServerWorld& world,
@@ -509,8 +650,8 @@ private:
     // Java ServerLevelData: total world age and the Overworld's
     // time-of-day (0..24000, 0 = 06:00). Advanced once per animalLoop
     // iteration (~20 TPS) and broadcast via WorldTimeUpdateS2CPacket.
-    std::int64_t worldAgeTicks_ = 0;
-    std::int64_t overworldTimeOfDay_ = 0;
+    std::atomic<std::int64_t> worldAgeTicks_{0};
+    std::atomic<std::int64_t> overworldTimeOfDay_{0};
     double playerX_ = 0.0;
     double playerY_ = 0.0;
     double playerZ_ = 0.0;
@@ -533,6 +674,13 @@ private:
     float absorptionBonus_ = 0.0f;
     float maxHealthBonus_ = 0.0f;
     bool effectsDirty_ = false;
+    // Java LivingEntity.timeUntilRegen (the hurt-resistant timer — set
+    // to 20 on every applied hit, counts down once per tick in
+    // tickStatusEffects) and field_6253 lastDamage (raw pre-mitigation
+    // amount of the last hit, for the >10-tick excess-only rule).
+    // Guarded by playerStateMutex_.
+    int hurtResistantTime_ = 0;
+    float lastDamage_ = 0.0f;
     // Java PlayerEntity experience fields (experienceProgress is a
     // fraction of the current level's requirement). Guarded by
     // playerStateMutex_.
@@ -604,6 +752,9 @@ private:
     std::chrono::duration<double> animalTickRemainder_{};
     std::mutex animalsMutex_;
     std::unordered_map<int, std::shared_ptr<entity::PassiveAnimalEntity>> animals_;
+    // (dimension, chunkX, chunkZ) tuples whose embedded NBT entities were
+    // already spawned this session. Guarded by animalsMutex_.
+    std::set<std::tuple<int, int, int>> importedEntityChunks_;
     // Per-spawner spawn delays keyed by (dimension, x, y, z); Java's
     // MobSpawnerBaseLogic spawnDelay (200..800 ticks between activations).
     std::map<std::tuple<int, int, int, int>, int> spawnerDelays_;

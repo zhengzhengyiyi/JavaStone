@@ -99,7 +99,9 @@ const auto kPaneProps = [] {
 
 const auto kButtonProps = [] {
     std::vector<std::pair<std::string, std::vector<std::string>>> p;
-    p.emplace_back("face", std::vector<std::string>{"floor", "wall"});
+    // Java AbstractButtonBlock FACE: floor|wall|ceiling for every button.
+    p.emplace_back("face",
+                   std::vector<std::string>{"floor", "wall", "ceiling"});
     p.emplace_back("facing", kFacings);
     p.emplace_back("powered", kBooleans);
     return p;
@@ -145,6 +147,118 @@ const auto kSpawnerProps = [] {
     p.emplace_back("mob",
                    std::vector<std::string>{
                        "silverfish", "zombie_pigman", "blaze", "enderman"});
+    return p;
+}();
+
+// ---- Redstone component property tables ---------------------------------
+
+const auto kLeverProps = [] {
+    std::vector<std::pair<std::string, std::vector<std::string>>> p;
+    p.emplace_back("face",
+                   std::vector<std::string>{"floor", "wall", "ceiling"});
+    p.emplace_back("facing", kFacings);
+    p.emplace_back("powered", kBooleans);
+    return p;
+}();
+
+const auto kWeightedPlateProps = [] {
+    std::vector<std::pair<std::string, std::vector<std::string>>> p;
+    p.emplace_back("power", rangeStrings(0, 15));
+    return p;
+}();
+
+const auto kWireProps = [] {
+    std::vector<std::pair<std::string, std::vector<std::string>>> p;
+    const std::vector<std::string> kConn = {"none", "side", "up"};
+    p.emplace_back("east", kConn);
+    p.emplace_back("north", kConn);
+    p.emplace_back("south", kConn);
+    p.emplace_back("west", kConn);
+    p.emplace_back("power", rangeStrings(0, 15));
+    return p;
+}();
+
+// Facing for blocks that can point vertically too (pistons, dispensers,
+// hoppers, observers) — Java DirectionProperty.all().
+const auto kAllDirections = [] {
+    return std::vector<std::string>{"north", "south", "east", "west",
+                                    "up", "down"};
+}();
+const auto kAllFacingProps = [] {
+    std::vector<std::pair<std::string, std::vector<std::string>>> p;
+    p.emplace_back("facing", kAllDirections);
+    return p;
+}();
+
+const auto kRepeaterProps = [] {
+    auto p = kHorizontalProps;
+    p.emplace_back("delay", std::vector<std::string>{"1", "2", "3", "4"});
+    p.emplace_back("locked", kBooleans);
+    p.emplace_back("powered", kBooleans);
+    return p;
+}();
+
+const auto kComparatorProps = [] {
+    auto p = kHorizontalProps;
+    p.emplace_back("mode", std::vector<std::string>{"compare", "subtract"});
+    p.emplace_back("powered", kBooleans);
+    return p;
+}();
+
+const auto kObserverProps = [] {
+    auto p = kAllFacingProps;
+    p.emplace_back("powered", kBooleans);
+    return p;
+}();
+
+const auto kPistonProps = [] {
+    auto p = kAllFacingProps;
+    p.emplace_back("extended", kBooleans);
+    return p;
+}();
+
+const auto kPistonHeadProps = [] {
+    auto p = kAllFacingProps;
+    p.emplace_back("short", kBooleans);
+    p.emplace_back("type", std::vector<std::string>{"normal", "sticky"});
+    return p;
+}();
+
+// FacingBlock (dispenser/dropper/hopper) shares the six-direction facing.
+const auto kFacingBlockProps = [] {
+    return kAllFacingProps;
+}();
+
+const auto kLitProps = [] {
+    std::vector<std::pair<std::string, std::vector<std::string>>> p;
+    p.emplace_back("lit", kBooleans);
+    return p;
+}();
+
+const auto kWallTorchLitProps = [] {
+    auto p = kHorizontalProps;
+    p.emplace_back("lit", kBooleans);
+    return p;
+}();
+
+const auto kDaylightProps = [] {
+    std::vector<std::pair<std::string, std::vector<std::string>>> p;
+    p.emplace_back("inverted", kBooleans);
+    return p;
+}();
+
+const auto kTripwireProps = [] {
+    std::vector<std::pair<std::string, std::vector<std::string>>> p;
+    p.emplace_back("attached", kBooleans);
+    for (const char* d : {"east", "north", "south", "west"})
+        p.emplace_back(d, kBooleans);
+    return p;
+}();
+
+const auto kTripwireHookProps = [] {
+    auto p = kHorizontalProps;
+    p.emplace_back("attached", kBooleans);
+    p.emplace_back("powered", kBooleans);
     return p;
 }();
 
@@ -244,6 +358,21 @@ PROPS_TABLE(ButtonBlock, kButtonProps)
 PROPS_TABLE(PressurePlateBlock, kPressurePlateProps)
 PROPS_TABLE(SpawnerBlock, kSpawnerProps)
 PROPS_TABLE(BedBlock, kBedProps)
+PROPS_TABLE(LeverBlock, kLeverProps)
+PROPS_TABLE(WeightedPressurePlateBlock, kWeightedPlateProps)
+PROPS_TABLE(WireBlock, kWireProps)
+PROPS_TABLE(RepeaterBlock, kRepeaterProps)
+PROPS_TABLE(ComparatorBlock, kComparatorProps)
+PROPS_TABLE(ObserverBlock, kObserverProps)
+PROPS_TABLE(PistonBlock, kPistonProps)
+PROPS_TABLE(PistonHeadBlock, kPistonHeadProps)
+PROPS_TABLE(RedstoneTorchBlock, kLitProps)
+PROPS_TABLE(RedstoneWallTorchBlock, kWallTorchLitProps)
+PROPS_TABLE(LitBlock, kLitProps)
+PROPS_TABLE(DaylightDetectorBlock, kDaylightProps)
+PROPS_TABLE(TripwireBlock, kTripwireProps)
+PROPS_TABLE(TripwireHookBlock, kTripwireHookProps)
+PROPS_TABLE(FacingBlock, kFacingBlockProps)
 
 #undef PROPS_TABLE
 
@@ -316,6 +445,42 @@ Properties PaneBlock::rotate(const Properties& props, int quarterTurns) const {
     return rotateConnections(props, quarterTurns & 3);
 }
 
+// Redstone classes: facing rotates like HorizontalBlock; wire rotates its
+// four connection props like walls.
+Properties LeverBlock::rotate(const Properties& props, int quarterTurns) const {
+    return rotateFacing(props, quarterTurns & 3);
+}
+Properties WireBlock::rotate(const Properties& props, int quarterTurns) const {
+    return rotateConnections(props, quarterTurns & 3);
+}
+Properties RepeaterBlock::rotate(const Properties& props, int quarterTurns) const {
+    return rotateFacing(props, quarterTurns & 3);
+}
+Properties ComparatorBlock::rotate(const Properties& props, int quarterTurns) const {
+    return rotateFacing(props, quarterTurns & 3);
+}
+Properties ObserverBlock::rotate(const Properties& props, int quarterTurns) const {
+    return rotateFacing(props, quarterTurns & 3);
+}
+Properties PistonBlock::rotate(const Properties& props, int quarterTurns) const {
+    return rotateFacing(props, quarterTurns & 3);
+}
+Properties PistonHeadBlock::rotate(const Properties& props, int quarterTurns) const {
+    return rotateFacing(props, quarterTurns & 3);
+}
+Properties RedstoneWallTorchBlock::rotate(const Properties& props, int quarterTurns) const {
+    return rotateFacing(props, quarterTurns & 3);
+}
+Properties TripwireBlock::rotate(const Properties& props, int quarterTurns) const {
+    return rotateConnections(props, quarterTurns & 3);
+}
+Properties TripwireHookBlock::rotate(const Properties& props, int quarterTurns) const {
+    return rotateFacing(props, quarterTurns & 3);
+}
+Properties FacingBlock::rotate(const Properties& props, int quarterTurns) const {
+    return rotateFacing(props, quarterTurns & 3);
+}
+
 // ---- Trait defaults (Java AbstractBlock.Settings analog) ---------------
 
 namespace {
@@ -337,6 +502,16 @@ BlockTraits SnowLayerBlock::traits() const { return nonSolid(); }
 BlockTraits CrossPlantBlock::traits() const { return nonSolid(); }
 BlockTraits TallPlantBlock::traits() const { return nonSolid(); }
 BlockTraits DecorBlock::traits() const { return nonSolid(); }
+BlockTraits LeverBlock::traits() const { return nonSolid(); }
+BlockTraits WeightedPressurePlateBlock::traits() const { return nonSolid(); }
+BlockTraits WireBlock::traits() const { return nonSolid(); }
+BlockTraits RepeaterBlock::traits() const { return nonSolid(); }
+BlockTraits ComparatorBlock::traits() const { return nonSolid(); }
+BlockTraits ObserverBlock::traits() const { return nonSolid(); }
+BlockTraits RedstoneTorchBlock::traits() const { return nonSolid(); }
+BlockTraits RedstoneWallTorchBlock::traits() const { return nonSolid(); }
+BlockTraits TripwireBlock::traits() const { return nonSolid(); }
+BlockTraits TripwireHookBlock::traits() const { return nonSolid(); }
 BlockTraits ButtonBlock::traits() const { return nonSolid(); }
 BlockTraits PressurePlateBlock::traits() const { return nonSolid(); }
 BlockTraits TorchBlock::traits() const { return nonSolid(); }
@@ -388,6 +563,21 @@ const BlockClass& pick(const std::string& shortName) {
     static const TorchBlock kTorch;
     static const BedBlock kBed;
     static const SpawnerBlock kSpawner;
+    static const LeverBlock kLever;
+    static const WeightedPressurePlateBlock kWeightedPlate;
+    static const WireBlock kWire;
+    static const RepeaterBlock kRepeater;
+    static const ComparatorBlock kComparator;
+    static const ObserverBlock kObserver;
+    static const PistonBlock kPiston;
+    static const PistonHeadBlock kPistonHead;
+    static const RedstoneTorchBlock kTorchLit;
+    static const RedstoneWallTorchBlock kWallTorchLit;
+    static const LitBlock kLit;
+    static const DaylightDetectorBlock kDaylight;
+    static const TripwireBlock kTripwire;
+    static const TripwireHookBlock kTripwireHook;
+    static const FacingBlock kFacingBlock;
 
     // Air variants must never be solid/occluding — the default class would
     // mark them opaqueCube, which made every face adjacent to cave_air
@@ -400,6 +590,28 @@ const BlockClass& pick(const std::string& shortName) {
         shortName == "mushroom_stem")
         return kMushroom;
     if (shortName == "snow") return kSnow;
+
+    // ---- Redstone components (must precede the generic torch/plate/door
+    // suffix rules below) ----------------------------------------------
+    if (shortName == "lever") return kLever;
+    if (shortName == "light_weighted_pressure_plate" ||
+        shortName == "heavy_weighted_pressure_plate") return kWeightedPlate;
+    if (shortName == "redstone_wire") return kWire;
+    if (shortName == "repeater") return kRepeater;
+    if (shortName == "comparator") return kComparator;
+    if (shortName == "observer") return kObserver;
+    if (shortName == "piston" || shortName == "sticky_piston") return kPiston;
+    if (shortName == "piston_head") return kPistonHead;
+    if (shortName == "redstone_torch") return kTorchLit;
+    if (shortName == "redstone_wall_torch") return kWallTorchLit;
+    if (shortName == "redstone_lamp") return kLit;
+    if (shortName == "daylight_detector") return kDaylight;
+    if (shortName == "tripwire") return kTripwire;
+    if (shortName == "tripwire_hook") return kTripwireHook;
+    if (shortName == "dispenser" || shortName == "dropper" ||
+        shortName == "hopper") return kFacingBlock;
+    if (shortName == "lectern") return kHorizontal;
+
     if (shortName == "rail" || nameEndsWith(shortName, "_rail")) return kRail;
     if (shortName == "wall_torch" || nameEndsWith(shortName, "_wall_torch"))
         return kHorizontal;

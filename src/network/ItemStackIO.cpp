@@ -40,6 +40,7 @@ void writeStackEnchants(PacketByteBuf& buf, const inventory::ItemStack& stack) {
     buf.writeString(stack.bookTitle, 32767);
     buf.writeString(stack.bookAuthor, 32767);
     buf.writeVarInt(stack.bookGeneration);
+    buf.writeString(stack.potionType, 256);
 }
 
 void readStackEnchants(PacketByteBuf& buf, inventory::ItemStack& stack) {
@@ -54,6 +55,7 @@ void readStackEnchants(PacketByteBuf& buf, inventory::ItemStack& stack) {
     stack.bookTitle = buf.readString(32767);
     stack.bookAuthor = buf.readString(32767);
     stack.bookGeneration = buf.readVarInt();
+    stack.potionType = buf.readString(256);
 }
 
 } // namespace network

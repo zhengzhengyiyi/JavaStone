@@ -19,6 +19,7 @@
 #include "network/packet/DropItemStackC2SPacket.h"
 #include "network/packet/RenameItemC2SPacket.h"
 #include "network/packet/BookUpdateC2SPacket.h"
+#include "network/packet/AdvancementTabC2SPacket.h"
 #include "network/packet/MerchantTradeC2SPacket.h"
 #include "network/packet/SetEnchantingSlotC2SPacket.h"
 #include "network/packet/EnchantItemC2SPacket.h"
@@ -54,7 +55,7 @@ public:
     using InventorySlotCallback = std::function<void(int, const inventory::ItemStack&)>;
     using ChestSlotCallback = std::function<void(int, const inventory::ItemStack&)>;
     using CraftingSlotCallback = std::function<void(int, const inventory::ItemStack&)>;
-    using CraftResultCallback = std::function<void(const inventory::ItemStack&)>;
+    using CraftResultCallback = std::function<void(const inventory::ItemStack&, const std::string& recipeId)>;
     using CloseContainerCallback = std::function<void()>;
     using DropItemStackCallback = std::function<void(const inventory::ItemStack&)>;
     using RenameItemCallback = std::function<void(const std::string&)>;
@@ -70,6 +71,9 @@ public:
     using BookUpdateCallback = std::function<void(const inventory::ItemStack&, bool, int, const std::string&)>;
     using RespawnCallback = std::function<void()>;
     using TeleportConfirmCallback = std::function<void(std::int32_t)>;
+    // Java AdvancementTabC2SPacket -> ServerPlayNetworkHandler.
+    // onAdvancementTab: openedTab + tabId ("" for CLOSED_SCREEN).
+    using AdvancementTabCallback = std::function<void(bool, const std::string&)>;
 
     explicit ServerPlayNetworkHandler(SendPacketCallback sendPacket);
 
@@ -100,6 +104,7 @@ public:
     void onSetEnchantingSlot(const ::network::packet::c2s::play::SetEnchantingSlotC2SPacket& packet);
     void onEnchantItem(const ::network::packet::c2s::play::EnchantItemC2SPacket& packet);
     void onBookUpdate(const ::network::packet::c2s::play::BookUpdateC2SPacket& packet);
+    void onAdvancementTab(const ::network::packet::c2s::play::AdvancementTabC2SPacket& packet);
 
     // Outgoing: send messages to client
     void sendChatMessage(const std::string& message);
@@ -136,6 +141,11 @@ public:
     void setBookUpdateCallback(BookUpdateCallback callback);
     void setRespawnCallback(RespawnCallback callback);
     void setTeleportConfirmCallback(TeleportConfirmCallback callback);
+    void setAdvancementTabCallback(AdvancementTabCallback callback);
+    // Fired whenever the effective game mode changes (/gamemode or
+    // setGameModeId) so IntegratedServer can keep saveGameMode_ in sync —
+    // damage/gamemode checks read it, not this handler's gameModeId_.
+    void setGameModeChangedCallback(std::function<void(int)> callback);
 
 private:
     SendPacketCallback sendPacket_;
@@ -161,8 +171,10 @@ private:
     SetEnchantingSlotCallback setEnchantingSlotCallback_;
     EnchantItemCallback enchantItemCallback_;
     BookUpdateCallback bookUpdateCallback_;
+    AdvancementTabCallback advancementTabCallback_;
     RespawnCallback respawnCallback_;
     TeleportConfirmCallback teleportConfirmCallback_;
+    std::function<void(int)> gameModeChangedCallback_;
     double playerX_ = 0.0;
     double playerY_ = 0.0;
     double playerZ_ = 0.0;

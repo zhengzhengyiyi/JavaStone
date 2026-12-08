@@ -436,8 +436,10 @@ bool ChunkSerializer::deserialize(const std::vector<std::uint8_t>& bytes,
             if (section.type != 10) continue;
             const NbtTag* yTag = findTag(section, "Y", 1);
             const NbtTag* paletteTag = findTag(section, "Palette", 9);
+            // Vanilla omits BlockStates for single-entry palettes
+            // (uniform sections) — only require it for multi-entry ones.
             const NbtTag* statesTag = findTag(section, "BlockStates", 12);
-            if (!yTag || !paletteTag || !statesTag || paletteTag->list.empty()) continue;
+            if (!yTag || !paletteTag || paletteTag->list.empty()) continue;
             const int sectionY = static_cast<std::int8_t>(yTag->number);
             if (sectionY < 0 || sectionY >= 16) continue;
 
@@ -461,6 +463,9 @@ bool ChunkSerializer::deserialize(const std::vector<std::uint8_t>& bytes,
                 std::fill_n(chunkBlocks.begin() + sectionY * 4096, 4096, palette.front());
                 continue;
             }
+            // Multi-entry palette without BlockStates is malformed in
+            // vanilla — leave the section as air rather than failing.
+            if (!statesTag) continue;
             const int bits = std::max(4, static_cast<int>(std::ceil(std::log2(static_cast<double>(palette.size())))));
             const int valuesPerLong = 64 / bits;
             if (statesTag->longs.size() < static_cast<std::size_t>((4096 + valuesPerLong - 1) / valuesPerLong)) return false;

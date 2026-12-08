@@ -1,0 +1,1051 @@
+#include "server/IntegratedServer.h"
+#include "server/IntegratedServerInternal.h"
+#include "server/IntegratedServerInternal.h"
+#include "entity/EntityType.h"
+#include "util/text/TextPackage.h"
+#include "entity/EndCrystalEntity.h"
+#include "entity/FireballEntity.h"
+#include "enchantment/Enchantment.h"
+#include "item/Item.h"
+#include "item/FoodItem.h"
+#include "item/PotionBrewing.h"
+#include "util/Logger.h"
+#include "server/command/LocateCommand.h"
+#include "server/command/BlockNames.h"
+#include "block/BlockClass.h"
+#include "network/PacketByteBuf.h"
+#include "network/packet/ChunkDataS2CPacket.h"
+#include "network/packet/BlockUpdateS2CPacket.h"
+#include "network/packet/EntityDamageS2CPacket.h"
+#include "network/packet/EntityDespawnS2CPacket.h"
+#include "network/packet/ContainerSlotUpdateS2CPacket.h"
+#include "network/packet/ContainerPropertyUpdateS2CPacket.h"
+#include "network/packet/SpawnEntityS2CPacket.h"
+#include "network/packet/TeleportEntityS2CPacket.h"
+#include "network/packet/PlayerPositionLookS2CPacket.h"
+#include "network/packet/PlayerInteractItemC2SPacket.h"
+#include "network/packet/UpdateHealthS2CPacket.h"
+#include "network/packet/DroppedItemSpawnS2CPacket.h"
+#include "network/packet/DimensionChangeS2CPacket.h"
+#include "network/packet/BossBarS2CPacket.h"
+#include "network/packet/OpenChestS2CPacket.h"
+#include "network/packet/OpenCraftingTableS2CPacket.h"
+#include "network/packet/OpenEnchantingTableS2CPacket.h"
+#include "network/packet/OpenWrittenBookS2CPacket.h"
+#include "network/packet/CooldownUpdateS2CPacket.h"
+#include "network/packet/CraftingResultS2CPacket.h"
+#include "network/packet/OpenMerchantS2CPacket.h"
+#include "network/packet/ExperienceBarUpdateS2CPacket.h"
+#include "network/packet/EntityVariantS2CPacket.h"
+#include "network/packet/EntityEmoteS2CPacket.h"
+#include "network/packet/StatusEffectsS2CPacket.h"
+#include "network/packet/EntityStatusS2CPacket.h"
+#include "village/PointOfInterest.h"
+#include "network/packet/CraftingCursorS2CPacket.h"
+#include "network/packet/ExplosionS2CPacket.h"
+#include "network/packet/WorldTimeUpdateS2CPacket.h"
+#include "world/ChestLoot.h"
+#include "world/LootTables.h"
+#include "world/RecipeManager.h"
+#include "world/structure/StructureBootstrap.h"
+#include "world/structure/StructureManager.h"
+#include "world/gen/BiomeRegistry.h"
+#include "world/structure/VillageGenerator.h"
+#include "server/command/GameRule.h"
+#include "block/Blocks.h"
+#include "util/Random.h"
+#include "util/math/BlockPos.h"
+#include "world/WorldSaveHandler.h"
+#include "inventory/ItemRegistry.h"
+
+#include <algorithm>
+#include <cmath>
+#include <cstdlib>
+#include <cstring>
+#include <limits>
+#include <random>
+#include <chrono>
+#include <cstdio>
+#include <iostream>
+#include <thread>
+#include <unordered_map>
+#include <unordered_set>
+#include <utility>
+#include <vector>
+
+using namespace ::network::packet::s2c::play;
+
+namespace server {
+
+bool IntegratedServer::handleAnimalAttack(int entityId) {
+    advanceAnimalsToNow();
+
+    // ---- Java PlayerEntity.attack(entity) port ----
+    // Player state needed for cooldown progress, crits and knockback.
+    double playerX = 0.0;
+    double playerY = 0.0;
+    double playerZ = 0.0;
+    float playerYaw = 0.0f;
+    bool onGround = false;
+    double fallDist = 0.0;
+    {
+        std::lock_guard<std::mutex> lock(playerStateMutex_);
+        playerX = playerX_;
+        playerY = playerY_;
+        playerZ = playerZ_;
+        playerYaw = playerYaw_;
+        onGround = playerOnGround_;
+        fallDist = fallDistance_;
+    }
+    const bool sprinting = networkHandler_ && networkHandler_->isSprinting();
+    const bool creative = networkHandler_ && networkHandler_->gameModeId() == 1;
+
+    // Held item + Java attribute totals (ATTACK_DAMAGE/ATTACK_SPEED).
+    inventory::ItemStack held;
+    int heldSlot = -1;
+    {
+        std::lock_guard<std::mutex> lock(inventoryMutex_);
+        heldSlot = playerInventory_.getSelectedSlot();
+        if (heldSlot >= 0 && heldSlot < inventory::PlayerInventory::HOTBAR_SIZE)
+            held = playerInventory_.main[heldSlot];
+    }
+    auto attrs = inventory::combatAttributesForItem(held.item);
+    const int lootingLevel =
+        enchantment::effectiveLevel(held, enchantment::LOOTING);
+    {
+        // Java StatusEffects attribute modifiers: STRENGTH +3 and
+        // WEAKNESS -4 per level on ATTACK_DAMAGE (additive); HASTE and
+        // MINING_FATIGUE scale ATTACK_SPEED by ±10% per level.
+        std::lock_guard<std::mutex> lock(playerStateMutex_);
+        const int strAmp =
+            effect::amplifier(playerEffects_, effect::Id::STRENGTH);
+        const int weakAmp =
+            effect::amplifier(playerEffects_, effect::Id::WEAKNESS);
+        if (strAmp >= 0) attrs.attackDamage += 3.0f * (strAmp + 1);
+        if (weakAmp >= 0) attrs.attackDamage -= 4.0f * (weakAmp + 1);
+        attrs.attackDamage = std::max(0.0f, attrs.attackDamage);
+        const int hasteAmp =
+            effect::amplifier(playerEffects_, effect::Id::HASTE);
+        const int fatigueAmp =
+            effect::amplifier(playerEffects_, effect::Id::MINING_FATIGUE);
+        if (hasteAmp >= 0)
+            attrs.attackSpeed *= 1.0f + 0.1f * (hasteAmp + 1);
+        if (fatigueAmp >= 0)
+            attrs.attackSpeed = std::max(
+                0.0f, attrs.attackSpeed *
+                          (1.0f - 0.1f * (fatigueAmp + 1)));
+    }
+
+    // Java getAttackCooldownProgress(0.5): ticks since last attack over
+    // the item's charge time (20 / attackSpeed ticks).
+    const auto now = std::chrono::steady_clock::now();
+    double elapsedTicks = 1.0e9; // first attack counts as fully charged
+    {
+        std::lock_guard<std::mutex> lock(playerStateMutex_);
+        if (hasAttacked_)
+            elapsedTicks = std::chrono::duration<double>(
+                now - lastAttackTime_).count() * 20.0;
+    }
+    const float chargeTicks = inventory::attackCooldownTicks(attrs);
+    const float h = std::clamp(
+        static_cast<float>((elapsedTicks + 0.5) / chargeTicks), 0.0f, 1.0f);
+    const bool strong = h > 0.9f;
+    const bool sprintKb = sprinting && strong;
+    const bool crit = strong && fallDist > 0.0 && !onGround && !sprinting;
+
+    ::network::packet::s2c::play::EntityDamageS2CPacket response;
+    std::vector<::network::packet::s2c::play::EntityDamageS2CPacket>
+        sweepResponses;
+    std::vector<std::tuple<std::string, double, double, double, float>>
+        sweepDeadLoot;
+    std::string deadAnimalLootName;
+    std::string attackedMobId;
+    float deadMobExperience = 0.0f;
+    float totalDamage = 0.0f;
+    bool sweepHit = false;
+    bool weaponDamaged = false;
+    inventory::ItemStack weaponResult;
+    {
+        std::lock_guard<std::mutex> lock(animalsMutex_);
+        const auto found = animals_.find(entityId);
+        if (found == animals_.end() || found->second->isDead()) {
+            // ::util::Logger::info("Combat", "handleAnimalAttack: entity " + std::to_string(entityId) +
+            //                      (found == animals_.end() ? " not found (" + std::to_string(animals_.size()) + " animals)" : " is dead"));
+            return false;
+        }
+        if (found->second->getDimension() != playerDimension_) return false;
+        auto& animal = *found->second;
+        // Java reaches the target's bounding box, not its origin —
+        // matters for the Ender Dragon whose body extends far past its
+        // position (Java hits its part entities instead).
+        const Math::Box& targetBox = animal.getBoundingBox();
+        const double nx = std::clamp(playerX, targetBox.x1, targetBox.x2);
+        const double ny = std::clamp(playerY, targetBox.y1, targetBox.y2);
+        const double nz = std::clamp(playerZ, targetBox.z1, targetBox.z2);
+        const double ddx = nx - playerX;
+        const double ddy = ny - playerY;
+        const double ddz = nz - playerZ;
+        if (ddx * ddx + ddy * ddy + ddz * ddz >= 36.0) {
+            // ::util::Logger::info("Combat", "handleAnimalAttack: entity " + std::to_string(entityId) + " too far");
+            return false;
+        }
+        // Attack accepted — restart the cooldown meter (Java
+        // resetLastAttackedTicks).
+        {
+            std::lock_guard<std::mutex> plock(playerStateMutex_);
+            lastAttackTime_ = now;
+            hasAttacked_ = true;
+        }
+
+        const auto* type = animal.getType();
+        const std::string mobId = type ? type->identifier : "";
+        attackedMobId = mobId;
+        const auto group = enchantment::mobGroupForId(mobId);
+        // Java: f = ATTACK_DAMAGE * (0.2 + h*h*0.8); g = enchantDamage * h;
+        // crit multiplies f by 1.5; total = f + g.
+        float f = attrs.attackDamage * (0.2f + h * h * 0.8f);
+        const float g = enchantment::attackDamageBonus(held, group) * h;
+        if (crit) f *= 1.5f;
+        totalDamage = f + g;
+        const int kbLevels =
+            enchantment::combatEnchantLevel(held, enchantment::KNOCKBACK) +
+            (sprintKb ? 1 : 0);
+        const int fireAspect =
+            enchantment::combatEnchantLevel(held, enchantment::FIRE_ASPECT);
+        const int sweepLevel =
+            enchantment::combatEnchantLevel(held, enchantment::SWEEPING_EDGE);
+        // Java sweep: strong, grounded, non-crit, non-sprint-knockback hit
+        // with a sword.
+        sweepHit = strong && !crit && !sprintKb && onGround &&
+                   inventory::isSwordItem(held.item);
+        const float yawRad = playerYaw * (3.14159265358979323846f / 180.0f);
+
+        // Java EnderDragonEntity.damagePart: the dragon routes damage
+        // through its phase brain (part approximation, sitting negation,
+        // killing blows divert to DYING at 1 HP).
+        const bool isDragonTarget = mobId == "minecraft:ender_dragon";
+        const bool hitLanded = isDragonTarget
+            ? damageDragonEntity(entityId, animal, totalDamage,
+                                 server::EnderDragonBrain::DamageKind::kMelee,
+                                 playerX, playerY + 1.2, playerZ)
+            : animal.damage(totalDamage);
+        if (hitLanded) {
+            // Java LivingEntity.damage: every damaging hit applies 0.4
+            // knockback radially away from the attacker; PlayerEntity.
+            // attack adds i*0.5 behind the player's facing on top when the
+            // knockback level (enchant + sprint) is > 0.
+            const double bdx = animal.getX() - playerX;
+            const double bdz = animal.getZ() - playerZ;
+            const double bl = std::hypot(bdx, bdz);
+            const double nx = bl > 1e-4 ? bdx / bl : -std::sin(yawRad);
+            const double nz = bl > 1e-4 ? bdz / bl :  std::cos(yawRad);
+            const float kbBonus = kbLevels * 0.5f;
+            animal.applyKnockback(
+                nx * 0.4f - std::sin(yawRad) * kbBonus,
+                std::max(0.4f, kbBonus),
+                nz * 0.4f + std::cos(yawRad) * kbBonus);
+            // Java fire aspect: setOnFireFor(max(1, level*4)) seconds.
+            if (fireAspect > 0)
+                animal.setBurnTicks(std::max(20, fireAspect * 4 * 20));
+            // Java itemStack.postHit: weapons lose durability; unbreaking
+            // gives a 1/(level+1) chance to skip the loss.
+            if (!creative && heldSlot >= 0 &&
+                inventory::itemMaxDamage(held.item) > 0) {
+                const int unb = enchantment::combatEnchantLevel(
+                    held, enchantment::UNBREAKING);
+                bool applyWear = true;
+                if (unb > 0) {
+                    std::mt19937 wearRng(std::random_device{}());
+                    std::uniform_int_distribution<int> wear(0, unb);
+                    applyWear = wear(wearRng) == 0;
+                }
+                if (applyWear) {
+                    weaponResult = held;
+                    ++weaponResult.damage;
+                    const int maxDmg = inventory::itemMaxDamage(held.item);
+                    if (weaponResult.damage >= maxDmg)
+                        weaponResult = inventory::ItemStack{};
+                    weaponDamaged = true;
+                }
+            }
+            // Java sweep attack: every other LivingEntity within 3
+            // blocks of the player takes 1 + sweeping*f damage.
+            if (sweepHit) {
+                const float sweepMult = sweepLevel > 0
+                    ? 1.0f - 1.0f / static_cast<float>(sweepLevel + 1)
+                    : 0.0f;
+                const float sweepDamage = 1.0f + sweepMult * f;
+                for (auto& [otherId, other] : animals_) {
+                    if (otherId == entityId || !other || other->isDead())
+                        continue;
+                    if (other->getDimension() != playerDimension_)
+                        continue;
+                    const double ox = other->getX() - playerX;
+                    const double oy = other->getY() - playerY;
+                    const double oz = other->getZ() - playerZ;
+                    if (ox * ox + oy * oy + oz * oz >= 9.0) continue;
+                    const bool otherIsDragon =
+                        other->getType() &&
+                        other->getType()->identifier == "minecraft:ender_dragon";
+                    if (otherIsDragon
+                            ? !damageDragonEntity(otherId, *other, sweepDamage,
+                                                  server::EnderDragonBrain::
+                                                      DamageKind::kMelee,
+                                                  playerX, playerY + 1.2,
+                                                  playerZ)
+                            : !other->damage(sweepDamage)) continue;
+                    other->applyKnockback(
+                        -std::sin(yawRad) * 0.4, 0.4,
+                        std::cos(yawRad) * 0.4);
+                    ::network::packet::s2c::play::EntityDamageS2CPacket sp;
+                    sp.entityId = otherId;
+                    sp.health = other->getHealth();
+                    sp.dead = other->isDead();
+                    sp.x = other->getX(); sp.y = other->getY(); sp.z = other->getZ();
+                    sp.velocityX = other->getVelocityX();
+                    sp.velocityY = other->getVelocityY();
+                    sp.velocityZ = other->getVelocityZ();
+                    sp.sweep = true;
+                    sp.damage = sweepDamage;
+                    sp.fireTicks = other->getBurnTicks();
+                    sweepResponses.push_back(sp);
+                    if (other->isDead()) {
+                        if (const auto* ot = other->getType())
+                            sweepDeadLoot.emplace_back(
+                                ot->identifier, other->getX(),
+                                other->getY() + 0.5, other->getZ(),
+                                mobExperiencePoints(*ot));
+                    }
+                }
+            }
+        }
+        response.entityId = entityId;
+        response.health = animal.getHealth();
+        response.dead = animal.isDead();
+        response.x = animal.getX();
+        response.y = animal.getY();
+        response.z = animal.getZ();
+        response.velocityX = animal.getVelocityX();
+        response.velocityY = animal.getVelocityY();
+        response.velocityZ = animal.getVelocityZ();
+        response.critical = crit;
+        response.strong = strong;
+        response.sprintKnockback = sprintKb;
+        response.damage = totalDamage;
+        response.fireTicks = animal.getBurnTicks();
+        if (animal.isDead()) {
+            if (const auto* type = animal.getType()) {
+                deadAnimalLootName = type->identifier;
+                deadMobExperience = mobExperiencePoints(*type);
+            }
+            // Java EnderDragonFight.crystalDestroyed is handled in the
+            // dead-entity sweep (covers every damage source).
+        } else {
+            // Java EndermanEntity: blinks to a nearby safe spot when hurt.
+            const auto* hurtType = animal.getType();
+            if (hurtType && hurtType->identifier == "minecraft:enderman" &&
+                serverWorld_) {
+                std::mt19937 blinkRng(std::random_device{}());
+                std::uniform_real_distribution<double> offset(-8.0, 8.0);
+                std::uniform_real_distribution<double> lift(-2.0, 4.0);
+                const Math::Box bounds = animal.getBoundingBox();
+                const double halfWidth = (bounds.x2 - bounds.x1) * 0.5;
+                const double height = bounds.y2 - bounds.y1;
+                for (int attempt = 0; attempt < 8; ++attempt) {
+                    const double nx = animal.getX() + offset(blinkRng);
+                    const double ny = animal.getY() + lift(blinkRng);
+                    const double nz = animal.getZ() + offset(blinkRng);
+                    const Math::Box box(nx - halfWidth, ny, nz - halfWidth,
+                                        nx + halfWidth, ny + height, nz + halfWidth);
+                    if (serverWorld_->collides(box)) continue;
+                    if (serverWorld_->getBlock(static_cast<int>(std::floor(nx)),
+                                               static_cast<int>(std::floor(ny)) - 1,
+                                               static_cast<int>(std::floor(nz))) == 0)
+                        continue;
+                    animal.setPosition(nx, ny, nz, animal.getYaw(), animal.getPitch());
+                    animal.resetMotion();
+                    break;
+                }
+            }
+        }
+    }
+    {
+        std::lock_guard<std::mutex> sendLock(networkSendMutex_);
+        networkHandler_->sendPacket(std::make_shared<::network::packet::s2c::play::EntityDamageS2CPacket>(response));
+        for (const auto& sp : sweepResponses)
+            networkHandler_->sendPacket(
+                std::make_shared<::network::packet::s2c::play::EntityDamageS2CPacket>(sp));
+    }
+    for (const auto& [name, x, y, z, xp] : sweepDeadLoot) {
+        dropEntityLoot(name, x, y, z, lootingLevel);
+        if (xp > 0.0f) addExperience(xp);
+    }
+    if (weaponDamaged && heldSlot >= 0) {
+        {
+            std::lock_guard<std::mutex> lock(inventoryMutex_);
+            playerInventory_.setSlotByIndex(heldSlot, weaponResult);
+        }
+        // sendInventorySync locks inventoryMutex_ itself — call unlocked.
+        sendInventorySync();
+    }
+    if (response.dead && !deadAnimalLootName.empty()) {
+        // Java: LivingEntity.dropLoot -> entity loot table.
+        dropEntityLoot(deadAnimalLootName, response.x, response.y + 0.5, response.z,
+                       lootingLevel);
+        // Java: killing a mob drops XP orbs worth experiencePoints —
+        // awarded directly (no orb entity in this codebase).
+        if (deadMobExperience > 0.0f) addExperience(deadMobExperience);
+    }
+    // Java LivingEntity.damage -> PLAYER_HURT_ENTITY (every damaging hit)
+    // and PLAYER_KILLED_ENTITY per kill (primary target + sweep victims).
+    {
+        server::advancement::TriggerContext ctx = advancementContext();
+        ctx.entityType = attackedMobId;
+        ctx.entityDx = response.x - ctx.x;
+        ctx.entityDy = response.y - ctx.y;
+        ctx.entityDz = response.z - ctx.z;
+        {
+            std::lock_guard<std::mutex> lock(animalsMutex_);
+            if (const auto it = animals_.find(entityId); it != animals_.end())
+                ctx.entityDimension = ::world::dimensionName(
+                    it->second->getDimension());
+        }
+        fireAdvancements("player_hurt_entity", ctx);
+        if (response.dead && !attackedMobId.empty()) {
+            fireAdvancements("player_killed_entity", ctx);
+        }
+        for (const auto& [name, x, y, z, xp] : sweepDeadLoot) {
+            server::advancement::TriggerContext sctx = ctx;
+            sctx.entityType = name;
+            sctx.entityDx = x - ctx.x;
+            sctx.entityDy = y - ctx.y;
+            sctx.entityDz = z - ctx.z;
+            fireAdvancements("player_killed_entity", sctx);
+        }
+    }
+    return true;
+}
+
+
+
+void IntegratedServer::advanceAnimalsToNow() {
+    // Entities in non-player dimensions are skipped per-entity below;
+    // the End dragon must keep ticking while the player is in the End.
+    std::lock_guard<std::mutex> tickLock(animalTickMutex_);
+    const auto now = std::chrono::steady_clock::now();
+    if (lastAnimalTickTime_ == std::chrono::steady_clock::time_point{}) {
+        lastAnimalTickTime_ = now;
+        return;
+    }
+
+    constexpr auto tickPeriod = std::chrono::milliseconds(50);
+    auto elapsed = now - lastAnimalTickTime_;
+    lastAnimalTickTime_ = now;
+    elapsed = std::min(elapsed, std::chrono::steady_clock::duration(std::chrono::seconds(1)));
+    animalTickRemainder_ += elapsed;
+    int ticks = 0;
+    while (animalTickRemainder_ >= tickPeriod && ticks < 20) {
+        animalTickRemainder_ -= tickPeriod;
+        ++ticks;
+    }
+    if (ticks == 0) return;
+
+    std::lock_guard<std::mutex> animalsLock(animalsMutex_);
+    double playerX = 0.0;
+    double playerZ = 0.0;
+    int playerChunkX = 0;
+    int playerChunkZ = 0;
+    {
+        std::lock_guard<std::mutex> playerLock(playerStateMutex_);
+        playerX = playerX_;
+        playerZ = playerZ_;
+        playerChunkX = static_cast<int>(std::floor(playerX / 16.0));
+        playerChunkZ = static_cast<int>(std::floor(playerZ / 16.0));
+    }
+    // Entities only simulate within a 2-chunk radius of the player, matching
+    // Minecraft's ticking-distance behavior and keeping idle entities cheap.
+    constexpr int tickChunkRadius = 2;
+    for (auto animal = animals_.begin(); animal != animals_.end();) {
+        // Only dead entities are removed here. Live entities are never
+        // culled by distance — Java saves every entity with its chunk
+        // and despawns mobs only while their chunk is entity-ticking
+        // (the checkDespawn rules in the tick loop below).
+        if (animal->second->isDead()) {
+            // Java EnderDragonFight.crystalDestroyed: notify the dragon
+            // brain for ANY crystal death (melee, explosion, fire, ...).
+            {
+                const auto* deadType = animal->second->getType();
+                if (deadType &&
+                    deadType->identifier == "minecraft:ender_crystal") {
+                    notifyCrystalDestroyed(animal->first,
+                                           animal->second->getX(),
+                                           animal->second->getY(),
+                                           animal->second->getZ());
+                }
+            }
+            if (animal->second->getDimension() == ::world::Dimension::End) {
+                const auto* type = animal->second->getType();
+                if (type && type->identifier == "minecraft:ender_dragon") {
+                    dragonMinds_.erase(animal->first);
+                    sendDragonBossBarRemove();   // EnderDragonFight.bossEvent end
+                    // Java EnderDragonEntity drops 12000 XP on the first
+                    // kill and 500 on respawned dragons (experienceReward);
+                    // the egg also only seats on the FIRST kill
+                    // (EnderDragonFight.previouslyKilled).
+                    const bool firstKill = !dragonKilledBefore_;
+                    addExperience(firstKill ? 12000.0f : 500.0f);
+                    dragonKilledBefore_ = true;
+                    generateEndFountain(true);   // EnderDragonFight.dragonKilled
+                    generateEndGateway();      // -> generateNewEndGateway
+                    if (firstKill && endFountainPosY_ > 0 && endWorld_) {
+                        const int eggY = endFountainPosY_ + 4;
+                        const std::uint16_t eggId = static_cast<std::uint16_t>(
+                            block::Blocks::fromName("minecraft:dragon_egg").id);
+                        if (endWorld_->setBlock(0, eggY, 0, eggId))
+                            sendBlockUpdate(0, eggY, 0, eggId,
+                                            ::world::Dimension::End);
+                    }
+                }
+            }
+            pendingEntityDespawns_.push_back(animal->first);
+            villagerTrades_.erase(animal->first);
+            villagerInteractCooldown_.erase(animal->first);
+            // Java PoiManager: a dead villager releases its job site so
+            // another villager can claim it.
+            for (auto site = claimedJobSites_.begin();
+                 site != claimedJobSites_.end();) {
+                if (site->second == animal->first) site = claimedJobSites_.erase(site);
+                else ++site;
+            }
+            animal = animals_.erase(animal);
+        } else {
+            ++animal;
+        }
+    }
+    entity::ai::AiContext animalContext;
+    animalContext.collides = [this](const Math::Box& box) {
+        return serverWorld_ && serverWorld_->collides(box);
+    };
+    animalContext.getBlockId = [this](int x, int y, int z) -> std::uint16_t {
+        return serverWorld_ ? serverWorld_->getBlock(x, y, z)
+                            : static_cast<std::uint16_t>(block::BlockId::AIR);
+    };
+    animalContext.setBlockId = [this](int x, int y, int z, std::uint16_t blockId) -> bool {
+        if (!serverWorld_ || !serverWorld_->setBlock(x, y, z, blockId)) return false;
+        sendBlockUpdate(x, y, z, blockId, playerDimension_);
+        return true;
+    };
+    // Java player targeting: spectators are invisible to mob AI; creative
+    // players provoke but aren't attack targets (playerAttackable).
+    const auto playerGameModeId = [this]() -> int {
+        return networkHandler_ ? networkHandler_->gameModeId() : -1;
+    };
+    animalContext.nearestPlayer = [this, playerX, playerZ, playerGameModeId]() -> std::optional<Math::Vec3d> {
+        // Java: spectator players can't be targeted or seen by mobs.
+        if (playerGameModeId() == 3) return std::nullopt;
+        double y = 0.0;
+        {
+            std::lock_guard<std::mutex> playerLock(playerStateMutex_);
+            y = playerY_;
+        }
+        return Math::Vec3d(playerX, y, playerZ);
+    };
+    animalContext.mobGriefing = ::server::command::GameRule::getBool("mobGriefing", true);
+    // Hostile-mob hooks: enderman stare aggro reads the player's look
+    // angles; melee/fireball damage goes through hurtPlayer.
+    animalContext.playerLookAngles = [this, playerGameModeId]() -> std::optional<std::array<float, 2>> {
+        if (playerGameModeId() == 3) return std::nullopt;
+        std::lock_guard<std::mutex> lock(playerStateMutex_);
+        return std::array<float, 2>{playerYaw_, playerPitch_};
+    };
+    animalContext.playerAttackable = [playerGameModeId]() -> bool {
+        const int mode = playerGameModeId();
+        return mode != 1 && mode != 3;   // creative / spectator
+    };
+    // Java EndermanEntity.isPlayerStaring: a carved pumpkin worn as a
+    // helmet prevents the stare from registering.
+    animalContext.playerWearingPumpkin = [this]() -> bool {
+        std::lock_guard<std::mutex> lock(inventoryMutex_);
+        const auto& helmet = playerInventory_.armor[0]; // head slot
+        if (helmet.isEmpty()) return false;
+        const auto* def = inventory::ItemRegistry::byId(helmet.item);
+        return def && def->identifier.find("carved_pumpkin") != std::string::npos;
+    };
+    // Java Entity.canSee: sample the segment between the eyes for opaque
+    // blocks. Runs on the animal thread — serverWorld_ reads only.
+    animalContext.hasLineOfSight = [this](const Math::Vec3d& from,
+                                          const Math::Vec3d& to) -> bool {
+        if (!serverWorld_) return true;
+        const double dx = to.x - from.x, dy = to.y - from.y, dz = to.z - from.z;
+        const double dist = std::sqrt(dx * dx + dy * dy + dz * dz);
+        const int steps = std::max(1, static_cast<int>(dist / 0.25));
+        for (int i = 1; i < steps; ++i) {
+            const double t = static_cast<double>(i) / steps;
+            const int bx = static_cast<int>(std::floor(from.x + dx * t));
+            const int by = static_cast<int>(std::floor(from.y + dy * t));
+            const int bz = static_cast<int>(std::floor(from.z + dz * t));
+            const auto& def = block::Blocks::fromRawId(
+                serverWorld_->getBlock(bx, by, bz));
+            if (def.solid && !def.fluid) {
+                const std::string& n = def.name;
+                if (n.find("glass") == std::string::npos &&
+                    n.find("leaves") == std::string::npos &&
+                    n.find("bars") == std::string::npos)
+                    return false;
+            }
+        }
+        return true;
+    };
+    animalContext.hurtPlayer = [this](float amount, int attackerId) {
+        float healthDamage = 0.0f;
+        {
+            std::lock_guard<std::mutex> lock(playerStateMutex_);
+            // Java kill credit: remember the attacker so a killing blow
+            // can fire entity_killed_player with the killer's type.
+            pendingAttackerId_ = attackerId;
+            if (const auto it = animals_.find(attackerId);
+                it != animals_.end() && it->second) {
+                pendingAttackerX_ = it->second->getX();
+                pendingAttackerY_ = it->second->getY();
+                pendingAttackerZ_ = it->second->getZ();
+            }
+            healthDamage = damagePlayerLocked(amount);
+        }
+        syncVitalsIfChanged();
+        // Java EnchantmentHelper.onUserDamaged -> ThornsEnchantment: any
+        // damage dealt wears thorns armor (3 on a reflect proc, else 1);
+        // the attacker takes 1-4 thorns damage with p = 0.15*level.
+        if (healthDamage > 0.0f) triggerThorns(attackerId);
+    };
+    // Iron-golem hooks (Java IronGolemEntity.attackMob): nearestHostile
+    // scans animals_ for the closest Category::Monster; damageEntity
+    // applies melee damage through the normal damage() path. Both run on
+    // the animal thread while animalsMutex_ is already held.
+    animalContext.nearestHostile = [this](double maxDist, double x, double y,
+                                          double z)
+        -> std::optional<std::pair<int, Math::Vec3d>> {
+        double bestSq = maxDist * maxDist;
+        std::optional<std::pair<int, Math::Vec3d>> best;
+        for (const auto& [id, other] : animals_) {
+            if (!other || other->isDead()) continue;
+            const auto* type = other->getType();
+            if (!type || type->category != entity::EntityTypeDefinition::Category::Monster)
+                continue;
+            const double dx = other->getX() - x;
+            const double dy = other->getY() - y;
+            const double dz = other->getZ() - z;
+            const double distSq = dx * dx + dy * dy + dz * dz;
+            if (distSq < bestSq) {
+                bestSq = distSq;
+                best = {id, Math::Vec3d(other->getX(), other->getY(),
+                                       other->getZ())};
+            }
+        }
+        return best;
+    };
+    animalContext.damageEntity = [this](int entityId, float amount) {
+        const auto it = animals_.find(entityId);
+        if (it == animals_.end() || !it->second || it->second->isDead()) return;
+        const auto* type = it->second->getType();
+        if (!type || type->category != entity::EntityTypeDefinition::Category::Monster)
+            return;
+        it->second->damage(amount);
+        // Java: killing a mob drops XP orbs worth MobEntity.experiencePoints.
+        // Golem kills award directly when the player is close (no orb entity).
+        if (it->second->isDead()) {
+            const auto* killer = it->second->getType();
+            if (killer &&
+                killer->category == entity::EntityTypeDefinition::Category::Monster) {
+                const double pdx = it->second->getX() - playerX_;
+                const double pdy = it->second->getY() - playerY_;
+                const double pdz = it->second->getZ() - playerZ_;
+                if (pdx * pdx + pdy * pdy + pdz * pdz <= 20.0 * 20.0) {
+                    const float xp = mobExperiencePoints(*killer);
+                    if (xp > 0.0f) addExperience(xp);
+                }
+            }
+        }
+    };
+    // Villager POI hooks for AcquireJobSiteGoal — animalsMutex_ held.
+    animalContext.villagerNeedsJob = [this](int entityId) {
+        return villagerNeedsJob(entityId);
+    };
+    animalContext.findJobSite = [this](double x, double y, double z, double maxDist) {
+        return findJobSite(x, y, z, maxDist);
+    };
+    animalContext.claimJobSite = [this](int entityId, const Math::Vec3d& pos) {
+        return claimJobSite(entityId, pos);
+    };
+    animalContext.setDoorOpen = [this](int x, int y, int z, bool open) {
+        return setDoorOpenState(x, y, z, open);
+    };
+    animalContext.getSlipperiness = [this](const Math::Box& box) -> float {
+        if (!serverWorld_) return 0.6f;
+        const double centerX = (box.x1 + box.x2) * 0.5;
+        const double centerZ = (box.z1 + box.z2) * 0.5;
+        const int blockY = static_cast<int>(std::floor(box.y1)) - 1;
+        return block::Blocks::fromRawId(serverWorld_->getBlock(
+            static_cast<int>(std::floor(centerX)), blockY,
+            static_cast<int>(std::floor(centerZ)))).slipperiness;
+    };
+    // Java MobEntity.checkDespawn: monsters despawn only while their
+    // chunk is entity-ticking — instantly beyond 128 blocks from the
+    // player, or with a 1/800 chance per tick between 32 and 128 blocks.
+    // Animals and the dragon/crystals never despawn.
+    std::vector<int> despawnNow;
+    std::mt19937 despawnRng(std::random_device{}());
+    std::uniform_int_distribution<int> despawnRoll(0, 799);
+    for (int tick = 0; tick < ticks; ++tick) {
+        for (auto& [entityId, animal] : animals_) {
+            (void)entityId;
+            if (!animal || animal->isDead()) continue;
+            // Only the player's current dimension simulates (Java ticks
+            // entities near players; entities elsewhere stay frozen).
+            if (animal->getDimension() != playerDimension_) continue;
+            const int animalChunkX = static_cast<int>(std::floor(animal->getX() / 16.0));
+            const int animalChunkZ = static_cast<int>(std::floor(animal->getZ() / 16.0));
+            const auto* type = animal->getType();
+            // Java EnderCrystalEntity is a stationary decoration with no
+            // movement AI — skip simulation so it stays on its spike cap.
+            if (type && type->identifier == "minecraft:ender_crystal") continue;
+            const bool isDragon = type &&
+                type->identifier == "minecraft:ender_dragon" &&
+                animal->getDimension() == ::world::Dimension::End;
+            // Fireballs are projectiles: they must keep flying even when
+            // they leave the 2-chunk entity-tick radius mid-flight.
+            const bool isFireball = type &&
+                (type->identifier == "minecraft:small_fireball" ||
+                 type->identifier == "minecraft:dragon_fireball");
+            // The dragon always ticks while the player is in the End —
+            // it orbits the origin far from the (100,0) arrival point.
+            if (!isDragon && !isFireball &&
+                (std::abs(animalChunkX - playerChunkX) > tickChunkRadius ||
+                 std::abs(animalChunkZ - playerChunkZ) > tickChunkRadius)) continue;
+            if (isDragon) {
+                tickEnderDragon(entityId, *animal);
+                continue;
+            }
+            if (type && type->category == entity::EntityTypeDefinition::Category::Monster &&
+                type->identifier != "minecraft:ender_dragon" &&
+                type->identifier != "minecraft:ender_crystal" &&
+                type->identifier != "minecraft:small_fireball") {
+                const double mdx = animal->getX() - playerX;
+                const double mdz = animal->getZ() - playerZ;
+                const double md2 = mdx * mdx + mdz * mdz;
+                if (md2 > 128.0 * 128.0 ||
+                    (md2 > 32.0 * 32.0 && despawnRoll(despawnRng) == 0)) {
+                    despawnNow.push_back(entityId);
+                    continue;
+                }
+            }
+            animal->tickWithCollision(animalContext.collides, animalContext);
+            if (type && type->identifier == "minecraft:blaze") {
+                tickBlazeAttack(entityId, *animal, animalContext);
+            }
+        }
+    }
+    // Java AreaEffectCloudEntity ticking: dragon-breath clouds deal
+    // damage while the player stands inside (animalsMutex_ held).
+    tickDragonBreathClouds();
+    // Instantiate fireballs queued during the tick loops (inserting into
+    // animals_ mid-iteration could rehash and invalidate the iterators).
+    while (!pendingProjectiles_.empty()) {
+        const PendingProjectile shot = pendingProjectiles_.front();
+        pendingProjectiles_.pop_front();
+        std::int32_t fireballId = 2000000000;
+        while (animals_.find(fireballId) != animals_.end()) ++fireballId;
+        auto fireball = std::make_shared<entity::FireballEntity>(
+            shot.typeId, fireballId, shot.x, shot.y, shot.z);
+        fireball->setDimension(shot.dimension);
+        fireball->launch(shot.vx, shot.vy, shot.vz);
+        // Java DragonFireballEntity.onCollision: radius 3 growing to 7
+        // over 600 ticks, Instant Damage amp 1 -> 6 dmg per application.
+        if (shot.typeId == entity::EntityTypes::idForIdentifier(
+                "minecraft:dragon_fireball")) {
+            fireball->onImpact = [this](double x, double y, double z) {
+                spawnDragonBreathCloud(x, y, z, 3.0f,
+                                       (7.0f - 3.0f) / 600.0f, 600, 6.0f);
+            };
+        }
+        animals_.emplace(fireballId, std::move(fireball));
+        auto packet = std::make_shared<
+            ::network::packet::s2c::play::EntitySpawnS2CPacket>();
+        packet->id = fireballId;
+        packet->x = shot.x; packet->y = shot.y; packet->z = shot.z;
+        packet->entityData = shot.typeId;
+        packet->dimension = static_cast<int>(shot.dimension);
+        pendingEntitySpawnPackets_.push_back(std::move(packet));
+    }
+    for (const int id : despawnNow) {
+        if (animals_.erase(id) > 0) pendingEntityDespawns_.push_back(id);
+    }
+}
+
+
+
+void IntegratedServer::animalLoop() {
+    int chunkResyncCounter = 0;
+    int entityResyncCounter = 0;
+    while (animalThreadRunning_) {
+        advanceAnimalsToNow();
+        // Fluid/fire/block-change simulation runs for every loaded
+        // dimension (Java ticks all server worlds), each tagged with its
+        // own dimension so the client can route the updates.
+        for (const auto& [world, dimension] : {
+                std::pair<world::ServerWorld*, ::world::Dimension>{overworldWorld_.get(), ::world::Dimension::Overworld},
+                std::pair<world::ServerWorld*, ::world::Dimension>{netherWorld_.get(), ::world::Dimension::Nether},
+                std::pair<world::ServerWorld*, ::world::Dimension>{endWorld_.get(), ::world::Dimension::End}}) {
+            if (!world) continue;
+            if (world == serverWorld_) {
+                std::lock_guard<std::mutex> playerLock(playerStateMutex_);
+                world->setFluidTickCenter(playerX_, playerZ_);
+            }
+            world->tickFluids();
+            world->tickFires();
+            world->tickBlockTicks();
+            // Fluid flow / reactions mutate world blocks without going
+            // through the interact handlers — sync every change to the
+            // client as block updates (Java sends chunk-section deltas).
+            for (const auto& change : world->drainBlockChanges()) {
+                sendBlockUpdate(change.x, change.y, change.z, change.block, dimension);
+            }
+        }
+        tickPortalTravel();
+        tickUsingItem();
+        tickPlayerVitals();
+        tickStatusEffects();
+        tickWorldTime();
+        tickAdvancementEnterBlock();
+        pollAdvancementLocation();
+        // Deferred SUMMONED_ENTITY triggers (Java fires them inside the
+        // spawning entity's code — e.g. EnderDragonEntity.onSummoned).
+        {
+            std::string summoned;
+            {
+                std::lock_guard<std::mutex> lock(summonMutex_);
+                summoned = std::move(pendingSummonedEntity_);
+                pendingSummonedEntity_.clear();
+            }
+            if (!summoned.empty()) {
+                server::advancement::TriggerContext sctx =
+                    advancementContext();
+                sctx.entityType = summoned;
+                fireAdvancements("summoned_entity", sctx);
+            }
+        }
+        // Java Entity.updateKilledAdvancementCriterion: a player killed by
+        // an entity fires entity_killed_player on their own tracker with
+        // the killer as the 'entity' predicate target.
+        {
+            int attackerId = -1;
+            double ax = 0, ay = 0, az = 0;
+            {
+                std::lock_guard<std::mutex> lock(playerStateMutex_);
+                if (playerVitals_.health <= 0.0f && pendingAttackerId_ >= 0) {
+                    attackerId = pendingAttackerId_;
+                    ax = pendingAttackerX_; ay = pendingAttackerY_;
+                    az = pendingAttackerZ_;
+                    pendingAttackerId_ = -1;
+                }
+            }
+            if (attackerId >= 0) {
+                std::string killerType;
+                {
+                    std::lock_guard<std::mutex> alock(animalsMutex_);
+                    if (const auto it = animals_.find(attackerId);
+                        it != animals_.end() && it->second) {
+                        if (const auto* t = it->second->getType())
+                            killerType = t->identifier;
+                    }
+                }
+                server::advancement::TriggerContext ctx = advancementContext();
+                ctx.entityType = killerType;
+                ctx.entityDx = ax - ctx.x;
+                ctx.entityDy = ay - ctx.y;
+                ctx.entityDz = az - ctx.z;
+                fireAdvancements("entity_killed_player", ctx);
+            }
+        }
+        {
+            // Java ServerPlayerEntity.tick -> advancementTracker.sendUpdate.
+            std::lock_guard<std::recursive_mutex> lock(advancementsMutex_);
+            if (networkHandler_)
+                advancements_.sendUpdate(*networkHandler_);
+        }
+        tickDroppedItems();
+        tickMobSpawners();
+        tickPressurePlates();
+        tickFurnaces();
+        tickBrewingStands();
+        // Redstone: feed every authoritative block write into the engine,
+        // then advance its scheduled ticks once per 50 ms iteration.
+        initRedstoneEngine();
+        if (redstone_) {
+            for (const auto& [world, dimension] : {
+                    std::pair<world::ServerWorld*, ::world::Dimension>{overworldWorld_.get(), ::world::Dimension::Overworld},
+                    std::pair<world::ServerWorld*, ::world::Dimension>{netherWorld_.get(), ::world::Dimension::Nether},
+                    std::pair<world::ServerWorld*, ::world::Dimension>{endWorld_.get(), ::world::Dimension::End}}) {
+                if (!world) continue;
+                for (const auto& np : world->drainRedstoneNotifies())
+                    redstone_->onBlockChanged(dimension, np.x, np.y, np.z);
+            }
+            redstone_->tick();
+        }
+        broadcastAnimalPositions();
+        // Entity respawn every ~4s (80 iterations at 50ms): entities that
+        // entered the 160-block spawn radius since join — or whose spawn
+        // packet raced a dimension switch — get re-announced. The client
+        // dedupes by entity id, so this only fills actual gaps.
+        if (++entityResyncCounter >= 80) {
+            entityResyncCounter = 0;
+            resendEntitiesForDimension(playerDimension_);
+        }
+        // Chunk resync every ~1s (20 iterations at 50ms): re-run the chunk
+        // request around the player so any chunk the client is missing —
+        // dropped packet, teleports, fast movement — is regenerated and
+        // resent. sentChunks_ dedupes, so this only fills actual gaps.
+        if (++chunkResyncCounter >= 20) {
+            chunkResyncCounter = 0;
+            double sx = 0.0, sz = 0.0;
+            {
+                std::lock_guard<std::mutex> playerLock(playerStateMutex_);
+                sx = playerX_;
+                sz = playerZ_;
+            }
+            requestChunksAroundPlayer(sx, sz, lastViewDistance_);
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    }
+}
+
+
+
+void IntegratedServer::broadcastAnimalPositions() {
+    if (!networkHandler_) return;
+    double playerX = 0.0;
+    double playerZ = 0.0;
+    int playerChunkX = 0;
+    int playerChunkZ = 0;
+    {
+        std::lock_guard<std::mutex> playerLock(playerStateMutex_);
+        playerX = playerX_;
+        playerZ = playerZ_;
+        playerChunkX = static_cast<int>(std::floor(playerX / 16.0));
+        playerChunkZ = static_cast<int>(std::floor(playerZ / 16.0));
+    }
+    // Only animals inside the tick radius can move, so only they need
+    // position updates.
+    constexpr int broadcastChunkRadius = 2;
+    std::vector<std::shared_ptr<::network::packet::s2c::play::EntityPositionS2CPacket>> packets;
+    {
+        std::lock_guard<std::mutex> animalsLock(animalsMutex_);
+        packets.reserve(animals_.size());
+        for (const auto& [entityId, animal] : animals_) {
+            if (!animal || animal->isDead()) continue;
+            if (animal->getDimension() != playerDimension_) continue;
+            const auto* type = animal->getType();
+            const bool isFightEntity = type &&
+                (type->identifier == "minecraft:ender_dragon" ||
+                 type->identifier == "minecraft:ender_crystal");
+            const int animalChunkX = static_cast<int>(std::floor(animal->getX() / 16.0));
+            const int animalChunkZ = static_cast<int>(std::floor(animal->getZ() / 16.0));
+            // Fight entities broadcast across the whole island like
+            // Java's boss — no chunk-radius cutoff.
+            const int radius = isFightEntity ? 1000 : broadcastChunkRadius;
+            if (std::abs(animalChunkX - playerChunkX) > radius ||
+                std::abs(animalChunkZ - playerChunkZ) > radius) continue;
+            auto packet = std::make_shared<::network::packet::s2c::play::EntityPositionS2CPacket>();
+            packet->id = entityId;
+            packet->x = animal->getX();
+            packet->y = animal->getY();
+            packet->z = animal->getZ();
+            packet->yaw = animal->getYaw();
+            packet->pitch = animal->getPitch();
+            packet->onGround = animal->isOnGround();
+            packets.push_back(std::move(packet));
+        }
+    }
+    std::deque<int> despawnIds;
+    std::deque<std::shared_ptr<::network::Packet>> spawnPackets;
+    {
+        std::lock_guard<std::mutex> animalsLock(animalsMutex_);
+        despawnIds.swap(pendingEntityDespawns_);
+        spawnPackets.swap(pendingEntitySpawnPackets_);
+    }
+    // Dropped items reuse EntityPositionS2CPacket with ids >= kDroppedItemIdBase.
+    // Only items in the player's current dimension are broadcast. Java's
+    // item tracking range is ~64 blocks; updates are skipped while the
+    // item isn't moving so settled loot doesn't flood the client.
+    constexpr int itemBroadcastChunkRadius = 4;
+    {
+        std::lock_guard<std::mutex> itemsLock(droppedItemsMutex_);
+        for (const auto& entry : droppedItems_) {
+            if (entry.dimension != playerDimension_) continue;
+            const auto& item = entry.item;
+            const int itemChunkX = static_cast<int>(std::floor(item->getX() / 16.0));
+            const int itemChunkZ = static_cast<int>(std::floor(item->getZ() / 16.0));
+            if (std::abs(itemChunkX - playerChunkX) > itemBroadcastChunkRadius ||
+                std::abs(itemChunkZ - playerChunkZ) > itemBroadcastChunkRadius) continue;
+            // Every packet round-trips the in-memory bridge synchronously
+            // on this thread — a blast can leave hundreds of items moving
+            // at once, so update positions on a 10 Hz cadence. The client
+            // eases toward each target anyway, so the halved rate is
+            // invisible.
+            if ((item->getItemAge() & 1) != 0) continue;
+            if (!item->consumeNetPositionUpdate()) continue;
+            auto packet = std::make_shared<::network::packet::s2c::play::EntityPositionS2CPacket>();
+            packet->id = item->getId();
+            packet->x = item->getX();
+            packet->y = item->getY();
+            packet->z = item->getZ();
+            packet->yaw = 0.0f;
+            packet->pitch = 0.0f;
+            packet->onGround = item->isOnGround();
+            packets.push_back(std::move(packet));
+        }
+    }
+    if (packets.empty() && despawnIds.empty() && spawnPackets.empty()) return;
+    std::lock_guard<std::mutex> sendLock(networkSendMutex_);
+    if (!networkHandler_) return;
+    for (const auto& packet : packets) {
+        networkHandler_->sendPacket(packet);
+    }
+    for (const auto& packet : spawnPackets) {
+        networkHandler_->sendPacket(packet);
+    }
+    for (const int entityId : despawnIds) {
+        auto despawn = std::make_shared<::network::packet::s2c::play::EntityDespawnS2CPacket>();
+        despawn->entityId = entityId;
+        networkHandler_->sendPacket(despawn);
+    }
+}
+
+
+
+void IntegratedServer::spawnAnimalByType(::world::Dimension dimension,
+                                         const std::string& identifier,
+                                         double x, double y, double z) {
+    const int typeId = ::entity::EntityTypes::idForIdentifier(identifier);
+    if (typeId < 0) return;
+    int id = 2000000000;
+    {
+        std::lock_guard<std::mutex> lock(animalsMutex_);
+        while (animals_.count(id)) ++id;
+        auto animal = std::make_shared<entity::PassiveAnimalEntity>(
+            typeId, id, x, y, z);
+        animal->setDimension(dimension);
+        animal->setPosition(x, y, z, 0.0f, 0.0f);
+        animals_.emplace(id, std::move(animal));
+    }
+    if (!networkHandler_) return;
+    auto packet = std::make_shared<
+        ::network::packet::s2c::play::EntitySpawnS2CPacket>();
+    packet->id = id;
+    packet->entityData = typeId;
+    packet->x = x; packet->y = y; packet->z = z;
+    packet->dimension = static_cast<int>(dimension);
+    std::lock_guard<std::mutex> sendLock(networkSendMutex_);
+    networkHandler_->sendPacket(packet);
+}
+
+} // namespace server

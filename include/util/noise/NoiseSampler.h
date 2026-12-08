@@ -2,6 +2,7 @@
 
 #include "util/Random.h"
 #include <cstdint>
+#include <utility>
 #include <vector>
 
 namespace util {
@@ -52,6 +53,17 @@ public:
     // Java: OctavePerlinNoiseSampler(Random random, int octaveCount)
     OctavePerlinNoiseSampler(Random& random, int octaveCount);
     ~OctavePerlinNoiseSampler();
+    OctavePerlinNoiseSampler(const OctavePerlinNoiseSampler&) = delete;
+    OctavePerlinNoiseSampler& operator=(const OctavePerlinNoiseSampler&) = delete;
+    OctavePerlinNoiseSampler(OctavePerlinNoiseSampler&& o) noexcept
+        : octaves_(std::move(o.octaves_)) {}
+    OctavePerlinNoiseSampler& operator=(OctavePerlinNoiseSampler&& o) noexcept {
+        if (this != &o) {
+            for (auto* p : octaves_) delete p;
+            octaves_ = std::move(o.octaves_);
+        }
+        return *this;
+    }
 
     // Java: sample(x, y, z, yScale, yMax, bl)
     double sample(double x, double y, double z,
@@ -68,6 +80,52 @@ public:
 
 private:
     std::vector<PerlinNoiseSampler*> octaves_;
+};
+
+// ============================================================
+// SimplexNoiseSampler
+// Exact port of net.minecraft.util.math.noise.SimplexNoiseSampler
+// (2-D sample variant — the only one vanilla uses).
+// ============================================================
+class SimplexNoiseSampler {
+public:
+    explicit SimplexNoiseSampler(Random& random);
+
+    double sample(double x, double y) const;
+
+    double originX = 0.0;
+    double originY = 0.0;
+    double originZ = 0.0;
+
+private:
+    int permutations_[512] = {};
+    int getGradient(int hash) const { return permutations_[hash & 0xFF]; }
+};
+
+// ============================================================
+// OctaveSimplexNoiseSampler
+// Exact port of net.minecraft.util.math.noise.OctaveSimplexNoiseSampler.
+// Used for SurfaceChunkGenerator.surfaceDepthNoise when
+// useSimplexNoise=true (the Overworld).
+// ============================================================
+class OctaveSimplexNoiseSampler {
+public:
+    OctaveSimplexNoiseSampler(Random& random, int octaveCount);
+    ~OctaveSimplexNoiseSampler();
+    OctaveSimplexNoiseSampler(const OctaveSimplexNoiseSampler&) = delete;
+    OctaveSimplexNoiseSampler& operator=(const OctaveSimplexNoiseSampler&) = delete;
+    OctaveSimplexNoiseSampler(OctaveSimplexNoiseSampler&&) = default;
+    OctaveSimplexNoiseSampler& operator=(OctaveSimplexNoiseSampler&&) = default;
+
+    // Java NoiseSampler 4-arg: sample(x, y, z, w) -> sample(x,y,true)*0.55
+    // (z and w are ignored by Java's implementation).
+    double sample(double x, double y, double z, double w) const;
+
+private:
+    double sample(double x, double y, bool bl) const;
+
+    std::vector<SimplexNoiseSampler*> octaveSamplers_;
+    int octaveCount_ = 0;
 };
 
 } // namespace noise

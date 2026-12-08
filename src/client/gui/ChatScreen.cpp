@@ -326,8 +326,10 @@ void ChatScreen::updateSuggestions() {
 void ChatScreen::applySelectedSuggestion() {
     if (suggestions_.empty()) return;
     inputText_ = suggestions_[selectedSuggestion_];
-    if (inputText_ == "/locate" || inputText_ == "/gamemode" || inputText_ == "/give" ||
-        inputText_ == "/gamerule" || inputText_ == "/tp" || inputText_ == "/teleport") {
+    // A bare "/command" completion gets a trailing space so arguments can
+    // be typed immediately; multi-token suggestions already contain one.
+    if (inputText_.size() > 1 && inputText_.front() == '/' &&
+        inputText_.find(' ', 1) == std::string::npos) {
         inputText_ += ' ';
     }
     cursorPosition_ = static_cast<int>(inputText_.size());

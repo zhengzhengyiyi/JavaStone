@@ -7,7 +7,7 @@
 namespace Client {
 
 GameOptions::GameOptions(const std::filesystem::path& gameDirectory) {
-    optionsFile_ = gameDirectory / "minecraft" / "options.txt";
+    optionsFile_ = gameDirectory / "javastone" / "options.txt";
 }
 
 void GameOptions::load() {

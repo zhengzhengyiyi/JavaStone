@@ -1170,6 +1170,7 @@ int itemMaxStackCount(int itemId) {
         name == "water_bucket" || name == "lava_bucket" ||
         name == "milk_bucket" || name == "saddle" ||
         name == "totem_of_undying" || name == "armor_stand" ||
+        endsWith("_stew") ||
         name.rfind("music_disc", 0) == 0 ||
         name.rfind("disc_fragment", 0) == 0 ||
         endsWith("_boat") || endsWith("_minecart"))

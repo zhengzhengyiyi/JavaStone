@@ -38,6 +38,9 @@ struct FoodComponent {
     bool meat = false;
     bool alwaysEdible = false;
     bool snack = false;
+    // Java FoodComponent.usingConvertsTo — item left in the slot after
+    // eating (stews leave a bowl). 0 = the food is simply consumed.
+    int usingConvertsToItem = 0;
 };
 
 // Player vitals the item may read/modify, like LivingEntity's food stats.
@@ -78,6 +81,14 @@ struct ItemUsageContext {
     float hitX = 0.5f;
     float hitY = 0.5f;
     float hitZ = 0.5f;
+    // BlockItem::useOnBlock records the cell the block was placed into
+    // (-1 = no placement) so the server can fire placed_block.
+    int placedX = -1;
+    int placedY = -1;
+    int placedZ = -1;
+    // BucketItem::consumeOrSwap records the filled-bucket item id when the
+    // use fills a bucket (-1 = none) so the server can fire filled_bucket.
+    int filledBucketItemId = -1;
 
     PlayerVitals* vitals = nullptr;
     // Sends a block update to the client (IntegratedServer::sendBlockUpdate).
@@ -87,10 +98,19 @@ struct ItemUsageContext {
     // EyeOfEnderItem: locates the nearest stronghold, spawns the homing
     // eye entity and returns true when one was found (server-only).
     std::function<bool()> throwEyeOfEnder;
+    // EnderPearlItem: spawns the thrown pearl projectile (server-only).
+    std::function<bool()> throwEnderPearl;
     // WrittenBookItem: server asks the client to open the read-only
     // BookScreen (Java ServerPlayerEntity.openEditBookScreen ->
     // OpenWrittenBookS2CPacket).
     std::function<void()> openWrittenBook;
+    // PotionItem: applies a brewed potion's status effects by NBT
+    // Potion string (server maps it through potionEffectsFor).
+    std::function<void(const std::string& potionType)> applyPotionType;
+    // PotionItem (splash/lingering): spawns the thrown potion projectile
+    // carrying the stack's potionType (server-only). Returns true when
+    // the projectile was spawned.
+    std::function<bool(const inventory::ItemStack& stack)> throwPotion;
 };
 
 /**

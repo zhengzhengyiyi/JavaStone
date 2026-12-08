@@ -38,6 +38,8 @@ struct SavedInventoryItem {
     std::string bookTitle;
     std::string bookAuthor;
     int bookGeneration = 0;
+    // Java Potion NBT "Potion" string (potion/splash/lingering items).
+    std::string potionType;
 };
 
 // Java player-NBT "ActiveEffects" list entry (StatusEffectInstance).
@@ -111,6 +113,8 @@ struct SavedChestItem {
     std::string bookTitle;
     std::string bookAuthor;
     int bookGeneration = 0;
+    // Java Potion NBT "Potion" string (potion/splash/lingering items).
+    std::string potionType;
 };
 struct SavedChest {
     int x = 0;
@@ -135,6 +139,17 @@ struct SavedFurnace {
     int litTotalTime = 0;
     int cookTime = 0;
     int cookTimeTotal = 200;
+    std::vector<SavedChestItem> items;
+};
+
+// Brewing stand block entity: 5 slots (ingredient, 3 potion inputs, fuel)
+// plus in-progress brew state.
+struct SavedBrewingStand {
+    int x = 0;
+    int y = 0;
+    int z = 0;
+    int brewTime = 0;
+    int fuel = 0;
     std::vector<SavedChestItem> items;
 };
 
@@ -180,6 +195,13 @@ public:
                     ::world::Dimension dimension = ::world::Dimension::Overworld);
     bool loadChunk(network::WorldSnapshot& snapshot, int chunkX, int chunkZ,
                    ::world::Dimension dimension = ::world::Dimension::Overworld) const;
+    // Same as loadChunk, but also parses the chunk NBT's embedded
+    // "Entities" list (vanilla 1.14 stores entities inside region chunks;
+    // JavaStone leaves it empty and uses entities/*.mca instead). Pass
+    // nullptr to skip entity parsing.
+    bool loadChunk(network::WorldSnapshot& snapshot, int chunkX, int chunkZ,
+                   ::world::Dimension dimension,
+                   std::vector<SavedEntity>* entities) const;
     bool loadOrGenerateChunks(network::WorldSnapshot& snapshot, std::int64_t worldSeed,
                               ::world::Dimension dimension = ::world::Dimension::Overworld);
     bool loadOrGenerateChunks(network::WorldSnapshot& snapshot, std::int64_t worldSeed,
@@ -204,6 +226,8 @@ public:
     // every furnace's three slots plus burn/cook progress.
     bool saveFurnaces(::world::Dimension dimension, const std::vector<SavedFurnace>& furnaces);
     std::vector<SavedFurnace> loadFurnaces(::world::Dimension dimension) const;
+    bool saveBrewingStands(::world::Dimension dimension, const std::vector<SavedBrewingStand>& stands);
+    std::vector<SavedBrewingStand> loadBrewingStands(::world::Dimension dimension) const;
 
     // Session lock methods
     void writeSessionLock();
@@ -227,6 +251,9 @@ public:
     // Accessors
     StructureManager* getStructureManager();
     DataFixer* getDataFixer();
+    // Root save directory (the path passed to the constructor) — used for
+    // sibling files like advancements/<uuid>.json.
+    const std::string& worldDirectory() const { return worldName_; }
 
 private:
     // Directory holding a dimension's region files (Java DIM-1/DIM1 layout).

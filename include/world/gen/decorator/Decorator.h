@@ -1,118 +1,69 @@
 #pragma once
 
+#include "util/math/BlockPos.h"
 #include "world/gen/decorator/DecoratorConfig.h"
-#include <functional>
-#include <memory>
-#include <vector>
-#include <string>
+#include "world/gen/feature/Feature.h"
 
-// Forward declarations
-namespace Math {
-    class BlockPos;
+#include <string>
+#include <vector>
+
+class Random;
+
+namespace world::gen::feature {
+class FeatureWorld;
 }
 
-class IWorld;
-template<typename T> class ChunkGenerator;
-class ChunkGeneratorConfig;
-class ConfiguredFeature;
-class Random;
-// template<typename T> class Dynamic; // Commented out - not implemented yet
+namespace world::gen::decorator {
 
-namespace world {
-namespace gen {
-namespace decorator {
-
-/**
- * Decorator is the base class for all feature decorators.
- * This mirrors the Java Decorator class from Minecraft.
- */
-template<typename DC>
-class Decorator {
+// Type-erased decorator base — the C++ equivalent of Java's
+// Decorator<? extends DecoratorConfig> after generics erasure.
+class DecoratorBase {
 public:
-    Decorator(); // Simplified - no config deserializer for now
+    virtual ~DecoratorBase() = default;
 
-    // DC* deserialize(Dynamic<>* dynamic); // Commented out - Dynamic not implemented
+    // Java Decorator.getPositions — returns the candidate positions in
+    // world coordinates (decorators add chunk-local offsets to the
+    // chunk origin BlockPos they receive).
+    virtual std::vector<Math::BlockPos> getPositions(
+        feature::FeatureWorld& world, Random& random,
+        const DecoratorConfig& config,
+        const Math::BlockPos& pos) const = 0;
 
-    virtual bool generate(IWorld* world, ChunkGenerator<ChunkGeneratorConfig>* generator,
-                         Random* random, Math::BlockPos* pos, DC* decoratorConfig,
-                         ConfiguredFeature* configuredFeature);
-
-    virtual std::vector<Math::BlockPos*> getPositions(IWorld* world,
-                                                       ChunkGenerator<ChunkGeneratorConfig>* generator,
-                                                       Random* random, DC* decoratorConfig,
-                                                       Math::BlockPos* pos) = 0;
-
-    std::string toString();
-
-private:
-    // std::function<DC*(Dynamic<>*)> configDeserializer_; // Commented out - Dynamic not implemented
+    // Java Decorator.generate — for each candidate position, run the
+    // wrapped ConfiguredFeature. Returns true if any placement
+    // succeeded.
+    bool generate(feature::FeatureWorld& world, Random& random,
+                  const DecoratorConfig& config,
+                  const Math::BlockPos& pos,
+                  const feature::ConfiguredFeature& configuredFeature) const {
+        bool any = false;
+        for (const auto& p : getPositions(world, random, config, pos)) {
+            any |= configuredFeature.generate(world, random, p);
+        }
+        return any;
+    }
 };
 
-/**
- * HeightmapDecorator is a decorator that uses heightmaps for positioning.
- */
-class HeightmapDecorator : public Decorator<NopeDecoratorConfig> {
+// Java Decorator<DC> — typed config access; getPositions implementations
+// live in src/world/gen/decorator/Decorators.cpp.
+template <typename DC>
+class Decorator : public DecoratorBase {
 public:
-    HeightmapDecorator();
+    std::vector<Math::BlockPos> getPositions(
+        feature::FeatureWorld& world, Random& random,
+        const DecoratorConfig& config,
+        const Math::BlockPos& pos) const override {
+        return positions(world, random, static_cast<const DC&>(config), pos);
+    }
 
-    std::vector<Math::BlockPos*> getPositions(IWorld* world,
-                                               ChunkGenerator<ChunkGeneratorConfig>* generator,
-                                               Random* random, NopeDecoratorConfig* decoratorConfig,
-                                               Math::BlockPos* pos) override;
+protected:
+    virtual std::vector<Math::BlockPos> positions(
+        feature::FeatureWorld& world, Random& random, const DC& config,
+        const Math::BlockPos& pos) const = 0;
 };
 
-/**
- * CountHeightmapDecorator places features based on count and heightmap.
- */
-class CountHeightmapDecorator : public Decorator<CountDecoratorConfig> {
-public:
-    CountHeightmapDecorator();
+// Registry of every decorator singleton by Java registry name
+// (e.g. "count_range", "lava_lake").
+const DecoratorBase& decoratorByName(const std::string& name);
 
-    std::vector<Math::BlockPos*> getPositions(IWorld* world,
-                                               ChunkGenerator<ChunkGeneratorConfig>* generator,
-                                               Random* random, CountDecoratorConfig* decoratorConfig,
-                                               Math::BlockPos* pos) override;
-};
-
-/**
- * CountTopSolidDecorator places features on top solid blocks.
- */
-class CountTopSolidDecorator : public Decorator<CountDecoratorConfig> {
-public:
-    CountTopSolidDecorator();
-
-    std::vector<Math::BlockPos*> getPositions(IWorld* world,
-                                               ChunkGenerator<ChunkGeneratorConfig>* generator,
-                                               Random* random, CountDecoratorConfig* decoratorConfig,
-                                               Math::BlockPos* pos) override;
-};
-
-/**
- * ChanceRangeDecorator places features based on chance and range.
- */
-class ChanceRangeDecorator : public Decorator<ChanceRangeDecoratorConfig> {
-public:
-    ChanceRangeDecorator();
-
-    std::vector<Math::BlockPos*> getPositions(IWorld* world,
-                                               ChunkGenerator<ChunkGeneratorConfig>* generator,
-                                               Random* random, ChanceRangeDecoratorConfig* decoratorConfig,
-                                               Math::BlockPos* pos) override;
-};
-
-/**
- * NopeDecorator does nothing (no-op decorator).
- */
-class NopeDecorator : public Decorator<NopeDecoratorConfig> {
-public:
-    NopeDecorator();
-
-    std::vector<Math::BlockPos*> getPositions(IWorld* world,
-                                               ChunkGenerator<ChunkGeneratorConfig>* generator,
-                                               Random* random, NopeDecoratorConfig* decoratorConfig,
-                                               Math::BlockPos* pos) override;
-};
-
-} // namespace decorator
-} // namespace gen
-} // namespace world
+} // namespace world::gen::decorator

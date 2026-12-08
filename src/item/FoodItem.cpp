@@ -65,7 +65,16 @@ int FoodItem::getUseCooldownTicks() const {
 std::optional<FoodComponent> foodComponentFor(const std::string& identifier) {
     const auto it = foodTable().find(identifier);
     if (it == foodTable().end()) return std::nullopt;
-    return it->second;
+    FoodComponent component = it->second;
+    // Java MushroomStewItem/SuspiciousStewItem: eating a stew leaves a
+    // bowl (FoodComponent.usingConvertsTo = Items.BOWL).
+    if (identifier == "minecraft:mushroom_stew" ||
+        identifier == "minecraft:rabbit_stew" ||
+        identifier == "minecraft:suspicious_stew") {
+        if (const auto* bowl = inventory::ItemRegistry::byIdentifier("minecraft:bowl"))
+            component.usingConvertsToItem = bowl->id;
+    }
+    return component;
 }
 
 // Java FoodComponent.statusEffect entries (FoodComponents.java) — applied

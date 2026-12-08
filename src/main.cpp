@@ -1,5 +1,7 @@
 #include "client/MainArguments.h"
 #include "client/MovementSimTest.h"
+#include "util/CrashReport.h"
+#include "util/JavastonePak.h"
 #include "util/Logger.h"
 #include "client/MinecraftClient.h"
 #include "server/DedicatedServer.h"
@@ -66,8 +68,12 @@ int runDedicatedServer(int argc, char* argv[]) {
 
     std::filesystem::path gameDir = ".";
     if (auto v = argValue(argc, argv, "gameDir")) gameDir = *v;
-    std::filesystem::path assetRoot = gameDir / "assets";
+    const auto jsDir = util::ensureJavastoneData(gameDir);
+    std::filesystem::path assetRoot;
     if (auto v = argValue(argc, argv, "assetsDir")) assetRoot = *v;
+    else if (std::filesystem::exists(jsDir / "assets")) assetRoot = jsDir / "assets";
+    else assetRoot = gameDir / "assets";
+    util::installCrashHandlers(jsDir / "logs");
 
     server::DedicatedServer server;
     g_dedicatedServer = &server;
@@ -94,6 +100,7 @@ int main(int argc, char* argv[]) {
         if (std::getenv("JS_DEBUG")) {
             ::util::Logger::setMinLevel(::util::Logger::Level::Debug);
         }
+        util::installCrashHandlers("javastone/logs");
         // Initialize command system first so suggestions can read the registry
         server::command::CommandManager::init();
         server::command::CommandSuggestionRegistry::getInstance().initializeDefaults();
@@ -106,6 +113,9 @@ int main(int argc, char* argv[]) {
         }
 
         const Client::MainArguments arguments = Client::MainArguments::parse(argc, argv);
+        const auto jsDir = util::ensureJavastoneData(arguments.gameDirectory);
+        // Point crash reports at the same logs dir the client logger uses.
+        util::installCrashHandlers(jsDir / "logs");
         for (const auto& ignored : arguments.ignoredArguments) {
             ::util::Logger::warn("Client", "Ignoring unrecognized argument: " + ignored);
         }

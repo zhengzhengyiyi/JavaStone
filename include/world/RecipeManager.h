@@ -14,6 +14,9 @@ struct CraftingMatch {
     // Grid slots (0-8, row-major) the matched recipe consumes one item
     // from. Every other grid slot must be empty for the match to be valid.
     std::array<int, 9> consume{};
+    // Java recipe registry id ("minecraft:planks" etc.) — used by the
+    // recipe_unlocked advancement trigger when the result is crafted.
+    std::string recipeId;
     bool valid = false;
 };
 
@@ -58,11 +61,18 @@ public:
         inventory::ItemStack result;
         int cookTime = 200;  // ticks
         float experience = 0.0f;
+        std::string recipeId;   // "minecraft:coal_from_smelting" etc.
         bool valid = false;
     };
 
     // First recipe whose ingredient accepts itemId wins.
     static CookingMatch matchCooking(int itemId, CookType type);
+
+    // Item-tag expansion used by advancement item predicates
+    // ({"tag": "minecraft:planks"}). Tries the items/ tag table first,
+    // then blocks/ (same fallback the recipe ingredient parser uses).
+    // Returns an empty vector for unknown tags.
+    static const std::vector<int>& itemTagMembers(const std::string& tagName);
 };
 
 } // namespace world

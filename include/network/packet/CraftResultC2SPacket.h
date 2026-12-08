@@ -13,6 +13,11 @@ namespace network::packet::c2s::play {
 class CraftResultC2SPacket final : public Packet {
 public:
     inventory::ItemStack carried;
+    // Private-protocol 2x2 crafts are predicted fully client-side, so the
+    // client reports which recipe produced the result ("minecraft:planks")
+    // for the recipe_unlocked advancement trigger. Empty for crafting-table
+    // crafts — the server recomputes the match itself there.
+    std::string recipeId;
 
     int getId() const override { return 0x83; }
     void read(PacketByteBuf& buf) override;

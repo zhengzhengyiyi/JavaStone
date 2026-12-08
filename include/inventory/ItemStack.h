@@ -38,6 +38,10 @@ public:
     std::string bookAuthor;
     // Written book "generation" NBT int (book.generation.0..3 display).
     int bookGeneration = 0;
+    // Java Potion NBT "Potion" string on potion/splash_potion/
+    // lingering_potion (e.g. "minecraft:swiftness", "minecraft:strong_healing").
+    // Empty for every other item.
+    std::string potionType;
 
     ItemStack() = default;
     ItemStack(int item, int count, int damage = 0)
@@ -56,7 +60,8 @@ inline bool itemStackDataEqual(const ItemStack& a, const ItemStack& b) {
         a.enchantments == b.enchantments &&
         a.storedEnchantments == b.storedEnchantments &&
         a.bookPages == b.bookPages && a.bookTitle == b.bookTitle &&
-        a.bookAuthor == b.bookAuthor && a.bookGeneration == b.bookGeneration;
+        a.bookAuthor == b.bookAuthor && a.bookGeneration == b.bookGeneration &&
+        a.potionType == b.potionType;
 }
 
 // Copy a stack keeping every NBT-ish field, changing only the count —

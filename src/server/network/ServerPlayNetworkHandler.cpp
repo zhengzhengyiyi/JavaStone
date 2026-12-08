@@ -55,6 +55,8 @@ void ServerPlayNetworkHandler::handlePacket(const ::network::Packet& packet) {
         onEnchantItem(*enchantItem);
     } else if (auto bookUpdate = dynamic_cast<const ::network::packet::c2s::play::BookUpdateC2SPacket*>(&packet)) {
         onBookUpdate(*bookUpdate);
+    } else if (auto advTab = dynamic_cast<const ::network::packet::c2s::play::AdvancementTabC2SPacket*>(&packet)) {
+        onAdvancementTab(*advTab);
     } else if (auto command = dynamic_cast<const ::network::packet::c2s::play::ClientCommandC2SPacket*>(&packet)) {
         onClientCommand(*command);
     } else if (auto interactEntity = dynamic_cast<const ::network::packet::c2s::play::PlayerInteractEntityC2SPacket*>(&packet)) {
@@ -78,7 +80,7 @@ void ServerPlayNetworkHandler::onChatMessage(const ::network::packet::c2s::play:
     if (!message.empty() && message[0] == '/') {
         auto result = commandManager_.execute(message, commandSource_);
         if (result.gameModeId >= 0) {
-            gameModeId_ = result.gameModeId;
+            setGameModeId(result.gameModeId);
             ::network::packet::s2c::play::GameStateChangeS2CPacket gameModeChange;
             gameModeChange.reason = 3;
             gameModeChange.value = static_cast<float>(result.gameModeId);
@@ -242,7 +244,7 @@ void ServerPlayNetworkHandler::onCraftResult(
     const ::network::packet::c2s::play::CraftResultC2SPacket& packet) {
     if (packet.carried.count < 0 || packet.carried.count > 64) return;
     if (packet.carried.item < 0) return;
-    if (craftResultCallback_) craftResultCallback_(packet.carried);
+    if (craftResultCallback_) craftResultCallback_(packet.carried, packet.recipeId);
 }
 
 void ServerPlayNetworkHandler::onCloseContainer(
@@ -304,6 +306,16 @@ void ServerPlayNetworkHandler::onBookUpdate(
                             playerName_);
 }
 
+void ServerPlayNetworkHandler::onAdvancementTab(
+    const ::network::packet::c2s::play::AdvancementTabC2SPacket& packet) {
+    if (advancementTabCallback_)
+        advancementTabCallback_(
+            packet.action ==
+                ::network::packet::c2s::play::AdvancementTabC2SPacket::
+                    Action::OPENED_TAB,
+            packet.tabId);
+}
+
 void ServerPlayNetworkHandler::onClientCommand(
     const ::network::packet::c2s::play::ClientCommandC2SPacket& packet) {
     using Mode = ::network::packet::c2s::play::ClientCommandC2SPacket::Mode;
@@ -354,7 +366,9 @@ void ServerPlayNetworkHandler::setPlayerName(std::string playerName) {
 }
 
 void ServerPlayNetworkHandler::setGameModeId(int gameModeId) {
-    if (gameModeId >= 0 && gameModeId <= 3) gameModeId_ = gameModeId;
+    if (gameModeId < 0 || gameModeId > 3 || gameModeId == gameModeId_) return;
+    gameModeId_ = gameModeId;
+    if (gameModeChangedCallback_) gameModeChangedCallback_(gameModeId);
 }
 
 void ServerPlayNetworkHandler::sendPacket(std::shared_ptr<::network::Packet> packet) {
@@ -455,6 +469,14 @@ void ServerPlayNetworkHandler::setRespawnCallback(RespawnCallback callback) {
 
 void ServerPlayNetworkHandler::setTeleportConfirmCallback(TeleportConfirmCallback callback) {
     teleportConfirmCallback_ = std::move(callback);
+}
+
+void ServerPlayNetworkHandler::setAdvancementTabCallback(AdvancementTabCallback callback) {
+    advancementTabCallback_ = std::move(callback);
+}
+
+void ServerPlayNetworkHandler::setGameModeChangedCallback(std::function<void(int)> callback) {
+    gameModeChangedCallback_ = std::move(callback);
 }
 
 void ServerPlayNetworkHandler::onTeleportConfirm(

@@ -46,7 +46,7 @@ namespace util { namespace math { class BlockPos; } }
 namespace client { class IntegratedClient; }
 namespace Client::Gui {
 
-namespace Screens::InGame { class CraftingScreen; class ChestScreen; class FurnaceScreen; class AnvilScreen; class MerchantScreen; class EnchantScreen; class AbstractInventoryScreen; }
+namespace Screens::InGame { class CraftingScreen; class ChestScreen; class FurnaceScreen; class AnvilScreen; class BrewingStandScreen; class MerchantScreen; class EnchantScreen; class AbstractInventoryScreen; }
 
 /**
  * The main in-game screen. Owns the GameRenderer and world snapshot, handles
@@ -608,6 +608,14 @@ private:
         double smoothSpeed = 0.0;
     };
     std::unordered_map<int, AnimalNetTarget> animalNetTargets_;
+    // Latest server-reported dropped-item position; items ease toward it
+    // each tick so falls/throws look smooth instead of stepping.
+    struct ItemNetTarget {
+        double x = 0.0;
+        double y = 0.0;
+        double z = 0.0;
+    };
+    std::unordered_map<int, ItemNetTarget> itemNetTargets_;
     // Last frame time the per-frame net-target ease ran — renderWorld()
     // eases server-driven animals toward their latest transform every
     // rendered frame (tick() only runs at 20 Hz, which makes fast movers
@@ -744,13 +752,14 @@ private:
         float age = 0.0f;
         float life = 1.0f;
         float size0 = 0.5f, size1 = 1.0f;
-        int kind = 0; // 0 = blast (explosion_N frames), 1 = smoke (big_smoke_N)
+        int kind = 0; // 0 = blast (explosion_N), 1 = smoke (big_smoke_N), 2 = totem spark (spark_N)
     };
     std::vector<ExplosionParticleFx> explosionParticles_;
     std::vector<Render::ExplosionParticleView> explosionViews_;
     std::chrono::steady_clock::time_point lastExplosionFxTime_{};
     std::mt19937 explosionRng_{std::random_device{}()};
     void spawnExplosionParticles(double x, double y, double z, float radius);
+    void spawnTotemParticles(double x, double y, double z);
     void updateExplosionParticles();
 
     // Scoreboard state (Java ServerScoreboard/ScoreboardObjective): display
@@ -802,6 +811,9 @@ private:
     // Live anvil screen (private protocol) — receives container property
     // 0 (level cost) updates like furnaceScreen_.
     std::weak_ptr<Client::Gui::Screens::InGame::AnvilScreen> anvilScreen_;
+    // Live brewing-stand screen (private protocol, containerType 10) —
+    // receives container property 0/1 (brewTime/fuel) updates.
+    std::weak_ptr<Client::Gui::Screens::InGame::BrewingStandScreen> brewingScreen_;
     // Any open Java-protocol container screen (chest/furnace/crafting) —
     // slot/inventory/property syncs route here by syncId.
     std::weak_ptr<Client::Gui::Screens::InGame::AbstractInventoryScreen> containerScreen_;

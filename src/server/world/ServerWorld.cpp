@@ -163,6 +163,10 @@ bool ServerWorld::containsBlockName(const std::string& name,
 bool ServerWorld::setBlock(int x, int y, int z, std::uint16_t blockId) {
     const bool changed = setBlockRaw(x, y, z, blockId);
     if (changed) {
+        {
+            std::lock_guard<std::mutex> lock(redstoneNotifyMutex_);
+            pendingRedstoneNotifies_.push_back({x, y, z});
+        }
         notifyFluidNeighbors(x, y, z);
         // Java GrassPathBlock/FarmlandBlock.getStateForNeighborUpdate:
         // when the block above changes to a solid material, the path
@@ -288,7 +292,9 @@ bool ServerWorld::portalPlaneIntact(int px, int py, int pz, char axis) {
     for (int w = b.wMin; w <= b.wMax; ++w)
         for (int y = b.yMin; y <= b.yMax; ++y)
             if (!isPortalBlockId(cellId(w, y, b.t))) return false;
-    // The one-block border must be obsidian on all four sides and corners.
+    // The one-block border must be obsidian on all four sides. Corner
+    // cells are not required (matches the relaxed ignition rule — a
+    // minimal portal frame is the 10 non-corner obsidian blocks).
     auto isObsidian = [&](int w, int y, int t) {
         return block::Blocks::fromRawId(cellId(w, y, t)).name ==
                "minecraft:obsidian";
@@ -299,10 +305,7 @@ bool ServerWorld::portalPlaneIntact(int px, int py, int pz, char axis) {
     for (int w = b.wMin; w <= b.wMax; ++w)
         if (!isObsidian(w, b.yMin - 1, b.t) || !isObsidian(w, b.yMax + 1, b.t))
             return false;
-    return isObsidian(b.wMin - 1, b.yMin - 1, b.t) &&
-           isObsidian(b.wMax + 1, b.yMin - 1, b.t) &&
-           isObsidian(b.wMin - 1, b.yMax + 1, b.t) &&
-           isObsidian(b.wMax + 1, b.yMax + 1, b.t);
+    return true;
 }
 
 void ServerWorld::clearPortalPlane(const PortalPlaneBounds& bounds, char axis) {
@@ -355,6 +358,15 @@ std::vector<ServerWorld::BlockChange> ServerWorld::drainBlockChanges() {
         changes.swap(pendingBlockChanges_);
     }
     return changes;
+}
+
+std::vector<ServerWorld::FluidPos> ServerWorld::drainRedstoneNotifies() {
+    std::vector<FluidPos> out;
+    {
+        std::lock_guard<std::mutex> lock(redstoneNotifyMutex_);
+        out.swap(pendingRedstoneNotifies_);
+    }
+    return out;
 }
 
 void ServerWorld::setChunkData(int chunkX, int chunkZ, std::vector<std::uint16_t> blocks,
@@ -954,20 +966,23 @@ void fluidTryFlow(server::world::ServerWorld& w, int x, int y, int z,
 }
 
 // FluidBlock.receiveNeighborFluids — a lava block with water in any
-// non-down neighbour becomes obsidian (still) or cobblestone (flowing
-// lava at height >= 0.444). Returns true when it reacted.
+// non-down face neighbour becomes obsidian (still) or cobblestone
+// (flowing lava at height >= 0.444). Java iterates Direction.values()
+// skipping DOWN only: water diagonally adjacent or directly below does
+// NOT trigger the reaction (below is handled by the flow->stone path).
+// Returns true when it reacted.
 bool lavaWaterReaction(server::world::ServerWorld& w, int x, int y, int z,
                        const FluidSample& lava) {
+    static const int kFaces[5][3] = {
+        {0, 1, 0}, {0, 0, 1}, {0, 0, -1}, {1, 0, 0}, {-1, 0, 0}};
     bool found = false;
-    for (int dy = -1; dy <= 1 && !found; ++dy)
-        for (int dx = -1; dx <= 1 && !found; ++dx)
-            for (int dz = -1; dz <= 1 && !found; ++dz) {
-                if ((dx == 0 && dy == 0 && dz == 0) ||
-                    (dx == 0 && dz == 0 && dy == -1))
-                    continue;
-                if (sampleFluidAt(w, x + dx, y + dy, z + dz).kind == kFluidWater)
-                    found = true;
-            }
+    for (const auto& d : kFaces) {
+        if (sampleFluidAt(w, x + d[0], y + d[1], z + d[2]).kind ==
+            kFluidWater) {
+            found = true;
+            break;
+        }
+    }
     if (!found) return false;
     if (lava.still) {
         w.setBlock(x, y, z,
@@ -1095,6 +1110,12 @@ void ServerWorld::tickFluids() {
         while (!fluidTickQueue_.empty() && work.size() < maxProcessed &&
                pops++ < maxPops) {
             const auto top = fluidTickQueue_.top();
+            // Min-heap by due tick: once the earliest entry is in the
+            // future, everything behind it is too. Without this check
+            // every scheduled tick ran on the very next tick, making
+            // water/lava flow instantly instead of on their 5/30-tick
+            // schedule.
+            if (top.first > static_cast<int>(fluidTickCounter_)) break;
             fluidTickQueue_.pop();
             const auto it = fluidTickDue_.find(top.second);
             if (it == fluidTickDue_.end() || it->second != top.first) continue;
@@ -1232,10 +1253,11 @@ void ServerWorld::onFluidScheduledTick(int x, int y, int z) {
         if (!(updated == state)) {
             setBlock(x, y, z, blockForFluid(updated));
             // LavaFluid.getNextTickDelay — ticks 4x slower while the
-            // level is still rising (75% of the time).
+            // level is still rising, unless either state is falling
+            // (75% of the time).
             int delay = paramsFor(state.kind).tickRate;
             if (state.kind == kFluidLava && updated.level > state.level &&
-                (fluidRng_() & 3) != 0)
+                !state.falling && !updated.falling && (fluidRng_() & 3) != 0)
                 delay *= 4;
             scheduleFluidTick(x, y, z, delay);
             state = updated;

@@ -6,6 +6,7 @@
 #include <array>
 #include <functional>
 #include <optional>
+#include <string>
 
 namespace entity {
 
@@ -32,6 +33,12 @@ public:
     void setPickupDelay(int delay) { pickupDelay_ = delay; }
     bool canPickup() const { return pickupDelay_ == 0; }
 
+    // Java ItemEntity.health (default 5): damage sources like explosions
+    // subtract from it; <=0 destroys the entity (nether_star is exempt
+    // from explosive damage like Java's Item.damage check).
+    int getHealth() const { return health_; }
+    void setHealth(int health) { health_ = health; }
+
     double getVelocityX() const { return velocityX_; }
     double getVelocityY() const { return velocityY_; }
     double getVelocityZ() const { return velocityZ_; }
@@ -53,6 +60,51 @@ public:
     // Java: on expiry the eye becomes a normal dropped item (or breaks).
     void convertEyeToItem();
 
+    // Thrown ender pearl (Java ThrownEnderpearlEntity extends
+    // ThrownItemEntity): signalThrownPearl stores the launch velocity;
+    // each server tick tickThrownPearl steps the projectile (0.03
+    // gravity, 0.99 drag) and reports block impact so the server can
+    // teleport the owner like Java's onCollision.
+    void signalThrownPearl(double vx, double vy, double vz);
+    bool isThrownPearl() const { return thrownPearl_; }
+    // Returns true when the pearl's next position intersects a block.
+    bool tickThrownPearl(
+        const std::function<bool(const Math::Box&)>& collides);
+
+    // Thrown potion (Java ThrownPotionEntity extends ThrowableItemEntity):
+    // same projectile flight as the pearl; on impact the server applies
+    // the potion's effects in an area (splash) or to entities in range.
+    // `potionType` is the stack's "Potion" NBT string; lingering potions
+    // flag the cloud variant (applied once here — no persistent cloud).
+    void signalThrownPotion(double vx, double vy, double vz,
+                            const std::string& potionType, bool lingering);
+    bool isThrownPotion() const { return thrownPotion_; }
+    const std::string& getPotionType() const { return potionType_; }
+    bool isLingeringPotion() const { return lingeringPotion_; }
+    bool isThrownProjectile() const { return thrownPearl_ || thrownPotion_; }
+
+    // Java ItemEntity: 5 HP, damaged by fire/lava; water applies
+    // buoyancy + heavy drag instead of normal gravity.
+    void hurt(float amount) { health_ -= amount; }
+    bool isDead() const { return health_ <= 0; }
+    void setInWater(bool inWater) { inWater_ = inWater; }
+
+    // Server broadcast bookkeeping: remembers the position last sent in
+    // an EntityPositionS2CPacket so settled items stop emitting a packet
+    // every tick (Java's tracker only sends move packets on delta).
+    // Returns true when the caller should send a position update.
+    bool consumeNetPositionUpdate() {
+        const double dx = getX() - netX_;
+        const double dy = getY() - netY_;
+        const double dz = getZ() - netZ_;
+        const bool moved = dx * dx + dy * dy + dz * dz > 1e-6;
+        // Still resend every 20 ticks so onGround stays fresh.
+        if (netSent_ && !moved && (age_ % 20) != 0) return false;
+        netX_ = getX(); netY_ = getY(); netZ_ = getZ();
+        netSent_ = true;
+        return true;
+    }
+
     bool isLiving() const override { return false; }
     void tick() override {}
 
@@ -70,6 +122,7 @@ private:
     int count_ = 0;
     int age_ = 0;
     int pickupDelay_ = 0;
+    int health_ = 5;
     double velocityX_ = 0.0;
     double velocityY_ = 0.0;
     double velocityZ_ = 0.0;
@@ -77,6 +130,16 @@ private:
     std::optional<std::array<double, 3>> eyeTarget_;
     int eyeLife_ = 0;
     bool eyeDropsItem_ = false;
+    bool thrownPearl_ = false;
+    bool thrownPotion_ = false;
+    bool lingeringPotion_ = false;
+    bool inWater_ = false;
+    std::string potionType_;
+    // Last position broadcast to clients (see consumeNetPositionUpdate).
+    double netX_ = 0.0;
+    double netY_ = 0.0;
+    double netZ_ = 0.0;
+    bool netSent_ = false;
 };
 
 } // namespace entity

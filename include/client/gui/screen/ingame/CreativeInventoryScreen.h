@@ -29,6 +29,7 @@ public:
 
 protected:
     std::vector<SlotRect> buildSlots() const override;
+    void quickMoveSlot(int slotIndex) override;
     int panelHeight() const override { return 136; }
     int panelWidth() const override { return 195; }
     // Java auto-scales the GUI; pick the largest scale whose tab assembly

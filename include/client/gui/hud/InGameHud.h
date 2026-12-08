@@ -63,9 +63,10 @@ public:
     }
 
     // Java AdvancementToast/ToastManager: queue an advancement-earned toast
-    // (icon + §-formatted title) shown top-right for a few seconds.
+    // (icon + §-formatted title + frame) shown top-right like vanilla's
+    // toasts.png widget — 160x32 scaled 2x, slide-in/out over 600ms.
     void pushAdvancementToast(const inventory::ItemStack& icon,
-                              const std::string& title);
+                              const std::string& title, int frame);
 
 private:
     void renderHotbar(const DrawContext& context, int screenWidth, int screenHeight);
@@ -95,6 +96,7 @@ private:
     struct AdvancementToast {
         inventory::ItemStack icon;
         std::string title;      // §-formatted
+        int frame = 0;          // Java AdvancementFrame: 0 task, 1 challenge, 2 goal
         std::int64_t startMs = 0;
     };
     std::deque<AdvancementToast> advancementToasts_;

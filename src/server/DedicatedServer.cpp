@@ -11,6 +11,7 @@
 #include "inventory/ItemRegistry.h"
 #include "world/LootTables.h"
 #include "world/RecipeManager.h"
+#include "server/advancement/AdvancementManager.h"
 #include "util/Logger.h"
 #include "world/ChunkSerializer.h"
 #include "world/WorldSaveHandler.h"
@@ -65,6 +66,8 @@ bool DedicatedServer::start(const Options& options, const std::string& assetRoot
     inventory::ItemRegistry::initialize(std::filesystem::path(assetRoot));
     ::world::LootTables::initialize(std::filesystem::path(assetRoot));
     ::world::RecipeManager::initialize(std::filesystem::path(assetRoot));
+    server::advancement::AdvancementManager::initialize(
+        std::filesystem::path(assetRoot));
 
     ::network::initializePacketRegistry();
 

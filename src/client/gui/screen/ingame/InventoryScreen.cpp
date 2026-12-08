@@ -22,12 +22,14 @@ InventoryScreen::InventoryScreen(std::shared_ptr<inventory::PlayerInventory> inv
                                  CloseCallback onClose,
                                  SlotClickCallback onSlotClick,
                                  DropStackCallback onDropStack,
-                                 CraftState* craftState)
+                                 CraftState* craftState,
+                                 CraftDoneCallback onCraftDone)
     : AbstractInventoryScreen("Crafting", std::move(inventory),
                               std::move(onSlotChanged), std::move(onClose),
                               false, std::move(onSlotClick),
                               std::move(onDropStack)),
-      craftState_(craftState) {
+      craftState_(craftState),
+      onCraftDone_(std::move(onCraftDone)) {
 }
 
 std::vector<AbstractInventoryScreen::SlotRect> InventoryScreen::buildSlots() const {
@@ -103,10 +105,13 @@ bool InventoryScreen::mouseClicked(double mouseX, double mouseY, int button) {
 
 void InventoryScreen::quickMoveSlot(int slotIndex) {
     if (!craftState_) return;
+    // Armor/offhand equipment branches come first, like Java's
+    // PlayerScreenHandler.transferSlot.
+    if (quickMoveEquipment(slotIndex)) return;
     // Result slot crafts via normal click.
     if (slotIndex == CRAFT_RESULT_INDEX) return;
     if (slotIndex >= CRAFT_GRID_BASE && slotIndex < CRAFT_GRID_BASE + 4) {
-        // Craft grid -> main inventory (hotbar 0-8 + storage 9-35).
+        // Craft grid -> main inventory + hotbar (unified 0-35).
         const inventory::ItemStack stack = getSlotStack(slotIndex);
         if (stack.isEmpty()) return;
         const auto leftover = moveStackToSlots(stack, 0, 36);
@@ -114,19 +119,18 @@ void InventoryScreen::quickMoveSlot(int slotIndex) {
         syncSlot(slotIndex);
         return;
     }
-    // Armor (36-39) / offhand (40) have no quick-move target.
+    // Armor (36-39) / offhand (40) have no other quick-move target.
     if (slotIndex >= 36) return;
-    // Main inventory -> first empty craft-grid slot.
     const inventory::ItemStack stack = getSlotStack(slotIndex);
     if (stack.isEmpty()) return;
-    for (int g = CRAFT_GRID_BASE; g < CRAFT_GRID_BASE + 4; ++g) {
-        if (!getSlotStack(g).isEmpty()) continue;
-        setSlotStack(g, stack);
-        syncSlot(g);
-        setSlotStack(slotIndex, inventory::ItemStack());
-        syncSlot(slotIndex);
-        return;
-    }
+    // Java: hotbar <-> main inventory on shift-click.
+    const bool fromHotbar =
+        slotIndex < inventory::PlayerInventory::HOTBAR_SIZE;
+    const auto leftover = fromHotbar
+        ? moveStackToSlots(stack, 9, 36)
+        : moveStackToSlots(stack, 0, 9);
+    setSlotStack(slotIndex, leftover);
+    syncSlot(slotIndex);
 }
 
 void InventoryScreen::craft() {
@@ -163,6 +167,10 @@ void InventoryScreen::craft() {
         else slot = inventory::ItemStack();
         syncSlot(CRAFT_GRID_BASE + g);
     }
+    // Java: taking the result unlocks the recipe (recipe_unlocked
+    // advancement trigger) — the private protocol is fully client-side
+    // for 2x2 crafts, so report the recipe id to the server.
+    if (onCraftDone_) onCraftDone_(match.recipeId);
 }
 
 void InventoryScreen::drawBackground(const DrawContext& context) const {

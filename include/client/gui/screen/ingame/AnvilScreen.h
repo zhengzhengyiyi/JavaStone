@@ -45,7 +45,6 @@ protected:
     std::vector<SlotRect> buildSlots() const override;
     int panelHeight() const override { return 166; }
     bool hasArmorSlots() const override { return false; }
-    bool autoEquipOnClick() const override { return false; }
     bool hasPlayerModel() const override { return false; }
     int hotbarWindowIndex(int hotbar) const override { return 30 + hotbar; }
 
