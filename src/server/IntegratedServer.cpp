@@ -186,6 +186,13 @@ void IntegratedServer::configureChunkManager(world::ServerWorld* world,
             if (dimension == ::world::Dimension::Overworld) {
                 mobSpawns = entity::generatePassiveAnimalSpawns(
                     worldSeed_, chunkX, chunkZ, chunkBlocks);
+                // Java OverworldBiome MONSTER entries (zombie/skeleton/
+                // creeper/spider/witch/slime/...) alongside passive mobs.
+                auto monsterSpawns = entity::generateOverworldMobSpawns(
+                    worldSeed_, chunkX, chunkZ, chunkBlocks, chunkBiomes);
+                mobSpawns.insert(mobSpawns.end(),
+                                 std::make_move_iterator(monsterSpawns.begin()),
+                                 std::make_move_iterator(monsterSpawns.end()));
                 // Java VillageGenerator: villagers + iron golems spawn in
                 // village chunks (village structure start grid), gated to
                 // the same biome whitelist the structure generator uses.
@@ -220,6 +227,7 @@ void IntegratedServer::configureChunkManager(world::ServerWorld* world,
                     auto animal = std::make_shared<entity::PassiveAnimalEntity>(
                         spawn.typeId, spawn.entityId, spawn.x, spawn.y, spawn.z);
                     animal->setDimension(dimension);
+                    if (spawn.mobSize > 0) animal->setMobSize(spawn.mobSize);
                     animals_.emplace(spawn.entityId, std::move(animal));
                     const auto* type = entity::EntityTypes::byId(spawn.typeId);
                     newVillager = type &&
@@ -247,6 +255,13 @@ void IntegratedServer::configureChunkManager(world::ServerWorld* world,
             {
                 std::lock_guard<std::mutex> sendLock(networkSendMutex_);
                 if (networkHandler_) networkHandler_->sendPacket(spawnPacket);
+                if (!spawn.variant.empty()) {
+                    auto variantPacket = std::make_shared<
+                        ::network::packet::s2c::play::EntityVariantS2CPacket>();
+                    variantPacket->entityId = spawn.entityId;
+                    variantPacket->variant = spawn.variant;
+                    if (networkHandler_) networkHandler_->sendPacket(variantPacket);
+                }
             }
         }
         auto chunkPacket = std::make_shared<ChunkDataS2CPacket>();

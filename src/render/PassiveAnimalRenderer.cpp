@@ -248,8 +248,8 @@ void setVertexAttribs() {
 
 void setInstanceAttribs() {
     // Instance layout: position(3) + hurtFlash(1) + yaw(1) + walkPhase(1)
-    // + walkSwing(1) + emoteSeconds(1) = 8 floats.
-    constexpr GLsizei instanceStride = 8 * sizeof(float);
+    // + walkSwing(1) + emoteSeconds(1) + scale(1) = 9 floats.
+    constexpr GLsizei instanceStride = 9 * sizeof(float);
     glEnableVertexAttribArray(2);
     glVertexAttribPointer(2, 3, GL_FLOAT, GL_FALSE, instanceStride, nullptr);
     glVertexAttribDivisor(2, 1);
@@ -273,6 +273,10 @@ void setInstanceAttribs() {
     glVertexAttribPointer(9, 1, GL_FLOAT, GL_FALSE, instanceStride,
                           reinterpret_cast<const void*>(7 * sizeof(float)));
     glVertexAttribDivisor(9, 1);
+    glEnableVertexAttribArray(10);
+    glVertexAttribPointer(10, 1, GL_FLOAT, GL_FALSE, instanceStride,
+                          reinterpret_cast<const void*>(8 * sizeof(float)));
+    glVertexAttribDivisor(10, 1);
 }
 
 } // namespace
@@ -297,6 +301,7 @@ layout (location = 4) in float instanceYaw;
 layout (location = 7) in float instanceWalkPhase;
 layout (location = 8) in float instanceWalkSwing;
 layout (location = 9) in float instanceEmote;
+layout (location = 10) in float instanceScale;
 uniform mat4 viewProjection;
 out vec2 uv;
 out float hurtFlash;
@@ -326,7 +331,7 @@ void main() {
     float sy = sin(instanceYaw);
     vec3 rotated = vec3(p.x * cy - p.z * sy,
                         p.y,
-                        p.x * sy + p.z * cy);
+                        p.x * sy + p.z * cy) * instanceScale;
     gl_Position = viewProjection * vec4(rotated + instancePosition, 1.0);
     uv = textureCoordinate;
     hurtFlash = instanceHurt;
@@ -407,6 +412,7 @@ void PassiveAnimalRenderer::render(const std::array<float, 16>& viewProjection,
     std::vector<const entity::PassiveAnimalEntity*> dragons;
     std::vector<const entity::PassiveAnimalEntity*> crystals;
     std::vector<const entity::PassiveAnimalEntity*> fireballs;
+    std::vector<const entity::PassiveAnimalEntity*> arrows;
     std::vector<const entity::PassiveAnimalEntity*> burning;
     for (const auto& animal : animals) {
         const auto* type = animal ? animal->getType() : nullptr;
@@ -419,6 +425,8 @@ void PassiveAnimalRenderer::render(const std::array<float, 16>& viewProjection,
         } else if (type->identifier == "minecraft:small_fireball" ||
                    type->identifier == "minecraft:dragon_fireball") {
             fireballs.push_back(animal.get());
+        } else if (type->identifier == "minecraft:arrow") {
+            arrows.push_back(animal.get());
         }
     }
     for (const auto& animal : animals) {
@@ -427,7 +435,8 @@ void PassiveAnimalRenderer::render(const std::array<float, 16>& viewProjection,
         if (!type || type->identifier == "minecraft:ender_dragon" ||
             type->identifier == "minecraft:ender_crystal" ||
             type->identifier == "minecraft:small_fireball" ||
-            type->identifier == "minecraft:dragon_fireball") continue;
+            type->identifier == "minecraft:dragon_fireball" ||
+            type->identifier == "minecraft:arrow") continue;
         const std::string_view modelId = type->model.empty()
             ? std::string_view(type->identifier) : std::string_view(type->model);
         const EntityModel* model = EntityModels::forModelId(modelId);
@@ -513,6 +522,8 @@ void PassiveAnimalRenderer::render(const std::array<float, 16>& viewProjection,
         instances.push_back(walkPhase);
         instances.push_back(walkSwing);
         instances.push_back(animal->getEmoteSeconds());
+        // Java SlimeEntity/MagmaCubeEntity scale the whole model by size.
+        instances.push_back(static_cast<float>(animal->getMobSize()));
     }
     bool hasVertices = false;
     for (const auto& [model, batch] : batches_) {
@@ -544,7 +555,7 @@ void PassiveAnimalRenderer::render(const std::array<float, 16>& viewProjection,
             setVertexAttribs();
             glDrawArraysInstanced(GL_TRIANGLES, 0,
                 static_cast<GLsizei>(mesh.vertices.size() / 9),
-                static_cast<GLsizei>(batch.instances.size() / 8));
+                static_cast<GLsizei>(batch.instances.size() / 9));
         }
     }
     for (const auto* dragon : dragons) {
@@ -582,6 +593,11 @@ void PassiveAnimalRenderer::render(const std::array<float, 16>& viewProjection,
             renderFireball(*fireball, viewProjection, cameraX, cameraY, cameraZ);
         }
     }
+    for (const auto* arrow : arrows) {
+        if (arrow && !arrow->isDead()) {
+            renderArrow(*arrow, viewProjection, cameraX, cameraY, cameraZ);
+        }
+    }
     renderEntityFire(burning, viewProjection, cameraX, cameraY, cameraZ,
                      cameraYaw);
     glDisable(GL_BLEND);
@@ -611,7 +627,7 @@ void PassiveAnimalRenderer::renderDragon(
         dragonVertices_.data(), GL_STREAM_DRAW);
     setVertexAttribs();
 
-    const float instance[8] = {
+    const float instance[9] = {
         static_cast<float>(dragon.getX() - cameraX),
         static_cast<float>(dragon.getY() - cameraY),
         static_cast<float>(dragon.getZ() - cameraZ),
@@ -620,6 +636,7 @@ void PassiveAnimalRenderer::renderDragon(
         dragon.getWalkPhase(),
         dragon.getWalkSwing(),
         -1.0f,  // emote: none
+        static_cast<float>(dragon.getMobSize()),
     };
     glBindBuffer(GL_ARRAY_BUFFER, instanceBuffer_);
     glBufferData(GL_ARRAY_BUFFER, sizeof(instance), instance, GL_STREAM_DRAW);
@@ -727,7 +744,7 @@ void PassiveAnimalRenderer::renderCrystal(
         crystalVertices_.data(), GL_STREAM_DRAW);
     setVertexAttribs();
 
-    const float instance[8] = {
+    const float instance[9] = {
         static_cast<float>(crystal.getX() - cameraX),
         static_cast<float>(crystal.getY() - cameraY),
         static_cast<float>(crystal.getZ() - cameraZ),
@@ -736,6 +753,7 @@ void PassiveAnimalRenderer::renderCrystal(
         crystal.getWalkPhase(),
         crystal.getWalkSwing(),
         -1.0f,  // emote: none
+        static_cast<float>(crystal.getMobSize()),
     };
     glBindBuffer(GL_ARRAY_BUFFER, instanceBuffer_);
     glBufferData(GL_ARRAY_BUFFER, sizeof(instance), instance, GL_STREAM_DRAW);
@@ -782,6 +800,26 @@ void emitBeamQuad(std::vector<float>& vertices,
         {ex + wx, ey + wy, ez + wz}, {ex - wx, ey - wy, ez - wz},
     };
     emitQuad(vertices, p, camX, camY, camZ);
+}
+
+// emitQuad with explicit texture coords per corner (p0..p3 order as
+// emitQuad). Used to crop a sprite region out of a larger texture.
+void emitQuadRegion(std::vector<float>& vertices,
+                    const double p[4][3],
+                    const float uvs[4][2],
+                    double camX, double camY, double camZ) {
+    const int tris[6] = {0, 1, 2, 0, 2, 3};
+    for (int i : tris) {
+        vertices.push_back(static_cast<float>(p[i][0] - camX));
+        vertices.push_back(static_cast<float>(p[i][1] - camY));
+        vertices.push_back(static_cast<float>(p[i][2] - camZ));
+        vertices.push_back(uvs[i][0]);
+        vertices.push_back(uvs[i][1]);
+        vertices.push_back(-1.0f);
+        vertices.push_back(0.0f);
+        vertices.push_back(0.0f);
+        vertices.push_back(0.0f);
+    }
 }
 
 } // namespace
@@ -836,7 +874,7 @@ void PassiveAnimalRenderer::renderCrystalBeam(
         static_cast<GLsizeiptr>(fxVertices_.size() * sizeof(float)),
         fxVertices_.data(), GL_STREAM_DRAW);
     setVertexAttribs();
-    const float instance[8] = {0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, -1.0f};
+    const float instance[9] = {0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, -1.0f, 1.0f};
     glBindBuffer(GL_ARRAY_BUFFER, instanceBuffer_);
     glBufferData(GL_ARRAY_BUFFER, sizeof(instance), instance, GL_STREAM_DRAW);
     setInstanceAttribs();
@@ -895,12 +933,77 @@ void PassiveAnimalRenderer::renderFireball(
         static_cast<GLsizeiptr>(fxVertices_.size() * sizeof(float)),
         fxVertices_.data(), GL_STREAM_DRAW);
     setVertexAttribs();
-    const float instance[8] = {0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, -1.0f};
+    const float instance[9] = {0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, -1.0f, 1.0f};
     glBindBuffer(GL_ARRAY_BUFFER, instanceBuffer_);
     glBufferData(GL_ARRAY_BUFFER, sizeof(instance), instance, GL_STREAM_DRAW);
     setInstanceAttribs();
     glDepthMask(GL_FALSE);
     textures_->bindTexture(fireballTexture);
+    glDrawArraysInstanced(GL_TRIANGLES, 0,
+        static_cast<GLsizei>(fxVertices_.size() / 9), 1);
+    glDepthMask(GL_TRUE);
+    (void)viewProjection;
+}
+
+void PassiveAnimalRenderer::renderArrow(
+    const entity::PassiveAnimalEntity& arrow,
+    const std::array<float, 16>& viewProjection,
+    double cameraX, double cameraY, double cameraZ) {
+    fxVertices_.clear();
+    // Flight direction from the synced yaw/pitch (ArrowEntity sets them
+    // from velocity each tick; the net update carries both to clients).
+    const double yaw = arrow.getYaw() * (M_PI / 180.0);
+    const double pitch = arrow.getPitch() * (M_PI / 180.0);
+    const double cp = std::cos(pitch);
+    const double dx = -std::sin(yaw) * cp;
+    const double dy = -std::sin(pitch);
+    const double dz = std::cos(yaw) * cp;
+    // Dart plane = span(dir, horizontal perpendicular): level arrows
+    // lie flat (edge-on from above), matching Java's flat sprite.
+    double sx = -dz, sz = dx;
+    const double sl = std::sqrt(sx * sx + sz * sz);
+    if (sl < 1.0e-4) { sx = 1.0; sz = 0.0; }
+    else { sx /= sl; sz /= sl; }
+    const double cx = arrow.getX();
+    const double cy = arrow.getY() + 0.25;
+    const double cz = arrow.getZ();
+    constexpr double halfLen = 0.275;   // ~0.55 blocks long
+    constexpr double halfWid = 0.17;    // sprite is 16x10 -> 1.6 aspect
+    const double tx = cx - dx * halfLen, ty = cy - dy * halfLen,
+                 tz = cz - dz * halfLen;           // tail
+    const double hx = cx + dx * halfLen, hy = cy + dy * halfLen,
+                 hz = cz + dz * halfLen;           // head
+    const double p[4][3] = {
+        {hx - sx * halfWid, hy,             hz - sz * halfWid},
+        {hx + sx * halfWid, hy,             hz + sz * halfWid},
+        {tx + sx * halfWid, ty,             tz + sz * halfWid},
+        {tx - sx * halfWid, ty,             tz - sz * halfWid},
+    };
+    // Crop to the 16x10 sprite at the texture's top-left (u 0..0.5,
+    // v 0..0.3125); the rest of the sheet is transparent padding.
+    // Sprite "up" (fletching side) maps to -S so the head points +dir.
+    const float uvs[4][2] = {
+        {0.0f, 0.0f}, {0.5f, 0.0f}, {0.5f, 0.3125f}, {0.0f, 0.3125f}};
+    emitQuadRegion(fxVertices_, p, uvs, cameraX, cameraY, cameraZ);
+    if (fxVertices_.empty()) return;
+
+    constexpr const char* arrowTexture =
+        "minecraft/textures/entity/projectiles/arrow.png";
+    if (!textures_->getTexture(arrowTexture)) {
+        textures_->loadTexture(arrowTexture);
+    }
+
+    glBindBuffer(GL_ARRAY_BUFFER, dragonVertexBuffer_);
+    glBufferData(GL_ARRAY_BUFFER,
+        static_cast<GLsizeiptr>(fxVertices_.size() * sizeof(float)),
+        fxVertices_.data(), GL_STREAM_DRAW);
+    setVertexAttribs();
+    const float instance[9] = {0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, -1.0f, 1.0f};
+    glBindBuffer(GL_ARRAY_BUFFER, instanceBuffer_);
+    glBufferData(GL_ARRAY_BUFFER, sizeof(instance), instance, GL_STREAM_DRAW);
+    setInstanceAttribs();
+    glDepthMask(GL_FALSE);
+    textures_->bindTexture(arrowTexture);
     glDrawArraysInstanced(GL_TRIANGLES, 0,
         static_cast<GLsizei>(fxVertices_.size() / 9), 1);
     glDepthMask(GL_TRUE);
@@ -1030,8 +1133,8 @@ void PassiveAnimalRenderer::renderEntityFire(
             static_cast<GLsizeiptr>(verts.size() * sizeof(float)),
             verts.data(), GL_STREAM_DRAW);
         setVertexAttribs();
-        const float instance[8] = {0.0f, 0.0f, 0.0f, 0.0f,
-                                   0.0f, 0.0f, 0.0f, -1.0f};
+        const float instance[9] = {0.0f, 0.0f, 0.0f, 0.0f,
+                                   0.0f, 0.0f, 0.0f, -1.0f, 1.0f};
         glBindBuffer(GL_ARRAY_BUFFER, instanceBuffer_);
         glBufferData(GL_ARRAY_BUFFER, sizeof(instance), instance,
                      GL_STREAM_DRAW);

@@ -148,7 +148,11 @@ private:
                 inboundCv_.wait(lock, [this]() {
                     return stopping_ || !inbound_.empty();
                 });
-                if (stopping_ && inbound_.empty()) return;
+                // Drop the backlog on shutdown: the session is ending, so
+                // chewing through queued movement/interact packets (each of
+                // which can trigger chunk generation server-side) just
+                // stalls world quit.
+                if (stopping_) return;
                 frame = std::move(inbound_.front());
                 inbound_.pop();
             }
@@ -165,7 +169,10 @@ private:
                 clientCv_.wait(lock, [this]() {
                     return clientStopping_ || !clientInbound_.empty();
                 });
-                if (clientStopping_ && clientInbound_.empty()) return;
+                // Same drop-on-stop: queued S2C frames (chunk streams can
+                // backlog hundreds of ~130 KB packets on world entry)
+                // would otherwise all be decoded during quit.
+                if (clientStopping_) return;
                 frame = std::move(clientInbound_.front());
                 clientInbound_.pop();
             }

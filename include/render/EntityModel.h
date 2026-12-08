@@ -73,6 +73,28 @@ private:
     static EntityModel sheepModel();
     static EntityModel pigModel();
     static EntityModel ironGolemModel();
+    // Hostile-mob procedural models (Java *EntityModel ports; generated
+    // by tools/gen_mob_models.py --cpp). Textures come from the vanilla
+    // asset tree — no JSON files required.
+    static EntityModel zombieModel();
+    static EntityModel huskModel();
+    static EntityModel drownedModel();
+    static EntityModel skeletonModel();
+    static EntityModel witherSkeletonModel();
+    static EntityModel strayModel();
+    static EntityModel pillagerModel();
+    static EntityModel vindicatorModel();
+    static EntityModel evokerModel();
+    static EntityModel illusionerModel();
+    static EntityModel vexModel();
+    static EntityModel ravagerModel();
+    static EntityModel creeperModel();
+    static EntityModel spiderModel();
+    static EntityModel caveSpiderModel();
+    static EntityModel slimeModel();
+    static EntityModel magmaCubeModel();
+    static EntityModel witchModel();
+    static EntityModel phantomModel();
 
     static std::filesystem::path assetRoot_;
     static std::unordered_map<std::string, EntityModel> cache_;

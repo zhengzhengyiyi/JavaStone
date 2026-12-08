@@ -63,30 +63,18 @@ void ServerWorld::indexPortalBlocksInChunk(const ChunkData& chunk, int chunkX, i
 bool ServerWorld::generateChunk(int chunkX, int chunkZ,
                                std::vector<std::uint16_t>& blocks,
                                std::vector<std::uint8_t>& biomes) {
+    bool selfGenerated = false;
+    const ChunkData* chunk = acquireChunkData(chunkX, chunkZ, &selfGenerated);
+    if (!chunk) return false;
     {
         std::lock_guard<std::mutex> lock(chunksMutex_);
-        if (ChunkData* chunk = findChunkLocked(chunkX, chunkZ)) {
-            blocks = chunk->blocks;
-            biomes = chunk->biomes;
-            return true;
-        }
+        blocks = chunk->blocks;
+        biomes = chunk->biomes;
     }
-    // Cache miss: prefer saved terrain over fresh generation so player
-    // edits (portal frames, placed/broken blocks) survive every access
-    // path, not just the chunk streamer.
-    bool fromDisk = false;
-    ChunkData data = loadOrGenerateChunkData(chunkX, chunkZ, fromDisk);
-    std::lock_guard<std::mutex> lock(chunksMutex_);
-    auto [iterator, inserted] = chunks_.try_emplace({chunkX, chunkZ}, std::move(data));
-    // Fresh terrain can contain fluids (springs, carved water) — schedule
-    // their ticks like setChunkData does for loaded chunks.
-    if (inserted) {
-        scheduleFluidsInChunk(iterator->second, chunkX, chunkZ);
-        if (fromDisk) indexPortalBlocksInChunk(iterator->second, chunkX, chunkZ);
-    }
-    blocks = iterator->second.blocks;
-    biomes = iterator->second.biomes;
-    return !inserted;
+    // wasCached: true unless THIS call personally ran the load/generate —
+    // chunks produced by a concurrent caller are already authoritative
+    // in memory, so the streamer callback can skip its disk re-check.
+    return !selfGenerated;
 }
 
 std::uint16_t ServerWorld::getBlock(int x, int y, int z) {
@@ -607,22 +595,97 @@ ServerWorld::ChunkData ServerWorld::loadOrGenerateChunkData(
 }
 
 void ServerWorld::ensureChunk(int chunkX, int chunkZ) {
-    {
-        std::lock_guard<std::mutex> lock(chunksMutex_);
-        if (chunks_.find({chunkX, chunkZ}) != chunks_.end()) return;
-    }
     // Runs on the dedicated server thread (or animal/autosave threads for
     // AI/fluid queries) — never the render thread, since C2S packets are
     // dispatched asynchronously by InMemoryNetworkBridge. Like Java's
     // ServerWorld, a cache miss lazily loads saved terrain or generates
-    // it; the stall lands on the server tick, not on FPS.
-    bool fromDisk = false;
-    ChunkData data = loadOrGenerateChunkData(chunkX, chunkZ, fromDisk);
-    std::lock_guard<std::mutex> lock(chunksMutex_);
-    auto [iterator, inserted] = chunks_.try_emplace({chunkX, chunkZ}, std::move(data));
-    if (inserted) {
-        scheduleFluidsInChunk(iterator->second, chunkX, chunkZ);
-        if (fromDisk) indexPortalBlocksInChunk(iterator->second, chunkX, chunkZ);
+    // it; the stall lands on the server tick, not on FPS. Concurrent
+    // callers share one generation via acquireChunkData's ticket.
+    acquireChunkData(chunkX, chunkZ);
+}
+
+const ServerWorld::ChunkData* ServerWorld::acquireChunkData(
+        int chunkX, int chunkZ, bool* selfGenerated) {
+    if (selfGenerated) *selfGenerated = false;
+    const auto key = std::make_pair(chunkX, chunkZ);
+    for (;;) {
+        {
+            std::lock_guard<std::mutex> lock(chunksMutex_);
+            if (const ChunkData* chunk = findChunkLocked(chunkX, chunkZ))
+                return chunk;
+        }
+        std::shared_ptr<ChunkGenTicket> ticket;
+        bool generator = false;
+        {
+            std::lock_guard<std::mutex> lock(chunkGenMutex_);
+            auto [it, inserted] = chunkGenTickets_.try_emplace(
+                key, std::make_shared<ChunkGenTicket>());
+            ticket = it->second;
+            generator = inserted;
+        }
+        if (!generator) {
+            std::unique_lock<std::mutex> ticketLock(ticket->mutex);
+            ticket->ready.wait(ticketLock, [&] { return ticket->done; });
+            continue;  // chunk present now — or generator failed, retry
+        }
+        try {
+            // Re-check: the chunk may have been inserted between our
+            // chunks_ probe and the ticket creation above.
+            {
+                std::lock_guard<std::mutex> lock(chunksMutex_);
+                if (const ChunkData* chunk = findChunkLocked(chunkX, chunkZ)) {
+                    {
+                        std::lock_guard<std::mutex> ticketLock(ticket->mutex);
+                        ticket->done = true;
+                    }
+                    ticket->ready.notify_all();
+                    {
+                        std::lock_guard<std::mutex> genLock(chunkGenMutex_);
+                        chunkGenTickets_.erase(key);
+                    }
+                    return chunk;
+                }
+            }
+            // Cache miss: prefer saved terrain over fresh generation so
+            // player edits survive every access path.
+            bool fromDisk = false;
+            ChunkData data = loadOrGenerateChunkData(chunkX, chunkZ, fromDisk);
+            {
+                std::lock_guard<std::mutex> lock(chunksMutex_);
+                auto [iterator, inserted] =
+                    chunks_.try_emplace(key, std::move(data));
+                // Fresh terrain can contain fluids (springs, carved
+                // water) — schedule their ticks like setChunkData does.
+                if (inserted) {
+                    scheduleFluidsInChunk(iterator->second, chunkX, chunkZ);
+                    if (fromDisk)
+                        indexPortalBlocksInChunk(iterator->second, chunkX, chunkZ);
+                }
+            }
+        } catch (...) {
+            // Never leave waiters parked on a dead ticket.
+            {
+                std::lock_guard<std::mutex> ticketLock(ticket->mutex);
+                ticket->done = true;
+            }
+            ticket->ready.notify_all();
+            {
+                std::lock_guard<std::mutex> genLock(chunkGenMutex_);
+                chunkGenTickets_.erase(key);
+            }
+            throw;
+        }
+        {
+            std::lock_guard<std::mutex> ticketLock(ticket->mutex);
+            ticket->done = true;
+        }
+        ticket->ready.notify_all();
+        {
+            std::lock_guard<std::mutex> genLock(chunkGenMutex_);
+            chunkGenTickets_.erase(key);
+        }
+        if (selfGenerated) *selfGenerated = true;
+        // Loop back and return the now-stored chunk.
     }
 }
 

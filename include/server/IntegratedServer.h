@@ -801,6 +801,14 @@ private:
         double x = 0.0, y = 0.0, z = 0.0;
         double vx = 0.0, vy = 0.0, vz = 0.0;
         ::world::Dimension dimension = ::world::Dimension::Overworld;
+        // Arrow shot data (Java AbstractArrowEntity): direct-hit damage,
+        // on-hit status effect, and the shooter's entity id for kill
+        // credit / thorns. Ignored by fireballs.
+        float damage = 0.0f;
+        int effectId = -1;
+        int effectAmplifier = 0;
+        int effectDurationTicks = 0;
+        std::int32_t ownerId = -1;
     };
     std::deque<PendingProjectile> pendingProjectiles_;
     // EnderDragonFight per-dragon phase brains (Java PhaseManager),

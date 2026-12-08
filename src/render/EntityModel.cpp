@@ -14,7 +14,8 @@ EntityModelPart part(float minX, float minY, float minZ,
                      float maxX, float maxY, float maxZ,
                      int u, int v, int w, int h, int d, int texture = 0,
                      float legPhase = -1.0f,
-                     float pivotX = 0.0f, float pivotY = 0.0f, float pivotZ = 0.0f) {
+                     float pivotX = 0.0f, float pivotY = 0.0f, float pivotZ = 0.0f,
+                     float rotX = 0.0f, float rotY = 0.0f, float rotZ = 0.0f) {
     EntityModelPart p;
     p.minX = minX; p.minY = minY; p.minZ = minZ;
     p.maxX = maxX; p.maxY = maxY; p.maxZ = maxZ;
@@ -22,6 +23,7 @@ EntityModelPart part(float minX, float minY, float minZ,
     p.texture = texture;
     p.legPhase = legPhase;
     p.pivotX = pivotX; p.pivotY = pivotY; p.pivotZ = pivotZ;
+    p.rotX = rotX; p.rotY = rotY; p.rotZ = rotZ;
     return p;
 }
 
@@ -29,13 +31,14 @@ void add(EntityModel& model, float minX, float minY, float minZ,
          float maxX, float maxY, float maxZ, int u, int v,
          int w, int h, int d, int texture = 0,
          float legPhase = -1.0f,
-         float pivotX = 0.0f, float pivotY = 0.0f, float pivotZ = 0.0f) {
+         float pivotX = 0.0f, float pivotY = 0.0f, float pivotZ = 0.0f,
+         float rotX = 0.0f, float rotY = 0.0f, float rotZ = 0.0f) {
     if (model.partsByTexture.size() <= static_cast<std::size_t>(texture)) {
         model.partsByTexture.resize(static_cast<std::size_t>(texture) + 1);
     }
     model.partsByTexture[texture].push_back(
         part(minX, minY, minZ, maxX, maxY, maxZ, u, v, w, h, d,
-             texture, legPhase, pivotX, pivotY, pivotZ));
+             texture, legPhase, pivotX, pivotY, pivotZ, rotX, rotY, rotZ));
 }
 
 // Diagonal leg pairs swing together (trot gait): front-left with
@@ -212,15 +215,443 @@ bool EntityModels::loadJson(const std::string& name, EntityModel& out) {
     return true;
 }
 
+EntityModel EntityModels::zombieModel() {
+    EntityModel m;
+    m.id = "minecraft:zombie";
+    m.textures = {"minecraft/textures/entity/zombie/zombie.png"};
+    m.textureWidth = 64;
+    m.textureHeight = 64;
+    m.boundsRadius = 0.7f;
+    add(m, -0.25, 1.5, -0.25, 0.25, 2.0, 0.25, 0, 0, 8, 8, 8, 0, -1.0f, 0.0f, 1.5f, 0.0f);
+    add(m, -0.28125, 1.46875, -0.28125, 0.28125, 2.03125, 0.28125, 32, 0, 9, 9, 9, 0, -1.0f, 0.0f, 1.5f, 0.0f);
+    add(m, -0.25, 0.75, -0.125, 0.25, 1.5, 0.125, 16, 16, 8, 12, 4, 0, -1.0f, 0.0f, 1.5f, 0.0f);
+    add(m, 0.25, 0.75, -0.125, 0.5, 1.5, 0.125, 40, 16, 4, 12, 4, 0, 3.141593f, 0.3125f, 1.375f, 0.0f);
+    add(m, -0.5, 0.75, -0.125, -0.25, 1.5, 0.125, 40, 16, 4, 12, 4, 0, 0.000000f, -0.3125f, 1.375f, 0.0f);
+    add(m, -0.00625, 0.0, -0.125, 0.24375, 0.75, 0.125, 0, 16, 4, 12, 4, 0, 0.000000f, 0.11875f, 0.75f, 0.0f);
+    add(m, -0.24375, 0.0, -0.125, 0.00625, 0.75, 0.125, 0, 16, 4, 12, 4, 0, 3.141593f, -0.11875f, 0.75f, 0.0f);
+    finish(m);
+    return m;
+}
+
+EntityModel EntityModels::huskModel() {
+    EntityModel m;
+    m.id = "minecraft:husk";
+    m.textures = {"minecraft/textures/entity/zombie/husk.png"};
+    m.textureWidth = 64;
+    m.textureHeight = 64;
+    m.boundsRadius = 0.7f;
+    add(m, -0.25, 1.5, -0.25, 0.25, 2.0, 0.25, 0, 0, 8, 8, 8, 0, -1.0f, 0.0f, 1.5f, 0.0f);
+    add(m, -0.28125, 1.46875, -0.28125, 0.28125, 2.03125, 0.28125, 32, 0, 9, 9, 9, 0, -1.0f, 0.0f, 1.5f, 0.0f);
+    add(m, -0.25, 0.75, -0.125, 0.25, 1.5, 0.125, 16, 16, 8, 12, 4, 0, -1.0f, 0.0f, 1.5f, 0.0f);
+    add(m, 0.25, 0.75, -0.125, 0.5, 1.5, 0.125, 40, 16, 4, 12, 4, 0, 3.141593f, 0.3125f, 1.375f, 0.0f);
+    add(m, -0.5, 0.75, -0.125, -0.25, 1.5, 0.125, 40, 16, 4, 12, 4, 0, 0.000000f, -0.3125f, 1.375f, 0.0f);
+    add(m, -0.00625, 0.0, -0.125, 0.24375, 0.75, 0.125, 0, 16, 4, 12, 4, 0, 0.000000f, 0.11875f, 0.75f, 0.0f);
+    add(m, -0.24375, 0.0, -0.125, 0.00625, 0.75, 0.125, 0, 16, 4, 12, 4, 0, 3.141593f, -0.11875f, 0.75f, 0.0f);
+    finish(m);
+    return m;
+}
+
+EntityModel EntityModels::drownedModel() {
+    EntityModel m;
+    m.id = "minecraft:drowned";
+    m.textures = {"minecraft/textures/entity/zombie/drowned.png", "minecraft/textures/entity/zombie/drowned_outer_layer.png"};
+    m.textureWidth = 64;
+    m.textureHeight = 64;
+    m.boundsRadius = 0.7f;
+    add(m, -0.25, 1.5, -0.25, 0.25, 2.0, 0.25, 0, 0, 8, 8, 8, 0, -1.0f, 0.0f, 1.5f, 0.0f);
+    add(m, -0.28125, 1.46875, -0.28125, 0.28125, 2.03125, 0.28125, 32, 0, 9, 9, 9, 0, -1.0f, 0.0f, 1.5f, 0.0f);
+    add(m, -0.25, 0.75, -0.125, 0.25, 1.5, 0.125, 16, 16, 8, 12, 4, 0, -1.0f, 0.0f, 1.5f, 0.0f);
+    add(m, 0.25, 0.75, -0.125, 0.5, 1.5, 0.125, 40, 16, 4, 12, 4, 0, 3.141593f, 0.3125f, 1.375f, 0.0f);
+    add(m, -0.5, 0.75, -0.125, -0.25, 1.5, 0.125, 40, 16, 4, 12, 4, 0, 0.000000f, -0.3125f, 1.375f, 0.0f);
+    add(m, -0.00625, 0.0, -0.125, 0.24375, 0.75, 0.125, 0, 16, 4, 12, 4, 0, 0.000000f, 0.11875f, 0.75f, 0.0f);
+    add(m, -0.24375, 0.0, -0.125, 0.00625, 0.75, 0.125, 0, 16, 4, 12, 4, 0, 3.141593f, -0.11875f, 0.75f, 0.0f);
+    finish(m);
+    return m;
+}
+
+EntityModel EntityModels::skeletonModel() {
+    EntityModel m;
+    m.id = "minecraft:skeleton";
+    m.textures = {"minecraft/textures/entity/skeleton/skeleton.png"};
+    m.textureWidth = 64;
+    m.textureHeight = 32;
+    m.boundsRadius = 0.6f;
+    add(m, -0.25, 1.5, -0.25, 0.25, 2.0, 0.25, 0, 0, 8, 8, 8, 0, -1.0f, 0.0f, 1.5f, 0.0f);
+    add(m, -0.28125, 1.46875, -0.28125, 0.28125, 2.03125, 0.28125, 32, 0, 9, 9, 9, 0, -1.0f, 0.0f, 1.5f, 0.0f);
+    add(m, -0.25, 0.75, -0.125, 0.25, 1.5, 0.125, 16, 16, 8, 12, 4, 0, -1.0f, 0.0f, 1.5f, 0.0f);
+    add(m, 0.25, 0.75, -0.0625, 0.375, 1.5, 0.0625, 40, 16, 2, 12, 2, 0, 3.141593f, 0.3125f, 1.375f, 0.0f);
+    add(m, -0.375, 0.75, -0.0625, -0.25, 1.5, 0.0625, 40, 16, 2, 12, 2, 0, 0.000000f, -0.3125f, 1.375f, 0.0f);
+    add(m, 0.0625, 0.0, -0.0625, 0.1875, 0.75, 0.0625, 0, 16, 2, 12, 2, 0, 0.000000f, 0.125f, 0.75f, 0.0f);
+    add(m, -0.1875, 0.0, -0.0625, -0.0625, 0.75, 0.0625, 0, 16, 2, 12, 2, 0, 3.141593f, -0.125f, 0.75f, 0.0f);
+    finish(m);
+    return m;
+}
+
+EntityModel EntityModels::witherSkeletonModel() {
+    EntityModel m;
+    m.id = "minecraft:wither_skeleton";
+    m.textures = {"minecraft/textures/entity/skeleton/wither_skeleton.png"};
+    m.textureWidth = 64;
+    m.textureHeight = 32;
+    m.boundsRadius = 0.6f;
+    add(m, -0.25, 1.5, -0.25, 0.25, 2.0, 0.25, 0, 0, 8, 8, 8, 0, -1.0f, 0.0f, 1.5f, 0.0f);
+    add(m, -0.28125, 1.46875, -0.28125, 0.28125, 2.03125, 0.28125, 32, 0, 9, 9, 9, 0, -1.0f, 0.0f, 1.5f, 0.0f);
+    add(m, -0.25, 0.75, -0.125, 0.25, 1.5, 0.125, 16, 16, 8, 12, 4, 0, -1.0f, 0.0f, 1.5f, 0.0f);
+    add(m, 0.25, 0.75, -0.0625, 0.375, 1.5, 0.0625, 40, 16, 2, 12, 2, 0, 3.141593f, 0.3125f, 1.375f, 0.0f);
+    add(m, -0.375, 0.75, -0.0625, -0.25, 1.5, 0.0625, 40, 16, 2, 12, 2, 0, 0.000000f, -0.3125f, 1.375f, 0.0f);
+    add(m, 0.0625, 0.0, -0.0625, 0.1875, 0.75, 0.0625, 0, 16, 2, 12, 2, 0, 0.000000f, 0.125f, 0.75f, 0.0f);
+    add(m, -0.1875, 0.0, -0.0625, -0.0625, 0.75, 0.0625, 0, 16, 2, 12, 2, 0, 3.141593f, -0.125f, 0.75f, 0.0f);
+    finish(m);
+    return m;
+}
+
+EntityModel EntityModels::strayModel() {
+    EntityModel m;
+    m.id = "minecraft:stray";
+    m.textures = {"minecraft/textures/entity/skeleton/stray.png", "minecraft/textures/entity/skeleton/stray_overlay.png"};
+    m.textureWidth = 64;
+    m.textureHeight = 32;
+    m.boundsRadius = 0.6f;
+    add(m, -0.25, 1.5, -0.25, 0.25, 2.0, 0.25, 0, 0, 8, 8, 8, 0, -1.0f, 0.0f, 1.5f, 0.0f);
+    add(m, -0.28125, 1.46875, -0.28125, 0.28125, 2.03125, 0.28125, 32, 0, 9, 9, 9, 0, -1.0f, 0.0f, 1.5f, 0.0f);
+    add(m, -0.25, 0.75, -0.125, 0.25, 1.5, 0.125, 16, 16, 8, 12, 4, 0, -1.0f, 0.0f, 1.5f, 0.0f);
+    add(m, 0.25, 0.75, -0.0625, 0.375, 1.5, 0.0625, 40, 16, 2, 12, 2, 0, 3.141593f, 0.3125f, 1.375f, 0.0f);
+    add(m, -0.375, 0.75, -0.0625, -0.25, 1.5, 0.0625, 40, 16, 2, 12, 2, 0, 0.000000f, -0.3125f, 1.375f, 0.0f);
+    add(m, 0.0625, 0.0, -0.0625, 0.1875, 0.75, 0.0625, 0, 16, 2, 12, 2, 0, 0.000000f, 0.125f, 0.75f, 0.0f);
+    add(m, -0.1875, 0.0, -0.0625, -0.0625, 0.75, 0.0625, 0, 16, 2, 12, 2, 0, 3.141593f, -0.125f, 0.75f, 0.0f);
+    add(m, -0.275, 1.475, -0.275, 0.275, 2.025, 0.275, 0, 0, 9, 9, 9, 1, -1.0f, 0.0f, 1.5f, 0.0f);
+    add(m, -0.275, 1.475, -0.275, 0.275, 2.025, 0.275, 32, 0, 9, 9, 9, 1, -1.0f, 0.0f, 1.5f, 0.0f);
+    add(m, -0.275, 0.725, -0.15, 0.275, 1.525, 0.15, 16, 16, 9, 13, 5, 1, -1.0f, 0.0f, 1.5f, 0.0f);
+    add(m, 0.225, 0.725, -0.0875, 0.4, 1.525, 0.0875, 40, 16, 3, 13, 3, 1, 3.141593f, 0.3125f, 1.375f, 0.0f);
+    add(m, -0.4, 0.725, -0.0875, -0.225, 1.525, 0.0875, 40, 16, 3, 13, 3, 1, 0.000000f, -0.3125f, 1.375f, 0.0f);
+    add(m, 0.0375, -0.025, -0.0875, 0.2125, 0.775, 0.0875, 0, 16, 3, 13, 3, 1, 0.000000f, 0.125f, 0.75f, 0.0f);
+    add(m, -0.2125, -0.025, -0.0875, -0.0375, 0.775, 0.0875, 0, 16, 3, 13, 3, 1, 3.141593f, -0.125f, 0.75f, 0.0f);
+    finish(m);
+    return m;
+}
+
+EntityModel EntityModels::pillagerModel() {
+    EntityModel m;
+    m.id = "minecraft:pillager";
+    m.textures = {"minecraft/textures/entity/illager/pillager.png"};
+    m.textureWidth = 64;
+    m.textureHeight = 64;
+    m.boundsRadius = 0.8f;
+    add(m, -0.25, 1.5, -0.25, 0.25, 2.125, 0.25, 0, 0, 8, 10, 8, 0, -1.0f, 0.0f, 1.5f, 0.0f);
+    add(m, -0.28125, 1.34375, -0.28125, 0.28125, 2.15625, 0.28125, 32, 0, 9, 13, 9, 0, -1.0f, 0.0f, 1.5f, 0.0f);
+    add(m, -0.0625, 1.4375, 0.25, 0.0625, 1.6875, 0.375, 24, 0, 2, 4, 2, 0, -1.0f, 0.0f, 1.625f, 0.0f);
+    add(m, -0.25, 0.75, -0.1875, 0.25, 1.5, 0.1875, 16, 20, 8, 12, 6, 0, -1.0f, 0.0f, 1.5f, 0.0f);
+    add(m, -0.28125, 0.34375, -0.21875, 0.28125, 1.53125, 0.21875, 0, 38, 9, 19, 7, 0, -1.0f, 0.0f, 1.5f, 0.0f);
+    add(m, 0.25, 1.0, -0.125, 0.5, 1.5, 0.125, 44, 22, 4, 8, 4, 0, -1.0f, 0.0f, 1.375f, 0.0f);
+    add(m, -0.5, 1.0, -0.125, -0.25, 1.5, 0.125, 44, 22, 4, 8, 4, 0, -1.0f, 0.0f, 1.375f, 0.0f);
+    add(m, -0.25, 1.0, -0.125, 0.25, 1.25, 0.125, 40, 38, 8, 4, 4, 0, -1.0f, 0.0f, 1.375f, 0.0f);
+    add(m, 0.25, 0.625, -0.125, 0.5, 1.375, 0.125, 40, 46, 4, 12, 4, 0, 3.141593f, 0.3125f, 1.25f, 0.0f);
+    add(m, -0.5, 0.625, -0.125, -0.25, 1.375, 0.125, 40, 46, 4, 12, 4, 0, 0.000000f, -0.3125f, 1.25f, 0.0f);
+    add(m, -0.0, 0.0, -0.125, 0.25, 0.75, 0.125, 0, 22, 4, 12, 4, 0, 0.000000f, 0.125f, 0.75f, 0.0f);
+    add(m, -0.25, 0.0, -0.125, -0.0, 0.75, 0.125, 0, 22, 4, 12, 4, 0, 3.141593f, -0.125f, 0.75f, 0.0f);
+    finish(m);
+    return m;
+}
+
+EntityModel EntityModels::vindicatorModel() {
+    EntityModel m;
+    m.id = "minecraft:vindicator";
+    m.textures = {"minecraft/textures/entity/illager/vindicator.png"};
+    m.textureWidth = 64;
+    m.textureHeight = 64;
+    m.boundsRadius = 0.8f;
+    add(m, -0.25, 1.5, -0.25, 0.25, 2.125, 0.25, 0, 0, 8, 10, 8, 0, -1.0f, 0.0f, 1.5f, 0.0f);
+    add(m, -0.28125, 1.34375, -0.28125, 0.28125, 2.15625, 0.28125, 32, 0, 9, 13, 9, 0, -1.0f, 0.0f, 1.5f, 0.0f);
+    add(m, -0.0625, 1.4375, 0.25, 0.0625, 1.6875, 0.375, 24, 0, 2, 4, 2, 0, -1.0f, 0.0f, 1.625f, 0.0f);
+    add(m, -0.25, 0.75, -0.1875, 0.25, 1.5, 0.1875, 16, 20, 8, 12, 6, 0, -1.0f, 0.0f, 1.5f, 0.0f);
+    add(m, -0.28125, 0.34375, -0.21875, 0.28125, 1.53125, 0.21875, 0, 38, 9, 19, 7, 0, -1.0f, 0.0f, 1.5f, 0.0f);
+    add(m, 0.25, 1.0, -0.125, 0.5, 1.5, 0.125, 44, 22, 4, 8, 4, 0, -1.0f, 0.0f, 1.375f, 0.0f);
+    add(m, -0.5, 1.0, -0.125, -0.25, 1.5, 0.125, 44, 22, 4, 8, 4, 0, -1.0f, 0.0f, 1.375f, 0.0f);
+    add(m, -0.25, 1.0, -0.125, 0.25, 1.25, 0.125, 40, 38, 8, 4, 4, 0, -1.0f, 0.0f, 1.375f, 0.0f);
+    add(m, 0.25, 0.625, -0.125, 0.5, 1.375, 0.125, 40, 46, 4, 12, 4, 0, 3.141593f, 0.3125f, 1.25f, 0.0f);
+    add(m, -0.5, 0.625, -0.125, -0.25, 1.375, 0.125, 40, 46, 4, 12, 4, 0, 0.000000f, -0.3125f, 1.25f, 0.0f);
+    add(m, -0.0, 0.0, -0.125, 0.25, 0.75, 0.125, 0, 22, 4, 12, 4, 0, 0.000000f, 0.125f, 0.75f, 0.0f);
+    add(m, -0.25, 0.0, -0.125, -0.0, 0.75, 0.125, 0, 22, 4, 12, 4, 0, 3.141593f, -0.125f, 0.75f, 0.0f);
+    finish(m);
+    return m;
+}
+
+EntityModel EntityModels::evokerModel() {
+    EntityModel m;
+    m.id = "minecraft:evoker";
+    m.textures = {"minecraft/textures/entity/illager/evoker.png"};
+    m.textureWidth = 64;
+    m.textureHeight = 64;
+    m.boundsRadius = 0.8f;
+    add(m, -0.25, 1.5, -0.25, 0.25, 2.125, 0.25, 0, 0, 8, 10, 8, 0, -1.0f, 0.0f, 1.5f, 0.0f);
+    add(m, -0.28125, 1.34375, -0.28125, 0.28125, 2.15625, 0.28125, 32, 0, 9, 13, 9, 0, -1.0f, 0.0f, 1.5f, 0.0f);
+    add(m, -0.0625, 1.4375, 0.25, 0.0625, 1.6875, 0.375, 24, 0, 2, 4, 2, 0, -1.0f, 0.0f, 1.625f, 0.0f);
+    add(m, -0.25, 0.75, -0.1875, 0.25, 1.5, 0.1875, 16, 20, 8, 12, 6, 0, -1.0f, 0.0f, 1.5f, 0.0f);
+    add(m, -0.28125, 0.34375, -0.21875, 0.28125, 1.53125, 0.21875, 0, 38, 9, 19, 7, 0, -1.0f, 0.0f, 1.5f, 0.0f);
+    add(m, 0.25, 1.0, -0.125, 0.5, 1.5, 0.125, 44, 22, 4, 8, 4, 0, -1.0f, 0.0f, 1.375f, 0.0f);
+    add(m, -0.5, 1.0, -0.125, -0.25, 1.5, 0.125, 44, 22, 4, 8, 4, 0, -1.0f, 0.0f, 1.375f, 0.0f);
+    add(m, -0.25, 1.0, -0.125, 0.25, 1.25, 0.125, 40, 38, 8, 4, 4, 0, -1.0f, 0.0f, 1.375f, 0.0f);
+    add(m, 0.25, 0.625, -0.125, 0.5, 1.375, 0.125, 40, 46, 4, 12, 4, 0, 3.141593f, 0.3125f, 1.25f, 0.0f);
+    add(m, -0.5, 0.625, -0.125, -0.25, 1.375, 0.125, 40, 46, 4, 12, 4, 0, 0.000000f, -0.3125f, 1.25f, 0.0f);
+    add(m, -0.0, 0.0, -0.125, 0.25, 0.75, 0.125, 0, 22, 4, 12, 4, 0, 0.000000f, 0.125f, 0.75f, 0.0f);
+    add(m, -0.25, 0.0, -0.125, -0.0, 0.75, 0.125, 0, 22, 4, 12, 4, 0, 3.141593f, -0.125f, 0.75f, 0.0f);
+    finish(m);
+    return m;
+}
+
+EntityModel EntityModels::illusionerModel() {
+    EntityModel m;
+    m.id = "minecraft:illusioner";
+    m.textures = {"minecraft/textures/entity/illager/illusioner.png"};
+    m.textureWidth = 64;
+    m.textureHeight = 64;
+    m.boundsRadius = 0.8f;
+    add(m, -0.25, 1.5, -0.25, 0.25, 2.125, 0.25, 0, 0, 8, 10, 8, 0, -1.0f, 0.0f, 1.5f, 0.0f);
+    add(m, -0.28125, 1.34375, -0.28125, 0.28125, 2.15625, 0.28125, 32, 0, 9, 13, 9, 0, -1.0f, 0.0f, 1.5f, 0.0f);
+    add(m, -0.0625, 1.4375, 0.25, 0.0625, 1.6875, 0.375, 24, 0, 2, 4, 2, 0, -1.0f, 0.0f, 1.625f, 0.0f);
+    add(m, -0.25, 0.75, -0.1875, 0.25, 1.5, 0.1875, 16, 20, 8, 12, 6, 0, -1.0f, 0.0f, 1.5f, 0.0f);
+    add(m, -0.28125, 0.34375, -0.21875, 0.28125, 1.53125, 0.21875, 0, 38, 9, 19, 7, 0, -1.0f, 0.0f, 1.5f, 0.0f);
+    add(m, 0.25, 1.0, -0.125, 0.5, 1.5, 0.125, 44, 22, 4, 8, 4, 0, -1.0f, 0.0f, 1.375f, 0.0f);
+    add(m, -0.5, 1.0, -0.125, -0.25, 1.5, 0.125, 44, 22, 4, 8, 4, 0, -1.0f, 0.0f, 1.375f, 0.0f);
+    add(m, -0.25, 1.0, -0.125, 0.25, 1.25, 0.125, 40, 38, 8, 4, 4, 0, -1.0f, 0.0f, 1.375f, 0.0f);
+    add(m, 0.25, 0.625, -0.125, 0.5, 1.375, 0.125, 40, 46, 4, 12, 4, 0, 3.141593f, 0.3125f, 1.25f, 0.0f);
+    add(m, -0.5, 0.625, -0.125, -0.25, 1.375, 0.125, 40, 46, 4, 12, 4, 0, 0.000000f, -0.3125f, 1.25f, 0.0f);
+    add(m, -0.0, 0.0, -0.125, 0.25, 0.75, 0.125, 0, 22, 4, 12, 4, 0, 0.000000f, 0.125f, 0.75f, 0.0f);
+    add(m, -0.25, 0.0, -0.125, -0.0, 0.75, 0.125, 0, 22, 4, 12, 4, 0, 3.141593f, -0.125f, 0.75f, 0.0f);
+    finish(m);
+    return m;
+}
+
+EntityModel EntityModels::vexModel() {
+    EntityModel m;
+    m.id = "minecraft:vex";
+    m.textures = {"minecraft/textures/entity/illager/vex.png"};
+    m.textureWidth = 64;
+    m.textureHeight = 64;
+    m.boundsRadius = 0.8f;
+    add(m, -0.25, 1.5, -0.25, 0.25, 2.0, 0.25, 0, 0, 8, 8, 8, 0, -1.0f, 0.0f, 1.5f, 0.0f);
+    add(m, -0.25, 0.75, -0.125, 0.25, 1.5, 0.125, 16, 16, 8, 12, 4, 0, -1.0f, 0.0f, 1.5f, 0.0f);
+    add(m, 0.25, 0.75, -0.125, 0.5, 1.5, 0.125, 40, 16, 4, 12, 4, 0, -1.0f, 0.3125f, 1.375f, 0.0f);
+    add(m, -0.5, 0.75, -0.125, -0.25, 1.5, 0.125, 40, 16, 4, 12, 4, 0, -1.0f, -0.3125f, 1.375f, 0.0f);
+    add(m, -0.19375, 0.1875, -0.125, 0.18125, 0.8125, 0.125, 32, 0, 6, 10, 4, 0, 0.000000f, 0.11875f, 0.75f, 0.0f);
+    add(m, -0.43125, 0.1875, -0.125, -0.05625, 0.8125, 0.125, 32, 0, 6, 10, 4, 0, 3.141593f, -0.11875f, 0.75f, 0.0f);
+    add(m, -0.0, 0.75, -0.0625, 1.25, 1.5, -0.0, 0, 32, 20, 12, 1, 0, -1.0f, 0.0f, 1.5f, 0.0f);
+    add(m, -1.25, 0.75, -0.0625, -0.0, 1.5, -0.0, 0, 32, 20, 12, 1, 0, -1.0f, 0.0f, 1.5f, 0.0f);
+    finish(m);
+    return m;
+}
+
+EntityModel EntityModels::ravagerModel() {
+    EntityModel m;
+    m.id = "minecraft:ravager";
+    m.textures = {"minecraft/textures/entity/illager/ravager.png"};
+    m.textureWidth = 128;
+    m.textureHeight = 128;
+    m.boundsRadius = 1.6f;
+    add(m, -0.3125, 1.375, 0.09375, 0.3125, 2.0, 1.21875, 68, 73, 10, 10, 18, 0, -1.0f, 0.0f, 1.9375f, 0.09375f);
+    add(m, -0.5, 0.5, 0.9375, 0.5, 1.75, 1.9375, 0, 0, 16, 20, 16, 0, -1.0f, 0.0f, 0.5f, 1.0625f);
+    add(m, -0.125, 0.375, 1.9375, 0.125, 0.875, 2.1875, 0, 0, 4, 8, 4, 0, -1.0f, 0.0f, 0.5f, 1.0625f);
+    add(m, 0.5, 2.375, 0.375, 0.625, 3.25, 0.625, 74, 55, 2, 14, 4, 0, -1.0f, 0.625f, 2.375f, 0.5f);
+    add(m, -0.625, 2.375, 0.375, -0.5, 3.25, 0.625, 74, 55, 2, 14, 4, 0, -1.0f, -0.5f, 2.375f, 0.5f);
+    add(m, -0.5, 1.4375, -0.125, 0.5, 1.625, 0.875, 0, 36, 16, 3, 16, 0, -1.0f, 0.0f, 1.625f, -0.125f);
+    add(m, -0.4375, 1.0, -1.0625, 0.4375, 2.0625, 0.3125, 0, 55, 14, 16, 20, 0, -1.0f, 0.0f, 1.4375f, -0.125f);
+    add(m, -0.375, 0.1875, -0.9375, 0.375, 1.0625, 0.3125, 0, 91, 12, 13, 18, 0, -1.0f, 0.0f, 1.4375f, -0.125f);
+    add(m, 0.25, 0.0, -1.625, 0.75, 2.3125, -0.875, 96, 0, 8, 37, 8, 0, 3.141593f, 0.5f, 2.3125f, -1.125f);
+    add(m, -0.75, 0.0, -1.625, -0.25, 2.3125, -0.875, 96, 0, 8, 37, 8, 0, 0.000000f, -0.5f, 2.3125f, -1.125f);
+    add(m, 0.25, 0.0, -0.1875, 0.75, 2.3125, 0.5625, 64, 0, 8, 37, 8, 0, 0.000000f, 0.5f, 2.3125f, 0.3125f);
+    add(m, -0.75, 0.0, -0.1875, -0.25, 2.3125, 0.5625, 64, 0, 8, 37, 8, 0, 3.141593f, -0.5f, 2.3125f, 0.3125f);
+    finish(m);
+    return m;
+}
+
+EntityModel EntityModels::creeperModel() {
+    EntityModel m;
+    m.id = "minecraft:creeper";
+    m.textures = {"minecraft/textures/entity/creeper/creeper.png"};
+    m.textureWidth = 64;
+    m.textureHeight = 32;
+    m.boundsRadius = 0.7f;
+    add(m, -0.25, 1.125, -0.25, 0.25, 1.625, 0.25, 0, 0, 8, 8, 8, 0, -1.0f, 0.0f, 1.125f, 0.0f);
+    add(m, -0.28125, 1.09375, -0.28125, 0.28125, 1.65625, 0.28125, 32, 0, 9, 9, 9, 0, -1.0f, 0.0f, 1.125f, 0.0f);
+    add(m, -0.25, 0.375, -0.125, 0.25, 1.125, 0.125, 16, 16, 8, 12, 4, 0, -1.0f, 0.0f, 1.125f, 0.0f);
+    add(m, -0.0, 0.0, -0.375, 0.25, 0.375, -0.125, 0, 16, 4, 6, 4, 0, 0.000000f, 0.125f, 0.375f, -0.25f);
+    add(m, -0.25, 0.0, -0.375, -0.0, 0.375, -0.125, 0, 16, 4, 6, 4, 0, 3.141593f, -0.125f, 0.375f, -0.25f);
+    add(m, -0.0, 0.0, 0.125, 0.25, 0.375, 0.375, 0, 16, 4, 6, 4, 0, 3.141593f, 0.125f, 0.375f, 0.25f);
+    add(m, -0.25, 0.0, 0.125, -0.0, 0.375, 0.375, 0, 16, 4, 6, 4, 0, 0.000000f, -0.125f, 0.375f, 0.25f);
+    finish(m);
+    return m;
+}
+
+EntityModel EntityModels::spiderModel() {
+    EntityModel m;
+    m.id = "minecraft:spider";
+    m.textures = {"minecraft/textures/entity/spider/spider.png"};
+    m.textureWidth = 64;
+    m.textureHeight = 32;
+    m.boundsRadius = 1.2f;
+    add(m, -0.1875, 0.0625, -0.1875, 0.1875, 0.4375, 0.1875, 0, 0, 6, 6, 6, 0, -1.0f, 0.0f, 0.25f, 0.0f);
+    add(m, -0.25, 0.0, 0.1875, 0.25, 0.5, 0.6875, 32, 4, 8, 8, 8, 0, -1.0f, 0.0f, 0.25f, 0.1875f);
+    add(m, -0.3125, 0.0, -0.9375, 0.3125, 0.5, -0.1875, 0, 12, 10, 8, 12, 0, -1.0f, 0.0f, 0.25f, -0.5625f);
+    add(m, 0.1875, 0.1875, -0.1875, 1.1875, 0.3125, -0.0625, 18, 0, 16, 2, 2, 0, 0.000000f, 0.25f, 0.25f, -0.125f, 0.0000f, -20.0000f, -40.0000f);
+    add(m, -1.1875, 0.1875, -0.1875, -0.1875, 0.3125, -0.0625, 18, 0, 16, 2, 2, 0, 3.141593f, -0.25f, 0.25f, -0.125f, 0.0000f, 20.0000f, 40.0000f);
+    add(m, 0.1875, 0.1875, -0.125, 1.1875, 0.3125, -0.0, 18, 0, 16, 2, 2, 0, 3.141593f, 0.25f, 0.25f, -0.0625f, 0.0000f, -10.0000f, -30.0000f);
+    add(m, -1.1875, 0.1875, -0.125, -0.1875, 0.3125, -0.0, 18, 0, 16, 2, 2, 0, 6.283185f, -0.25f, 0.25f, -0.0625f, 0.0000f, 10.0000f, 30.0000f);
+    add(m, 0.1875, 0.1875, -0.0625, 1.1875, 0.3125, 0.0625, 18, 0, 16, 2, 2, 0, 1.570796f, 0.25f, 0.25f, 0.0f, 0.0000f, 10.0000f, -30.0000f);
+    add(m, -1.1875, 0.1875, -0.0625, -0.1875, 0.3125, 0.0625, 18, 0, 16, 2, 2, 0, 4.712389f, -0.25f, 0.25f, 0.0f, 0.0000f, -10.0000f, 30.0000f);
+    add(m, 0.1875, 0.1875, -0.0, 1.1875, 0.3125, 0.125, 18, 0, 16, 2, 2, 0, 4.712389f, 0.25f, 0.25f, 0.0625f, 0.0000f, 20.0000f, -40.0000f);
+    add(m, -1.1875, 0.1875, -0.0, -0.1875, 0.3125, 0.125, 18, 0, 16, 2, 2, 0, 7.853982f, -0.25f, 0.25f, 0.0625f, 0.0000f, -20.0000f, 40.0000f);
+    finish(m);
+    return m;
+}
+
+EntityModel EntityModels::caveSpiderModel() {
+    EntityModel m;
+    m.id = "minecraft:cave_spider";
+    m.textures = {"minecraft/textures/entity/spider/cave_spider.png"};
+    m.textureWidth = 64;
+    m.textureHeight = 32;
+    m.boundsRadius = 0.8f;
+    add(m, -0.1875, 0.0625, -0.1875, 0.1875, 0.4375, 0.1875, 0, 0, 6, 6, 6, 0, -1.0f, 0.0f, 0.25f, 0.0f);
+    add(m, -0.25, 0.0, 0.1875, 0.25, 0.5, 0.6875, 32, 4, 8, 8, 8, 0, -1.0f, 0.0f, 0.25f, 0.1875f);
+    add(m, -0.3125, 0.0, -0.9375, 0.3125, 0.5, -0.1875, 0, 12, 10, 8, 12, 0, -1.0f, 0.0f, 0.25f, -0.5625f);
+    add(m, 0.1875, 0.1875, -0.1875, 1.1875, 0.3125, -0.0625, 18, 0, 16, 2, 2, 0, 0.000000f, 0.25f, 0.25f, -0.125f, 0.0000f, -20.0000f, -40.0000f);
+    add(m, -1.1875, 0.1875, -0.1875, -0.1875, 0.3125, -0.0625, 18, 0, 16, 2, 2, 0, 3.141593f, -0.25f, 0.25f, -0.125f, 0.0000f, 20.0000f, 40.0000f);
+    add(m, 0.1875, 0.1875, -0.125, 1.1875, 0.3125, -0.0, 18, 0, 16, 2, 2, 0, 3.141593f, 0.25f, 0.25f, -0.0625f, 0.0000f, -10.0000f, -30.0000f);
+    add(m, -1.1875, 0.1875, -0.125, -0.1875, 0.3125, -0.0, 18, 0, 16, 2, 2, 0, 6.283185f, -0.25f, 0.25f, -0.0625f, 0.0000f, 10.0000f, 30.0000f);
+    add(m, 0.1875, 0.1875, -0.0625, 1.1875, 0.3125, 0.0625, 18, 0, 16, 2, 2, 0, 1.570796f, 0.25f, 0.25f, 0.0f, 0.0000f, 10.0000f, -30.0000f);
+    add(m, -1.1875, 0.1875, -0.0625, -0.1875, 0.3125, 0.0625, 18, 0, 16, 2, 2, 0, 4.712389f, -0.25f, 0.25f, 0.0f, 0.0000f, -10.0000f, 30.0000f);
+    add(m, 0.1875, 0.1875, -0.0, 1.1875, 0.3125, 0.125, 18, 0, 16, 2, 2, 0, 4.712389f, 0.25f, 0.25f, 0.0625f, 0.0000f, 20.0000f, -40.0000f);
+    add(m, -1.1875, 0.1875, -0.0, -0.1875, 0.3125, 0.125, 18, 0, 16, 2, 2, 0, 7.853982f, -0.25f, 0.25f, 0.0625f, 0.0000f, -20.0000f, 40.0000f);
+    finish(m);
+    return m;
+}
+
+EntityModel EntityModels::slimeModel() {
+    EntityModel m;
+    m.id = "minecraft:slime";
+    m.textures = {"minecraft/textures/entity/slime/slime.png"};
+    m.textureWidth = 64;
+    m.textureHeight = 32;
+    m.boundsRadius = 0.6f;
+    add(m, -0.25, 0.0, -0.25, 0.25, 0.5, 0.25, 0, 0, 8, 8, 8, 0, -1.0f, 0.0f, 1.5f, 0.0f);
+    add(m, 0.078125, 0.25, 0.09375, 0.203125, 0.375, 0.21875, 32, 0, 2, 2, 2, 0, -1.0f, 0.0f, 1.5f, 0.0f);
+    add(m, -0.203125, 0.25, 0.09375, -0.078125, 0.375, 0.21875, 32, 4, 2, 2, 2, 0, -1.0f, 0.0f, 1.5f, 0.0f);
+    add(m, -0.0625, 0.125, 0.15625, -0.0, 0.1875, 0.21875, 32, 8, 1, 1, 1, 0, -1.0f, 0.0f, 1.5f, 0.0f);
+    finish(m);
+    return m;
+}
+
+EntityModel EntityModels::magmaCubeModel() {
+    EntityModel m;
+    m.id = "minecraft:magma_cube";
+    m.textures = {"minecraft/textures/entity/slime/magmacube.png"};
+    m.textureWidth = 64;
+    m.textureHeight = 32;
+    m.boundsRadius = 0.6f;
+    add(m, -0.125, 0.125, -0.125, 0.125, 0.375, 0.125, 0, 16, 4, 4, 4, 0, -1.0f, 0.0f, 1.5f, 0.0f);
+    add(m, -0.25, 0.4375, -0.25, 0.25, 0.5, 0.25, 0, 0, 8, 1, 8, 0, -1.0f, 0.0f, 1.5f, 0.0f);
+    add(m, -0.25, 0.375, -0.25, 0.25, 0.4375, 0.25, 0, 1, 8, 1, 8, 0, -1.0f, 0.0f, 1.5f, 0.0f);
+    add(m, -0.25, 0.3125, -0.25, 0.25, 0.375, 0.25, 24, 10, 8, 1, 8, 0, -1.0f, 0.0f, 1.5f, 0.0f);
+    add(m, -0.25, 0.25, -0.25, 0.25, 0.3125, 0.25, 24, 19, 8, 1, 8, 0, -1.0f, 0.0f, 1.5f, 0.0f);
+    add(m, -0.25, 0.1875, -0.25, 0.25, 0.25, 0.25, 0, 4, 8, 1, 8, 0, -1.0f, 0.0f, 1.5f, 0.0f);
+    add(m, -0.25, 0.125, -0.25, 0.25, 0.1875, 0.25, 0, 5, 8, 1, 8, 0, -1.0f, 0.0f, 1.5f, 0.0f);
+    add(m, -0.25, 0.0625, -0.25, 0.25, 0.125, 0.25, 0, 6, 8, 1, 8, 0, -1.0f, 0.0f, 1.5f, 0.0f);
+    add(m, -0.25, 0.0, -0.25, 0.25, 0.0625, 0.25, 0, 7, 8, 1, 8, 0, -1.0f, 0.0f, 1.5f, 0.0f);
+    finish(m);
+    return m;
+}
+
+EntityModel EntityModels::witchModel() {
+    EntityModel m;
+    m.id = "minecraft:witch";
+    m.textures = {"minecraft/textures/entity/witch.png"};
+    m.textureWidth = 64;
+    m.textureHeight = 128;
+    m.boundsRadius = 0.7f;
+    add(m, -0.25, 1.5, -0.25, 0.25, 2.125, 0.25, 0, 0, 8, 10, 8, 0, -1.0f, 0.0f, 1.5f, 0.0f);
+    add(m, -0.0625, 1.4375, 0.25, 0.0625, 1.6875, 0.375, 24, 0, 2, 4, 2, 0, -1.0f, 0.0f, 1.625f, 0.0f);
+    add(m, -0.25, 0.75, -0.1875, 0.25, 1.5, 0.1875, 16, 20, 8, 12, 6, 0, -1.0f, 0.0f, 1.5f, 0.0f);
+    add(m, -0.28125, 0.34375, -0.21875, 0.28125, 1.53125, 0.21875, 0, 38, 9, 19, 7, 0, -1.0f, 0.0f, 1.5f, 0.0f);
+    add(m, 0.25, 1.0, -0.125, 0.5, 1.5, 0.125, 44, 22, 4, 8, 4, 0, -1.0f, 0.0f, 1.375f, 0.0f);
+    add(m, -0.5, 1.0, -0.125, -0.25, 1.5, 0.125, 44, 22, 4, 8, 4, 0, -1.0f, 0.0f, 1.375f, 0.0f);
+    add(m, -0.25, 1.0, -0.125, 0.25, 1.25, 0.125, 40, 38, 8, 4, 4, 0, -1.0f, 0.0f, 1.375f, 0.0f);
+    add(m, -0.0, 0.0, -0.125, 0.25, 0.75, 0.125, 0, 22, 4, 12, 4, 0, 0.000000f, 0.125f, 0.75f, 0.0f);
+    add(m, -0.25, 0.0, -0.125, -0.0, 0.75, 0.125, 0, 22, 4, 12, 4, 0, 3.141593f, -0.125f, 0.75f, 0.0f);
+    add(m, -0.0625, 1.375, 0.359375, -0.0, 1.4375, 0.421875, 0, 0, 1, 1, 1, 0, -1.0f, 0.0f, 1.625f, 0.0f);
+    add(m, -0.3125, 2.001953, -0.3125, 0.3125, 2.126953, 0.3125, 0, 64, 10, 2, 10, 0, -1.0f, 0.3125f, 2.126953f, 0.3125f);
+    add(m, -0.546875, 1.5, -0.5625, -0.109375, 1.75, -0.125, 0, 76, 7, 4, 7, 0, -1.0f, -0.109375f, 1.75f, -0.125f);
+    add(m, -0.359375, 1.5, -0.375, -0.109375, 1.75, -0.125, 0, 87, 4, 4, 4, 0, -1.0f, -0.109375f, 1.75f, -0.125f);
+    add(m, -0.1875, 1.484375, -0.203125, -0.09375, 1.640625, -0.109375, 0, 95, 2, 3, 2, 0, -1.0f, -0.109375f, 1.625f, -0.125f);
+    finish(m);
+    return m;
+}
+
+EntityModel EntityModels::phantomModel() {
+    EntityModel m;
+    m.id = "minecraft:phantom";
+    m.textures = {"minecraft/textures/entity/phantom.png"};
+    m.textureWidth = 64;
+    m.textureHeight = 64;
+    m.boundsRadius = 1.6f;
+    add(m, -0.125, 0.0625, -0.0625, 0.1875, 0.25, 0.5, 0, 8, 5, 3, 9, 0, -1.0f, 0.0f, 0.125f, 0.0f);
+    add(m, -0.1875, 0.0, 0.4375, 0.25, 0.1875, 0.75, 0, 0, 7, 3, 5, 0, -1.0f, 0.0f, 0.0625f, 0.4375f);
+    add(m, -0.5, 0.125, 0.4375, -0.125, 0.25, 0.5, 23, 12, 6, 2, 9, 0, -1.0f, -0.125f, 0.25f, 0.5f);
+    add(m, -1.3125, 0.1875, 0.4375, -0.5, 0.25, 0.5, 16, 24, 13, 1, 9, 0, -1.0f, -0.5f, 0.25f, 0.5f);
+    add(m, 0.1875, 0.125, 0.4375, 0.5625, 0.25, 0.5, 23, 12, 6, 2, 9, 0, -1.0f, 0.1875f, 0.25f, 0.5f);
+    add(m, 0.5625, 0.1875, 0.4375, 1.375, 0.25, 0.5, 16, 24, 13, 1, 9, 0, -1.0f, 0.5625f, 0.25f, 0.5f);
+    add(m, -0.0625, 0.125, -0.4375, 0.125, 0.25, -0.0625, 3, 20, 3, 2, 6, 0, -1.0f, 0.0f, 0.25f, -0.0625f);
+    add(m, -0.0, 0.15625, -0.8125, 0.0625, 0.21875, -0.4375, 4, 29, 1, 1, 6, 0, -1.0f, 0.0f, 0.21875f, -0.4375f);
+    finish(m);
+    return m;
+}
+
 const EntityModel* EntityModels::builtin(std::string_view modelId) {
     static const EntityModel cow = cowModel();
     static const EntityModel sheep = sheepModel();
     static const EntityModel pig = pigModel();
     static const EntityModel ironGolem = ironGolemModel();
+    static const EntityModel zombie = zombieModel();
+    static const EntityModel husk = huskModel();
+    static const EntityModel drowned = drownedModel();
+    static const EntityModel skeleton = skeletonModel();
+    static const EntityModel witherSkeleton = witherSkeletonModel();
+    static const EntityModel stray = strayModel();
+    static const EntityModel pillager = pillagerModel();
+    static const EntityModel vindicator = vindicatorModel();
+    static const EntityModel evoker = evokerModel();
+    static const EntityModel illusioner = illusionerModel();
+    static const EntityModel vex = vexModel();
+    static const EntityModel ravager = ravagerModel();
+    static const EntityModel creeper = creeperModel();
+    static const EntityModel spider = spiderModel();
+    static const EntityModel caveSpider = caveSpiderModel();
+    static const EntityModel slime = slimeModel();
+    static const EntityModel magmaCube = magmaCubeModel();
+    static const EntityModel witch = witchModel();
+    static const EntityModel phantom = phantomModel();
     if (modelId == "minecraft:cow")   return &cow;
     if (modelId == "minecraft:sheep") return &sheep;
     if (modelId == "minecraft:pig")   return &pig;
     if (modelId == "minecraft:iron_golem") return &ironGolem;
+    if (modelId == "minecraft:zombie") return &zombie;
+    if (modelId == "minecraft:husk") return &husk;
+    if (modelId == "minecraft:drowned") return &drowned;
+    if (modelId == "minecraft:skeleton") return &skeleton;
+    if (modelId == "minecraft:wither_skeleton") return &witherSkeleton;
+    if (modelId == "minecraft:stray") return &stray;
+    if (modelId == "minecraft:pillager") return &pillager;
+    if (modelId == "minecraft:vindicator") return &vindicator;
+    if (modelId == "minecraft:evoker") return &evoker;
+    if (modelId == "minecraft:illusioner") return &illusioner;
+    if (modelId == "minecraft:vex") return &vex;
+    if (modelId == "minecraft:ravager") return &ravager;
+    if (modelId == "minecraft:creeper") return &creeper;
+    if (modelId == "minecraft:spider") return &spider;
+    if (modelId == "minecraft:cave_spider") return &caveSpider;
+    if (modelId == "minecraft:slime") return &slime;
+    if (modelId == "minecraft:magma_cube") return &magmaCube;
+    if (modelId == "minecraft:witch") return &witch;
+    if (modelId == "minecraft:phantom") return &phantom;
     return nullptr;
 }
 

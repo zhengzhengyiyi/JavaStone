@@ -2452,6 +2452,10 @@ void InGameScreen::applyEntitySpawnUpdates() {
         if (const auto variantIt = pendingEntityVariants_.find(update.entityId);
             variantIt != pendingEntityVariants_.end()) {
             animal->setVariant(variantIt->second);
+            // Slime/magma_cube variant is the mob size ("1".."4");
+            // setMobSize ignores it for every other type.
+            try { animal->setMobSize(std::stoi(variantIt->second)); }
+            catch (...) {}
             pendingEntityVariants_.erase(variantIt);
         }
         passiveAnimals_.push_back(std::move(animal));
@@ -2480,6 +2484,8 @@ void InGameScreen::applyEntityVariantUpdates() {
             });
         if (animal != passiveAnimals_.end()) {
             (*animal)->setVariant(update.variant);
+            try { (*animal)->setMobSize(std::stoi(update.variant)); }
+            catch (...) {}
         } else {
             // Spawn packet hasn't been applied yet — hold the variant so
             // the skin is right from the first rendered frame.

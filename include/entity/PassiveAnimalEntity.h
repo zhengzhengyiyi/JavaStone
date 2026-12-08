@@ -3,6 +3,7 @@
 #include "entity/LivingEntity.h"
 #include "entity/ai/AiContext.h"
 #include "entity/ai/goal/GoalSelector.h"
+#include "effect/StatusEffect.h"
 #include "util/math/Box.h"
 #include "world/Dimension.h"
 
@@ -31,6 +32,12 @@ struct PassiveAnimalSpawn {
     double x = 0.0;
     double y = 0.0;
     double z = 0.0;
+    // Java SlimeEntity.size (1-4): scales hitbox/health for slime and
+    // magma_cube. 0 = use the type's registered dimensions.
+    int mobSize = 0;
+    // Optional EntityVariantS2CPacket payload sent right after spawn
+    // (slime size for model selection). Empty = no variant packet.
+    std::string variant;
 };
 
 std::vector<PassiveAnimalSpawn> generatePassiveAnimalSpawns(
@@ -43,6 +50,17 @@ std::vector<PassiveAnimalSpawn> generatePassiveAnimalSpawns(
 std::vector<PassiveAnimalSpawn> generateNetherMobSpawns(
     std::int64_t worldSeed, int chunkX, int chunkZ,
     const std::vector<std::uint16_t>& chunkBlocks);
+
+// Overworld monster spawning (Java OverworldBiome MONSTER entries:
+// zombie/skeleton/creeper/spider/witch/slime/drowned/...). Scans for
+// surface columns with air above; chunkBiomes gates biome-specific
+// entries (witch in swamps, drowned in oceans/rivers). Without light
+// data we spawn on any solid surface — daylight-exposed undead burn,
+// which approximates Java's light-level spawn rules.
+std::vector<PassiveAnimalSpawn> generateOverworldMobSpawns(
+    std::int64_t worldSeed, int chunkX, int chunkZ,
+    const std::vector<std::uint16_t>& chunkBlocks,
+    const std::vector<std::uint8_t>& chunkBiomes);
 
 // End spawning (Java EndBiome MONSTER entries: enderman). Scans for
 // end_stone surface columns in the chunk's 16x256 block volume.
@@ -116,9 +134,13 @@ public:
     }
     double getSteerY() const { return steerY_; }
     // Zeroes physics velocity and AI steer — used when teleporting.
+    // Clears onGround_ too: the destination's support is unknown, so the
+    // next tick must re-evaluate gravity instead of hovering on a stale
+    // ground flag while velocity sits at exactly zero.
     void resetMotion() {
         velocityX_ = velocityY_ = velocityZ_ = 0.0;
         steerX_ = steerY_ = steerZ_ = 0.0;
+        onGround_ = false;
     }
     double getSteerX() const { return steerX_; }
     double getSteerZ() const { return steerZ_; }
@@ -133,6 +155,29 @@ public:
     // Empty = default skin. Only meaningful for villagers.
     void setVariant(const std::string& variant) { variant_ = variant; }
     const std::string& getVariant() const { return variant_; }
+
+    // Java MobEntity.attack damage/effect plumbing for hostile AI.
+    // mobSize scales the hitbox for slime/magma_cube (Java
+    // SlimeEntity.setSize); harmless for other types.
+    void setMobSize(int size);
+    int getMobSize() const { return mobSize_; }
+    // Spider/cave-spider wall climbing (Java SpiderEntity.climbing):
+    // while set, horizontal collisions climb instead of stopping.
+    void setClimbing(bool climbing) { climbing_ = climbing; }
+    bool isClimbing() const { return climbing_; }
+    // Variable-power jump for slime hops (Java jumpStrength).
+    void requestJumpPower(double power) {
+        jumpRequested_ = true;
+        jumpPower_ = power;
+    }
+    // Java LivingEntity.addStatusEffect on mobs — poison/wither DoT,
+    // slowness etc. Ticked down in tickStatusEffects; damage applies
+    // only where burnDamageEnabled_ (server-authoritative side).
+    void applyMobEffect(::effect::Id id, int amplifier, int durationTicks);
+    bool hasMobEffect(::effect::Id id) const;
+    const std::vector<::effect::ActiveEffect>& getMobEffects() const {
+        return mobEffects_;
+    }
 
     // Walk-cycle animation state, advanced once per tick from actual movement.
     void updateWalkAnimation();
@@ -195,6 +240,8 @@ private:
     int hurtTime_ = 0;
     int burnTicks_ = 0;
     int burnDamageClock_ = 0;
+    int mobEffectClock_ = 0;
+    int mobEffectClock2_ = 0;
     bool burnDamageEnabled_ = true;
     bool onGround_ = true;
     bool dead_ = false;
@@ -207,6 +254,14 @@ private:
     double steerY_ = 0.0;
     double steerZ_ = 0.0;
     bool jumpRequested_ = false;
+    double jumpPower_ = -1.0;   // -1 = default 0.42 jump
+    bool climbing_ = false;
+    int mobSize_ = 1;
+    double baseWidth_ = 0.6;
+    double baseHeight_ = 1.95;
+    float baseMaxHealth_ = 10.0f;
+    bool inWater_ = false;
+    std::vector<::effect::ActiveEffect> mobEffects_;
     int fleeTime_ = 0;
     double fleeDirX_ = 0.0;
     double fleeDirZ_ = 0.0;

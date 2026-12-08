@@ -1,6 +1,7 @@
 #pragma once
 
 #include "util/math/Box.h"
+#include "world/Dimension.h"
 
 #include <array>
 #include <cstdint>
@@ -67,6 +68,43 @@ struct AiContext {
     // state on both halves (iron doors excluded). Returns false when the
     // block at (x,y,z) is not a wooden door.
     std::function<bool(int, int, int, bool)> setDoorOpen;
+
+    // Hostile-mob hooks (Java MobEntity.attack / CreeperEntity.explode /
+    // ranged goals / potion throws). All run server-side only — clients
+    // never simulate hostile AI for server-owned entities.
+    // explode mirrors Explosion ctor: creepers call with power 3.
+    std::function<void(double, double, double, float)> explode;
+    // shootProjectile queues a mob-fired projectile (Java
+    // MonsterEntity/ProjectileUtil). The server instantiates the entity
+    // described by the shot on its next advanceAnimalsToNow.
+    struct ProjectileShot {
+        int typeId = 0;
+        double x = 0.0, y = 0.0, z = 0.0;
+        double vx = 0.0, vy = 0.0, vz = 0.0;
+        float damage = 0.0f;                 // direct-hit damage (arrows)
+        int effectId = -1;                   // effect::Id on hit, -1 none
+        int effectAmplifier = 0;
+        int effectDurationTicks = 0;
+        std::int32_t ownerId = -1;           // shooter entity id (kill credit)
+        ::world::Dimension dimension = ::world::Dimension::Overworld;
+    };
+    std::function<void(const ProjectileShot&)> shootProjectile;
+    // applyPlayerEffect: status effect on the player from a mob attack
+    // (stray arrow slowness, cave spider poison, husk hunger, phantom
+    // hunger, wither skeleton wither). id/amplifier/durationTicks mirror
+    // effect::ActiveEffect.
+    std::function<void(int, int, int)> applyPlayerEffect;
+    // splashPotion: Java WitchEntity.throwPotion — lobs a splash potion
+    // of the given potionType ("minecraft:harming", ...) from (x,y,z)
+    // with the given velocity in the shooter's dimension; the server
+    // flies it as a potion projectile and applies the splash on landing.
+    std::function<void(double, double, double, double, double, double,
+                       const std::string&, ::world::Dimension)>
+        splashPotion;
+    // exposedToDaylight: true when the position is in the Overworld,
+    // it's daytime, and no opaque block sits above (Java
+    // Entity.isAffectedByDaylight). Drives zombie/skeleton burning.
+    std::function<bool(double, double, double)> exposedToDaylight;
 };
 
 } // namespace entity::ai
