@@ -67,6 +67,12 @@ private:
     void renderFireball(const entity::PassiveAnimalEntity& fireball,
                         const std::array<float, 16>& viewProjection,
                         double cameraX, double cameraY, double cameraZ);
+    // Skeleton/stray/pillager arrow: flat dart quad aligned to the
+    // entity's yaw/pitch (synced from server velocity), sampling the
+    // sprite region of arrow.png.
+    void renderArrow(const entity::PassiveAnimalEntity& arrow,
+                     const std::array<float, 16>& viewProjection,
+                     double cameraX, double cameraY, double cameraZ);
     // Java EntityRenderDispatcher.renderFire: flame billboards around
     // every burning entity, animated strip fire_0.png.
     void renderEntityFire(

@@ -120,6 +120,79 @@ util::Registry<EntityTypeDefinition>& EntityTypes::registry() {
             {"minecraft:iron_golem", PassiveAnimalKind::PIG, "Iron Golem",
              Category::Animal, Group::None,
              1.4f, 2.7f, 100.0f, false, false, "iron_golem"});
+        // Overworld hostile mobs (Java OverworldBiome MONSTER spawn
+        // entries). Java dimensions/health: zombie/husk/drowned/
+        // zombie_villager 0.6x1.95x20, skeleton/stray 0.6x1.99x20,
+        // creeper 0.6x1.7x20, spider 1.4x0.9x16, cave_spider 0.7x0.5x12,
+        // slime/magma_cube sized via setMobSize, witch 0.6x1.95x26,
+        // phantom 0.9x0.5x20 flying, wither_skeleton 0.7x2.4x20 fire-
+        // immune, pillager/vindicator/evoker/illusioner 0.6x1.95x24,
+        // vex 0.6x0.8? flying, ravager 1.4x1.95? big melee.
+        auto hostile = [&](const char* id, const char* name, float w,
+                           float h, float hp, bool fireImmune = false,
+                           bool flying = false, bool climbs = false,
+                           const char* model = "") {
+            EntityTypeDefinition def;
+            def.identifier = id;
+            def.kind = PassiveAnimalKind::PIG;
+            def.displayName = name;
+            def.category = Category::Monster;
+            def.spawnGroup = Group::OverworldMonster;
+            def.width = w; def.height = h; def.maxHealth = hp;
+            def.fireImmune = fireImmune; def.flying = flying;
+            def.climbsWalls = climbs;
+            def.model = model;
+            reg.registerObject(id, std::move(def));
+        };
+        hostile("minecraft:zombie", "Zombie", 0.6f, 1.95f, 20.0f);
+        hostile("minecraft:husk", "Husk", 0.6f, 1.95f, 20.0f);
+        hostile("minecraft:drowned", "Drowned", 0.6f, 1.95f, 20.0f);
+        hostile("minecraft:skeleton", "Skeleton", 0.6f, 1.99f, 20.0f);
+        hostile("minecraft:stray", "Stray", 0.6f, 1.99f, 20.0f);
+        hostile("minecraft:creeper", "Creeper", 0.6f, 1.7f, 20.0f);
+        hostile("minecraft:spider", "Spider", 1.4f, 0.9f, 16.0f, false, false, true);
+        hostile("minecraft:cave_spider", "Cave Spider", 0.7f, 0.5f, 12.0f, false, false, true);
+        // Java SlimeEntity/MagmaCubeEntity size-1 dims (0.51x0.85);
+        // setMobSize scales linearly (size 4 -> 2.04x3.4).
+        hostile("minecraft:slime", "Slime", 0.51f, 0.85f, 1.0f);
+        hostile("minecraft:witch", "Witch", 0.6f, 1.95f, 26.0f);
+        hostile("minecraft:phantom", "Phantom", 0.9f, 0.5f, 20.0f, false, true);
+        hostile("minecraft:wither_skeleton", "Wither Skeleton",
+                0.7f, 2.4f, 20.0f, true);
+        hostile("minecraft:pillager", "Pillager", 0.6f, 1.95f, 24.0f);
+        hostile("minecraft:vindicator", "Vindicator", 0.6f, 1.95f, 24.0f);
+        hostile("minecraft:evoker", "Evoker", 0.6f, 1.95f, 24.0f);
+        hostile("minecraft:illusioner", "Illusioner", 0.6f, 1.95f, 24.0f);
+        hostile("minecraft:vex", "Vex", 0.6f, 0.8f, 14.0f, false, true);
+        hostile("minecraft:ravager", "Ravager", 1.4f, 1.95f, 100.0f);
+        // Nether additions (Java NetherBiome MONSTER entries).
+        auto netherHostile = [&](const char* id, const char* name, float w,
+                                 float h, float hp, bool fireImmune = false,
+                                 bool flying = false) {
+            EntityTypeDefinition def;
+            def.identifier = id;
+            def.kind = PassiveAnimalKind::PIG;
+            def.displayName = name;
+            def.category = Category::Monster;
+            def.spawnGroup = Group::NetherMonster;
+            def.width = w; def.height = h; def.maxHealth = hp;
+            def.fireImmune = fireImmune; def.flying = flying;
+            reg.registerObject(id, std::move(def));
+        };
+        netherHostile("minecraft:magma_cube", "Magma Cube",
+                      0.51f, 0.85f, 1.0f, true);
+        // Java ARROW — skeleton/stray/drowned/pillager projectile.
+        // Category::Monster keeps it out of loot/ despawn-animal paths;
+        // ArrowEntity drives its own flight like FireballEntity.
+        {
+            EntityTypeDefinition def;
+            def.identifier = "minecraft:arrow";
+            def.kind = PassiveAnimalKind::PIG;
+            def.displayName = "Arrow";
+            def.category = Category::Monster;
+            def.width = 0.5f; def.height = 0.5f; def.maxHealth = 1.0f;
+            reg.registerObject("minecraft:arrow", std::move(def));
+        }
         // Java ITEM_FRAME — wall/floor decoration holding one item.
         // SpawnGroup::None: servers spawn it, never natural generation.
         // 12x12 px frame (~0.375 block) with 1/16 depth like Java's

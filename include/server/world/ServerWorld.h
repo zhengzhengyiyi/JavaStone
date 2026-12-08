@@ -8,6 +8,7 @@
 
 #include <array>
 #include <chrono>
+#include <condition_variable>
 #include <deque>
 #include <functional>
 #include <map>
@@ -131,6 +132,23 @@ private:
     // Cache-miss path shared by generateChunk/ensureChunk: tries the disk
     // loader first, falls back to terrain generation. Sets fromDisk.
     ChunkData loadOrGenerateChunkData(int chunkX, int chunkZ, bool& fromDisk);
+    // Per-chunk generation ticket: when several threads miss the same
+    // chunk at once (stream workers + animal AI + block queries all funnel
+    // here), only the first runs loadOrGenerateChunkData; the rest wait on
+    // the ticket. Without this every concurrent caller duplicated the
+    // ~4 ms worldgen, which is what stalled the server on fresh terrain.
+    struct ChunkGenTicket {
+        std::mutex mutex;
+        std::condition_variable ready;
+        bool done = false;
+    };
+    std::mutex chunkGenMutex_;
+    std::map<std::pair<int, int>, std::shared_ptr<ChunkGenTicket>> chunkGenTickets_;
+    // Returns the stored chunk (chunks_ is a std::map — node addresses are
+    // stable), loading or generating it at most once across all callers.
+    // Sets *selfGenerated when THIS call ran loadOrGenerateChunkData.
+    const ChunkData* acquireChunkData(int chunkX, int chunkZ,
+                                      bool* selfGenerated = nullptr);
     // setBlock without fluid updates (used by the water flow pass itself).
     bool setBlockRaw(int x, int y, int z, std::uint16_t blockId);
     // Java NetherPortalBlock.getStateForNeighborUpdate: a non-portal block

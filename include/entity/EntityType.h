@@ -21,7 +21,9 @@ struct EntityTypeDefinition {
     enum class Category : std::uint8_t { Animal, Monster, Item, Decoration };
     // Which natural-spawn pool the type belongs to (Java biome spawn
     // entries): overworld passive creatures vs. nether monsters.
-    enum class SpawnGroup : std::uint8_t { None, OverworldPassive, NetherMonster };
+    enum class SpawnGroup : std::uint8_t {
+        None, OverworldPassive, NetherMonster, OverworldMonster
+    };
 
     std::string identifier;        // e.g. "minecraft:cow"
     PassiveAnimalKind kind = PassiveAnimalKind::COW;
@@ -37,7 +39,11 @@ struct EntityTypeDefinition {
     bool flying = false;           // no gravity; hovers at spawn height
     // Entity model id: "" uses the built-in procedural model keyed by
     // identifier; otherwise assets/minecraft/entities/<id>.json is loaded.
+    // NOTE: kept before climbsWalls so legacy aggregate initializers that
+    // end at the model string still compile (climbsWalls defaults false).
     std::string model;
+    // SpiderEntity.climbing: horizontal wall collisions climb upward.
+    bool climbsWalls = false;
 };
 
 /**

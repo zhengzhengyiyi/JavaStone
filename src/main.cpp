@@ -6,8 +6,10 @@
 #include "client/MinecraftClient.h"
 #include "server/DedicatedServer.h"
 #include "server/command/CommandSuggestion.h"
+#include "world/ChunkSerializer.h"
 
 #include <csignal>
+#include <chrono>
 #include <cstdlib>
 #include <exception>
 #include <filesystem>
@@ -110,6 +112,32 @@ int main(int argc, char* argv[]) {
         }
         if (hasFlag(argc, argv, "movement-test")) {
             return client::runMovementTest();
+        }
+        if (hasFlag(argc, argv, "bench-chunks")) {
+            // Dev benchmark: times the per-chunk terrain pipeline
+            // (noise columns, trilinear fill, carving, features, decor)
+            // exactly as ServerWorld::makeChunkData invokes it.
+            const int count = argValue(argc, argv, "count")
+                ? std::atoi(argValue(argc, argv, "count")->c_str()) : 8;
+            const std::int64_t seed = argValue(argc, argv, "seed")
+                ? parseSeed(*argValue(argc, argv, "seed")) : 42;
+            double totalMs = 0.0;
+            for (int i = 0; i < count; ++i) {
+                const auto t0 = std::chrono::steady_clock::now();
+                auto blocks = ::world::ChunkSerializer::generateBlockVolume(
+                    seed, i * 16, 0, 16, 16, 0, 256);
+                auto biomes = ::world::ChunkSerializer::generateBiomeMap(
+                    seed, i * 16, 0, 16, 16);
+                const auto t1 = std::chrono::steady_clock::now();
+                const double ms = std::chrono::duration<double, std::milli>(t1 - t0).count();
+                totalMs += ms;
+                std::fprintf(stderr, "[bench] chunk %d (%d,0): %.1f ms (%zu blocks)\n",
+                             i, i * 16, ms, blocks.size());
+                (void)biomes;
+            }
+            std::fprintf(stderr, "[bench] avg %.1f ms/chunk over %d\n",
+                         totalMs / std::max(1, count), count);
+            return 0;
         }
 
         const Client::MainArguments arguments = Client::MainArguments::parse(argc, argv);

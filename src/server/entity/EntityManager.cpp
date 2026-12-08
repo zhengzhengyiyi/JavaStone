@@ -5,6 +5,9 @@
 #include "util/text/TextPackage.h"
 #include "entity/EndCrystalEntity.h"
 #include "entity/FireballEntity.h"
+#include "entity/ArrowEntity.h"
+#include "entity/ItemEntity.h"
+#include "inventory/ItemRegistry.h"
 #include "enchantment/Enchantment.h"
 #include "item/Item.h"
 #include "item/FoodItem.h"
@@ -507,7 +510,69 @@ void IntegratedServer::advanceAnimalsToNow() {
                     }
                 }
             }
+            // Java SlimeEntity.remove: a slime/magma_cube larger than
+            // size 1 splits into two children one size smaller.
+            {
+                const auto* splitType = animal->second->getType();
+                const int parentSize = animal->second->getMobSize();
+                if (splitType && parentSize > 1 &&
+                    (splitType->identifier == "minecraft:slime" ||
+                     splitType->identifier == "minecraft:magma_cube")) {
+                    const int childSize = parentSize - 1;
+                    const int childTypeId = animal->second->getTypeId();
+                    const auto childDim = animal->second->getDimension();
+                    const double sx = animal->second->getX();
+                    const double sy = animal->second->getY();
+                    const double sz = animal->second->getZ();
+                    std::mt19937 splitRng(
+                        static_cast<std::uint32_t>(animal->first) * 747796405u +
+                        static_cast<std::uint32_t>(parentSize));
+                    std::uniform_real_distribution<double> offset(-0.5, 0.5);
+                    for (int i = 0; i < 2; ++i) {
+                        int childId = 2000000000;
+                        while (animals_.find(childId) != animals_.end())
+                            ++childId;
+                        const double cx = sx + offset(splitRng);
+                        const double cz = sz + offset(splitRng);
+                        auto child = std::make_shared<
+                            entity::PassiveAnimalEntity>(
+                                childTypeId, childId, cx, sy, cz);
+                        child->setDimension(childDim);
+                        child->setMobSize(childSize);
+                        child->setVelocity(offset(splitRng) * 0.2, 0.2,
+                                           offset(splitRng) * 0.2);
+                        animals_.emplace(childId, std::move(child));
+                        auto spawnPacket = std::make_shared<
+                            ::network::packet::s2c::play::EntitySpawnS2CPacket>();
+                        spawnPacket->id = childId;
+                        spawnPacket->entityData = childTypeId;
+                        spawnPacket->x = cx; spawnPacket->y = sy;
+                        spawnPacket->z = cz;
+                        spawnPacket->dimension = static_cast<int>(childDim);
+                        pendingEntitySpawnPackets_.push_back(
+                            std::move(spawnPacket));
+                        auto variantPacket = std::make_shared<
+                            ::network::packet::s2c::play::EntityVariantS2CPacket>();
+                        variantPacket->entityId = childId;
+                        variantPacket->variant = std::to_string(childSize);
+                        pendingEntitySpawnPackets_.push_back(
+                            std::move(variantPacket));
+                    }
+                }
+            }
             pendingEntityDespawns_.push_back(animal->first);
+            // Java remove(): the corpse vanishes the moment it dies —
+            // send the despawn now rather than waiting for the next
+            // broadcastAnimalPositions flush, so kills without a damage
+            // packet (fire/poison DoT, golem kills) don't leave an
+            // animated corpse on the client.
+            if (networkHandler_) {
+                auto despawn = std::make_shared<
+                    ::network::packet::s2c::play::EntityDespawnS2CPacket>();
+                despawn->entityId = animal->first;
+                std::lock_guard<std::mutex> sendLock(networkSendMutex_);
+                networkHandler_->sendPacket(despawn);
+            }
             villagerTrades_.erase(animal->first);
             villagerInteractCooldown_.erase(animal->first);
             // Java PoiManager: a dead villager releases its job site so
@@ -679,6 +744,84 @@ void IntegratedServer::advanceAnimalsToNow() {
     animalContext.setDoorOpen = [this](int x, int y, int z, bool open) {
         return setDoorOpenState(x, y, z, open);
     };
+    // Hostile-mob hooks (Java MobEntity.attack / CreeperEntity.explode /
+    // projectile throws). All run on the animal thread with
+    // animalsMutex_ held.
+    animalContext.explode = [this](double x, double y, double z, float power) {
+        explodeAt(x, y, z, power);
+    };
+    animalContext.shootProjectile = [this](const entity::ai::AiContext::ProjectileShot& shot) {
+        PendingProjectile pending;
+        pending.typeId = shot.typeId;
+        pending.x = shot.x; pending.y = shot.y; pending.z = shot.z;
+        pending.vx = shot.vx; pending.vy = shot.vy; pending.vz = shot.vz;
+        pending.dimension = shot.dimension;
+        pending.damage = shot.damage;
+        pending.effectId = shot.effectId;
+        pending.effectAmplifier = shot.effectAmplifier;
+        pending.effectDurationTicks = shot.effectDurationTicks;
+        pending.ownerId = shot.ownerId;
+        pendingProjectiles_.push_back(pending);
+    };
+    // Java WitchEntity.throwPotion: spawn a potion ItemEntity with
+    // thrown-potion flight in the witch's dimension; the existing
+    // ItemEntity potion path applies the splash on landing.
+    animalContext.splashPotion = [this](double x, double y, double z,
+                                        double vx, double vy, double vz,
+                                        const std::string& potionType,
+                                        ::world::Dimension dimension) {
+        const auto* potionDef =
+            inventory::ItemRegistry::byIdentifier("minecraft:splash_potion");
+        if (!potionDef) return;
+        std::int32_t potionId;
+        {
+            std::lock_guard<std::mutex> lock(droppedItemsMutex_);
+            potionId = nextDroppedItemId_++;
+        }
+        auto potion = std::make_shared<entity::ItemEntity>(
+            potionId, potionDef->id, 1, x, y, z);
+        potion->signalThrownPotion(vx, vy, vz, potionType, false);
+        {
+            std::lock_guard<std::mutex> lock(droppedItemsMutex_);
+            droppedItems_.push_back({potion, dimension});
+        }
+        auto packet = std::make_shared<
+            ::network::packet::s2c::play::DroppedItemSpawnS2CPacket>();
+        packet->entityId = potionId;
+        packet->itemId = potionDef->id;
+        packet->count = 1;
+        packet->x = x; packet->y = y; packet->z = z;
+        packet->dimension = static_cast<int>(dimension);
+        pendingEntitySpawnPackets_.push_back(std::move(packet));
+    };
+    animalContext.applyPlayerEffect = [this](int id, int amplifier,
+                                             int durationTicks) {
+        std::string msg;
+        applyPlayerEffect(static_cast<effect::Id>(id), amplifier,
+                          durationTicks, msg);
+        sendEffectsUpdate();
+    };
+    // Java Entity.isAffectedByDaylight: overworld, day, sky exposed.
+    animalContext.exposedToDaylight = [this](double x, double y, double z) {
+        if (playerDimension_ != ::world::Dimension::Overworld ||
+            !serverWorld_) return false;
+        const std::int64_t tod = overworldTimeOfDay_ % 24000;
+        // Java: daylight roughly timeOfDay in [0,12000) minus dawn edge.
+        if (tod < 100 || tod > 12300) return false;
+        // Sky exposure: no opaque block in the column above.
+        for (int by = static_cast<int>(std::floor(y)) + 2; by < 256; ++by) {
+            const auto& def = block::Blocks::fromRawId(serverWorld_->getBlock(
+                static_cast<int>(std::floor(x)), by,
+                static_cast<int>(std::floor(z))));
+            if (def.solid && !def.fluid) {
+                const std::string& n = def.name;
+                if (n.find("leaves") == std::string::npos &&
+                    n.find("glass") == std::string::npos)
+                    return false;
+            }
+        }
+        return true;
+    };
     animalContext.getSlipperiness = [this](const Math::Box& box) -> float {
         if (!serverWorld_) return 0.6f;
         const double centerX = (box.x1 + box.x2) * 0.5;
@@ -716,9 +859,14 @@ void IntegratedServer::advanceAnimalsToNow() {
             const bool isFireball = type &&
                 (type->identifier == "minecraft:small_fireball" ||
                  type->identifier == "minecraft:dragon_fireball");
+            // Arrows are projectiles too — they must keep flying even
+            // when they leave the entity-tick radius mid-flight, and
+            // must never random-despawn (Java arrows persist).
+            const bool isArrow = type &&
+                type->identifier == "minecraft:arrow";
             // The dragon always ticks while the player is in the End —
             // it orbits the origin far from the (100,0) arrival point.
-            if (!isDragon && !isFireball &&
+            if (!isDragon && !isFireball && !isArrow &&
                 (std::abs(animalChunkX - playerChunkX) > tickChunkRadius ||
                  std::abs(animalChunkZ - playerChunkZ) > tickChunkRadius)) continue;
             if (isDragon) {
@@ -728,7 +876,9 @@ void IntegratedServer::advanceAnimalsToNow() {
             if (type && type->category == entity::EntityTypeDefinition::Category::Monster &&
                 type->identifier != "minecraft:ender_dragon" &&
                 type->identifier != "minecraft:ender_crystal" &&
-                type->identifier != "minecraft:small_fireball") {
+                type->identifier != "minecraft:small_fireball" &&
+                type->identifier != "minecraft:dragon_fireball" &&
+                type->identifier != "minecraft:arrow") {
                 const double mdx = animal->getX() - playerX;
                 const double mdz = animal->getZ() - playerZ;
                 const double md2 = mdx * mdx + mdz * mdz;
@@ -754,20 +904,32 @@ void IntegratedServer::advanceAnimalsToNow() {
         pendingProjectiles_.pop_front();
         std::int32_t fireballId = 2000000000;
         while (animals_.find(fireballId) != animals_.end()) ++fireballId;
-        auto fireball = std::make_shared<entity::FireballEntity>(
-            shot.typeId, fireballId, shot.x, shot.y, shot.z);
-        fireball->setDimension(shot.dimension);
-        fireball->launch(shot.vx, shot.vy, shot.vz);
-        // Java DragonFireballEntity.onCollision: radius 3 growing to 7
-        // over 600 ticks, Instant Damage amp 1 -> 6 dmg per application.
+        std::shared_ptr<entity::PassiveAnimalEntity> projectile;
         if (shot.typeId == entity::EntityTypes::idForIdentifier(
-                "minecraft:dragon_fireball")) {
-            fireball->onImpact = [this](double x, double y, double z) {
-                spawnDragonBreathCloud(x, y, z, 3.0f,
-                                       (7.0f - 3.0f) / 600.0f, 600, 6.0f);
-            };
+                "minecraft:arrow")) {
+            auto arrow = std::make_shared<entity::ArrowEntity>(
+                shot.typeId, fireballId, shot.x, shot.y, shot.z);
+            arrow->launch(shot.vx, shot.vy, shot.vz);
+            arrow->setShot(shot.damage, shot.effectId, shot.effectAmplifier,
+                           shot.effectDurationTicks, shot.ownerId);
+            projectile = std::move(arrow);
+        } else {
+            auto fireball = std::make_shared<entity::FireballEntity>(
+                shot.typeId, fireballId, shot.x, shot.y, shot.z);
+            fireball->launch(shot.vx, shot.vy, shot.vz);
+            // Java DragonFireballEntity.onCollision: radius 3 growing to 7
+            // over 600 ticks, Instant Damage amp 1 -> 6 dmg per application.
+            if (shot.typeId == entity::EntityTypes::idForIdentifier(
+                    "minecraft:dragon_fireball")) {
+                fireball->onImpact = [this](double x, double y, double z) {
+                    spawnDragonBreathCloud(x, y, z, 3.0f,
+                                           (7.0f - 3.0f) / 600.0f, 600, 6.0f);
+                };
+            }
+            projectile = std::move(fireball);
         }
-        animals_.emplace(fireballId, std::move(fireball));
+        projectile->setDimension(shot.dimension);
+        animals_.emplace(fireballId, std::move(projectile));
         auto packet = std::make_shared<
             ::network::packet::s2c::play::EntitySpawnS2CPacket>();
         packet->id = fireballId;
