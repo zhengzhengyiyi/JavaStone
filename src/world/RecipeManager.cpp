@@ -41,6 +41,16 @@ struct Recipe {
 
 std::vector<Recipe> g_recipes;
 
+// Special crafting recipes (Java SpecialCraftingRecipe subclasses):
+// crafting_special_firework_rocket / _star / _star_fade. Their JSON files
+// carry no ingredients — matching is hardcoded like Java's craft() methods.
+enum class FireworkSpecial { Rocket, Star, StarFade };
+struct FireworkSpecialRecipe {
+    std::string id;
+    FireworkSpecial kind;
+};
+std::vector<FireworkSpecialRecipe> g_fireworkSpecials;
+
 // matchCrafting runs on the render thread (client craft prediction) and the
 // network thread (IntegratedServer slot syncs) concurrently — the recipe
 // book, match cache, and lazy-load flag all need one lock.
@@ -61,6 +71,18 @@ std::uint64_t craftingGridKey(
             (slot.isEmpty() ? 0ull : 1ull);
         h ^= v;
         h *= 1099511628211ull;
+        // Special firework recipes read the stack's firework data (the
+        // star-fade recipe copies the star's Explosion tag into the
+        // result), so stacks carrying it must hash differently.
+        if (slot.fireworkFlight != 0 || !slot.fireworkExplosions.empty()) {
+            for (const char c :
+                 inventory::encodeFireworkExplosions(slot.fireworkExplosions)) {
+                h ^= static_cast<unsigned char>(c);
+                h *= 1099511628211ull;
+            }
+            h ^= static_cast<std::uint64_t>(slot.fireworkFlight);
+            h *= 1099511628211ull;
+        }
     }
     return h;
 }
@@ -328,7 +350,22 @@ void loadRecipes(const std::filesystem::path& dataRoot) {
             recipe.id = recipeId;
             if (type == "crafting_shaped") parseShaped(json, recipe);
             else if (type == "crafting_shapeless") parseShapeless(json, recipe);
-            else return; // stonecutting / special: other GUIs
+            else if (type == "crafting_special_firework_rocket" ||
+                     type == "crafting_special_firework_star" ||
+                     type == "crafting_special_firework_star_fade") {
+                // Java SpecialCraftingRecipe: ingredients live in code,
+                // the JSON only declares the type.
+                FireworkSpecialRecipe special;
+                special.id = recipeId;
+                special.kind =
+                    type == "crafting_special_firework_rocket"
+                        ? FireworkSpecial::Rocket
+                    : type == "crafting_special_firework_star"
+                        ? FireworkSpecial::Star
+                        : FireworkSpecial::StarFade;
+                g_fireworkSpecials.push_back(std::move(special));
+                return;
+            } else return; // stonecutting / other specials: other GUIs
             if (recipe.cells.empty() && recipe.shaped) return;
             if (!recipe.shaped && recipe.shapeless.empty()) return;
             if (!parseResult(json, recipe)) return;
@@ -425,6 +462,223 @@ CraftingMatch matchShaped(const Recipe& recipe,
     return {};
 }
 
+// ---- Special firework recipes -------------------------------------------
+// Ports of Java's FireworkStarRecipe / FireworkStarFadeRecipe /
+// FireworkRocketRecipe (SpecialCraftingRecipe subclasses): the grid may
+// contain any arrangement of the listed item types, every non-empty slot
+// is consumed as a whole stack, and the result carries NBT firework data.
+
+// Explosion type ids match Java FireworkExplosion.Type ordinals.
+constexpr int kFireworkSmallBall = 0;
+constexpr int kFireworkLargeBall = 1;
+constexpr int kFireworkStar = 2;
+constexpr int kFireworkCreeper = 3;
+constexpr int kFireworkBurst = 4;
+
+struct FireworkIds {
+    int paper = -1;
+    int gunpowder = -1;
+    int rocket = -1;
+    int star = -1;
+    int diamond = -1;
+    int glowstone = -1;
+    // itemId -> explosion type (Java FireworkStarRecipe.TYPE_MODIFIERS)
+    std::unordered_map<int, int> typeModifiers;
+    // itemId -> dye RGB (Java DyeColor.getFireworkColor)
+    std::unordered_map<int, int> dyeColors;
+};
+
+const FireworkIds& fireworkIds() {
+    static const FireworkIds ids = [] {
+        FireworkIds f;
+        auto id = [](const char* name) { return itemIdForName(name); };
+        f.paper = id("minecraft:paper");
+        f.gunpowder = id("minecraft:gunpowder");
+        f.rocket = id("minecraft:firework_rocket");
+        f.star = id("minecraft:firework_star");
+        f.diamond = id("minecraft:diamond");
+        f.glowstone = id("minecraft:glowstone_dust");
+        // Java FireworkStarRecipe.TYPE_MODIFIERS: item -> explosion shape.
+        const std::pair<const char*, int> modifiers[] = {
+            {"minecraft:fire_charge", kFireworkLargeBall},
+            {"minecraft:feather", kFireworkBurst},
+            {"minecraft:gold_nugget", kFireworkStar},
+            {"minecraft:skeleton_skull", kFireworkCreeper},
+            {"minecraft:wither_skeleton_skull", kFireworkCreeper},
+            {"minecraft:creeper_head", kFireworkCreeper},
+            {"minecraft:player_head", kFireworkCreeper},
+            {"minecraft:dragon_head", kFireworkCreeper},
+            {"minecraft:zombie_head", kFireworkCreeper},
+        };
+        for (const auto& [name, type] : modifiers) {
+            const int item = id(name);
+            if (item > 0) f.typeModifiers[item] = type;
+        }
+        // Java DyeColor.getFireworkColor() — wool RGB ints.
+        const std::pair<const char*, int> dyes[] = {
+            {"minecraft:white_dye", 0xFFFFFF},
+            {"minecraft:orange_dye", 0xF9801D},
+            {"minecraft:magenta_dye", 0xC74EBD},
+            {"minecraft:light_blue_dye", 0x3AB3DA},
+            {"minecraft:yellow_dye", 0xFED83D},
+            {"minecraft:lime_dye", 0x80C71F},
+            {"minecraft:pink_dye", 0xF38BAA},
+            {"minecraft:gray_dye", 0x474F52},
+            {"minecraft:light_gray_dye", 0x9D9D97},
+            {"minecraft:cyan_dye", 0x169C9C},
+            {"minecraft:purple_dye", 0x8932B8},
+            {"minecraft:blue_dye", 0x3C44AA},
+            {"minecraft:brown_dye", 0x835432},
+            {"minecraft:green_dye", 0x5E7C16},
+            {"minecraft:red_dye", 0xB02E26},
+            {"minecraft:black_dye", 0x1D1D21},
+        };
+        for (const auto& [name, rgb] : dyes) {
+            const int item = id(name);
+            if (item > 0) f.dyeColors[item] = rgb;
+        }
+        return f;
+    }();
+    return ids;
+}
+
+// Java FireworkStarRecipe: gunpowder + at least one dye + optional shape,
+// trail (diamond) and flicker (glowstone_dust) modifiers. At most one slot
+// of each modifier kind; every non-empty slot is consumed whole.
+CraftingMatch matchFireworkStar(
+    const std::array<inventory::ItemStack, 9>& grid) {
+    const FireworkIds& ids = fireworkIds();
+    CraftingMatch match;
+    match.consume.fill(0);
+    bool seenGunpowder = false, seenType = false, seenTrail = false,
+         seenFlicker = false;
+    inventory::FireworkExplosion explosion;
+    std::vector<int> colors;
+    for (int i = 0; i < 9; ++i) {
+        const auto& slot = grid[i];
+        if (slot.isEmpty()) continue;
+        match.consume[i] = slot.count;
+        if (slot.item == ids.gunpowder) {
+            if (seenGunpowder) return {};
+            seenGunpowder = true;
+        } else if (const auto it = ids.typeModifiers.find(slot.item);
+                   it != ids.typeModifiers.end()) {
+            if (seenType) return {};
+            seenType = true;
+            explosion.type = it->second;
+        } else if (slot.item == ids.diamond) {
+            if (seenTrail) return {};
+            seenTrail = true;
+            explosion.trail = true;
+        } else if (slot.item == ids.glowstone) {
+            if (seenFlicker) return {};
+            seenFlicker = true;
+            explosion.flicker = true;
+        } else if (const auto dye = ids.dyeColors.find(slot.item);
+                   dye != ids.dyeColors.end()) {
+            colors.push_back(dye->second);
+        } else {
+            return {};
+        }
+    }
+    if (!seenGunpowder || colors.empty()) return {};
+    explosion.colors = std::move(colors);
+    match.result = inventory::ItemStack(ids.star, 1);
+    match.result.fireworkExplosions.push_back(std::move(explosion));
+    match.valid = true;
+    return match;
+}
+
+// Java FireworkStarFadeRecipe: one firework_star + at least one dye. The
+// result is the star stack (count 1) with FadeColors added to its
+// Explosion tag.
+CraftingMatch matchFireworkStarFade(
+    const std::array<inventory::ItemStack, 9>& grid) {
+    const FireworkIds& ids = fireworkIds();
+    CraftingMatch match;
+    match.consume.fill(0);
+    int starSlot = -1;
+    std::vector<int> colors;
+    for (int i = 0; i < 9; ++i) {
+        const auto& slot = grid[i];
+        if (slot.isEmpty()) continue;
+        match.consume[i] = slot.count;
+        if (const auto dye = ids.dyeColors.find(slot.item);
+            dye != ids.dyeColors.end()) {
+            colors.push_back(dye->second);
+        } else if (slot.item == ids.star) {
+            if (starSlot >= 0) return {};
+            starSlot = i;
+        } else {
+            return {};
+        }
+    }
+    if (starSlot < 0 || colors.empty()) return {};
+    match.result = grid[starSlot];
+    match.result.count = 1;
+    if (match.result.fireworkExplosions.empty())
+        match.result.fireworkExplosions.emplace_back();
+    auto& explosion = match.result.fireworkExplosions.front();
+    explosion.fadeColors = std::move(colors);
+    explosion.fade = true;
+    match.valid = true;
+    return match;
+}
+
+// Java FireworkRocketRecipe: one paper + 1-3 gunpowder slots + any number
+// of firework_star stacks. Flight = gunpowder slot count; each star
+// contributes its Explosion tag to the rocket's Explosions list. Always
+// crafts 3 rockets.
+CraftingMatch matchFireworkRocket(
+    const std::array<inventory::ItemStack, 9>& grid) {
+    const FireworkIds& ids = fireworkIds();
+    CraftingMatch match;
+    match.consume.fill(0);
+    bool seenPaper = false;
+    int gunpowder = 0;
+    std::vector<const inventory::ItemStack*> stars;
+    for (int i = 0; i < 9; ++i) {
+        const auto& slot = grid[i];
+        if (slot.isEmpty()) continue;
+        match.consume[i] = slot.count;
+        if (slot.item == ids.paper) {
+            if (seenPaper) return {};
+            seenPaper = true;
+        } else if (slot.item == ids.gunpowder) {
+            if (++gunpowder > 3) return {};
+        } else if (slot.item == ids.star) {
+            stars.push_back(&slot);
+        } else {
+            return {};
+        }
+    }
+    if (!seenPaper || gunpowder == 0) return {};
+    match.result = inventory::ItemStack(ids.rocket, 3);
+    match.result.fireworkFlight = gunpowder;
+    for (const auto* star : stars) {
+        if (star->fireworkExplosions.empty())
+            match.result.fireworkExplosions.emplace_back();
+        else
+            match.result.fireworkExplosions.insert(
+                match.result.fireworkExplosions.end(),
+                star->fireworkExplosions.begin(),
+                star->fireworkExplosions.end());
+    }
+    match.valid = true;
+    return match;
+}
+
+CraftingMatch matchFireworkSpecial(
+    FireworkSpecial kind,
+    const std::array<inventory::ItemStack, 9>& grid) {
+    switch (kind) {
+    case FireworkSpecial::Rocket: return matchFireworkRocket(grid);
+    case FireworkSpecial::Star: return matchFireworkStar(grid);
+    case FireworkSpecial::StarFade: return matchFireworkStarFade(grid);
+    }
+    return {};
+}
+
 // Parses the datapack recipes/tags exactly once. Java does this inside
 // RecipeManager's JsonDataLoader.apply during reloadDataPacks (world load);
 // RecipeManager::preload() triggers it at that same point, and the lazy
@@ -453,6 +707,7 @@ void RecipeManager::initialize(const std::filesystem::path& assetRoot) {
     g_assetRoot = assetRoot;
     g_loaded = false;
     g_recipes.clear();
+    g_fireworkSpecials.clear();
     for (auto& list : g_cooking) list.clear();
     g_tagValues.clear();
     g_tagCache.clear();
@@ -487,6 +742,17 @@ CraftingMatch RecipeManager::matchCrafting(
             }
         }
         if (matched.valid) break;
+    }
+    if (!matched.valid) {
+        // Java iterates all recipes in order; special firework recipes
+        // can't overlap shaped/shapeless matches, so order is irrelevant.
+        for (const auto& special : g_fireworkSpecials) {
+            matched = matchFireworkSpecial(special.kind, grid);
+            if (matched.valid) {
+                matched.recipeId = special.id;
+                break;
+            }
+        }
     }
     {
         std::lock_guard<std::mutex> lock(g_mutex);

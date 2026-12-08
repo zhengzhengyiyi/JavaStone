@@ -161,13 +161,18 @@ bool IntegratedServer::tryPickupDroppedItem(entity::ItemEntity& item) {
         pz = playerZ_;
     }
     // Item box: 0.25 half 0.125 centered on (x, y, z). Player box: 0.6 wide,
-    // 1.8 tall, feet at py.
+    // 1.8 tall standing / 0.6 prone while fall-flying (Java POSE_DIMENSIONS).
     constexpr double itemHalf = 0.125;
     constexpr double playerHalf = 0.3;
+    double playerHeight = 1.8;
+    {
+        std::lock_guard<std::mutex> stateLock(playerStateMutex_);
+        if (playerFallFlying_) playerHeight = 0.6;
+    }
     const bool overlap =
         std::abs(item.getX() - px) < playerHalf + itemHalf &&
         std::abs(item.getZ() - pz) < playerHalf + itemHalf &&
-        item.getY() + itemHalf > py && item.getY() - itemHalf < py + 1.8;
+        item.getY() + itemHalf > py && item.getY() - itemHalf < py + playerHeight;
     if (!overlap) return false;
 
     std::lock_guard<std::mutex> invLock(inventoryMutex_);

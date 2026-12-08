@@ -224,6 +224,9 @@ void IntegratedServer::loadSavedInventory(const ::world::SavedPlayerPosition& sa
         stack.bookAuthor = item.bookAuthor;
         stack.bookGeneration = item.bookGeneration;
         stack.potionType = item.potionType;
+        stack.fireworkFlight = item.fireworkFlight;
+        stack.fireworkExplosions =
+            inventory::decodeFireworkExplosions(item.fireworkExplosions);
         playerInventory_.setSlotByIndex(item.slot, stack);
     }
     playerInventory_.setSelectedSlot(

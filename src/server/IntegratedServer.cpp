@@ -661,6 +661,40 @@ void IntegratedServer::configureHandlerCallbacks() {
     networkHandler_->setRespawnCallback([this]() {
         respawnPlayer();
     });
+    // Java ServerPlayNetworkHandler START_FALL_FLYING -> flag 7 request.
+    // initAi() re-validates every tick, but gate the initial set on the
+    // same usable-elytra check so a forged packet can't glide bare-handed.
+    networkHandler_->setFallFlyingCallback([this]() {
+        {
+            std::lock_guard<std::mutex> lock(playerStateMutex_);
+            if (playerOnGround_) return;
+        }
+        bool usable = false;
+        const auto* elytraDef =
+            inventory::ItemRegistry::byIdentifier("minecraft:elytra");
+        {
+            std::lock_guard<std::mutex> lock(inventoryMutex_);
+            const auto& chest = playerInventory_.armor[1];
+            if (elytraDef && !chest.isEmpty() && chest.item == elytraDef->id) {
+                usable = chest.damage <
+                    inventory::itemMaxDamage(chest.item) - 1;
+            }
+        }
+        if (!usable) return;
+        std::lock_guard<std::mutex> lock(playerStateMutex_);
+        playerFallFlying_ = true;
+    });
+    // Java LivingEntity.travel FLY_INTO_WALL: the client reports the
+    // horizontal-collision damage it computed (the server never runs
+    // player travel()). Validate the glide flag and clamp the amount —
+    // vanilla caps out around ~30 at max elytra speed.
+    networkHandler_->setElytraWallHitCallback([this](float damage) {
+        if (damage <= 0.0f) return;
+        std::lock_guard<std::mutex> lock(playerStateMutex_);
+        if (!playerFallFlying_) return;
+        damagePlayerLocked(std::min(damage, 100.0f), true, true,
+                           PlayerDamageKind::kGeneric);
+    });
     networkHandler_->setTeleportConfirmCallback([this](std::int32_t teleportId) {
         // Java handleAcceptTeleportPacket: only the awaited id clears the gate.
         std::lock_guard<std::mutex> lock(playerStateMutex_);

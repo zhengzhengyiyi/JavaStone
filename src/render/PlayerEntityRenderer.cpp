@@ -92,12 +92,14 @@ void appendBox(std::vector<float>& vertices, float minX, float minY, float minZ,
 void appendJavaFace(std::vector<float>& vertices,
                     const std::array<Position, 4>& positions,
                     float u0, float v0, float u1, float v1,
-                    float tr = 1.0f, float tg = 1.0f, float tb = 1.0f) {
+                    float tr = 1.0f, float tg = 1.0f, float tb = 1.0f,
+                    float vDivisor = 64.0f) {
     constexpr float textureScale = 1.0f / 64.0f;
     const float left = u0 * textureScale;
     const float right = u1 * textureScale;
-    const float firstV = 1.0f - v0 * textureScale;
-    const float secondV = 1.0f - v1 * textureScale;
+    const float vScale = 1.0f / vDivisor;
+    const float firstV = 1.0f - v0 * vScale;
+    const float secondV = 1.0f - v1 * vScale;
     appendVertex(vertices, positions[0], right, firstV, tr, tg, tb);
     appendVertex(vertices, positions[1], left, firstV, tr, tg, tb);
     appendVertex(vertices, positions[2], left, secondV, tr, tg, tb);
@@ -114,7 +116,8 @@ void appendArmBox(std::vector<float>& vertices,
                   float minX, float minY, float minZ,
                   float maxX, float maxY, float maxZ,
                   int u, int v, int width, int height, int depth,
-                  float tr = 1.0f, float tg = 1.0f, float tb = 1.0f) {
+                  float tr = 1.0f, float tg = 1.0f, float tb = 1.0f,
+                  float vDivisor = 64.0f) {
     constexpr float pixel = 1.0f / 16.0f;
     const auto corner = [&](float x, float y, float z) {
         return Position{x * pixel, y * pixel, z * pixel};
@@ -131,26 +134,26 @@ void appendArmBox(std::vector<float>& vertices,
     // +x face
     appendJavaFace(vertices, {f, b, c, g},
                    u + zSize + xSize, v + zSize,
-                   u + zSize + xSize + zSize, v + zSize + ySize, tr, tg, tb);
+                   u + zSize + xSize + zSize, v + zSize + ySize, tr, tg, tb, vDivisor);
     // -x face
     appendJavaFace(vertices, {a, e, h, d},
-                   u, v + zSize, u + zSize, v + zSize + ySize, tr, tg, tb);
+                   u, v + zSize, u + zSize, v + zSize + ySize, tr, tg, tb, vDivisor);
     // yMin face
     appendJavaFace(vertices, {f, e, a, b},
-                   u + zSize, v, u + zSize + xSize, v + zSize, tr, tg, tb);
+                   u + zSize, v, u + zSize + xSize, v + zSize, tr, tg, tb, vDivisor);
     // yMax face (Java authors this cap with reversed v)
     appendJavaFace(vertices, {c, d, h, g},
                    u + zSize + xSize, v + zSize,
-                   u + zSize + xSize + xSize, v, tr, tg, tb);
+                   u + zSize + xSize + xSize, v, tr, tg, tb, vDivisor);
     // zMin face
     appendJavaFace(vertices, {b, a, d, c},
                    u + zSize, v + zSize, u + zSize + xSize, v + zSize + ySize,
-                   tr, tg, tb);
+                   tr, tg, tb, vDivisor);
     // zMax face
     appendJavaFace(vertices, {e, f, g, h},
                    u + zSize + xSize + zSize, v + zSize,
                    u + zSize + xSize + zSize + xSize, v + zSize + ySize,
-                   tr, tg, tb);
+                   tr, tg, tb, vDivisor);
 }
 
 void rotatePart(std::vector<float>& vertices, std::size_t firstVertex, float pivotX, float pivotY,
@@ -321,6 +324,62 @@ void appendArmInto(std::vector<float>& vertices, bool leftHand,
                      40, 16, 4, 12, 4);
     }
     transformHandVertices(vertices, firstVertex, total);
+}
+
+// Java ModelPart cuboid with Box UVs (same face/UV assignment as
+// appendArmBox) plus mirrorU — Java's ModelRenderer.mirror flips the
+// texture U coordinate of every face, used for the left elytra wing.
+void appendMirroredArmBox(std::vector<float>& vertices,
+                          float minX, float minY, float minZ,
+                          float maxX, float maxY, float maxZ,
+                          int u, int v, int width, int height, int depth,
+                          bool mirrorU,
+                          float tr = 1.0f, float tg = 1.0f, float tb = 1.0f,
+                          float vDivisor = 64.0f) {
+    if (!mirrorU) {
+        appendArmBox(vertices, minX, minY, minZ, maxX, maxY, maxZ,
+                     u, v, width, height, depth, tr, tg, tb, vDivisor);
+        return;
+    }
+    constexpr float pixel = 1.0f / 16.0f;
+    const auto corner = [&](float x, float y, float z) {
+        return Position{x * pixel, y * pixel, z * pixel};
+    };
+    const Position a = corner(minX, minY, minZ);
+    const Position b = corner(maxX, minY, minZ);
+    const Position c = corner(maxX, maxY, minZ);
+    const Position d = corner(minX, maxY, minZ);
+    const Position e = corner(minX, minY, maxZ);
+    const Position f = corner(maxX, minY, maxZ);
+    const Position g = corner(maxX, maxY, maxZ);
+    const Position h = corner(minX, maxY, maxZ);
+    const int xSize = width, ySize = height, zSize = depth;
+    // Same rects as appendArmBox with u0/u1 swapped per face.
+    auto face = [&](std::array<Position, 4> pos, float u0, float v0,
+                    float u1, float v1) {
+        appendJavaFace(vertices, pos, u1, v0, u0, v1, tr, tg, tb, vDivisor);
+    };
+    face({f, b, c, g}, static_cast<float>(u + zSize + xSize),
+         static_cast<float>(v + zSize),
+         static_cast<float>(u + zSize + xSize + zSize),
+         static_cast<float>(v + zSize + ySize));
+    face({a, e, h, d}, static_cast<float>(u), static_cast<float>(v + zSize),
+         static_cast<float>(u + zSize),
+         static_cast<float>(v + zSize + ySize));
+    face({f, e, a, b}, static_cast<float>(u + zSize), static_cast<float>(v),
+         static_cast<float>(u + zSize + xSize), static_cast<float>(v + zSize));
+    face({c, d, h, g}, static_cast<float>(u + zSize + xSize),
+         static_cast<float>(v + zSize),
+         static_cast<float>(u + zSize + xSize + xSize),
+         static_cast<float>(v));
+    face({b, a, d, c}, static_cast<float>(u + zSize),
+         static_cast<float>(v + zSize),
+         static_cast<float>(u + zSize + xSize),
+         static_cast<float>(v + zSize + ySize));
+    face({e, f, g, h}, static_cast<float>(u + zSize + xSize + zSize),
+         static_cast<float>(v + zSize),
+         static_cast<float>(u + zSize + xSize + zSize + xSize),
+         static_cast<float>(v + zSize + ySize));
 }
 
 // Cube faces in the same winding order as appendBox, UVs mapped 0-1 per face.
@@ -538,6 +597,64 @@ std::vector<float> buildAnimatedPlayerModel(float limbAngle, float limbDistance)
     return vertices;
 }
 
+// Java ElytraEntityModel + ElytraFeatureRenderer. The model is ONE wing
+// slab drawn twice: field_3365 (pivot +5px, unmirrored cuboid x -11..1)
+// and field_3364 (pivot -5px, mirrored cuboid x -1..11, flipped winding +
+// mirrored texture). Both occupy the same space at rest but rotate about
+// opposite pivots, so the pair spreads into the elytra V. Pose angles are
+// Java setAngles() radians; p blends rest->fly by dive angle
+// (1 - pow(-vel.y/|vel|, 1.5)). Coordinates are converted Java->ours:
+// x same, y = 24 - jy, z = -jz; cuboid coords are pivot-relative and the
+// feature renderer's +0.125z translate becomes -0.125 in our space.
+std::vector<float> buildElytraVertices(bool sneaking, bool gliding,
+                                       float velY, float velMag) {
+    std::vector<float> vertices;
+    float pitch, yaw = 0.0f, roll, pivotDropPx = 0.0f;
+    if (gliding) {
+        float p = 1.0f;
+        if (velY < 0.0f && velMag > 0.0f) {
+            const double t = -static_cast<double>(velY) / velMag;
+            p = 1.0f - static_cast<float>(std::pow(t, 1.5));
+        }
+        pitch = p * 0.34906584f + (1.0f - p) * 0.2617994f;
+        roll = p * -1.5707964f + (1.0f - p) * -0.2617994f;
+    } else if (sneaking) {
+        pitch = 0.6981317f;
+        roll = -0.7853982f;
+        yaw = 0.08726646f;
+        pivotDropPx = 3.0f;
+    } else {
+        pitch = 0.2617994f;
+        roll = -0.2617994f;
+    }
+    constexpr float radToDeg = 57.29577951308232f;
+    for (int side = 0; side < 2; ++side) {
+        const bool mirrored = side == 0; // field_3364: pivotX -5, mirror
+        // Java cuboid (pivot-relative px) -> our rel coords (dx,-dy,-dz),
+        // already inflated by Java's +1 cuboid scale: x[-11,1] or
+        // mirrored x[-1,11]; y[-21,1]; z[-3,1]. UV rect uses the raw
+        // 10x20x2 dims; vDivisor 32 for the 64x32 elytra texture.
+        const float bx0 = mirrored ? -1.0f : -11.0f;
+        const float bx1 = mirrored ? 11.0f : 1.0f;
+        const std::size_t first = vertices.size();
+        appendMirroredArmBox(vertices, bx0, -21.0f, -3.0f, bx1, 1.0f, 1.0f,
+                             22, 0, 10, 20, 2, mirrored,
+                             1.0f, 1.0f, 1.0f, 32.0f);
+        // Our-space rotation R = Rz(-roll)·Ry(-yaw)·Rx(pitch) conjugated
+        // from Java's Rz(roll)·Ry(yaw)·Rx(pitch) by diag(1,-1,-1); the
+        // mirrored part's Java angles are negated on yaw/roll.
+        const float jRoll = mirrored ? roll : -roll;
+        const float jYaw = mirrored ? yaw : -yaw;
+        Mat4 m = matTranslate((mirrored ? -5.0f : 5.0f) / 16.0f,
+                              (24.0f - pivotDropPx) / 16.0f, -0.125);
+        m = matMultiply(m, matRotateZ(jRoll * radToDeg));
+        m = matMultiply(m, matRotateY(jYaw * radToDeg));
+        m = matMultiply(m, matRotateX(pitch * radToDeg));
+        transformHandVertices(vertices, first, m);
+    }
+    return vertices;
+}
+
 // Armor layer boxes, mirroring Java's ArmorFeatureRenderer + BipedEntityModel:
 // layer_1 pieces (head/chest/feet) inflate boxes by 0.5px, leggings (slot 3)
 // use layer_2 and inflate by 1.0px. UVs match the 64x32 armor textures,
@@ -690,7 +807,9 @@ void PlayerEntityRenderer::render(const Camera::Matrix4& viewProjection,
                                   const std::array<ArmorPieceView, 4>& armor,
                                   int mainHandItem, int offHandItem,
                                   float headYaw, float headPitch,
-                                  float hurtFlash, bool fullDetail) {
+                                  float hurtFlash, bool fullDetail,
+                                  bool gliding, bool elytra,
+                                  float velY, float velMag) {
     if (!program_ || !textures_) return;
     ensureGpuResources();
 
@@ -720,6 +839,22 @@ void PlayerEntityRenderer::render(const Camera::Matrix4& viewProjection,
         while (netHeadYaw > 180.0f) netHeadYaw -= 360.0f;
         while (netHeadYaw < -180.0f) netHeadYaw += 360.0f;
         rotateHeadVertices(vertices, 0, 576, netHeadYaw, headPitch);
+    }
+    if (gliding) {
+        // Java EntityPose.FALL_FLYING: the whole body lies prone — rotate
+        // every model vertex ~83° forward around the hip pivot. Applied
+        // after the head look-rotation so the head keeps its relative
+        // pitch/yaw inside the prone silhouette.
+        constexpr float pivotY = 0.9f;
+        const float glideAngle = 1.45f;
+        const float glideCos = std::cos(glideAngle);
+        const float glideSin = std::sin(glideAngle);
+        for (std::size_t index = 0; index < vertices.size(); index += 8) {
+            const float relativeY = vertices[index + 1] - pivotY;
+            const float localZ = vertices[index + 2];
+            vertices[index + 1] = pivotY + relativeY * glideCos - localZ * glideSin;
+            vertices[index + 2] = relativeY * glideSin + localZ * glideCos;
+        }
     }
     transformModelToWorld(vertices, x, y, z, yaw, camX, camY, camZ);
 
@@ -772,8 +907,68 @@ void PlayerEntityRenderer::render(const Camera::Matrix4& viewProjection,
                 while (netHeadYaw < -180.0f) netHeadYaw += 360.0f;
                 rotateHeadVertices(armorVertices, 0, 576, netHeadYaw, headPitch);
             }
+            if (gliding) {
+                // Same FALL_FLYING prone rotation as the skin pass.
+                constexpr float pivotY = 0.9f;
+                const float glideAngle = 1.45f;
+                const float glideCos = std::cos(glideAngle);
+                const float glideSin = std::sin(glideAngle);
+                for (std::size_t index = 0; index < armorVertices.size();
+                     index += 8) {
+                    const float relativeY = armorVertices[index + 1] - pivotY;
+                    const float localZ = armorVertices[index + 2];
+                    armorVertices[index + 1] =
+                        pivotY + relativeY * glideCos - localZ * glideSin;
+                    armorVertices[index + 2] =
+                        relativeY * glideSin + localZ * glideCos;
+                }
+            }
             transformModelToWorld(armorVertices, x, y, z, yaw, camX, camY, camZ);
             addPass(piece.texture, std::move(armorVertices), false);
+        }
+
+        // Elytra wings (Java ElytraFeatureRenderer): rendered whenever the
+        // chest slot holds an elytra — gliding or not. Wing pose angles are
+        // baked in buildElytraVertices; the body crouch and FALL_FLYING
+        // prone rotations then apply exactly like the skin pass so the
+        // wings stay glued to the back.
+        if (elytra) {
+            std::vector<float> elytraVertices =
+                buildElytraVertices(sneaking, gliding, velY, velMag);
+            if (sneaking) {
+                constexpr float crouchAngle = 0.5f;
+                constexpr float pivotY = 1.5f;
+                const float cosineCrouch = std::cos(crouchAngle);
+                const float sineCrouch = std::sin(crouchAngle);
+                for (std::size_t index = 0; index < elytraVertices.size();
+                     index += 8) {
+                    const float relativeY = elytraVertices[index + 1] - pivotY;
+                    const float localZ = elytraVertices[index + 2];
+                    elytraVertices[index + 1] =
+                        pivotY + relativeY * cosineCrouch - localZ * sineCrouch;
+                    elytraVertices[index + 2] =
+                        relativeY * sineCrouch + localZ * cosineCrouch;
+                }
+            }
+            if (gliding) {
+                constexpr float pivotY = 0.9f;
+                const float glideAngle = 1.45f;
+                const float glideCos = std::cos(glideAngle);
+                const float glideSin = std::sin(glideAngle);
+                for (std::size_t index = 0; index < elytraVertices.size();
+                     index += 8) {
+                    const float relativeY = elytraVertices[index + 1] - pivotY;
+                    const float localZ = elytraVertices[index + 2];
+                    elytraVertices[index + 1] =
+                        pivotY + relativeY * glideCos - localZ * glideSin;
+                    elytraVertices[index + 2] =
+                        relativeY * glideSin + localZ * glideCos;
+                }
+            }
+            transformModelToWorld(elytraVertices, x, y, z, yaw,
+                                  camX, camY, camZ);
+            addPass("minecraft/textures/entity/elytra.png",
+                    std::move(elytraVertices), false);
         }
 
         // Held items (Java HeldItemFeatureRenderer + ItemRenderer): after

@@ -23,7 +23,11 @@ public:
         // (0x04): PERFORM_RESPAWN=0, REQUEST_STATS=1. Private-protocol only
         // uses the sneak/sprint/fly modes; REQUEST_STATS is translated to
         // the Java packet by JavaClientTranslator.
-        REQUEST_STATS
+        REQUEST_STATS,
+        // Private protocol (no Java equivalent — vanilla computes wall
+        // damage server-side): client reports a fall-flying horizontal
+        // collision. mountJumpHeight carries damage*1000 as VarInt.
+        ELYTRA_WALL_HIT
     };
 
     std::int32_t entityId = 1;

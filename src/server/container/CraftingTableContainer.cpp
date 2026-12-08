@@ -176,7 +176,8 @@ void IntegratedServer::handleCraftResult(const inventory::ItemStack& carried,
                 for (int i = 0; i < 9; ++i) {
                     if (!match.consume[i]) continue;
                     auto& grid = craftingGrid_[i];
-                    if (grid.count > 1) --grid.count;
+                    const int remaining = grid.count - match.consume[i];
+                    if (remaining > 0) grid.count = remaining;
                     else grid = inventory::ItemStack{};
                 }
                 craftingResult_ =

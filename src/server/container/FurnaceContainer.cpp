@@ -166,6 +166,9 @@ void IntegratedServer::savePersistedFurnaces() {
                     savedItem.bookAuthor = s.bookAuthor;
                     savedItem.bookGeneration = s.bookGeneration;
                     savedItem.potionType = s.potionType;
+                    savedItem.fireworkFlight = s.fireworkFlight;
+                    savedItem.fireworkExplosions =
+                        inventory::encodeFireworkExplosions(s.fireworkExplosions);
                     saved.items.push_back(std::move(savedItem));
                 }
                 furnaces.push_back(std::move(saved));
@@ -207,6 +210,9 @@ void IntegratedServer::loadPersistedFurnaces() {
                 stack.bookAuthor = item.bookAuthor;
                 stack.bookGeneration = item.bookGeneration;
                 stack.potionType = item.potionType;
+                stack.fireworkFlight = item.fireworkFlight;
+                stack.fireworkExplosions =
+                    inventory::decodeFireworkExplosions(item.fireworkExplosions);
                 data.items[static_cast<std::size_t>(item.slot)] = stack;
             }
         }

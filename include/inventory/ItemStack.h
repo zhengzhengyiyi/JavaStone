@@ -11,6 +11,28 @@
 
 namespace inventory {
 
+// Java FireworkExplosion NBT: one burst of a firework rocket/star.
+// type: 0 small ball, 1 large ball, 2 star, 3 creeper, 4 burst (broken).
+// colors/fadeColors are packed 0xRRGGBB ints (dye -> RGB at craft time).
+struct FireworkExplosion {
+    int type = 0;
+    std::vector<int> colors;
+    std::vector<int> fadeColors;
+    bool fade = false;
+    bool trail = false;
+    // Java FireworkExplosion "Flicker" (twinkle) — glowstone_dust modifier.
+    bool flicker = false;
+
+    bool operator==(const FireworkExplosion& other) const {
+        return type == other.type && colors == other.colors &&
+            fadeColors == other.fadeColors && fade == other.fade &&
+            trail == other.trail && flicker == other.flicker;
+    }
+    bool operator!=(const FireworkExplosion& other) const {
+        return !(*this == other);
+    }
+};
+
 /**
  * ItemStack following Java's ItemStack
  * Represents a stack of items in an inventory slot
@@ -42,6 +64,12 @@ public:
     // lingering_potion (e.g. "minecraft:swiftness", "minecraft:strong_healing").
     // Empty for every other item.
     std::string potionType;
+    // FireworkRocket NBT "Fireworks" compound: "Flight" byte (rocket boost
+    // length) plus the "Explosions" list (one entry per firework_star
+    // crafted into the rocket). firework_star stacks carry exactly one
+    // explosion in fireworkExplosions.
+    int fireworkFlight = 0;
+    std::vector<FireworkExplosion> fireworkExplosions;
 
     ItemStack() = default;
     ItemStack(int item, int count, int damage = 0)
@@ -61,7 +89,83 @@ inline bool itemStackDataEqual(const ItemStack& a, const ItemStack& b) {
         a.storedEnchantments == b.storedEnchantments &&
         a.bookPages == b.bookPages && a.bookTitle == b.bookTitle &&
         a.bookAuthor == b.bookAuthor && a.bookGeneration == b.bookGeneration &&
-        a.potionType == b.potionType;
+        a.potionType == b.potionType &&
+        a.fireworkFlight == b.fireworkFlight &&
+        a.fireworkExplosions == b.fireworkExplosions;
+}
+
+// FireworkExplosion list <-> single string for compact save/packet fields:
+// explosions joined by ';', fields by '|': type|fade|trail|flicker|colors|
+// fadeColors, colour lists comma-separated ints ('-' when empty).
+inline std::string encodeFireworkExplosions(
+    const std::vector<FireworkExplosion>& explosions) {
+    std::string out;
+    auto joinInts = [](const std::vector<int>& v) {
+        std::string s;
+        for (std::size_t i = 0; i < v.size(); ++i) {
+            if (i) s += ',';
+            s += std::to_string(v[i]);
+        }
+        return s.empty() ? std::string("-") : s;
+    };
+    for (std::size_t i = 0; i < explosions.size(); ++i) {
+        if (i) out += ';';
+        const auto& e = explosions[i];
+        out += std::to_string(e.type);
+        out += '|';
+        out += e.fade ? '1' : '0';
+        out += '|';
+        out += e.trail ? '1' : '0';
+        out += '|';
+        out += e.flicker ? '1' : '0';
+        out += '|';
+        out += joinInts(e.colors);
+        out += '|';
+        out += joinInts(e.fadeColors);
+    }
+    return out;
+}
+inline std::vector<FireworkExplosion> decodeFireworkExplosions(
+    const std::string& encoded) {
+    std::vector<FireworkExplosion> out;
+    if (encoded.empty()) return out;
+    auto split = [](const std::string& s, char sep) {
+        std::vector<std::string> parts;
+        std::size_t pos = 0;
+        while (pos <= s.size()) {
+            const std::size_t next = s.find(sep, pos);
+            if (next == std::string::npos) {
+                parts.push_back(s.substr(pos));
+                break;
+            }
+            parts.push_back(s.substr(pos, next - pos));
+            pos = next + 1;
+        }
+        return parts;
+    };
+    auto parseInts = [&](const std::string& s) {
+        std::vector<int> v;
+        if (s == "-") return v;
+        for (const auto& part : split(s, ',')) {
+            try { v.push_back(std::stoi(part)); }
+            catch (...) {}
+        }
+        return v;
+    };
+    for (const auto& part : split(encoded, ';')) {
+        const auto fields = split(part, '|');
+        if (fields.size() < 6) continue;
+        FireworkExplosion e;
+        try { e.type = std::stoi(fields[0]); }
+        catch (...) { e.type = 0; }
+        e.fade = fields[1] == "1";
+        e.trail = fields[2] == "1";
+        e.flicker = fields[3] == "1";
+        e.colors = parseInts(fields[4]);
+        e.fadeColors = parseInts(fields[5]);
+        out.push_back(std::move(e));
+    }
+    return out;
 }
 
 // Copy a stack keeping every NBT-ish field, changing only the count —

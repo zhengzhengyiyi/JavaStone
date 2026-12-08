@@ -2,10 +2,13 @@
 
 #include "client/ClientWorld.h"
 #include "entity/PlayerEntity.h"
+#include "inventory/ItemStack.h"
 #include "util/math/Box.h"
 
 #include <chrono>
 #include <functional>
+#include <random>
+#include <vector>
 
 namespace client {
 
@@ -70,6 +73,42 @@ public:
     float getHandSwingProgress() const;
     bool isCreativeFlying() const { return creativeFlying_; }
     bool isCreative() const { return creative_; }
+    // Java LivingEntity flag 7 / isFallFlying: elytra glide state. Set
+    // locally when the jump-off-a-cliff condition fires (the server
+    // validates via START_FALL_FLYING and mirrors the flag through
+    // movement onGround updates); cleared on landing.
+    bool isFallFlying() const { return fallFlying_; }
+    void setFallFlying(bool fallFlying) { fallFlying_ = fallFlying; }
+    // Java ClientPlayerEntity.tickMovement elytra check: provider reports
+    // whether the chest slot holds a usable elytra (wired to the inventory
+    // by the screen); startCallback sends ClientCommandC2SPacket
+    // START_FALL_FLYING to the server.
+    void setFallFlyingHooks(std::function<bool()> usableCheck,
+                            std::function<void()> startCallback) {
+        fallFlyingCheck_ = std::move(usableCheck);
+        fallFlyingStartCallback_ = std::move(startCallback);
+    }
+    // Java FireworkItem.use while fall flying: attaches a FireworkEntity
+    // whose lifeTime = 10*(1+Flight) + rand(6) + rand(7) ticks. Each tick it
+    // boosts velocity toward 1.5x look speed; on expiry it bursts.
+    void useFireworkRocket(const inventory::ItemStack& stack);
+    // Client-side firework visuals (Java FireworkEntity trail particle +
+    // handleStatus(17) burst). Wired by the screen to its particle sim.
+    void setFireworkCallbacks(
+        std::function<void(double, double, double, double, double, double)> trail,
+        std::function<void(double, double, double,
+                           const std::vector<inventory::FireworkExplosion>&)> burst) {
+        fireworkTrailCallback_ = std::move(trail);
+        fireworkBurstCallback_ = std::move(burst);
+    }
+    // Java LivingEntity.travel isFallFlying: a horizontal collision that
+    // kills (speedBefore - speedAfter)*10 - 3 > 0 of horizontal speed
+    // deals FLY_INTO_WALL damage server-side. The client detects the
+    // collision (server has no velocity) and reports the amount; wired
+    // to a ClientCommandC2SPacket by the screen.
+    void setElytraWallHitCallback(std::function<void(float)> callback) {
+        elytraWallHitCallback_ = std::move(callback);
+    }
     const Math::Vec3d& getVelocity() const { return velocity_; }
     Math::Box getBoundingBox() const;
     double getStandingEyeHeight() const;
@@ -99,6 +138,21 @@ private:
     bool inWater_ = false;
     // Java LivingEntity.hurtTime (damage flash timer).
     int hurtTime_ = 0;
+    // Java LivingEntity flag 7 (isFallFlying) — elytra glide state.
+    bool fallFlying_ = false;
+    std::function<bool()> fallFlyingCheck_;
+    std::function<void()> fallFlyingStartCallback_;
+    // Attached firework rocket (Java FireworkEntity wasShotByEntity):
+    // rocketLife_ ticks remaining, rocketExplosions_ the burst payload.
+    int rocketLife_ = 0;
+    std::vector<inventory::FireworkExplosion> rocketExplosions_;
+    std::mt19937 fireworkRng_{std::random_device{}()};
+    std::function<void(double, double, double, double, double, double)>
+        fireworkTrailCallback_;
+    std::function<void(float)> elytraWallHitCallback_;
+    std::function<void(double, double, double,
+                       const std::vector<inventory::FireworkExplosion>&)>
+        fireworkBurstCallback_;
     // Java LivingEntity.handSwingTicks: >0 while the arm swing anim plays.
     int handSwingTicks_ = 0;
     // Java getHandSwingDuration result for the current swing (haste/
@@ -125,6 +179,9 @@ private:
     static constexpr double kStandingEyeHeight = kHeight * 0.85;
     static constexpr double kSneakingHeight = 1.5;
     static constexpr double kSneakingEyeHeight = 1.27;
+    // Java EntityDimensions.changing(0.6, 0.6) for FALL_FLYING.
+    static constexpr double kFallFlyingHeight = 0.6;
+    static constexpr double kFallFlyingEyeHeight = 0.4;
     static constexpr double kGravity = 0.08;  // Java uses 0.08
     // Java LivingEntity.getJumpVelocity() returns the float 0.42f.
     static constexpr double kJumpVelocity = 0.42f;

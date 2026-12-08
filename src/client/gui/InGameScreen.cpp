@@ -9,6 +9,8 @@
 #include "entity/ItemFrameEntity.h"
 #include "server/command/LocateCommand.h"
 #include "item/Item.h"
+#include "item/ElytraItem.h"
+#include "inventory/ItemRegistry.h"
 #include "client/gui/GameMenuScreen.h"
 #include "client/gui/SettingsScreen.h"
 #include "client/gui/ChatScreen.h"
@@ -226,6 +228,50 @@ InGameScreen::InGameScreen(Render::Window& window,
     interactionManager_->setBookEditorOpener(
         [this](const inventory::ItemStack& book, int hand) {
             openBookEditScreen(book, hand);
+        });
+    // Java ElytraItem + FireworkItem wiring: the elytra-usability check
+    // feeds ClientPlayerEntity's START_FALL_FLYING condition, the rocket
+    // callbacks drive the client-side boost/trail/burst visuals, and the
+    // launcher predicts useOnBlock rockets (server consumes the stack).
+    player_.setFallFlyingHooks(
+        [inv = playerInventory_]() {
+            if (!inv) return false;
+            const auto& chest = inv->armor[1]; // armor[1] = CHEST slot
+            if (chest.isEmpty()) return false;
+            if (const auto* def = inventory::ItemRegistry::byId(chest.item);
+                def && def->identifier == "minecraft:elytra")
+                return item::ElytraItem::isUsable(chest);
+            return false;
+        },
+        [this]() {
+            auto packet = std::make_shared<
+                network::packet::c2s::play::ClientCommandC2SPacket>();
+            packet->mode = network::packet::c2s::play::ClientCommandC2SPacket::Mode::START_FALL_FLYING;
+            if (integratedClient_ && integratedClient_->getNetworkHandler())
+                integratedClient_->getNetworkHandler()->sendPacket(packet);
+        });
+    player_.setFireworkCallbacks(
+        [this](double x, double y, double z, double vx, double vy, double vz) {
+            spawnFireworkTrail(x, y, z, vx, vy, vz);
+        },
+        [this](double x, double y, double z,
+               const std::vector<inventory::FireworkExplosion>& explosions) {
+            spawnFireworkBurst(x, y, z, explosions);
+        });
+    // Java LivingEntity.travel FLY_INTO_WALL: the client detects the
+    // elytra wall hit (server has no velocity) and reports the damage.
+    player_.setElytraWallHitCallback([this](float damage) {
+        auto packet = std::make_shared<
+            network::packet::c2s::play::ClientCommandC2SPacket>();
+        packet->mode = network::packet::c2s::play::ClientCommandC2SPacket::Mode::ELYTRA_WALL_HIT;
+        packet->mountJumpHeight = static_cast<std::int32_t>(
+            std::lround(damage * 1000.0f));
+        if (integratedClient_ && integratedClient_->getNetworkHandler())
+            integratedClient_->getNetworkHandler()->sendPacket(packet);
+    });
+    interactionManager_->setFireworkLauncher(
+        [this](double x, double y, double z, const inventory::ItemStack& stack) {
+            spawnFireworkRocketFx(x, y, z, stack);
         });
 
     // Java ServerStatHandler persists stats to stats/<uuid>.json — load on
@@ -854,6 +900,7 @@ void InGameScreen::tick() {
     // Java LivingEntity.tick decrements hurtTime every tick regardless of
     // whether the movement sim ran (out-of-snapshot teleports included).
     player_.tickHurtTime();
+    updateFireworkRockets();
 
     // --- Stat recording (Java Stats.custom + ClientPlayerEntity.tick) ---
     stat::recordCustom("minecraft:play_one_minute");
@@ -2090,6 +2137,157 @@ void InGameScreen::spawnTotemParticles(double x, double y, double z) {
     }
 }
 
+void InGameScreen::spawnFireworkTrail(double x, double y, double z,
+                                      double vx, double vy, double vz) {
+    // Java FireworkEntity tick: every second tick a FIREWORK particle
+    // trails the rocket — small white spark inheriting ~half its fall speed.
+    std::uniform_real_distribution<float> unit(0.0f, 1.0f);
+    ExplosionParticleFx p;
+    p.kind = 2;
+    p.x = x + (unit(explosionRng_) - 0.5f) * 0.1f;
+    p.y = y + (unit(explosionRng_) - 0.5f) * 0.1f;
+    p.z = z + (unit(explosionRng_) - 0.5f) * 0.1f;
+    p.vx = vx * 0.2 + (unit(explosionRng_) - 0.5f) * 0.1f;
+    p.vy = -vy * 0.5 + (unit(explosionRng_) - 0.5f) * 0.1f;
+    p.vz = vz * 0.2 + (unit(explosionRng_) - 0.5f) * 0.1f;
+    p.life = 0.25f + unit(explosionRng_) * 0.25f;
+    const float base = 0.05f + unit(explosionRng_) * 0.06f;
+    p.size0 = base;
+    p.size1 = base * 0.5f;
+    p.color = 0xFFF6D8; // warm white spark
+    explosionParticles_.push_back(p);
+}
+
+void InGameScreen::spawnFireworkBurst(
+    double x, double y, double z,
+    const std::vector<inventory::FireworkExplosion>& explosions) {
+    // Java FireworkEntity.handleStatus(17) -> addFireworkParticle: one
+    // FireworksSparkParticle swarm per explosion compound, tinted by its
+    // Colors list. No explosions -> a few POOF puffs instead.
+    std::uniform_real_distribution<float> unit(0.0f, 1.0f);
+    if (explosions.empty()) {
+        for (int i = 0; i < 4; ++i) {
+            ExplosionParticleFx p;
+            p.kind = 1;
+            p.x = x + (unit(explosionRng_) - 0.5f) * 0.4f;
+            p.y = y + (unit(explosionRng_) - 0.5f) * 0.4f;
+            p.z = z + (unit(explosionRng_) - 0.5f) * 0.4f;
+            p.vx = (unit(explosionRng_) - 0.5f) * 0.3f;
+            p.vy = unit(explosionRng_) * 0.3f;
+            p.vz = (unit(explosionRng_) - 0.5f) * 0.3f;
+            p.life = 0.4f + unit(explosionRng_) * 0.4f;
+            p.size0 = 0.25f;
+            p.size1 = 0.6f;
+            explosionParticles_.push_back(p);
+        }
+        return;
+    }
+    auto randomDir = [&]() {
+        const float theta = unit(explosionRng_) * 6.2831853f;
+        const float phi = std::acos(2.0f * unit(explosionRng_) - 1.0f);
+        return std::array<double, 3>{
+            std::sin(phi) * std::cos(theta), std::cos(phi),
+            std::sin(phi) * std::sin(theta)};
+    };
+    for (const auto& e : explosions) {
+        // Java FireworksSparkParticle: ~50-160 sparks per explosion,
+        // scaled by color count and burst type.
+        int count = 40 + static_cast<int>(e.colors.size()) * 15 +
+                    e.type * 15 + (e.trail ? 15 : 0);
+        count = std::min(count, 160);
+        // Color pool: Colors (or FadeColors when fading with no Colors);
+        // creeper bursts default to green like Java's type-3 render.
+        std::vector<int> pool = e.colors;
+        if (pool.empty()) pool = e.fadeColors;
+        if (pool.empty() && e.type == 3) pool.push_back(0x55FF55);
+        if (pool.empty()) pool.push_back(0xFFFFFF);
+        const float speed = 1.8f + e.type * 0.35f;
+        for (int i = 0; i < count; ++i) {
+            ExplosionParticleFx p;
+            p.kind = 2;
+            p.x = x + (unit(explosionRng_) - 0.5f) * 0.3f;
+            p.y = y + (unit(explosionRng_) - 0.5f) * 0.3f;
+            p.z = z + (unit(explosionRng_) - 0.5f) * 0.3f;
+            const auto dir = randomDir();
+            const float s = speed * (0.5f + unit(explosionRng_) * 0.8f);
+            p.vx = dir[0] * s;
+            p.vy = dir[1] * s;
+            p.vz = dir[2] * s;
+            p.life = 0.5f + unit(explosionRng_) * 0.9f;
+            const float base = 0.06f + unit(explosionRng_) * 0.09f;
+            p.size0 = base;
+            p.size1 = base * (0.4f + unit(explosionRng_) * 0.5f);
+            // Fading bursts mix FadeColors into the palette.
+            if (e.fade && !e.fadeColors.empty() &&
+                unit(explosionRng_) < 0.35f) {
+                p.color = e.fadeColors[
+                    static_cast<std::size_t>(unit(explosionRng_) *
+                                             e.fadeColors.size()) %
+                    e.fadeColors.size()];
+            } else {
+                p.color = pool[static_cast<std::size_t>(
+                    unit(explosionRng_) * pool.size()) % pool.size()];
+            }
+            explosionParticles_.push_back(p);
+        }
+        // Java flashes a bright core for bigger bursts.
+        if (e.type >= 1 || e.colors.size() > 1) {
+            ExplosionParticleFx flash;
+            flash.kind = 4;
+            flash.x = x; flash.y = y; flash.z = z;
+            flash.life = 0.18f + unit(explosionRng_) * 0.1f;
+            flash.size0 = 0.8f + e.type * 0.3f;
+            flash.size1 = 0.2f;
+            flash.color = pool.front();
+            explosionParticles_.push_back(flash);
+        }
+    }
+}
+
+void InGameScreen::spawnFireworkRocketFx(double x, double y, double z,
+                                         const inventory::ItemStack& stack) {
+    // Java FireworkEntity launched by useOnBlock: small random launch
+    // velocity, lifeTime = 10*(1+Flight) + rand(6) + rand(7) ticks.
+    std::uniform_real_distribution<float> unit(0.0f, 1.0f);
+    std::normal_distribution<float> gauss(0.0f, 1.0f);
+    std::uniform_int_distribution<int> dist6(0, 5);
+    std::uniform_int_distribution<int> dist7(0, 6);
+    FireworkRocketFx rocket;
+    rocket.x = x; rocket.y = y; rocket.z = z;
+    rocket.vx = gauss(explosionRng_) * 0.001f;
+    rocket.vy = 0.05;
+    rocket.vz = gauss(explosionRng_) * 0.001f;
+    rocket.ticksLeft =
+        10 * (1 + std::clamp(stack.fireworkFlight, 0, 3)) +
+        dist6(explosionRng_) + dist7(explosionRng_);
+    rocket.explosions = stack.fireworkExplosions;
+    fireworkRockets_.push_back(std::move(rocket));
+    spawnFireworkTrail(x, y, z, 0.0, 0.05, 0.0);
+}
+
+void InGameScreen::updateFireworkRockets() {
+    // Java FireworkEntity.tick (not shot by entity): velocity xz *= 1.15,
+    // vy += 0.04 each tick; trail spark every second tick; burst + remove
+    // when life exceeds lifeTime.
+    for (auto it = fireworkRockets_.begin(); it != fireworkRockets_.end();) {
+        auto& r = *it;
+        r.vx *= 1.15;
+        r.vz *= 1.15;
+        r.vy += 0.04;
+        r.x += r.vx * 0.05;
+        r.y += r.vy * 0.05;
+        r.z += r.vz * 0.05;
+        if ((++r.trailTicks & 1) == 0)
+            spawnFireworkTrail(r.x, r.y, r.z, r.vx, r.vy, r.vz);
+        if (--r.ticksLeft <= 0) {
+            spawnFireworkBurst(r.x, r.y, r.z, r.explosions);
+            it = fireworkRockets_.erase(it);
+        } else {
+            ++it;
+        }
+    }
+}
+
 void InGameScreen::updateExplosionParticles() {
     const auto now = std::chrono::steady_clock::now();
     const double dtSec = lastExplosionFxTime_.time_since_epoch().count() == 0
@@ -2137,6 +2335,11 @@ void InGameScreen::updateExplosionParticles() {
                 view.g = 0.75f + 0.25f * (1.0f - t);
                 view.b = 0.2f + 0.3f * (1.0f - t);
                 view.a = 1.0f - t * t;
+            } else if (p.kind == 4) {
+                // Firework burst flash: single-frame flash.png, fast fade.
+                view.texture = "minecraft/textures/particle/flash.png";
+                view.r = view.g = view.b = 1.0f;
+                view.a = 1.0f - t;
             } else {
                 // 12-frame smoke sheet, gray, slow fade.
                 const int frame = std::min(11, static_cast<int>(t * 12.0f));
@@ -2145,6 +2348,12 @@ void InGameScreen::updateExplosionParticles() {
                 const float shade = 0.55f - 0.25f * t;
                 view.r = view.g = view.b = shade;
                 view.a = 0.6f * (1.0f - t);
+            }
+            // Firework sparks carry a packed 0xRRGGBB dye tint.
+            if (p.color >= 0 && (p.kind == 2 || p.kind == 4)) {
+                view.r = static_cast<float>((p.color >> 16) & 0xFF) / 255.0f;
+                view.g = static_cast<float>((p.color >> 8) & 0xFF) / 255.0f;
+                view.b = static_cast<float>(p.color & 0xFF) / 255.0f;
             }
             explosionViews_.push_back(std::move(view));
             return false;
@@ -3969,12 +4178,22 @@ void InGameScreen::renderWorld() {
                     }
                 }
             }
+            // Java ElytraFeatureRenderer: wings render whenever the chest
+            // equipment slot (EquipmentSlot ordinal 4) holds an elytra.
+            bool remoteElytra = false;
+            if (remote.equipment[4].itemId > 0) {
+                if (const auto* def = inventory::ItemRegistry::byId(
+                        remote.equipment[4].itemId))
+                    remoteElytra =
+                        def->identifier == "minecraft:elytra";
+            }
             renderableRemotePlayers_.push_back(
                 {remote.x, remote.y, remote.z, remote.yaw, remote.pitch, remote.headYaw,
-                 false, remote.limbAngle, remote.limbDistance,
+                 false, false, remoteElytra, remote.limbAngle, remote.limbDistance,
                  remote.name, remote.skinTexture, remote.armor,
                  remote.equipment[0].itemId, remote.equipment[1].itemId,
-                 remote.hurtTime > 0 ? 1.0f : 0.0f});
+                 remote.hurtTime > 0 ? 1.0f : 0.0f,
+                 0.0f, 0.0f});
         }
         // Third-person self (Java renders the local player through the same
         // PlayerRenderer path): armor, held items and head look come from
@@ -3995,6 +4214,16 @@ void InGameScreen::renderWorld() {
             selfView.pitch = player_.getPitch();
             selfView.headYaw = player_.getYaw();
             selfView.sneaking = player_.isSneaking();
+            selfView.fallFlying = player_.isFallFlying();
+            {
+                const auto& chest = playerInventory_->armor[1];
+                if (!chest.isEmpty()) {
+                    if (const auto* def =
+                            inventory::ItemRegistry::byId(chest.item))
+                        selfView.elytra =
+                            def->identifier == "minecraft:elytra";
+                }
+            }
             selfView.limbAngle = player_.getLimbAngle();
             selfView.limbDistance = player_.getLimbDistance();
             // armor[] is head, chest, legs, feet -> Java EquipmentSlot
@@ -4012,6 +4241,12 @@ void InGameScreen::renderWorld() {
             }
         }
         selfView.hurtFlash = player_.isHurt() ? 1.0f : 0.0f;
+        {
+            const auto& vel = player_.getVelocity();
+            selfView.velY = static_cast<float>(vel.y);
+            selfView.velMag = static_cast<float>(std::sqrt(
+                vel.x * vel.x + vel.y * vel.y + vel.z * vel.z));
+        }
         Render::RenderEnvironment renderEnv;
         renderEnv.env.timeOfDayTicks = worldTimeTicks_;
         renderEnv.env.rainLevel = rainLevel_;

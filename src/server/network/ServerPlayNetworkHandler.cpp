@@ -325,6 +325,11 @@ void ServerPlayNetworkHandler::onClientCommand(
     else if (packet.mode == Mode::STOP_SPRINTING) sprinting_ = false;
     else if (packet.mode == Mode::PERFORM_RESPAWN && respawnCallback_) {
         respawnCallback_();
+    } else if (packet.mode == Mode::START_FALL_FLYING && fallFlyingCallback_) {
+        fallFlyingCallback_();
+    } else if (packet.mode == Mode::ELYTRA_WALL_HIT && elytraWallHitCallback_) {
+        elytraWallHitCallback_(
+            static_cast<float>(packet.mountJumpHeight) / 1000.0f);
     }
 }
 
@@ -465,6 +470,14 @@ void ServerPlayNetworkHandler::setBookUpdateCallback(BookUpdateCallback callback
 
 void ServerPlayNetworkHandler::setRespawnCallback(RespawnCallback callback) {
     respawnCallback_ = std::move(callback);
+}
+
+void ServerPlayNetworkHandler::setFallFlyingCallback(FallFlyingCallback callback) {
+    fallFlyingCallback_ = std::move(callback);
+}
+
+void ServerPlayNetworkHandler::setElytraWallHitCallback(ElytraWallHitCallback callback) {
+    elytraWallHitCallback_ = std::move(callback);
 }
 
 void ServerPlayNetworkHandler::setTeleportConfirmCallback(TeleportConfirmCallback callback) {

@@ -658,6 +658,32 @@ private:
     float playerYaw_ = 0.0f;
     float playerPitch_ = 0.0f;
     bool playerOnGround_ = false;
+    // Java LivingEntity flag 7 (isFallFlying): set by START_FALL_FLYING,
+    // kept alive by initAi() only while airborne with a usable elytra,
+    // cleared on landing (onGround movement packet).
+    bool playerFallFlying_ = false;
+    // Java LivingEntity.field_6239 — ticks spent fall flying; the elytra
+    // loses 1 durability every 20th tick of continuous gliding.
+    int fallFlyingTicks_ = 0;
+    // Java FireworkEntity tracked server-side for its burst. Attached
+    // rockets (FireworkItem.use while fall flying) follow the shooter;
+    // free rockets (useOnBlock) simulate the ballistic tick. On expiry
+    // the Java explode() damage runs — flat self-damage for the shooter
+    // plus radius falloff for other living entities.
+    struct PendingFireworkRocket {
+        ::world::Dimension dimension = ::world::Dimension::Overworld;
+        bool attached = false;   // Java wasShotByEntity
+        double x = 0.0, y = 0.0, z = 0.0;
+        double vx = 0.0, vy = 0.05, vz = 0.0;
+        int ticksLeft = 0;       // lifeTime countdown
+        int explosionCount = 0;  // Explosions list size (burst damage)
+    };
+    std::vector<PendingFireworkRocket> fireworkRockets_;
+    std::mutex fireworkRocketsMutex_;
+    void launchFireworkRocket(bool attached, const inventory::ItemStack& stack,
+                              double x, double y, double z);
+    void tickFireworkRockets();
+    void explodeFireworkRocket(const PendingFireworkRocket& rocket);
     double prevPlayerX_ = 0.0;
     double prevPlayerZ_ = 0.0;
     std::function<const ::world::gen::BiomeDefinition&(int, int)> biomeLookup_;

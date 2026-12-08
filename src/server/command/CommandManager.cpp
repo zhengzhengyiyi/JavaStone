@@ -1,5 +1,6 @@
 #include "server/command/CommandManager.h"
 #include "server/command/ClearCommand.h"
+#include "server/command/EnchantCommand.h"
 #include "server/command/EffectCommand.h"
 #include "server/command/SummonCommand.h"
 #include "server/command/TimeCommand.h"
@@ -62,6 +63,13 @@ void CommandManager::init() {
         },
         [](const std::string& command, int cursorPos, const CommandSource& source) {
             return GiveCommand::suggest(command, cursorPos, source);
+        }});
+    commands.push_back({"enchant", {}, "Enchants an item held by the player",
+        [](const CommandSource& source, const std::vector<std::string>& arguments) {
+            return EnchantCommand::execute(source, arguments);
+        },
+        [](const std::string& command, int cursorPos, const CommandSource& source) {
+            return EnchantCommand::suggest(command, cursorPos, source);
         }});
     commands.push_back({"clear", {}, "Clears items from a player",
         [](const CommandSource& source, const std::vector<std::string>& arguments) {

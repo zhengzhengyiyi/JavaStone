@@ -163,7 +163,9 @@ void InventoryScreen::craft() {
         if (!match.consume[(g / 2) * 3 + (g % 2)] ||
             craftState_->grid[static_cast<std::size_t>(g)].isEmpty()) continue;
         auto& slot = craftState_->grid[static_cast<std::size_t>(g)];
-        if (slot.count > 1) --slot.count;
+        const int remaining =
+            slot.count - match.consume[(g / 2) * 3 + (g % 2)];
+        if (remaining > 0) slot.count = remaining;
         else slot = inventory::ItemStack();
         syncSlot(CRAFT_GRID_BASE + g);
     }

@@ -173,7 +173,8 @@ void CraftingScreen::craft() {
               cursorStack_, cursorStack_.count + match.result.count);
     for (int i = 0; i < 9; ++i) {
         if (!match.consume[i] || grid_[i].isEmpty()) continue;
-        if (grid_[i].count > 1) --grid_[i].count;
+        const int remaining = grid_[i].count - match.consume[i];
+        if (remaining > 0) grid_[i].count = remaining;
         else grid_[i] = inventory::ItemStack();
     }
     const world::CraftingMatch next = world::RecipeManager::matchCrafting(grid_);

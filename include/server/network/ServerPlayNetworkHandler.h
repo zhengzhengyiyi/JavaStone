@@ -70,6 +70,12 @@ public:
     // edited stack, signed flag, hand (0 main / 1 off), player name.
     using BookUpdateCallback = std::function<void(const inventory::ItemStack&, bool, int, const std::string&)>;
     using RespawnCallback = std::function<void()>;
+    // Java ClientCommandC2SPacket START_FALL_FLYING -> LivingEntity flag 7.
+    using FallFlyingCallback = std::function<void()>;
+    // Private-protocol ELYTRA_WALL_HIT: client-computed FLY_INTO_WALL
+    // damage (Java computes it in LivingEntity.travel, which the server
+    // never runs for players). mountJumpHeight = damage * 1000.
+    using ElytraWallHitCallback = std::function<void(float)>;
     using TeleportConfirmCallback = std::function<void(std::int32_t)>;
     // Java AdvancementTabC2SPacket -> ServerPlayNetworkHandler.
     // onAdvancementTab: openedTab + tabId ("" for CLOSED_SCREEN).
@@ -140,6 +146,8 @@ public:
     void setEnchantItemCallback(EnchantItemCallback callback);
     void setBookUpdateCallback(BookUpdateCallback callback);
     void setRespawnCallback(RespawnCallback callback);
+    void setFallFlyingCallback(FallFlyingCallback callback);
+    void setElytraWallHitCallback(ElytraWallHitCallback callback);
     void setTeleportConfirmCallback(TeleportConfirmCallback callback);
     void setAdvancementTabCallback(AdvancementTabCallback callback);
     // Fired whenever the effective game mode changes (/gamemode or
@@ -173,6 +181,8 @@ private:
     BookUpdateCallback bookUpdateCallback_;
     AdvancementTabCallback advancementTabCallback_;
     RespawnCallback respawnCallback_;
+    FallFlyingCallback fallFlyingCallback_;
+    ElytraWallHitCallback elytraWallHitCallback_;
     TeleportConfirmCallback teleportConfirmCallback_;
     std::function<void(int)> gameModeChangedCallback_;
     double playerX_ = 0.0;
