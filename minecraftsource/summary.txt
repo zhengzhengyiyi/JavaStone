@@ -1,3 +1,0 @@
-Summary for /Users/zhengzhengyiyi/Desktop/1.14.4/minecraft-client.jar
-Decompiled with CFR 0.152
-Exception analysing jar org.benf.cfr.reader.util.ConfusedCFRException: No such jar file /Users/zhengzhengyiyi/Desktop/1.14.4/minecraft-client.jar
