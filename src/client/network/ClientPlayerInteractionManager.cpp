@@ -37,6 +37,8 @@ bool itemMayUseInAir(int itemId) {
     if (!def) return false;
     if (const item::Item* it = inventory::ItemRegistry::itemForId(itemId)) {
         if (it->isFood() || it->getMaxUseTime() > 0) return true;
+        // ArmorItem.use equips/swaps — always succeeds server-side.
+        if (it->getArmorSlot() >= 0) return true;
     }
     static const std::unordered_set<std::string> kAirUsable = {
         "minecraft:bucket", "minecraft:water_bucket", "minecraft:lava_bucket",
@@ -54,6 +56,14 @@ bool itemMayUseInAir(int itemId) {
         "minecraft:filled_map"
     };
     return kAirUsable.count(def->identifier) != 0;
+}
+
+// Java FireworkItem: useOnBlock always succeeds on a block click (rocket
+// lobbed skyward) and use() only succeeds while fall flying — both gate
+// the doItemUse hand-iteration the same way.
+bool isFireworkRocketItem(int itemId) {
+    const inventory::ItemDefinition* def = inventory::ItemRegistry::byId(itemId);
+    return def && def->identifier == "minecraft:firework_rocket";
 }
 
 // Items entities actually respond to on right-click (Java AnimalEntity.
@@ -362,11 +372,26 @@ void ClientPlayerInteractionManager::doItemUse() {
             }
         }
 
+        // Java FireworkItem.useOnBlock always succeeds on a block click,
+        // so doItemUse never reaches use() for it — the rocket is lobbed
+        // (predicted visual) instead of firing the interact-item packet.
+        if (hit && !entityHit && isFireworkRocketItem(stack.item)) {
+            if (fireworkLauncher_) {
+                fireworkLauncher_(hit->pos.getX() + hit->hitX,
+                                  hit->pos.getY() + hit->hitY,
+                                  hit->pos.getZ() + hit->hitZ, stack);
+            }
+            sendHandSwing(hand);
+            return;
+        }
+
         // Item use — eating, emptying/filling buckets, drawing a bow, item
         // GUIs (Java's PlayerInteractItemC2SPacket).
         interactItem(hand);
-        // Probable use() success → stop, like Java's doItemUse.
-        if (itemMayUseInAir(stack.item)) {
+        // Probable use() success → stop, like Java's doItemUse. A rocket
+        // only "uses" while gliding (FireworkItem.use -> isFallFlying).
+        if (itemMayUseInAir(stack.item) ||
+            (isFireworkRocketItem(stack.item) && player_.isFallFlying())) {
             sendHandSwing(hand);
             return;
         }
@@ -402,6 +427,12 @@ void ClientPlayerInteractionManager::interactItem(int hand) {
         ::network::packet::c2s::play::PlayerInteractItemC2SPacket>();
     packet->hand = hand;
     sendPacket_(packet);
+    // Java FireworkItem.use while isFallFlying: the server consumes the
+    // rocket; predict the elytra boost + trail/burst particles locally.
+    if (!heldStack.isEmpty() && player_.isFallFlying() &&
+        isFireworkRocketItem(heldStack.item)) {
+        player_.useFireworkRocket(heldStack);
+    }
 }
 
 // Java ClientPlayerInteractionManager.interactBlock — sends

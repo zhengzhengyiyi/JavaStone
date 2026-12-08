@@ -81,6 +81,14 @@ public:
         std::function<void(const inventory::ItemStack&, int hand)> fn) {
         bookEditorOpener_ = std::move(fn);
     }
+    // Java FireworkItem.useOnBlock: right-clicking a block with a rocket
+    // lobs it skyward — the screen spawns the rising/burst visual since
+    // the item behaviour is otherwise server-authoritative.
+    void setFireworkLauncher(
+        std::function<void(double x, double y, double z,
+                           const inventory::ItemStack& stack)> fn) {
+        fireworkLauncher_ = std::move(fn);
+    }
 
     // --- Input actions (Java MinecraftClient.doItemUse / doAttack) ---
     void doItemUse();
@@ -158,6 +166,8 @@ private:
     std::function<std::optional<EntityHitResult>(double)> entityPicker_;
     std::function<void(int)> onEntityAttack_;
     std::function<void(const inventory::ItemStack&, int)> bookEditorOpener_;
+    std::function<void(double, double, double, const inventory::ItemStack&)>
+        fireworkLauncher_;
 
     // Java fields: currentBreakingPos / currentBreakingProgress /
     // breakingBlock / lastSelectedSlot.

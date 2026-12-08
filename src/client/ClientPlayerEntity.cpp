@@ -27,12 +27,18 @@ void ClientPlayerEntity::setInput(bool forward, bool backward, bool left, bool r
 }
 
 Math::Box ClientPlayerEntity::getBoundingBox() const {
-    const double height = sneakDown_ ? kSneakingHeight : kHeight;
+    // Java PlayerEntity.POSE_DIMENSIONS: FALL_FLYING shrinks the box to
+    // 0.6x0.6 (prone); sneak 0.6x1.5; standing 0.6x1.8.
+    const double height = fallFlying_ ? kFallFlyingHeight
+                        : sneakDown_ ? kSneakingHeight : kHeight;
     return Math::Box(x_ - kWidth * 0.5, y_, z_ - kWidth * 0.5,
                      x_ + kWidth * 0.5, y_ + height, z_ + kWidth * 0.5);
 }
 
 double ClientPlayerEntity::getStandingEyeHeight() const {
+    // Java PlayerEntity.getActiveEyeHeight: FALL_FLYING/SWIMMING/SPIN_ATTACK
+    // eye height is 0.4, sneak 1.27, standing 1.62.
+    if (fallFlying_) return kFallFlyingEyeHeight;
     return sneakDown_ ? kSneakingEyeHeight : kStandingEyeHeight;
 }
 bool ClientPlayerEntity::isOnGround() const { return onGround_; }
@@ -202,6 +208,115 @@ void ClientPlayerEntity::tickMovement(const ClientWorld& world) {
     const bool inWater = !(creative_ && creativeFlying_) &&
                          world.isTouchingWater(getBoundingBox());
     inWater_ = inWater;
+
+    // Java ClientPlayerEntity.tickMovement: holding jump while falling
+    // with a usable elytra in the chest slot sends START_FALL_FLYING; the
+    // server then owns flag 7 and the travel() glide branch below engages.
+    // The local flag is set optimistically — the server validates the same
+    // chest slot, so both sides agree within a tick.
+    if (jumpDown_ && !isSprinting && !onGround_ && velocity_.y < 0.0 &&
+        !fallFlying_ && !(creative_ && creativeFlying_) &&
+        fallFlyingCheck_ && fallFlyingCheck_()) {
+        fallFlying_ = true;
+        if (fallFlyingStartCallback_) fallFlyingStartCallback_();
+    }
+
+    // Java FireworkEntity attached tick: life counts down every tick (even
+    // after landing — the burst still fires at the player's position), and
+    // every second tick emits the FIREWORK trail particle while alive.
+    if (rocketLife_ > 0) {
+        --rocketLife_;
+        if ((rocketLife_ & 1) == 0 && fireworkTrailCallback_) {
+            fireworkTrailCallback_(x_, y_ - 0.3, z_,
+                                   velocity_.x, velocity_.y, velocity_.z);
+        }
+        if (rocketLife_ <= 0 && fireworkBurstCallback_) {
+            fireworkBurstCallback_(x_, y_ + 0.5, z_, rocketExplosions_);
+            rocketExplosions_.clear();
+        }
+    }
+
+    // Java LivingEntity.travel isFallFlying branch (reached only out of
+    // water/lava — those branches win above): replaces the normal
+    // acceleration/move/gravity path entirely.
+    if (fallFlying_ && !inWater) {
+        const double pitchRadians = pitch_ * (M_PI / 180.0);
+        const double pitchCos = std::cos(pitchRadians);
+        // getRotationVector: (-sin(yaw)*cos(pitch), -sin(pitch), cos(yaw)*cos(pitch))
+        const double lookX = -std::sin(yawRadians) * pitchCos;
+        const double lookY = -std::sin(pitchRadians);
+        const double lookZ = std::cos(yawRadians) * pitchCos;
+        const double lookHoriz = std::sqrt(lookX * lookX + lookZ * lookZ);
+        const double speedHoriz =
+            std::sqrt(velocity_.x * velocity_.x + velocity_.z * velocity_.z);
+        const double lookLen =
+            std::sqrt(lookX * lookX + lookY * lookY + lookZ * lookZ);
+        // Attached-rocket boost (Java FireworkEntity wasShotByEntity):
+        // velocity approaches 1.5x look speed — vel*0.5 + look*0.85 net.
+        if (rocketLife_ > 0) {
+            velocity_.x += lookX * 0.1 + (lookX * 1.5 - velocity_.x) * 0.5;
+            velocity_.y += lookY * 0.1 + (lookY * 1.5 - velocity_.y) * 0.5;
+            velocity_.z += lookZ * 0.1 + (lookZ * 1.5 - velocity_.z) * 0.5;
+        }
+        // Java LivingEntity.travel: k = horizontal speed BEFORE the glide
+        // math — the baseline the post-collision speed is compared to.
+        const double glideSpeedBefore =
+            std::sqrt(velocity_.x * velocity_.x + velocity_.z * velocity_.z);
+        float glideFactor = static_cast<float>(pitchCos);
+        glideFactor = static_cast<float>(
+            glideFactor * (glideFactor * std::min(1.0, lookLen / 0.4)));
+        velocity_.y += kGravity * (-1.0 + static_cast<double>(glideFactor) * 0.75);
+        if (velocity_.y < 0.0 && lookHoriz > 0.0) {
+            const double m = velocity_.y * -0.1 * glideFactor;
+            velocity_.x += lookX * m / lookHoriz;
+            velocity_.y += m;
+            velocity_.z += lookZ * m / lookHoriz;
+        }
+        if (pitchRadians < 0.0 && lookHoriz > 0.0) {
+            const double m = speedHoriz * (-std::sin(pitchRadians)) * 0.04;
+            velocity_.x += -lookX * m / lookHoriz;
+            velocity_.y += m * 3.2;
+            velocity_.z += -lookZ * m / lookHoriz;
+        }
+        if (lookHoriz > 0.0) {
+            velocity_.x += (lookX / lookHoriz * speedHoriz - velocity_.x) * 0.1;
+            velocity_.z += (lookZ / lookHoriz * speedHoriz - velocity_.z) * 0.1;
+        }
+        velocity_.x *= 0.99;
+        velocity_.y *= 0.98;
+        velocity_.z *= 0.99;
+        const double glidePrevX = x_;
+        const double glidePrevZ = z_;
+        const ClientWorld::MoveResult movement =
+            world.move(getBoundingBox(), velocity_, 0.6, onGround_);
+        setPosition(x_ + movement.movement.x, y_ + movement.movement.y,
+                    z_ + movement.movement.z);
+        onGround_ = movement.onGround;
+        // Java LivingEntity.travel: onGround clears flag 7 server-side;
+        // the client mirrors it locally and the server clears on the
+        // onGround movement packet.
+        if (onGround_) fallFlying_ = false;
+        if (movement.horizontalCollision) {
+            if (movement.movement.x != velocity_.x) velocity_.x = 0.0;
+            if (movement.movement.z != velocity_.z) velocity_.z = 0.0;
+            // Java LivingEntity.travel FLY_INTO_WALL: o = speed lost to
+            // the collision * 10 - 3; damage when positive. The server
+            // has no velocity so the client reports the computed amount.
+            const double glideSpeedAfter =
+                std::sqrt(velocity_.x * velocity_.x + velocity_.z * velocity_.z);
+            const float wallDamage = static_cast<float>(
+                (glideSpeedBefore - glideSpeedAfter) * 10.0 - 3.0);
+            if (wallDamage > 0.0f && elytraWallHitCallback_)
+                elytraWallHitCallback_(wallDamage);
+        }
+        const double glideDX = x_ - glidePrevX;
+        const double glideDZ = z_ - glidePrevZ;
+        limbDistance_ += (static_cast<float>(std::min(1.0,
+            std::sqrt(glideDX * glideDX + glideDZ * glideDZ) * 4.0)) -
+            limbDistance_) * 0.4f;
+        limbAngle_ += limbDistance_;
+        return;
+    }
 
     const bool wasOnGround = onGround_;
     // p = slipperiness of the block below feet (Java BlockPos at y1-1).
@@ -411,6 +526,19 @@ void ClientPlayerEntity::tickMovement(const ClientWorld& world) {
     const double deltaZ = z_ - previousZ;
     limbDistance_ += (static_cast<float>(std::min(1.0, std::sqrt(deltaX * deltaX + deltaZ * deltaZ) * 4.0)) - limbDistance_) * 0.4f;
     limbAngle_ += limbDistance_;
+}
+
+void ClientPlayerEntity::useFireworkRocket(const inventory::ItemStack& stack) {
+    // Java FireworkEntity(World, ItemStack, LivingEntity): only meaningful
+    // while the shooter is fall flying (the boost branch checks it every
+    // tick anyway — gating here just avoids a dead entity).
+    if (!fallFlying_ || stack.isEmpty()) return;
+    int flight = std::clamp(stack.fireworkFlight, 0, 3);
+    // lifeTime = 10 * (1 + Flight) + rand(6) + rand(7) ticks.
+    std::uniform_int_distribution<int> dist6(0, 5);
+    std::uniform_int_distribution<int> dist7(0, 6);
+    rocketLife_ = 10 * (1 + flight) + dist6(fireworkRng_) + dist7(fireworkRng_);
+    rocketExplosions_ = stack.fireworkExplosions;
 }
 
 void ClientPlayerEntity::sendMovementPackets(IntegratedClient& network) {

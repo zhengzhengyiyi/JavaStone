@@ -11,8 +11,10 @@ namespace world {
 // Java's RecipeFinder + ShapedRecipe/ShapelessRecipe match and craft output.
 struct CraftingMatch {
     inventory::ItemStack result;
-    // Grid slots (0-8, row-major) the matched recipe consumes one item
-    // from. Every other grid slot must be empty for the match to be valid.
+    // How many items each grid slot (0-8, row-major) loses on craft: 1 for
+    // normal recipes, the whole stack for special firework recipes (Java
+    // SpecialCraftingRecipe consumes every non-empty grid stack). Every
+    // other grid slot must be empty for the match to be valid.
     std::array<int, 9> consume{};
     // Java recipe registry id ("minecraft:planks" etc.) — used by the
     // recipe_unlocked advancement trigger when the result is crafted.

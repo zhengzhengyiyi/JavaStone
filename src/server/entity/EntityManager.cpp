@@ -814,6 +814,7 @@ void IntegratedServer::animalLoop() {
         tickUsingItem();
         tickPlayerVitals();
         tickStatusEffects();
+        tickFireworkRockets();
         tickWorldTime();
         tickAdvancementEnterBlock();
         pollAdvancementLocation();

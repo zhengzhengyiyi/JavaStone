@@ -710,6 +710,10 @@ private:
                     if (!readInt(item.bookGeneration)) return false;
                 } else if (childType == 8 && field == "potionType") {
                     if (!readString(item.potionType)) return false;
+                } else if (childType == 3 && field == "fireworkFlight") {
+                    if (!readInt(item.fireworkFlight)) return false;
+                } else if (childType == 8 && field == "fireworkExplosions") {
+                    if (!readString(item.fireworkExplosions)) return false;
                 } else if (!skipPayload(childType)) {
                     return false;
                 }
@@ -776,6 +780,10 @@ private:
                     if (!readInt(item.bookGeneration)) return false;
                 } else if (childType == 8 && field == "potionType") {
                     if (!readString(item.potionType)) return false;
+                } else if (childType == 3 && field == "fireworkFlight") {
+                    if (!readInt(item.fireworkFlight)) return false;
+                } else if (childType == 8 && field == "fireworkExplosions") {
+                    if (!readString(item.fireworkExplosions)) return false;
                 } else if (!skipPayload(childType)) {
                     return false;
                 }
@@ -1359,6 +1367,14 @@ void writePlayerNbt(NbtWriter& writer, const std::string& playerUuid,
             writer.tag(8, "potionType");
             writer.string(item.potionType);
         }
+        if (item.fireworkFlight != 0) {
+            writer.tag(3, "fireworkFlight");
+            writer.intValue(item.fireworkFlight);
+        }
+        if (!item.fireworkExplosions.empty()) {
+            writer.tag(8, "fireworkExplosions");
+            writer.string(item.fireworkExplosions);
+        }
         writer.endCompound();
     }
 }
@@ -1756,6 +1772,12 @@ std::vector<std::uint8_t> writeChestsNbt(const std::vector<SavedChest>& chests) 
             if (!item.potionType.empty()) {
                 nbt.tag(8, "potionType"); nbt.string(item.potionType);
             }
+            if (item.fireworkFlight != 0) {
+                nbt.tag(3, "fireworkFlight"); nbt.intValue(item.fireworkFlight);
+            }
+            if (!item.fireworkExplosions.empty()) {
+                nbt.tag(8, "fireworkExplosions"); nbt.string(item.fireworkExplosions);
+            }
             nbt.endCompound();
         }
         nbt.endCompound();
@@ -1811,6 +1833,12 @@ std::vector<std::uint8_t> writeFurnacesNbt(const std::vector<SavedFurnace>& furn
             if (!item.potionType.empty()) {
                 nbt.tag(8, "potionType"); nbt.string(item.potionType);
             }
+            if (item.fireworkFlight != 0) {
+                nbt.tag(3, "fireworkFlight"); nbt.intValue(item.fireworkFlight);
+            }
+            if (!item.fireworkExplosions.empty()) {
+                nbt.tag(8, "fireworkExplosions"); nbt.string(item.fireworkExplosions);
+            }
             nbt.endCompound();
         }
         nbt.endCompound();
@@ -1861,6 +1889,12 @@ std::vector<std::uint8_t> writeBrewingNbt(const std::vector<SavedBrewingStand>& 
             }
             if (!item.potionType.empty()) {
                 nbt.tag(8, "potionType"); nbt.string(item.potionType);
+            }
+            if (item.fireworkFlight != 0) {
+                nbt.tag(3, "fireworkFlight"); nbt.intValue(item.fireworkFlight);
+            }
+            if (!item.fireworkExplosions.empty()) {
+                nbt.tag(8, "fireworkExplosions"); nbt.string(item.fireworkExplosions);
             }
             nbt.endCompound();
         }

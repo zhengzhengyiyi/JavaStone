@@ -307,4 +307,214 @@ void IntegratedServer::applyPotionSplash(::world::Dimension dimension,
     }
 }
 
+// ---- Firework rockets (Java FireworkEntity + FireworkItem) --------------
+
+void IntegratedServer::launchFireworkRocket(
+    bool attached, const inventory::ItemStack& stack,
+    double x, double y, double z) {
+    PendingFireworkRocket rocket;
+    rocket.attached = attached;
+    rocket.x = x;
+    rocket.y = y;
+    rocket.z = z;
+    {
+        std::lock_guard<std::mutex> lock(playerStateMutex_);
+        rocket.dimension = playerDimension_;
+    }
+    // Java FireworkEntity ctor: lifeTime = 10*(1+Flight) + rand(6) +
+    // rand(7); free rockets spawn with gaussian*0.001 xz drift and 0.05 up.
+    const int flight = std::clamp(stack.fireworkFlight, 0, 3);
+    static thread_local std::mt19937 rng(std::random_device{}());
+    std::normal_distribution<double> gauss(0.0, 1.0);
+    std::uniform_int_distribution<int> dist6(0, 5);
+    std::uniform_int_distribution<int> dist7(0, 6);
+    rocket.vx = gauss(rng) * 0.001;
+    rocket.vz = gauss(rng) * 0.001;
+    rocket.ticksLeft = 10 * (1 + flight) + dist6(rng) + dist7(rng);
+    rocket.explosionCount =
+        static_cast<int>(stack.fireworkExplosions.size());
+    std::lock_guard<std::mutex> lock(fireworkRocketsMutex_);
+    fireworkRockets_.push_back(rocket);
+}
+
+void IntegratedServer::tickFireworkRockets() {
+    std::vector<PendingFireworkRocket> expired;
+    {
+        std::lock_guard<std::mutex> lock(fireworkRocketsMutex_);
+        auto& rockets = fireworkRockets_;
+        std::size_t out = 0;
+        for (auto& rocket : rockets) {
+            if (!rocket.attached) {
+                // Java FireworkEntity.tick non-attached branch: horizontal
+                // speed grows 15%/tick, gravity-like 0.04 vy, then move.
+                rocket.vx *= 1.15;
+                rocket.vz *= 1.15;
+                rocket.vy += 0.04;
+                rocket.x += rocket.vx;
+                rocket.y += rocket.vy;
+                rocket.z += rocket.vz;
+            }
+            // Attached rockets mirror the shooter — the burst reads the
+            // player position at expiry, so nothing to simulate.
+            if (--rocket.ticksLeft <= 0) {
+                expired.push_back(rocket);
+                continue;
+            }
+            rockets[out++] = rocket;
+        }
+        rockets.resize(out);
+    }
+    for (const auto& rocket : expired) explodeFireworkRocket(rocket);
+}
+
+void IntegratedServer::explodeFireworkRocket(
+    const PendingFireworkRocket& rocket) {
+    const int explosions = rocket.explosionCount;
+    if (explosions <= 0) return;   // plain rocket: POOF burst, no damage
+    // Java FireworkEntity.explode: burst damage f = 5 + 2*explosions. The
+    // shooter takes the flat amount unconditionally; other living
+    // entities within 5 blocks take f*sqrt((5-dist)/5) and need line of
+    // sight (feet or mid-body ray reaching the target).
+    const float burstDamage = 5.0f + static_cast<float>(explosions) * 2.0f;
+
+    double bx = rocket.x, by = rocket.y, bz = rocket.z;
+    bool attachedToPlayer = false;
+    {
+        std::lock_guard<std::mutex> lock(playerStateMutex_);
+        attachedToPlayer =
+            rocket.attached && rocket.dimension == playerDimension_;
+        if (attachedToPlayer) {
+            bx = playerX_;
+            by = playerY_;
+            bz = playerZ_;
+        }
+    }
+    world::ServerWorld* burstWorld = nullptr;
+    if (rocket.dimension == ::world::Dimension::Nether)
+        burstWorld = netherWorld_.get();
+    else if (rocket.dimension == ::world::Dimension::End)
+        burstWorld = endWorld_.get();
+    else
+        burstWorld = overworldWorld_.get();
+
+    // Java ProjectileUtil rayTrace(ShapeType.COLLIDER) approximated by
+    // sampling the segment for solid non-fluid blocks (same rule as
+    // Explosion's exposure check).
+    const auto losClear = [&](double tx, double ty, double tz) {
+        if (!burstWorld) return true;
+        const double dx = tx - bx, dy = ty - by, dz = tz - bz;
+        const double dist = std::sqrt(dx * dx + dy * dy + dz * dz);
+        if (dist < 1.0e-4) return true;
+        const int steps = std::max(1, static_cast<int>(std::ceil(dist / 0.25)));
+        for (int i = 1; i < steps; ++i) {
+            const double t = static_cast<double>(i) / steps;
+            const int cx = static_cast<int>(std::floor(bx + dx * t));
+            const int cy = static_cast<int>(std::floor(by + dy * t));
+            const int cz = static_cast<int>(std::floor(bz + dz * t));
+            const auto& def = block::Blocks::fromRawId(
+                burstWorld->getBlock(cx, cy, cz));
+            if (def.solid && !def.fluid) return false;
+        }
+        return true;
+    };
+
+    // Player damage: attached rockets deal the flat self-hit (Java
+    // shooter.damage — the shooter is skipped by the radius loop);
+    // free rockets catch the player with the radius falloff like any
+    // other LivingEntity. damagePlayerLocked self-gates gamemode and
+    // the hurt-resistant timer.
+    {
+        float playerDamage = 0.0f;
+        {
+            std::lock_guard<std::mutex> lock(playerStateMutex_);
+            if (rocket.dimension == playerDimension_) {
+                if (attachedToPlayer) {
+                    playerDamage = burstDamage;
+                } else {
+                    const double dx = playerX_ - bx;
+                    const double dy = playerY_ - by;
+                    const double dz = playerZ_ - bz;
+                    const double dist =
+                        std::sqrt(dx * dx + dy * dy + dz * dz);
+                    if (dist <= 5.0 &&
+                        (losClear(playerX_, playerY_, playerZ_) ||
+                         losClear(playerX_, playerY_ + 0.9, playerZ_))) {
+                        playerDamage = burstDamage * static_cast<float>(
+                            std::sqrt(std::max(0.0, (5.0 - dist) / 5.0)));
+                    }
+                }
+            }
+        }
+        if (playerDamage > 0.0f) {
+            {
+                std::lock_guard<std::mutex> lock(playerStateMutex_);
+                damagePlayerLocked(playerDamage);
+            }
+            syncVitalsIfChanged();
+        }
+    }
+
+    // Animals within 5 blocks take the same falloff damage (Java
+    // getNonSpectatingEntities(LivingEntity) — the player isn't in
+    // animals_, and the shooter has no animal entry anyway).
+    std::vector<::network::packet::s2c::play::EntityDamageS2CPacket>
+        damagePackets;
+    std::vector<std::tuple<std::string, double, double, double, float>>
+        deadLoot;
+    {
+        std::lock_guard<std::mutex> animalsLock(animalsMutex_);
+        for (auto& [entityId, animal] : animals_) {
+            if (!animal || animal->isDead() ||
+                animal->getDimension() != rocket.dimension)
+                continue;
+            const double ex = animal->getX();
+            const double ey = animal->getY();
+            const double ez = animal->getZ();
+            const double dx = ex - bx, dy = ey - by, dz = ez - bz;
+            const double distSq = dx * dx + dy * dy + dz * dz;
+            if (distSq > 25.0) continue;
+            const Math::Box bounds = animal->getBoundingBox();
+            const double midY = (bounds.y1 + bounds.y2) * 0.5;
+            if (!losClear(ex, ey, ez) && !losClear(ex, midY, ez)) continue;
+            const double dist = std::sqrt(distSq);
+            const float damage = burstDamage * static_cast<float>(
+                std::sqrt(std::max(0.0, (5.0 - dist) / 5.0)));
+            if (damage <= 0.0f || !animal->damage(damage)) continue;
+
+            ::network::packet::s2c::play::EntityDamageS2CPacket packet;
+            packet.entityId = entityId;
+            packet.health = animal->getHealth();
+            packet.dead = animal->isDead();
+            packet.x = animal->getX();
+            packet.y = animal->getY();
+            packet.z = animal->getZ();
+            packet.velocityX = animal->getVelocityX();
+            packet.velocityY = animal->getVelocityY();
+            packet.velocityZ = animal->getVelocityZ();
+            packet.damage = damage;
+            packet.fireTicks = animal->getBurnTicks();
+            damagePackets.push_back(packet);
+            if (animal->isDead()) {
+                if (const auto* type = animal->getType()) {
+                    deadLoot.emplace_back(type->identifier,
+                                          animal->getX(),
+                                          animal->getY() + 0.5,
+                                          animal->getZ(),
+                                          mobExperiencePoints(*type));
+                }
+            }
+        }
+    }
+    for (const auto& packet : damagePackets) {
+        std::lock_guard<std::mutex> sendLock(networkSendMutex_);
+        networkHandler_->sendPacket(
+            std::make_shared<
+                ::network::packet::s2c::play::EntityDamageS2CPacket>(packet));
+    }
+    for (const auto& [name, lx, ly, lz, xp] : deadLoot) {
+        dropEntityLoot(name, lx, ly, lz);
+        if (xp > 0.0f) addExperience(xp);
+    }
+}
+
 } // namespace server

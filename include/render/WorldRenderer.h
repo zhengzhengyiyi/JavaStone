@@ -34,6 +34,12 @@ struct RemotePlayerView {
     // rotates by (headYaw - yaw) relative to the body.
     float headYaw = 0.0f;
     bool sneaking = false;
+    // Java EntityPose.FALL_FLYING: prone elytra-glide pose. Only the local
+    // player's flag is known client-side (remote flag sync is not wired).
+    bool fallFlying = false;
+    // Java ElytraFeatureRenderer: chest slot holds an elytra — renders the
+    // wing model on the back regardless of gliding state.
+    bool elytra = false;
     float limbAngle = 0.0f;
     float limbDistance = 0.0f;
     std::string name;
@@ -45,6 +51,11 @@ struct RemotePlayerView {
     int offHandItem = 0;
     // Java LivingEntityRenderer hurt overlay: 1.0 while hurtTime > 0.
     float hurtFlash = 0.0f;
+    // Velocity for the elytra pitch blend (Java ElytraEntityModel:
+    // p = 1 - pow(-vel.y/|vel|, 1.5) while diving). Remote players have
+    // no velocity sync — velMag 0 falls back to the full glide pose.
+    float velY = 0.0f;
+    float velMag = 0.0f;
 };
 
 class WorldRenderer {

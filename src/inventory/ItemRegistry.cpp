@@ -293,6 +293,7 @@ const std::vector<ItemDefinition> ITEMS = {
     flatItem(223, "lead",              "lead",             "misc"),
     flatItem(224, "saddle",            "saddle",           "misc"),
     flatItem(225, "ender_pearl",       "ender_pearl",      "misc"),
+    flatItem(226, "phantom_membrane",  "phantom_membrane", "misc"),
     flatItem(227, "ender_eye",         "ender_eye",        "misc"),
     flatItem(228, "blaze_rod",         "blaze_rod",        "misc"),
     flatItem(229, "nether_star",       "nether_star",      "misc"),
@@ -1112,6 +1113,7 @@ int itemMaxDamage(int itemId) {
         }
     }
     if (name == "bow") return 384;
+    if (name == "elytra") return 432; // Java ElytraItem maxDamage
     if (name == "crossbow") return 465;
     if (name == "fishing_rod") return 64;
     if (name == "shield") return 336;
@@ -1136,6 +1138,8 @@ bool anvilMaterialRepairsItem(int targetId, int materialId) {
     if (tname == "bow" || tname == "fishing_rod")
         return mid == "minecraft:stick";
     if (tname == "trident") return mid == "minecraft:nautilus_shell";
+    // Java ElytraItem.isValidRepairItem.
+    if (tname == "elytra") return mid == "minecraft:phantom_membrane";
     return false;
 }
 

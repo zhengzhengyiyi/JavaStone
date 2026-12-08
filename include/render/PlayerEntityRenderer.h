@@ -42,7 +42,9 @@ public:
                 const std::array<ArmorPieceView, 4>& armor = {},
                 int mainHandItem = 0, int offHandItem = 0,
                 float headYaw = 0.0f, float headPitch = 0.0f,
-                float hurtFlash = 0.0f, bool fullDetail = true);
+                float hurtFlash = 0.0f, bool fullDetail = true,
+                bool gliding = false, bool elytra = false,
+                float velY = 0.0f, float velMag = 0.0f);
     void renderFirstPersonHand(const Camera::Matrix4& projection,
                                int mainHandItem, int offHandItem, float swingProgress);
     void shutdown();

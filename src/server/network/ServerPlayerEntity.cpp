@@ -188,6 +188,7 @@ void IntegratedServer::tickUsingItem() {
         context.pitch = playerPitch_;
         context.vitals = &playerVitals_;
         context.creative = networkHandler_ && networkHandler_->gameModeId() == 1;
+        context.fallFlying = playerFallFlying_;
     }
     context.notifyBlockChanged = [this](int x, int y, int z, std::uint16_t state) {
         sendBlockUpdate(x, y, z, state, playerDimension_);
@@ -555,6 +556,74 @@ void IntegratedServer::tickStatusEffects() {
         if (hurtResistantTime_ > 0) --hurtResistantTime_;
         // Java: dead entities don't tick status effects.
         if (playerVitals_.health <= 0.0f) return;
+        // Java LivingEntity.initAi + field_6239: flag 7 survives only
+        // while airborne (!onGround, no vehicle) with a usable elytra in
+        // the chest slot; every 20th glide tick damages it by 1
+        // (UNBREAKING applies via the generic non-armor roll).
+        {
+            const bool wasGliding = playerFallFlying_;
+            if (wasGliding) ++fallFlyingTicks_;
+            else fallFlyingTicks_ = 0;
+            bool ff = wasGliding && !playerOnGround_;
+            if (ff) {
+                inventory::ItemStack chest;
+                {
+                    std::lock_guard<std::mutex> ilock(inventoryMutex_);
+                    chest = playerInventory_.armor[1];
+                }
+                const auto* elytraDef =
+                    inventory::ItemRegistry::byIdentifier("minecraft:elytra");
+                const int maxD = inventory::itemMaxDamage(chest.item);
+                const bool usable = elytraDef && !chest.isEmpty() &&
+                    chest.item == elytraDef->id && maxD > 0 &&
+                    chest.damage < maxD - 1;
+                if (!usable) {
+                    ff = false;
+                } else if (fallFlyingTicks_ % 20 == 19) {
+                    const int unb = enchantment::combatEnchantLevel(
+                        chest, enchantment::UNBREAKING);
+                    static thread_local std::mt19937 rng(
+                        std::random_device{}());
+                    bool prevent = unb > 0 &&
+                        std::uniform_int_distribution<int>(0, unb)(rng) > 0;
+                    if (!prevent) {
+                        bool broke = false;
+                        int remaining = 0;
+                        {
+                            std::lock_guard<std::mutex> ilock(inventoryMutex_);
+                            inventory::ItemStack& worn =
+                                playerInventory_.armor[1];
+                            if (!worn.isEmpty() &&
+                                inventory::itemMaxDamage(worn.item) == maxD) {
+                                worn.damage += 1;
+                                if (worn.damage >= maxD) {
+                                    worn = inventory::ItemStack{};
+                                    broke = true;
+                                } else {
+                                    remaining = maxD - worn.damage;
+                                }
+                            }
+                        }
+                        if (broke || remaining > 0) {
+                            sendInventorySyncLocked();
+                            if (remaining > 0) {
+                                server::advancement::TriggerContext dctx =
+                                    advancementContextLocked();
+                                dctx.itemId = chest.item;
+                                dctx.durabilityRemaining = remaining;
+                                fireAdvancements("item_durability_changed",
+                                                 dctx);
+                            }
+                        }
+                        // Re-validate: a broken elytra ends the glide.
+                        if (broke) ff = false;
+                    }
+                }
+            } else {
+                fallFlyingTicks_ = 0;
+            }
+            playerFallFlying_ = ff;
+        }
         const float prevAbsorption = absorptionAmount_;
         changed = effect::tick(playerEffects_);
 
@@ -764,7 +833,13 @@ void IntegratedServer::tickPlayerVitals() {
         py = playerY_;
         pz = playerZ_;
     }
-    constexpr double kEyeHeight = 1.62;   // player standing eye height
+    // Java PlayerEntity.getActiveEyeHeight: FALL_FLYING drops the eye to
+    // 0.4 (prone); standing is 1.62.
+    double kEyeHeight = 1.62;
+    {
+        std::lock_guard<std::mutex> lock(playerStateMutex_);
+        if (playerFallFlying_) kEyeHeight = 0.4;
+    }
     constexpr double kWidth = 0.6;
 
     // Java Entity.isInsideWall: 8 samples around the eye; suffocate when a

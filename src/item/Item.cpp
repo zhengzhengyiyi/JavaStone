@@ -11,6 +11,8 @@
 #include "item/PotionItem.h"
 #include "item/BookItem.h"
 #include "item/ToolItem.h"
+#include "item/ElytraItem.h"
+#include "item/FireworkItem.h"
 
 #include <algorithm>
 
@@ -80,6 +82,12 @@ std::unique_ptr<Item> Item::forDefinition(
     if (id == "minecraft:potion" || id == "minecraft:splash_potion" ||
         id == "minecraft:lingering_potion")
         return std::make_unique<PotionItem>(def.id);
+    // Java ElytraItem: chest equipment for fall flying (no armor points).
+    if (id == "minecraft:elytra")
+        return std::make_unique<ElytraItem>(def.id);
+    // Java FireworkItem: elytra boost + block-launched rocket.
+    if (id == "minecraft:firework_rocket")
+        return std::make_unique<FireworkItem>(def.id);
     // Java ArmorItem: "<material>_<slot>" names. Protection values are
     // Java's ArmorMaterial.protectionAmounts per slot (head,chest,legs,feet)
     // and toughness from ArmorMaterial.toughness.

@@ -425,6 +425,7 @@ void IntegratedServer::handleBlockInteract(
         context.pitch = playerPitch_;
         context.vitals = &playerVitals_;
         context.creative = networkHandler_ && networkHandler_->gameModeId() == 1;
+        context.fallFlying = playerFallFlying_;
     }
     context.blockX = packet.blockX;
     context.blockY = packet.blockY;
@@ -450,6 +451,11 @@ void IntegratedServer::handleBlockInteract(
         for (const auto& g : item::potionEffectsFor(potionType))
             applyPlayerEffect(g.id, g.amplifier, g.durationTicks, msg);
         sendEffectsUpdate();
+    };
+    context.launchFirework = [this](bool attached,
+                                     const inventory::ItemStack& rocket,
+                                     double x, double y, double z) {
+        launchFireworkRocket(attached, rocket, x, y, z);
     };
 
     // Held stack identity before useOnBlock may consume it — placed_block
@@ -542,9 +548,15 @@ void IntegratedServer::handleInteractItem(
         context.pitch = playerPitch_;
         context.vitals = &playerVitals_;
         context.creative = networkHandler_ && networkHandler_->gameModeId() == 1;
+        context.fallFlying = playerFallFlying_;
     }
     context.notifyBlockChanged = [this](int x, int y, int z, std::uint16_t state) {
         sendBlockUpdate(x, y, z, state, playerDimension_);
+    };
+    context.launchFirework = [this](bool attached,
+                                     const inventory::ItemStack& rocket,
+                                     double x, double y, double z) {
+        launchFireworkRocket(attached, rocket, x, y, z);
     };
     bool stackChanged = false;
     context.notifyStackChanged = [&stackChanged]() { stackChanged = true; };
@@ -642,6 +654,12 @@ void IntegratedServer::updatePlayerPosition(double x, double y, double z,
         playerYaw_ = yaw;
         playerPitch_ = pitch;
         playerOnGround_ = onGround;
+        // Java LivingEntity.travel: landing clears flag 7 — the position
+        // packet's onGround bit is our landing signal.
+        if (onGround) {
+            playerFallFlying_ = false;
+            fallFlyingTicks_ = 0;
+        }
     }
 
     // Java ServerGamePacketListenerImpl "moved wrongly" check: when the
@@ -652,8 +670,16 @@ void IntegratedServer::updatePlayerPosition(double x, double y, double z,
     // when the new position collides but the old one didn't, so legitimate
     // moves are unaffected; spectators noclip.
     if (serverWorld_ && saveGameMode_ != "spectator") {
+        // Java PlayerEntity.POSE_DIMENSIONS: the collision box follows
+        // the pose — FALL_FLYING is 0.6x0.6 (prone), standing 0.6x1.8.
+        // Using the standing height while gliding makes the box clip
+        // the ground/ceiling and rubber-bands the player mid-flight.
         const double halfWidth = 0.3;
-        const double height = 1.8;
+        double height = 1.8;
+        {
+            std::lock_guard<std::mutex> lock(playerStateMutex_);
+            if (playerFallFlying_) height = 0.6;
+        }
         const Math::Box newBox(x - halfWidth, y, z - halfWidth,
                                x + halfWidth, y + height, z + halfWidth);
         const Math::Box oldBox(oldX - halfWidth, oldY, oldZ - halfWidth,

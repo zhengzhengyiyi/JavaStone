@@ -41,6 +41,9 @@ void writeStackEnchants(PacketByteBuf& buf, const inventory::ItemStack& stack) {
     buf.writeString(stack.bookAuthor, 32767);
     buf.writeVarInt(stack.bookGeneration);
     buf.writeString(stack.potionType, 256);
+    // Firework NBT: flight level + explosion list (encoded string).
+    buf.writeVarInt(stack.fireworkFlight);
+    buf.writeString(inventory::encodeFireworkExplosions(stack.fireworkExplosions), 8192);
 }
 
 void readStackEnchants(PacketByteBuf& buf, inventory::ItemStack& stack) {
@@ -56,6 +59,9 @@ void readStackEnchants(PacketByteBuf& buf, inventory::ItemStack& stack) {
     stack.bookAuthor = buf.readString(32767);
     stack.bookGeneration = buf.readVarInt();
     stack.potionType = buf.readString(256);
+    stack.fireworkFlight = buf.readVarInt();
+    stack.fireworkExplosions = inventory::decodeFireworkExplosions(
+        buf.readString(8192));
 }
 
 } // namespace network

@@ -753,11 +753,34 @@ private:
         float life = 1.0f;
         float size0 = 0.5f, size1 = 1.0f;
         int kind = 0; // 0 = blast (explosion_N), 1 = smoke (big_smoke_N), 2 = totem spark (spark_N)
+        // Packed 0xRRGGBB tint override (-1 = kind default). Firework
+        // sparks/bursts use this for the explosion's dye colors.
+        int color = -1;
     };
     std::vector<ExplosionParticleFx> explosionParticles_;
     std::vector<Render::ExplosionParticleView> explosionViews_;
     std::chrono::steady_clock::time_point lastExplosionFxTime_{};
     std::mt19937 explosionRng_{std::random_device{}()};
+
+    // Client-side firework rocket (Java FireworkEntity launched by
+    // useOnBlock): rises on accelerating Y velocity for lifeTime ticks,
+    // trailing sparks, then bursts with its explosion payload.
+    struct FireworkRocketFx {
+        double x = 0.0, y = 0.0, z = 0.0;
+        double vx = 0.0, vy = 0.0, vz = 0.0;
+        int ticksLeft = 0;
+        int trailTicks = 0;
+        std::vector<inventory::FireworkExplosion> explosions;
+    };
+    std::vector<FireworkRocketFx> fireworkRockets_;
+    void spawnFireworkTrail(double x, double y, double z,
+                            double vx, double vy, double vz);
+    void spawnFireworkBurst(
+        double x, double y, double z,
+        const std::vector<inventory::FireworkExplosion>& explosions);
+    void spawnFireworkRocketFx(double x, double y, double z,
+                               const inventory::ItemStack& stack);
+    void updateFireworkRockets();
     void spawnExplosionParticles(double x, double y, double z, float radius);
     void spawnTotemParticles(double x, double y, double z);
     void updateExplosionParticles();

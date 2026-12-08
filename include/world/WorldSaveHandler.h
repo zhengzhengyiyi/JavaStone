@@ -40,6 +40,10 @@ struct SavedInventoryItem {
     int bookGeneration = 0;
     // Java Potion NBT "Potion" string (potion/splash/lingering items).
     std::string potionType;
+    // Firework NBT: rocket flight level + explosion list (encoded string,
+    // same format as inventory::encodeFireworkExplosions).
+    int fireworkFlight = 0;
+    std::string fireworkExplosions;
 };
 
 // Java player-NBT "ActiveEffects" list entry (StatusEffectInstance).
@@ -115,6 +119,9 @@ struct SavedChestItem {
     int bookGeneration = 0;
     // Java Potion NBT "Potion" string (potion/splash/lingering items).
     std::string potionType;
+    // Firework NBT (same encoding as SavedInventoryItem).
+    int fireworkFlight = 0;
+    std::string fireworkExplosions;
 };
 struct SavedChest {
     int x = 0;

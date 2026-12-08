@@ -73,6 +73,9 @@ struct ItemUsageContext {
     float yaw = 0.0f;
     float pitch = 0.0f;
     bool creative = false;
+    // Java LivingEntity.isFallFlying for the using player — FireworkItem.use
+    // only succeeds while gliding (elytra). Server-maintained flag.
+    bool fallFlying = false;
 
     int blockX = 0;
     int blockY = 0;
@@ -111,6 +114,13 @@ struct ItemUsageContext {
     // carrying the stack's potionType (server-only). Returns true when
     // the projectile was spawned.
     std::function<bool(const inventory::ItemStack& stack)> throwPotion;
+    // FireworkItem: launches the FireworkEntity rocket (server-only).
+    // `attached` = Java wasShotByEntity (use() while fall flying — the
+    // rocket follows the shooter); free rockets (useOnBlock) simulate
+    // their ballistic tick from x/y/z. The stack carries the firework
+    // NBT (Flight + Explosions) for lifeTime and burst damage.
+    std::function<void(bool attached, const inventory::ItemStack& stack,
+                       double x, double y, double z)> launchFirework;
 };
 
 /**

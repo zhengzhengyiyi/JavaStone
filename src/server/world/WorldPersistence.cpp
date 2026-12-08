@@ -483,6 +483,9 @@ void IntegratedServer::saveBasicData() {
             item.bookAuthor = stack.bookAuthor;
             item.bookGeneration = stack.bookGeneration;
             item.potionType = stack.potionType;
+            item.fireworkFlight = stack.fireworkFlight;
+            item.fireworkExplosions =
+                inventory::encodeFireworkExplosions(stack.fireworkExplosions);
             if (const auto* def = inventory::ItemRegistry::byId(stack.item)) {
                 item.identifier = def->identifier;
             }

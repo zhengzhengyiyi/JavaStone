@@ -172,7 +172,11 @@ void WorldRenderer::render(std::shared_ptr<const network::WorldSnapshot> world,
                                selfView ? selfView->headYaw : 0.0f,
                                selfView ? selfView->pitch : 0.0f,
                                selfView ? selfView->hurtFlash : 0.0f,
-                               true);
+                               true,
+                               selfView && selfView->fallFlying,
+                               selfView && selfView->elytra,
+                               selfView ? selfView->velY : 0.0f,
+                               selfView ? selfView->velMag : 0.0f);
         glDisable(GL_DEPTH_TEST);
     }
     // Other players (Java PlayerSpawn + entity movement + equipment).
@@ -201,7 +205,8 @@ void WorldRenderer::render(std::shared_ptr<const network::WorldSnapshot> world,
                                    fullDetail ? remote.mainHandItem : 0,
                                    fullDetail ? remote.offHandItem : 0,
                                    remote.headYaw, remote.pitch, remote.hurtFlash,
-                                   fullDetail);
+                                   fullDetail, remote.fallFlying,
+                                   remote.elytra, remote.velY, remote.velMag);
         }
         glDisable(GL_DEPTH_TEST);
     }
