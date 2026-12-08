@@ -24,30 +24,27 @@ inline double wrapDegrees(double deg) {
     return deg - 180.0;
 }
 
-// Per-phase cruise speed in blocks/tick and max yaw turn in radians/tick.
-// Java integrates velocity with phase.method_6846/6847 steering factors;
-// these constants approximate the resulting flight speeds.
-double phaseSpeed(DragonPhase phase) {
+// Java Phase.getMaxYAcceleration (method_6846): caps how fast the dragon
+// may close vertical distance per tick — the climb/dive rate that makes
+// charge approaches and landing swoops behave like vanilla.
+double maxYAcceleration(DragonPhase phase) {
     switch (phase) {
-        case DragonPhase::kChargingPlayer: return 1.0;
-        case DragonPhase::kDying:          return 0.85;
-        case DragonPhase::kLanding:        return 0.65;
-        case DragonPhase::kSittingFlaming:
-        case DragonPhase::kSittingScanning:
-        case DragonPhase::kSittingAttacking:
-        case DragonPhase::kHover:          return 0.0;
-        default:                           return 0.5;
+        case DragonPhase::kChargingPlayer:
+        case DragonPhase::kDying:          return 3.0;
+        case DragonPhase::kHover:          return 1.0;
+        case DragonPhase::kLanding:        return 1.5;
+        default:                           return 0.6;
     }
 }
 
-float phaseTurnRate(DragonPhase phase) {
-    switch (phase) {
-        case DragonPhase::kChargingPlayer: return 0.28f;
-        case DragonPhase::kDying:          return 0.22f;
-        case DragonPhase::kLanding:        return 0.12f;
-        case DragonPhase::kSittingScanning: return 0.10f;
-        default:                           return 0.14f;
-    }
+// Java Phase.method_6847 — yaw steering factor from horizontal speed.
+// The dragon turns sharply when slow and sluggishly when fast; Landing
+// overrides with g/f (almost no turn authority while touching down).
+double yawSteerFactor(DragonPhase phase, double horizSpeed) {
+    const double f = horizSpeed + 1.0;
+    const double g = std::min(f, 40.0);
+    if (phase == DragonPhase::kLanding) return g / f;
+    return 0.7 / (g * f);
 }
 
 } // namespace
@@ -418,51 +415,96 @@ void EnderDragonBrain::tick(entity::PassiveAnimalEntity& dragon,
 
 void EnderDragonBrain::moveToward(entity::PassiveAnimalEntity& dragon,
                                   const DragonFightHooks& hooks) {
-    if (!hasTarget_) {
-        velocity_ = Math::Vec3d(0.0, 0.0, 0.0);
-        return;
-    }
-    const double dx = target_.x - dragon.getX();
-    const double dy = target_.y - dragon.getY();
-    const double dz = target_.z - dragon.getZ();
-    const double dist = std::sqrt(dx * dx + dy * dy + dz * dz);
-    if (dist < 1.0e-6) {
-        velocity_ = Math::Vec3d(0.0, 0.0, 0.0);
-        return;
-    }
-    const double speed = phaseSpeed(phase_);
-    // Smoothed velocity toward the target — approximates Java's
-    // velocity steering + drag without a physics engine.
-    const double k = 0.18;
-    velocity_.x += (dx / dist * speed - velocity_.x) * k;
-    velocity_.y += (dy / dist * speed * 0.7 - velocity_.y) * k;
-    velocity_.z += (dz / dist * speed - velocity_.z) * k;
+    // Java tickMovement: when phase.getTarget() is null the whole
+    // movement block is skipped — position, velocity and yaw momentum
+    // all stay untouched (sitting phases perch in place).
+    if (!hasTarget_) return;
 
-    double stepX = velocity_.x, stepY = velocity_.y, stepZ = velocity_.z;
-    const double stepLen = std::sqrt(stepX * stepX + stepY * stepY + stepZ * stepZ);
-    const double maxStep = speed * 1.6;
-    if (stepLen > maxStep && stepLen > 1.0e-9) {
-        stepX *= maxStep / stepLen; stepY *= maxStep / stepLen;
-        stepZ *= maxStep / stepLen;
-    }
-    // Don't overshoot the target.
-    if (stepLen > dist) {
-        stepX *= dist / stepLen; stepY *= dist / stepLen;
-        stepZ *= dist / stepLen;
-    }
-    const double nx = dragon.getX() + stepX;
-    const double ny = dragon.getY() + stepY;
-    const double nz = dragon.getZ() + stepZ;
+    const double px = dragon.getX();
+    const double py = dragon.getY();
+    const double pz = dragon.getZ();
+    const double ex = target_.x - px;
+    const double ey0 = target_.y - py;
+    const double ez = target_.z - pz;
+    const double l = ex * ex + ey0 * ey0 + ez * ez;
+    if (l < 1.0e-12) return;
 
-    // Yaw follows the velocity direction like Java's steering.
-    float yaw = dragon.getYaw();
-    if (stepLen > 0.02) {
-        const double desired = std::atan2(-stepX, stepZ) * 180.0 / kPi;
-        const double diff = wrapDegrees(desired - yaw) * (kPi / 180.0);
-        const double maxTurn = phaseTurnRate(phase_);
-        const double turn = std::clamp(diff, -maxTurn, maxTurn);
-        yaw = static_cast<float>(wrapDegrees(yaw + turn * 180.0 / kPi));
+    // Vertical approach: clamp rise-per-horizontal-distance by the
+    // phase's max Y acceleration, then add Java's 0.01 velocity kick.
+    const double maxYA = maxYAcceleration(phase_);
+    const double horizDist = std::sqrt(ex * ex + ez * ez);
+    double jy = ey0;
+    if (horizDist > 0.0) {
+        jy = std::clamp(ey0 / horizDist, -maxYA, maxYA);
     }
+    velocity_.y += jy * 0.01;
+
+    // Java yaw is our yaw + 180°: Java's forward vector is (sin,-cos)
+    // while ours is (-sin,cos). Converting keeps every trig term below
+    // verbatim from EnderDragonEntity.tickMovement.
+    double javaYawDeg = wrapDegrees(dragon.getYaw() + 180.0);
+    const double javaYawRad = javaYawDeg * (kPi / 180.0);
+
+    // Yaw error to the target, clamped to ±50° like Java.
+    const double o = std::clamp(
+        wrapDegrees(180.0 - std::atan2(ex, ez) * 180.0 / kPi - javaYawDeg),
+        -50.0, 50.0);
+
+    // vec3d3: normalized direction to the target (unclamped ey0).
+    const double invL = 1.0 / std::sqrt(l);
+    const double tx = ex * invL, ty = ey0 * invL, tz = ez * invL;
+
+    // vec3d4: facing estimate — yaw direction carrying current vy.
+    // Its length² is 1+vy² so it can never degenerate.
+    double fx = std::sin(javaYawRad);
+    double fy = velocity_.y;
+    double fz = -std::cos(javaYawRad);
+    const double flen = std::sqrt(fx * fx + fy * fy + fz * fz);
+    fx /= flen; fy /= flen; fz /= flen;
+
+    // Alignment p in [0,1]: 1 when flying straight at the target.
+    const double p = std::max((fx * tx + fy * ty + fz * tz + 0.5) / 1.5, 0.0);
+
+    // Yaw momentum (Java field_20865): turns sharply when slow and
+    // sluggishly when fast via method_6847.
+    const double horizSpeed = std::sqrt(velocity_.x * velocity_.x +
+                                        velocity_.z * velocity_.z);
+    yawMomentum_ = static_cast<float>(yawMomentum_ * 0.8 +
+        o * yawSteerFactor(phase_, horizSpeed));
+    javaYawDeg = wrapDegrees(javaYawDeg + yawMomentum_ * 0.1);
+    const double newYawRad = javaYawDeg * (kPi / 180.0);
+
+    // Horizontal thrust along the NEW facing: 0.06*(p*q + (1-q))
+    // where q = 2/(l+1) shrinks with distance — near-full thrust close
+    // in, gentle correction far away. This is what produces vanilla's
+    // emergent cruise/charge speeds.
+    const double q = 2.0 / (l + 1.0);
+    const double thrust = 0.06 * (p * q + (1.0 - q));
+    velocity_.x += thrust * std::sin(newYawRad);
+    velocity_.z += -thrust * std::cos(newYawRad);
+
+    const double nx = px + velocity_.x;
+    const double ny = py + velocity_.y;
+    const double nz = pz + velocity_.z;
+
+    // Post-move drag (Java setVelocity(vel.multiply(s, 0.91, s))):
+    // horizontal factor follows velocity/facing alignment, vertical
+    // is a flat 0.91.
+    const double velLenSq = velocity_.x * velocity_.x +
+                            velocity_.y * velocity_.y +
+                            velocity_.z * velocity_.z;
+    double dragDot = 0.0;
+    if (velLenSq > 1.0e-12) {
+        const double inv = 1.0 / std::sqrt(velLenSq);
+        dragDot = velocity_.x * inv * fx + velocity_.y * inv * fy +
+                  velocity_.z * inv * fz;
+    }
+    const double s = 0.8 + 0.15 * (dragDot + 1.0) / 2.0;
+    velocity_.x *= s;
+    velocity_.y *= 0.91;
+    velocity_.z *= s;
+
+    const float yaw = static_cast<float>(wrapDegrees(javaYawDeg - 180.0));
     dragon.setPosition(nx, ny, nz, yaw, dragon.getPitch());
 
     // Java method_6821: every tick the dragon destroys breakable blocks

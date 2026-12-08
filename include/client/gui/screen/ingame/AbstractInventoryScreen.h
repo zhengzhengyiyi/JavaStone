@@ -109,9 +109,8 @@ protected:
     // (chest) override to span their own slots plus the player inventory.
     virtual inventory::ItemStack getSlotStack(int slotIndex) const;
     virtual void setSlotStack(int slotIndex, const inventory::ItemStack& stack);
-    // Whether this screen shows armor slots / auto-equips armor on click.
+    // Whether this screen shows armor slots.
     virtual bool hasArmorSlots() const { return true; }
-    virtual bool autoEquipOnClick() const { return true; }
     // Window index of hotbar slot i for the number-key swap.
     virtual int hotbarWindowIndex(int hotbar) const { return hotbar; }
     // Shift+click quick-move (Java ScreenHandler.quickMoveStack): moves a
@@ -119,6 +118,12 @@ protected:
     // inventory. Each container screen maps its own slot layout; the
     // default is a no-op (plain inventory has no second region).
     virtual void quickMoveSlot(int slotIndex);
+    // Java PlayerScreenHandler.transferSlot equipment branches, shared by
+    // the player-inventory screens: shift-clicking an armor piece in the
+    // inventory equips it (empty target slot only); shift-clicking worn
+    // armor/offhand moves it back into the inventory. Returns true when
+    // the click was consumed.
+    bool quickMoveEquipment(int slotIndex);
     // Distributes `stack` across window slots [begin,end): merges into
     // same-item stacks first, then empty slots. Every touched slot is
     // synced; returns the leftover that did not fit.

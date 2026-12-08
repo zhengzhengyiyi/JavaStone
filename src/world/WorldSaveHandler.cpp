@@ -366,6 +366,159 @@ public:
         return type == 0;
     }
 
+    // Vanilla 1.14 block-region chunk entities: root "" compound ->
+    // "Level" compound -> "Entities" list. JavaStone writes its own
+    // entities to entities/*.mca and leaves this list empty, so this
+    // parser only ever sees foreign (vanilla) saves.
+    bool readChunkEntities(std::vector<SavedEntity>& entities) {
+        std::uint8_t type = 0;
+        std::string rootName;
+        if (!readByte(type) || type != 10 || !readString(rootName)) return false;
+        while (readByte(type) && type != 0) {
+            std::string name;
+            if (!readString(name)) return false;
+            if (type == 10 && name == "Level") {
+                std::uint8_t levelType = 0;
+                while (readByte(levelType) && levelType != 0) {
+                    std::string levelName;
+                    if (!readString(levelName)) return false;
+                    if (levelType == 9 && levelName == "Entities") {
+                        return readVanillaEntitiesList(entities);
+                    }
+                    if (!skipPayload(levelType)) return false;
+                }
+                return levelType == 0;
+            }
+            if (!skipPayload(type)) return false;
+        }
+        return false;
+    }
+
+    bool readVanillaEntitiesList(std::vector<SavedEntity>& entities) {
+        std::uint8_t elementType = 0;
+        std::int32_t length = 0;
+        if (!readByte(elementType) || !readInt(length) ||
+            elementType != 10 || length < 0 || length > 100000) return false;
+        for (int i = 0; i < length; ++i) {
+            SavedEntity entity;
+            std::uint8_t childType = 0;
+            while (readByte(childType) && childType != 0) {
+                std::string field;
+                if (!readString(field)) return false;
+                if (childType == 8 && field == "id") {
+                    if (!readString(entity.identifier)) return false;
+                } else if (childType == 9 && field == "Pos") {
+                    std::uint8_t elem = 0;
+                    std::int32_t len = 0;
+                    if (!readByte(elem) || !readInt(len) || elem != 6 || len != 3)
+                        return false;
+                    if (!readDouble(entity.x) || !readDouble(entity.y) ||
+                        !readDouble(entity.z)) return false;
+                } else if (childType == 9 && field == "Rotation") {
+                    std::uint8_t elem = 0;
+                    std::int32_t len = 0;
+                    if (!readByte(elem) || !readInt(len) || elem != 5 || len != 2)
+                        return false;
+                    if (!readFloat(entity.yaw) || !readFloat(entity.pitch)) return false;
+                } else if (childType == 5 && field == "Health") {
+                    if (!readFloat(entity.health)) return false;
+                } else if (childType == 1 && field == "OnGround") {
+                    std::uint8_t v = 0;
+                    if (!readByte(v)) return false;
+                    entity.onGround = v != 0;
+                } else if (childType == 10 && field == "Item") {
+                    if (!readVanillaItemCompound(entity)) return false;
+                } else if (childType == 10 && field == "VillagerData") {
+                    if (!readVanillaVillagerData(entity)) return false;
+                } else if (!skipPayload(childType)) {
+                    return false;
+                }
+            }
+            if (childType != 0) return false;
+            if (!entity.identifier.empty()) entities.push_back(std::move(entity));
+        }
+        return true;
+    }
+
+    // Vanilla ItemStack compound: string "id", byte "Count", optional
+    // "tag" compound (enchantments/damage — not consumed on load).
+    bool readVanillaItemCompound(SavedEntity& entity) {
+        std::uint8_t itemType = 0;
+        while (readByte(itemType) && itemType != 0) {
+            std::string itemField;
+            if (!readString(itemField)) return false;
+            if (itemType == 8 && itemField == "id") {
+                if (!readString(entity.itemIdentifier)) return false;
+            } else if (itemType == 1 && itemField == "Count") {
+                std::uint8_t v = 0;
+                if (!readByte(v)) return false;
+                entity.count = v;
+            } else if (!skipPayload(itemType)) {
+                return false;
+            }
+        }
+        if (itemType != 0) return false;
+        // Only real dropped-item entities take the ItemEntity path;
+        // item frames also carry an Item compound but spawn differently.
+        entity.item = entity.identifier == "minecraft:item";
+        return true;
+    }
+
+    // Vanilla VillagerData: string "type"/"profession" (registry names),
+    // int "level"/"XP" — unlike JavaStone's int-typed fields.
+    bool readVanillaVillagerData(SavedEntity& entity) {
+        entity.villager = true;
+        std::uint8_t vType = 0;
+        while (readByte(vType) && vType != 0) {
+            std::string vField;
+            if (!readString(vField)) return false;
+            if (vType == 8 && vField == "type") {
+                std::string name;
+                if (!readString(name)) return false;
+                entity.villagerType = villagerTypeFromName(name);
+            } else if (vType == 8 && vField == "profession") {
+                std::string name;
+                if (!readString(name)) return false;
+                entity.villagerProfession = villagerProfessionFromName(name);
+            } else if (vType == 3 && vField == "level") {
+                if (!readInt(entity.villagerLevel)) return false;
+            } else if (vType == 3 && vField == "XP") {
+                if (!readInt(entity.villagerExperience)) return false;
+            } else if (!skipPayload(vType)) {
+                return false;
+            }
+        }
+        return vType == 0;
+    }
+
+    // Java VillagerType registry names -> JavaStone enum values.
+    static int villagerTypeFromName(const std::string& name) {
+        static const std::map<std::string, int> types = {
+            {"minecraft:plains", 0}, {"minecraft:desert", 1},
+            {"minecraft:savanna", 2}, {"minecraft:taiga", 3},
+            {"minecraft:snow", 4}, {"minecraft:jungle", 5},
+            {"minecraft:swamp", 6},
+        };
+        const auto it = types.find(name);
+        return it != types.end() ? it->second : 0;
+    }
+
+    // Java VillagerProfession registry names -> JavaStone enum values.
+    static int villagerProfessionFromName(const std::string& name) {
+        static const std::map<std::string, int> professions = {
+            {"minecraft:none", 0}, {"minecraft:nitwit", 1},
+            {"minecraft:armorer", 2}, {"minecraft:butcher", 3},
+            {"minecraft:cartographer", 4}, {"minecraft:cleric", 5},
+            {"minecraft:farmer", 6}, {"minecraft:fisherman", 7},
+            {"minecraft:fletcher", 8}, {"minecraft:leatherworker", 9},
+            {"minecraft:librarian", 10}, {"minecraft:mason", 11},
+            {"minecraft:shepherd", 12}, {"minecraft:toolsmith", 13},
+            {"minecraft:weaponsmith", 14},
+        };
+        const auto it = professions.find(name);
+        return it != professions.end() ? it->second : 0;
+    }
+
     // Parses chests.dat: root compound with a "Chests" list.
     bool readChestsFile(std::vector<SavedChest>& chests) {
         std::uint8_t type = 0;
@@ -467,6 +620,55 @@ public:
         return type == 0;
     }
 
+    // Parses brewing_stands.dat: root compound with a "BrewingStands"
+    // list of {x,y,z,BrewTime,Fuel,Items}.
+    bool readBrewingFile(std::vector<SavedBrewingStand>& stands) {
+        std::uint8_t type = 0;
+        std::string rootName;
+        if (!readByte(type) || type != 10 || !readString(rootName)) return false;
+        while (readByte(type) && type != 0) {
+            std::string name;
+            if (!readString(name)) return false;
+            if (type == 9 && name == "BrewingStands") {
+                std::uint8_t elementType = 0;
+                std::int32_t length = 0;
+                if (!readByte(elementType) || !readInt(length) ||
+                    elementType != 10 || length < 0 || length > 100000)
+                    return false;
+                for (int i = 0; i < length; ++i) {
+                    SavedBrewingStand stand;
+                    std::uint8_t childType = 0;
+                    while (readByte(childType) && childType != 0) {
+                        std::string field;
+                        if (!readString(field)) return false;
+                        if (childType == 3 && field == "x") {
+                            if (!readInt(stand.x)) return false;
+                        } else if (childType == 3 && field == "y") {
+                            if (!readInt(stand.y)) return false;
+                        } else if (childType == 3 && field == "z") {
+                            if (!readInt(stand.z)) return false;
+                        } else if (childType == 3 && field == "BrewTime") {
+                            if (!readInt(stand.brewTime)) return false;
+                        } else if (childType == 3 && field == "Fuel") {
+                            if (!readInt(stand.fuel)) return false;
+                        } else if (childType == 9 && field == "Items") {
+                            std::vector<SavedChestItem> items;
+                            if (!readChestItems(items)) return false;
+                            stand.items = std::move(items);
+                        } else if (!skipPayload(childType)) {
+                            return false;
+                        }
+                    }
+                    if (childType != 0) return false;
+                    stands.push_back(std::move(stand));
+                }
+            } else if (!skipPayload(type)) {
+                return false;
+            }
+        }
+        return type == 0;
+    }
+
 private:
     bool readChestItems(std::vector<SavedChestItem>& items) {
         std::uint8_t elementType = 0;
@@ -506,6 +708,8 @@ private:
                     if (!readString(item.bookAuthor)) return false;
                 } else if (childType == 3 && field == "bookGeneration") {
                     if (!readInt(item.bookGeneration)) return false;
+                } else if (childType == 8 && field == "potionType") {
+                    if (!readString(item.potionType)) return false;
                 } else if (!skipPayload(childType)) {
                     return false;
                 }
@@ -570,6 +774,8 @@ private:
                     if (!readString(item.bookAuthor)) return false;
                 } else if (childType == 3 && field == "bookGeneration") {
                     if (!readInt(item.bookGeneration)) return false;
+                } else if (childType == 8 && field == "potionType") {
+                    if (!readString(item.potionType)) return false;
                 } else if (!skipPayload(childType)) {
                     return false;
                 }
@@ -1149,6 +1355,10 @@ void writePlayerNbt(NbtWriter& writer, const std::string& playerUuid,
             writer.tag(3, "bookGeneration");
             writer.intValue(item.bookGeneration);
         }
+        if (!item.potionType.empty()) {
+            writer.tag(8, "potionType");
+            writer.string(item.potionType);
+        }
         writer.endCompound();
     }
 }
@@ -1543,6 +1753,9 @@ std::vector<std::uint8_t> writeChestsNbt(const std::vector<SavedChest>& chests) 
             if (item.bookGeneration != 0) {
                 nbt.tag(3, "bookGeneration"); nbt.intValue(item.bookGeneration);
             }
+            if (!item.potionType.empty()) {
+                nbt.tag(8, "potionType"); nbt.string(item.potionType);
+            }
             nbt.endCompound();
         }
         nbt.endCompound();
@@ -1594,6 +1807,60 @@ std::vector<std::uint8_t> writeFurnacesNbt(const std::vector<SavedFurnace>& furn
             }
             if (item.bookGeneration != 0) {
                 nbt.tag(3, "bookGeneration"); nbt.intValue(item.bookGeneration);
+            }
+            if (!item.potionType.empty()) {
+                nbt.tag(8, "potionType"); nbt.string(item.potionType);
+            }
+            nbt.endCompound();
+        }
+        nbt.endCompound();
+    }
+    nbt.endCompound();
+    return nbt.data();
+}
+
+// brewing_stands.dat payload: same shape as furnaces.dat minus the
+// furnace progress fields — {x,y,z,BrewTime,Fuel,Items}.
+std::vector<std::uint8_t> writeBrewingNbt(const std::vector<SavedBrewingStand>& stands) {
+    NbtWriter nbt;
+    nbt.tag(10, "");
+    nbt.tag(9, "BrewingStands");
+    nbt.byte(10);
+    nbt.intValue(static_cast<std::int32_t>(stands.size()));
+    for (const SavedBrewingStand& s : stands) {
+        nbt.tag(3, "x"); nbt.intValue(s.x);
+        nbt.tag(3, "y"); nbt.intValue(s.y);
+        nbt.tag(3, "z"); nbt.intValue(s.z);
+        nbt.tag(3, "BrewTime"); nbt.intValue(s.brewTime);
+        nbt.tag(3, "Fuel"); nbt.intValue(s.fuel);
+        nbt.tag(9, "Items");
+        nbt.byte(10);
+        nbt.intValue(static_cast<std::int32_t>(s.items.size()));
+        for (const SavedChestItem& item : s.items) {
+            nbt.tag(1, "Slot"); nbt.byte(static_cast<std::uint8_t>(item.slot));
+            nbt.tag(3, "item"); nbt.intValue(item.item);
+            nbt.tag(3, "count"); nbt.intValue(item.count);
+            nbt.tag(3, "damage"); nbt.intValue(item.damage);
+            if (!item.customName.empty()) {
+                nbt.tag(8, "customName"); nbt.string(item.customName);
+            }
+            if (!item.enchants.empty()) {
+                nbt.tag(8, "enchants"); nbt.string(item.enchants);
+            }
+            if (!item.bookPages.empty()) {
+                nbt.tag(8, "bookPages"); nbt.string(item.bookPages);
+            }
+            if (!item.bookTitle.empty()) {
+                nbt.tag(8, "bookTitle"); nbt.string(item.bookTitle);
+            }
+            if (!item.bookAuthor.empty()) {
+                nbt.tag(8, "bookAuthor"); nbt.string(item.bookAuthor);
+            }
+            if (item.bookGeneration != 0) {
+                nbt.tag(3, "bookGeneration"); nbt.intValue(item.bookGeneration);
+            }
+            if (!item.potionType.empty()) {
+                nbt.tag(8, "potionType"); nbt.string(item.potionType);
             }
             nbt.endCompound();
         }
@@ -1746,6 +2013,32 @@ std::vector<SavedFurnace> WorldSaveHandler::loadFurnaces(
     return furnaces;
 }
 
+bool WorldSaveHandler::saveBrewingStands(
+        ::world::Dimension dimension,
+        const std::vector<SavedBrewingStand>& stands) {
+    std::lock_guard<std::mutex> lock(ioMutex_);
+    const std::filesystem::path path =
+        dimensionDirectory(worldName_, dimension) / "brewing_stands.dat";
+    return writeCompressedNbt(path, writeBrewingNbt(stands));
+}
+
+std::vector<SavedBrewingStand> WorldSaveHandler::loadBrewingStands(
+        ::world::Dimension dimension) const {
+    std::lock_guard<std::mutex> lock(ioMutex_);
+    std::vector<SavedBrewingStand> stands;
+    const std::filesystem::path path =
+        dimensionDirectory(worldName_, dimension) / "brewing_stands.dat";
+    std::ifstream input(path, std::ios::binary);
+    if (!input) return stands;
+    const std::vector<std::uint8_t> compressed(
+        (std::istreambuf_iterator<char>(input)), std::istreambuf_iterator<char>());
+    std::vector<std::uint8_t> uncompressed;
+    if (!gzipDecompress(compressed, uncompressed)) return stands;
+    NbtReader reader(uncompressed);
+    reader.readBrewingFile(stands);
+    return stands;
+}
+
 std::vector<std::uint8_t> WorldSaveHandler::emptyRegionBytes_;
 
 const std::vector<std::uint8_t>& WorldSaveHandler::regionBytes(
@@ -1779,14 +2072,28 @@ const std::vector<std::uint8_t>& WorldSaveHandler::regionBytes(
 
 bool WorldSaveHandler::loadChunk(network::WorldSnapshot& snapshot, int chunkX, int chunkZ,
                                  ::world::Dimension dimension) const {
+    return loadChunk(snapshot, chunkX, chunkZ, dimension, nullptr);
+}
+
+bool WorldSaveHandler::loadChunk(network::WorldSnapshot& snapshot, int chunkX, int chunkZ,
+                                 ::world::Dimension dimension,
+                                 std::vector<SavedEntity>* entities) const {
     std::lock_guard<std::mutex> lock(ioMutex_);
     const int regionX = floorDiv(chunkX, 32);
     const int regionZ = floorDiv(chunkZ, 32);
     const std::size_t localIndex = static_cast<std::size_t>(chunkX - regionX * 32) +
                                    static_cast<std::size_t>(chunkZ - regionZ * 32) * 32;
     std::vector<std::uint8_t> nbt;
-    return readChunkNbt(regionBytes(regionX, regionZ, dimension), localIndex, nbt) &&
-           ChunkSerializer::deserialize(nbt, chunkX, chunkZ, snapshot);
+    if (!readChunkNbt(regionBytes(regionX, regionZ, dimension), localIndex, nbt) ||
+        !ChunkSerializer::deserialize(nbt, chunkX, chunkZ, snapshot)) {
+        return false;
+    }
+    if (entities) {
+        entities->clear();
+        NbtReader reader(nbt);
+        reader.readChunkEntities(*entities);
+    }
+    return true;
 }
 
 bool WorldSaveHandler::loadOrGenerateChunks(network::WorldSnapshot& snapshot, std::int64_t worldSeed,

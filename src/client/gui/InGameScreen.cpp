@@ -21,6 +21,7 @@
 #include "client/gui/screen/ingame/AnvilScreen.h"
 #include "client/gui/screen/ingame/CraftingScreen.h"
 #include "client/gui/screen/ingame/FurnaceScreen.h"
+#include "client/gui/screen/ingame/BrewingStandScreen.h"
 #include "client/gui/screen/ingame/MerchantScreen.h"
 #include "client/gui/screen/ingame/EnchantScreen.h"
 #include "client/gui/screen/ingame/BookEditScreen.h"
@@ -74,6 +75,7 @@
 #include <sstream>
 #include <string>
 #include <thread>
+#include <chrono>
 
 namespace Client::Gui {
 namespace {
@@ -1065,6 +1067,48 @@ void InGameScreen::tick() {
     }
     passiveAnimals_.erase(std::remove_if(passiveAnimals_.begin(), passiveAnimals_.end(),
         [](const auto& animal) { return !animal || animal->isDead(); }), passiveAnimals_.end());
+    // Dropped items: advance the visual age at client tick rate (20 TPS,
+    // same as Java's entity age — it drives the hover bob and the cube
+    // spin in ItemEntityRenderer), simulate physics locally like Java's
+    // client entity tracker (server position updates below act as
+    // corrections, so items keep falling/settling even when their tracker
+    // updates are out of range — this is what prevents "ghost" items
+    // hanging mid-air), then ease toward the latest server position.
+    for (const auto& item : droppedItems_) {
+        if (!item) continue;
+        item->setItemAge(item->getItemAge() + 1);
+        if (clientWorld_ && !item->isEnderEye() && !item->isThrownProjectile()) {
+            item->tickWithCollision(animalContext.collides,
+                                    animalContext.getSlipperiness);
+            const auto blockId = animalContext.getBlockId(
+                static_cast<int>(std::floor(item->getX())),
+                static_cast<int>(std::floor(item->getY())),
+                static_cast<int>(std::floor(item->getZ())));
+            item->setInWater(block::Blocks::fromRawId(blockId).name.find(
+                                 "water") != std::string::npos);
+        }
+        const auto netIt = itemNetTargets_.find(item->getId());
+        if (netIt != itemNetTargets_.end()) {
+            const auto& target = netIt->second;
+            constexpr double correction = 0.4;
+            item->setPosition(item->getX() + (target.x - item->getX()) * correction,
+                              item->getY() + (target.y - item->getY()) * correction,
+                              item->getZ() + (target.z - item->getZ()) * correction);
+        }
+    }
+    // Drop net targets for items that left the world — build the live-id
+    // set once (a blast can leave hundreds of items; per-target scans are
+    // O(n²) per tick).
+    if (!itemNetTargets_.empty()) {
+        std::unordered_set<std::int32_t> liveItemIds;
+        liveItemIds.reserve(droppedItems_.size() * 2);
+        for (const auto& item : droppedItems_)
+            if (item) liveItemIds.insert(item->getId());
+        for (auto it = itemNetTargets_.begin(); it != itemNetTargets_.end();) {
+            if (liveItemIds.count(it->first)) ++it;
+            else it = itemNetTargets_.erase(it);
+        }
+    }
     tickPhase = "send-movement-packets";
     player_.sendMovementPackets(*integratedClient_);
     // Clip detector: fires once when the player bounding box starts
@@ -1697,6 +1741,21 @@ void InGameScreen::applyEntityPositionUpdates() {
         updates.swap(chunkLoadQueue_->entityPositionUpdates);
     }
     if (!updates.empty()) receivedEntityPositions_ = true;
+    // Item ids live in a dedicated range — a blast can put hundreds of
+    // position packets through here per tick, so resolve them through a
+    // map built once instead of an O(items) scan per packet.
+    std::unordered_map<std::int32_t, entity::ItemEntity*> itemById;
+    bool itemMapBuilt = false;
+    auto findItem = [&](std::int32_t id) -> entity::ItemEntity* {
+        if (!itemMapBuilt) {
+            itemMapBuilt = true;
+            itemById.reserve(droppedItems_.size() * 2);
+            for (const auto& candidate : droppedItems_)
+                if (candidate) itemById[candidate->getId()] = candidate.get();
+        }
+        const auto it = itemById.find(id);
+        return it == itemById.end() ? nullptr : it->second;
+    };
     for (const auto& update : updates) {
         // Remote players share EntityPositionS2CPacket — check first since
         // their ids sit in the same small-integer range as animals.
@@ -1725,10 +1784,20 @@ void InGameScreen::applyEntityPositionUpdates() {
         // position updates out of the item branch, otherwise animalNetTargets_
         // stays empty and the raycast freshness filter rejects every animal.
         if (update.entityId >= 1000000 && update.entityId < 1000000000) {
-            const auto item = std::find_if(droppedItems_.begin(), droppedItems_.end(),
-                [&](const auto& candidate) { return candidate && candidate->getId() == update.entityId; });
-            if (item != droppedItems_.end()) {
-                (*item)->setPosition(update.x, update.y, update.z);
+            if (entity::ItemEntity* item = findItem(update.entityId)) {
+                // Ease toward the server position like animals do — items
+                // fall continuously, so per-tick teleports look steppy.
+                // Genuine teleports (>8 blocks) snap immediately.
+                const double dx = update.x - item->getX();
+                const double dy = update.y - item->getY();
+                const double dz = update.z - item->getZ();
+                if (dx * dx + dy * dy + dz * dz > 64.0) {
+                    item->setPosition(update.x, update.y, update.z);
+                    itemNetTargets_.erase(update.entityId);
+                } else {
+                    auto& target = itemNetTargets_[update.entityId];
+                    target.x = update.x; target.y = update.y; target.z = update.z;
+                }
             }
             continue;
         }
@@ -1818,8 +1887,17 @@ void InGameScreen::applyEntityStatusUpdates() {
     }
     // Java LivingEntity.handleStatus: statuses 2 (generic hurt), 33 (thorns),
     // 36 (drown), 37 (burning) and 44 (sweet berry bush) set hurtTime = 10,
-    // which LivingEntityRenderer turns into the red damage flash.
+    // which LivingEntityRenderer turns into the red damage flash. Status 35
+    // is the totem of undying pop — golden spark burst + used stat.
     for (const auto& update : updates) {
+        if (update.status == 35 &&
+            (update.entityId == ownEntityId_ ||
+             (ownEntityId_ < 0 && update.entityId == player_.getId()))) {
+            spawnTotemParticles(player_.getX(), player_.getY() + 0.9,
+                                player_.getZ());
+            stat::record("used", "minecraft:totem_of_undying");
+            continue;
+        }
         switch (update.status) {
             case 2: case 33: case 36: case 37: case 44: break;
             default: continue;
@@ -1867,6 +1945,84 @@ void InGameScreen::applyExplosionUpdates() {
     for (const auto& update : updates) {
         player_.addVelocity(update.velX, update.velY, update.velZ);
         spawnExplosionParticles(update.x, update.y, update.z, update.radius);
+
+        // Java clients run the same Explosion entity pass on their
+        // tracked copies: dropped items take the damage roll against
+        // their 5 HP (nether_star exempt) and always receive the
+        // knockback. Simulating it locally keeps items from hanging
+        // mid-air as ghosts while server updates are out of range.
+        const double blastRadius = static_cast<double>(update.radius) * 2.0;
+        if (blastRadius <= 0.0) continue;
+        // Exposure raycast through the client snapshot — same math as
+        // the server's, against the same world data. Unsnapshot cells
+        // count as air (exposed), matching an open blast like the End.
+        const auto exposure = [&](double tx, double ty, double tz) {
+            const double ex = tx - update.x;
+            const double ey = ty - update.y;
+            const double ez = tz - update.z;
+            const double dist = std::sqrt(ex * ex + ey * ey + ez * ez);
+            if (dist < 1.0e-4) return 1.0;
+            const int steps = std::max(1, static_cast<int>(std::ceil(dist / 0.25)));
+            for (int i = 1; i < steps; ++i) {
+                const double t = static_cast<double>(i) / steps;
+                const int bx = static_cast<int>(std::floor(update.x + ex * t));
+                const int by = static_cast<int>(std::floor(update.y + ey * t));
+                const int bz = static_cast<int>(std::floor(update.z + ez * t));
+                if (!snapshot_) return 1.0;
+                const int lx = bx - snapshot_->originX;
+                const int lz = bz - snapshot_->originZ;
+                if (lx < 0 || lx >= snapshot_->width ||
+                    lz < 0 || lz >= snapshot_->depth ||
+                    by < snapshot_->minY ||
+                    by >= snapshot_->minY + snapshot_->height) continue;
+                const auto& def = block::Blocks::fromRawId(
+                    snapshot_->getBlock(lx, by, lz));
+                if (def.solid && !def.fluid) return 0.0;
+            }
+            return 1.0;
+        };
+        std::vector<int> deadItemIds;
+        for (const auto& itemPtr : droppedItems_) {
+            if (!itemPtr || itemPtr->isEnderEye() ||
+                itemPtr->isThrownProjectile()) continue;
+            const double ix = itemPtr->getX();
+            const double iy = itemPtr->getY();
+            const double iz = itemPtr->getZ();
+            const double edx = ix - update.x;
+            const double ey = iy - update.y;
+            const double edz = iz - update.z;
+            const double dist = std::sqrt(edx * edx + ey * ey + edz * edz);
+            const double norm = dist / blastRadius;
+            if (norm > 1.0) continue;
+            const double ad = (1.0 - norm) * exposure(ix, iy, iz);
+            if (ad <= 0.0) continue;
+            if (dist > 1.0e-4) {
+                const double inv = 1.0 / dist;
+                itemPtr->setVelocity(
+                    itemPtr->getVelocityX() + edx * inv * ad,
+                    itemPtr->getVelocityY() + ey * inv * ad,
+                    itemPtr->getVelocityZ() + edz * inv * ad);
+            }
+            const int damage = static_cast<int>(
+                ((ad * ad + ad) * 0.5) * 7.0 * blastRadius + 1.0);
+            const auto* itemDef =
+                inventory::ItemRegistry::byId(itemPtr->getItemId());
+            const bool netherStar = itemDef &&
+                itemDef->identifier == "minecraft:nether_star";
+            if (!netherStar)
+                itemPtr->setHealth(itemPtr->getHealth() - damage);
+            if (itemPtr->getHealth() <= 0)
+                deadItemIds.push_back(itemPtr->getId());
+        }
+        if (!deadItemIds.empty()) {
+            droppedItems_.erase(std::remove_if(droppedItems_.begin(),
+                droppedItems_.end(), [&](const auto& item) {
+                    return !item || std::find(deadItemIds.begin(),
+                                              deadItemIds.end(),
+                                              item->getId()) != deadItemIds.end();
+                }), droppedItems_.end());
+            for (const int id : deadItemIds) itemNetTargets_.erase(id);
+        }
     }
 }
 
@@ -1913,6 +2069,27 @@ void InGameScreen::spawnExplosionParticles(double x, double y, double z,
     spawn(1, smokeCount, power * 0.6f, 1.4f, 0.8f, 1.6f, power * 0.3f);
 }
 
+void InGameScreen::spawnTotemParticles(double x, double y, double z) {
+    // Java LivingEntity.handleStatus(35): ~35 ITEM_TOTEM sparkles scattered
+    // around the entity, drifting outward and fading fast.
+    std::uniform_real_distribution<float> unit(0.0f, 1.0f);
+    for (int i = 0; i < 35; ++i) {
+        ExplosionParticleFx p;
+        p.kind = 2;
+        p.x = x + (unit(explosionRng_) - 0.5f) * 0.8f;
+        p.y = y + (unit(explosionRng_) - 0.5f) * 1.2f;
+        p.z = z + (unit(explosionRng_) - 0.5f) * 0.8f;
+        p.vx = (unit(explosionRng_) - 0.5f) * 1.6f;
+        p.vy = unit(explosionRng_) * 1.2f;
+        p.vz = (unit(explosionRng_) - 0.5f) * 1.6f;
+        p.life = 0.4f + unit(explosionRng_) * 0.4f;
+        const float base = 0.08f + unit(explosionRng_) * 0.1f;
+        p.size0 = base;
+        p.size1 = base * 0.4f;
+        explosionParticles_.push_back(p);
+    }
+}
+
 void InGameScreen::updateExplosionParticles() {
     const auto now = std::chrono::steady_clock::now();
     const double dtSec = lastExplosionFxTime_.time_since_epoch().count() == 0
@@ -1925,13 +2102,14 @@ void InGameScreen::updateExplosionParticles() {
             p.age += static_cast<float>(dtSec);
             if (p.age >= p.life) return true;
             const float t = p.age / p.life;
-            // Blast particles decelerate and fall; smoke drifts upward.
-            const double drag = p.kind == 0 ? 2.2 : 0.6;
+            // Blast particles decelerate and fall; smoke drifts upward;
+            // totem sparks decelerate hard and hang briefly.
+            const double drag = p.kind == 0 ? 2.2 : p.kind == 2 ? 3.5 : 0.6;
             p.vx -= p.vx * drag * dtSec;
             p.vy -= p.vy * drag * dtSec;
             p.vz -= p.vz * drag * dtSec;
             if (p.kind == 0) p.vy -= 3.0 * dtSec;
-            else p.vy += 0.6 * dtSec;
+            else if (p.kind == 1) p.vy += 0.6 * dtSec;
             p.x += p.vx * dtSec;
             p.y += p.vy * dtSec;
             p.z += p.vz * dtSec;
@@ -1950,6 +2128,15 @@ void InGameScreen::updateExplosionParticles() {
                 view.g = 0.85f + 0.15f * (1.0f - t);
                 view.b = 0.55f + 0.45f * (1.0f - t);
                 view.a = fade;
+            } else if (p.kind == 2) {
+                // 8-frame spark sheet, golden totem tint, quick fade.
+                const int frame = std::min(7, static_cast<int>(t * 8.0f));
+                view.texture = "minecraft/textures/particle/spark_" +
+                               std::to_string(frame) + ".png";
+                view.r = 1.0f;
+                view.g = 0.75f + 0.25f * (1.0f - t);
+                view.b = 0.2f + 0.3f * (1.0f - t);
+                view.a = 1.0f - t * t;
             } else {
                 // 12-frame smoke sheet, gray, slow fade.
                 const int frame = std::min(11, static_cast<int>(t * 12.0f));
@@ -2114,6 +2301,10 @@ void InGameScreen::applyEntityDespawnUpdates() {
         std::lock_guard<std::mutex> lock(chunkLoadQueue_->mutex);
         ids.swap(chunkLoadQueue_->entityDespawnIds);
     }
+    // Despawn bursts (a settling blast merges hundreds of stacks) would
+    // otherwise scan droppedItems_ once per id — collect into a set and
+    // sweep once.
+    std::unordered_set<std::int32_t> despawnedIds(ids.begin(), ids.end());
     for (const int id : ids) {
         // Java StatType.PICKED_UP fires when an item entity is collected;
         // the server despawns it on pickup. Only count nearby despawns —
@@ -2130,17 +2321,18 @@ void InGameScreen::applyEntityDespawnUpdates() {
             }
         }
         serverSpawnedAnimalIds_.erase(id);
-        passiveAnimals_.erase(std::remove_if(passiveAnimals_.begin(), passiveAnimals_.end(),
-            [&](const auto& animal) { return !animal || animal->getId() == id; }),
-            passiveAnimals_.end());
         animalNetTargets_.erase(id);
+        itemNetTargets_.erase(id);
         pendingEntityVariants_.erase(id);
         remotePlayers_.erase(id);
         pendingEquipment_.erase(id);
-        droppedItems_.erase(std::remove_if(droppedItems_.begin(), droppedItems_.end(),
-            [&](const auto& item) { return !item || item->getId() == id; }),
-            droppedItems_.end());
     }
+    passiveAnimals_.erase(std::remove_if(passiveAnimals_.begin(), passiveAnimals_.end(),
+        [&](const auto& animal) { return !animal || despawnedIds.count(animal->getId()); }),
+        passiveAnimals_.end());
+    droppedItems_.erase(std::remove_if(droppedItems_.begin(), droppedItems_.end(),
+        [&](const auto& item) { return !item || despawnedIds.count(item->getId()); }),
+        droppedItems_.end());
 }
 
 void InGameScreen::applyRemotePlayerSpawns() {
@@ -2351,7 +2543,7 @@ std::string InGameScreen::requestSkinTexture(const std::string& url, const std::
                         (c >= '0' && c <= '9') || safeChars.find(c) != std::string_view::npos;
         if (!ok) return {};
     }
-    const std::filesystem::path dir = std::filesystem::current_path() / "minecraft" / "skins";
+    const std::filesystem::path dir = std::filesystem::current_path() / "javastone" / "skins";
     const std::filesystem::path file = dir / (uuidHex + ".png");
     std::error_code ec;
     if (std::filesystem::exists(file, ec) && std::filesystem::file_size(file, ec) > 64) {
@@ -2431,6 +2623,12 @@ void InGameScreen::applyDroppedItemSpawnUpdates() {
             }
         }
     }
+    // Merge/count updates arrive per stack per tick — resolve through a
+    // map built once instead of an O(items) scan per packet.
+    std::unordered_map<std::int32_t, entity::ItemEntity*> itemById;
+    itemById.reserve(droppedItems_.size() * 2);
+    for (const auto& candidate : droppedItems_)
+        if (candidate) itemById[candidate->getId()] = candidate.get();
     for (const auto& update : updates) {
         if (update.dimension != dimension_) {
             std::lock_guard<std::mutex> lock(chunkLoadQueue_->mutex);
@@ -2438,15 +2636,28 @@ void InGameScreen::applyDroppedItemSpawnUpdates() {
                 chunkLoadQueue_->heldDroppedItemSpawns.push_back(update);
             continue;
         }
-        const auto existing = std::find_if(droppedItems_.begin(), droppedItems_.end(),
-            [&](const auto& item) { return item && item->getId() == update.entityId; });
-        if (existing != droppedItems_.end()) {
-            (*existing)->setCount(update.count);
-            (*existing)->setPosition(update.x, update.y, update.z);
+        const auto existingIt = itemById.find(update.entityId);
+        if (existingIt != itemById.end()) {
+            entity::ItemEntity* existing = existingIt->second;
+            existing->setCount(update.count);
+            // Route position changes through the net target so merge
+            // updates ease like EntityPositionS2CPacket instead of
+            // teleporting every tick.
+            const double dx = update.x - existing->getX();
+            const double dy = update.y - existing->getY();
+            const double dz = update.z - existing->getZ();
+            if (dx * dx + dy * dy + dz * dz > 64.0) {
+                existing->setPosition(update.x, update.y, update.z);
+                itemNetTargets_.erase(update.entityId);
+            } else {
+                auto& target = itemNetTargets_[update.entityId];
+                target.x = update.x; target.y = update.y; target.z = update.z;
+            }
         } else {
             auto item = std::make_shared<entity::ItemEntity>(
                 update.entityId, update.itemId, update.count,
                 update.x, update.y, update.z);
+            itemById[item->getId()] = item.get();
             droppedItems_.push_back(std::move(item));
         }
     }
@@ -2779,6 +2990,7 @@ void InGameScreen::openChestScreen(const ChunkLoadQueue::OpenChestUpdate& update
         chestScreen_.reset();
         furnaceScreen_.reset();
         anvilScreen_.reset();
+        brewingScreen_.reset();
         containerScreen_.reset();
         containerSyncId_ = -1;
         openScreen_(self);
@@ -2853,6 +3065,23 @@ void InGameScreen::openChestScreen(const ChunkLoadQueue::OpenChestUpdate& update
             return;
         }
 
+        // Java Registry.CONTAINER brewing_stand (id 10): 5 container
+        // slots + player inventory, clicks go out as ClickWindow like
+        // the other Java-protocol containers.
+        if (update.containerType == 10) {
+            Client::Gui::Screens::InGame::BrewingStandScreen::BrewingItems items(5);
+            for (int i = 0; i < 5 && i < static_cast<int>(update.items.size()); ++i)
+                items[static_cast<std::size_t>(i)] = update.items[i];
+            auto screen = std::make_shared<Client::Gui::Screens::InGame::BrewingStandScreen>(
+                update.title.empty() ? "Brewing Stand" : update.title,
+                playerInventory_, std::move(items),
+                [](int, const inventory::ItemStack&) {}, onClose,
+                onSlotClick, onDropStack);
+            brewingScreen_ = screen;
+            containerScreen_ = screen;
+            openScreen_(screen);
+            return;
+        }
         auto screen = std::make_shared<Client::Gui::Screens::InGame::ChestScreen>(
             update.title.empty() ? "Chest" : update.title,
             playerInventory_, update.items,
@@ -2955,6 +3184,44 @@ void InGameScreen::openChestScreen(const ChunkLoadQueue::OpenChestUpdate& update
         return;
     }
 
+    // Private protocol brewing stand (Registry.CONTAINER id 10): 5
+    // container slots (ingredient/potions/fuel) write via SetChestSlot;
+    // storage/hotbar go through SetInventorySlot like the furnace.
+    if (update.containerType == 10) {
+        containerSyncId_ = update.syncId;
+        Client::Gui::Screens::InGame::BrewingStandScreen::BrewingItems items(5);
+        for (int i = 0; i < 5 && i < static_cast<int>(update.items.size()); ++i)
+            items[static_cast<std::size_t>(i)] = update.items[i];
+        auto onBrewingSlotChanged = [this](int slot, const inventory::ItemStack& stack) {
+            if (slot < 5) {
+                auto packet = std::make_shared<
+                    network::packet::c2s::play::SetChestSlotC2SPacket>();
+                packet->slot = slot;
+                packet->stack = stack;
+                if (integratedClient_)
+                    integratedClient_->getNetworkHandler()->sendPacket(packet);
+                return;
+            }
+            const int unified = slot < 32 ? 9 + (slot - 5) : slot - 32;
+            auto packet = std::make_shared<
+                network::packet::c2s::play::SetInventorySlotC2SPacket>();
+            packet->slot = unified;
+            packet->stack = stack;
+            if (integratedClient_)
+                integratedClient_->getNetworkHandler()->sendPacket(packet);
+        };
+        auto screen = std::make_shared<Client::Gui::Screens::InGame::BrewingStandScreen>(
+            update.title.empty() ? "Brewing Stand" : update.title,
+            playerInventory_, std::move(items),
+            onBrewingSlotChanged, onClose,
+            Client::Gui::Screens::InGame::AbstractInventoryScreen::SlotClickCallback(),
+            onDropStack);
+        brewingScreen_ = screen;
+        containerScreen_ = screen;
+        openScreen_(screen);
+        return;
+    }
+
     // Chest window indices: 0-26 chest slots -> SetChestSlotC2SPacket;
     // 27-53 player storage / 54-62 hotbar -> unified player index ->
     // SetInventorySlotC2SPacket (same as the inventory screen).
@@ -3019,14 +3286,17 @@ void InGameScreen::applyContainerPropertyUpdates() {
         updates.swap(chunkLoadQueue_->containerPropertyUpdates);
     }
     // Property updates route to whichever container screen is live —
-    // furnace (burn/cook) or anvil (level cost), both keyed by syncId.
+    // furnace (burn/cook), anvil (level cost) or brewing stand
+    // (brewTime/fuel), all keyed by syncId.
     auto furnace = furnaceScreen_.lock();
     auto anvil = anvilScreen_.lock();
-    if (!furnace && !anvil) return;
+    auto brewing = brewingScreen_.lock();
+    if (!furnace && !anvil && !brewing) return;
     for (const auto& update : updates) {
         if (update.syncId != containerSyncId_) continue;
         if (furnace) furnace->setProperty(update.propertyId, update.value);
-        else anvil->setProperty(update.propertyId, update.value);
+        else if (anvil) anvil->setProperty(update.propertyId, update.value);
+        else brewing->setProperty(update.propertyId, update.value);
     }
 }
 
@@ -3041,6 +3311,7 @@ void InGameScreen::applyContainerCloseUpdates() {
     chestScreen_.reset();
     furnaceScreen_.reset();
     anvilScreen_.reset();
+    brewingScreen_.reset();
     containerScreen_.reset();
     containerSyncId_ = -1;
     if (openScreen_) openScreen_(shared_from_this());
@@ -3437,7 +3708,8 @@ void InGameScreen::applyAdvancementUpdates() {
                 entry.def.hasDisplay && entry.def.display.showToast) {
                 inGameHud_->pushAdvancementToast(
                     entry.def.display.icon,
-                    componentToFormatted(entry.def.display.titleJson));
+                    componentToFormatted(entry.def.display.titleJson),
+                    entry.def.display.frame);
             }
         }
     }
@@ -3465,6 +3737,7 @@ void InGameScreen::applyDimensionChange() {
     explosionViews_.clear();
     spawnedAnimalChunks_.clear();
     animalNetTargets_.clear();
+    itemNetTargets_.clear();
     serverSpawnedAnimalIds_.clear();
     pendingEntityVariants_.clear();
     receivedEntityPositions_ = false;
@@ -4668,9 +4941,19 @@ void InGameScreen::openInventoryScreen() {
         // The 2x2 crafting grid is shown on both protocols: Java syncs it
         // through container-0 slot updates, the private protocol through
         // SetCraftingSlot/CraftingResult packets (slots 9-12).
+        Client::Gui::Screens::InGame::InventoryScreen::CraftDoneCallback onCraftDone;
+        if (!remoteJava) {
+            onCraftDone = [this](const std::string& recipeId) {
+                if (recipeId.empty() || !integratedClient_) return;
+                auto packet = std::make_shared<
+                    network::packet::c2s::play::CraftResultC2SPacket>();
+                packet->recipeId = recipeId;
+                integratedClient_->getNetworkHandler()->sendPacket(packet);
+            };
+        }
         openScreen_(std::make_shared<Client::Gui::Screens::InGame::InventoryScreen>(
             playerInventory_, onSlotChanged, onClose, onSlotClick, onDropStack,
-            &playerCraftState_));
+            &playerCraftState_, onCraftDone));
     }
 }
 

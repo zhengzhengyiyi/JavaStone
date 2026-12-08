@@ -921,7 +921,8 @@ void PlayerEntityRenderer::renderFirstPersonHand(const Camera::Matrix4& projecti
     program_->setUniform("hurtFlash", 0.0f);
     program_->setUniformMatrix4("viewProjection", projection.data());
 
-    auto drawVertices = [&](const std::vector<float>& verts, const char* texture) {
+    auto drawVertices = [&](const std::vector<float>& verts, const char* texture,
+                            bool depthTest) {
         if (verts.empty()) return;
         if (!textures_->getTexture(texture)) textures_->loadTexture(texture);
         textures_->bindTexture(texture);
@@ -938,6 +939,8 @@ void PlayerEntityRenderer::renderFirstPersonHand(const Camera::Matrix4& projecti
         glEnableVertexAttribArray(2);
         glVertexAttribPointer(2, 3, GL_FLOAT, GL_FALSE, stride,
                               reinterpret_cast<const void*>(5 * sizeof(float)));
+        if (depthTest) glEnable(GL_DEPTH_TEST);
+        else           glDisable(GL_DEPTH_TEST);
         glEnable(GL_BLEND);
         glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
         glDrawArrays(GL_TRIANGLES, 0, static_cast<GLsizei>(verts.size() / 8));
@@ -945,7 +948,7 @@ void PlayerEntityRenderer::renderFirstPersonHand(const Camera::Matrix4& projecti
         glBindVertexArray(0);
     };
 
-    drawVertices(vertices, "minecraft/textures/entity/steve.png");
+    drawVertices(vertices, "minecraft/textures/entity/steve.png", true);
 
     auto drawHeldItem = [&](int itemId, bool leftHand) {
         const HeldItemTextures texturesFor = heldItemTexturesFor(itemId);
@@ -1024,7 +1027,9 @@ void PlayerEntityRenderer::renderFirstPersonHand(const Camera::Matrix4& projecti
                 appendItemQuad(quad, 0.22f);
             }
             transformItemVertices(quad, 0, total);
-            drawVertices(quad, texturesFor.top.c_str());
+            // Held items draw after the hand with depth testing off so the
+            // fist never occludes them (Java renders item+arm as one pass).
+            drawVertices(quad, texturesFor.top.c_str(), false);
             return;
         }
         if (texturesFor.bed && !texturesFor.model.empty()) {
@@ -1032,7 +1037,7 @@ void PlayerEntityRenderer::renderFirstPersonHand(const Camera::Matrix4& projecti
             appendBlockModelItemVertices(
                 bed, render::BlockModelResolver::forBlock(texturesFor.model));
             transformItemVertices(bed, 0, total);
-            drawVertices(bed, texturesFor.top.c_str());
+            drawVertices(bed, texturesFor.top.c_str(), false);
             return;
         }
         std::vector<float> caps;
@@ -1044,8 +1049,8 @@ void PlayerEntityRenderer::renderFirstPersonHand(const Camera::Matrix4& projecti
         }
         transformItemVertices(caps, 0, total);
         transformItemVertices(sides, 0, total);
-        drawVertices(sides, texturesFor.side.c_str());
-        drawVertices(caps, texturesFor.top.c_str());
+        drawVertices(sides, texturesFor.side.c_str(), false);
+        drawVertices(caps, texturesFor.top.c_str(), false);
     };
 
     if (mainHandItem != 0) drawHeldItem(mainHandItem, false);

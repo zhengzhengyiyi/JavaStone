@@ -108,6 +108,10 @@ ActionResult BucketItem::consumeOrSwap(ItemUsageContext& context,
 
     const int swapId = itemIdFor(swapToIdentifier);
     if (swapId == 0) return ActionResult::FAIL;
+    // Filling (water/lava bucket out) fires the filled_bucket trigger;
+    // emptying back to "minecraft:bucket" does not.
+    if (std::string(swapToIdentifier) != "minecraft:bucket")
+        context.filledBucketItemId = swapId;
 
     // getFilledStack: decrement the held stack; the swapped bucket goes
     // into the inventory (merge or empty slot), or stays in hand when

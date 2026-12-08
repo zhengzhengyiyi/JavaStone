@@ -121,6 +121,34 @@ void AbstractInventoryScreen::syncSlot(int slotIndex) {
 
 void AbstractInventoryScreen::quickMoveSlot(int /*slotIndex*/) {}
 
+bool AbstractInventoryScreen::quickMoveEquipment(int slotIndex) {
+    if (!hasArmorSlots() || slotIndex < 0) return false;
+    const inventory::ItemStack stack = getSlotStack(slotIndex);
+    if (stack.isEmpty()) return false;
+    // Worn armor/offhand shift-clicked -> back into the inventory, like
+    // Java's transferSlot armor/offhand branches (insertItem 9-45).
+    if (slotIndex >= inventory::PlayerInventory::ARMOR_BASE &&
+        slotIndex <= inventory::PlayerInventory::OFFHAND_INDEX) {
+        const auto leftover =
+            moveStackToSlots(stack, 0, inventory::PlayerInventory::ARMOR_BASE);
+        setSlotStack(slotIndex, leftover);
+        syncSlot(slotIndex);
+        return true;
+    }
+    if (slotIndex >= inventory::PlayerInventory::ARMOR_BASE) return false;
+    // Armor piece in the inventory -> its slot, but only when empty —
+    // Java checks !slot.hasStack() before the equipment insert.
+    const int armorIdx = armorSlotForItem(stack.item);
+    if (armorIdx < 0) return false;
+    const int target = inventory::PlayerInventory::ARMOR_BASE + armorIdx;
+    if (!getSlotStack(target).isEmpty()) return false;
+    setSlotStack(target, stack);
+    setSlotStack(slotIndex, inventory::ItemStack());
+    syncSlot(target);
+    syncSlot(slotIndex);
+    return true;
+}
+
 inventory::ItemStack AbstractInventoryScreen::moveStackToSlots(
     inventory::ItemStack stack, int begin, int end) {
     if (stack.isEmpty() || begin >= end) return stack;
@@ -187,22 +215,6 @@ void AbstractInventoryScreen::activateSlot(int viewIndex, int button) {
     }
 
     if (!rightClick) {
-        // Java: clicking an armor item in the inventory equips it, swapping
-        // with whatever is already worn in that slot.
-        if (autoEquipOnClick() && cursorStack_.isEmpty() && !current.isEmpty() && !isArmorSlot) {
-            const int equipSlot = armorSlotForItem(current.item);
-            if (equipSlot >= 0) {
-                const int armorIndex =
-                    inventory::PlayerInventory::ARMOR_BASE + equipSlot;
-                const inventory::ItemStack worn =
-                    getSlotStack(armorIndex);
-                setSlotStack(armorIndex, current);
-                setSlotStack(idx, worn);
-                syncSlot(idx);
-                syncSlot(armorIndex);
-                return;
-            }
-        }
         if (cursorStack_.isEmpty()) {
             if (!current.isEmpty()) {
                 cursorStack_ = current;

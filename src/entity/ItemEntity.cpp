@@ -18,11 +18,15 @@ void ItemEntity::tickWithCollision(
     if (pickupDelay_ > 0 && pickupDelay_ != std::numeric_limits<int>::max()) {
         --pickupDelay_;
     }
-    // Gravity -0.04 every tick (Java skips this only in water, which we
-    // don't simulate for items yet). Terminal clamp kept so the
-    // non-swept collision below can't tunnel through thin floors.
-    velocityY_ -= 0.04;
-    velocityY_ = std::max(velocityY_, -0.5);
+    // Gravity -0.04 every tick in air; in water Java applies buoyancy
+    // (-0.005 effective) — items sink slowly and drift with the current.
+    if (inWater_) {
+        velocityY_ -= 0.005;
+        velocityY_ = std::max(velocityY_, -0.15);
+    } else {
+        velocityY_ -= 0.04;
+        velocityY_ = std::max(velocityY_, -0.5);
+    }
 
     // Java only integrates motion when airborne, moving fast enough, or on
     // a 4-tick cadence — settled items skip the move+drag entirely.
@@ -58,14 +62,16 @@ void ItemEntity::tickWithCollision(
         velocityZ_ = 0.0;
     }
 
-    // Java travel drag: ground friction is the block's slipperiness * 0.98,
-    // air drag is 0.98; on ground Y velocity is flipped * -0.5 (bounce).
+    // Java travel drag: 0.8 in water, ground friction is the block's
+    // slipperiness * 0.98, air drag is 0.98; on ground Y velocity is
+    // flipped * -0.5 (bounce).
     float slipperiness = 0.6f;
     if (getSlipperiness) {
         slipperiness = getSlipperiness(Math::Box(x_ - half, y_ - half, z_ - half,
                                                   x_ + half, y_ + half, z_ + half));
     }
-    const float f = onGround_ ? slipperiness * 0.98f : 0.98f;
+    const float f = inWater_ ? 0.8f
+        : onGround_ ? slipperiness * 0.98f : 0.98f;
     velocityX_ *= f;
     velocityZ_ *= f;
     velocityY_ *= 0.98;
@@ -133,6 +139,52 @@ void ItemEntity::convertEyeToItem() {
     eyeLife_ = 0;
     velocityX_ = velocityY_ = velocityZ_ = 0.0;
     pickupDelay_ = 10;
+}
+
+void ItemEntity::signalThrownPearl(double vx, double vy, double vz) {
+    thrownPearl_ = true;
+    pickupDelay_ = std::numeric_limits<int>::max();
+    setVelocity(vx, vy, vz);
+}
+
+bool ItemEntity::tickThrownPearl(
+        const std::function<bool(const Math::Box&)>& collides) {
+    // Java ThrownEntity.tick: raycast along the velocity before moving;
+    // approximate with a block test at the destination (pearl box is
+    // 0.25x0.25 like Java's ENDER_PEARL entity type).
+    const double nx = x_ + velocityX_;
+    const double ny = y_ + velocityY_;
+    const double nz = z_ + velocityZ_;
+    // Test the destination and the midpoint so fast pearls can't tunnel
+    // through one-block floors (Java raycasts; we approximate).
+    auto boxAt = [](double bx, double by, double bz) {
+        return Math::Box(bx - 0.125, by, bz - 0.125,
+                         bx + 0.125, by + 0.25, bz + 0.125);
+    };
+    if (collides &&
+        (collides(boxAt(nx, ny, nz)) ||
+         collides(boxAt((x_ + nx) * 0.5, (y_ + ny) * 0.5,
+                        (z_ + nz) * 0.5)))) {
+        return true;
+    }
+    x_ = nx; y_ = ny; z_ = nz;
+    onGround_ = false;
+    // Java: velocity *= 0.99 (0.8 in water — not simulated), then
+    // gravity -0.03 subtracted from Y.
+    velocityX_ *= 0.99;
+    velocityY_ = velocityY_ * 0.99 - 0.03;
+    velocityZ_ *= 0.99;
+    return false;
+}
+
+void ItemEntity::signalThrownPotion(double vx, double vy, double vz,
+                                    const std::string& potionType,
+                                    bool lingering) {
+    thrownPotion_ = true;
+    lingeringPotion_ = lingering;
+    potionType_ = potionType;
+    pickupDelay_ = std::numeric_limits<int>::max();
+    setVelocity(vx, vy, vz);
 }
 
 } // namespace entity

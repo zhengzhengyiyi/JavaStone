@@ -35,6 +35,8 @@ struct Recipe {
     std::vector<Ingredient> shapeless;
     int resultItem = 0;
     int resultCount = 1;
+    // Java recipe registry id: "minecraft:" + path relative to recipes/.
+    std::string id;
 };
 
 std::vector<Recipe> g_recipes;
@@ -70,6 +72,7 @@ struct CookingRecipe {
     int resultItem = 0;
     int cookTime = 200;
     float experience = 0.0f;
+    std::string id;
 };
 std::array<std::vector<CookingRecipe>, 4> g_cooking;
 
@@ -281,6 +284,11 @@ void loadRecipes(const std::filesystem::path& dataRoot) {
     std::sort(files.begin(), files.end());
 
     for (const auto& path : files) {
+        // Java recipe id: "minecraft:" + path relative to recipes/.
+        std::string recipeId = "minecraft:" +
+            std::filesystem::relative(path, dir).generic_string();
+        if (recipeId.size() > 5 && recipeId.compare(recipeId.size() - 5, 5, ".json") == 0)
+            recipeId.resize(recipeId.size() - 5);
         loadJsonFile(path, [&](const Texts::JsonValue& json) {
             if (!json.isObject() || !json.contains("type") ||
                 !json.at("type").isString())
@@ -311,11 +319,13 @@ void loadRecipes(const std::filesystem::path& dataRoot) {
                     json.at("experience").isNumber())
                     cooking.experience = static_cast<float>(
                         json.at("experience").asNumber());
+                cooking.id = recipeId;
                 g_cooking[static_cast<std::size_t>(cookIndex)].push_back(
                     std::move(cooking));
                 return;
             }
             Recipe recipe;
+            recipe.id = recipeId;
             if (type == "crafting_shaped") parseShaped(json, recipe);
             else if (type == "crafting_shapeless") parseShapeless(json, recipe);
             else return; // stonecutting / special: other GUIs
@@ -407,6 +417,7 @@ CraftingMatch matchShaped(const Recipe& recipe,
             match.result = inventory::ItemStack(recipe.resultItem,
                                                 recipe.resultCount);
             match.consume = consume;
+            match.recipeId = recipe.id;
             match.valid = true;
             return match;
         }
@@ -469,9 +480,11 @@ CraftingMatch RecipeManager::matchCrafting(
             matched = matchShaped(recipe, grid);
         } else {
             matched.valid = matchShapeless(recipe, grid, matched.consume);
-            if (matched.valid)
+            if (matched.valid) {
                 matched.result = inventory::ItemStack(recipe.resultItem,
                                                       recipe.resultCount);
+                matched.recipeId = recipe.id;
+            }
         }
         if (matched.valid) break;
     }
@@ -502,10 +515,24 @@ RecipeManager::CookingMatch RecipeManager::matchCooking(
         match.result = inventory::ItemStack(recipe.resultItem, 1);
         match.cookTime = recipe.cookTime;
         match.experience = recipe.experience;
+        match.recipeId = recipe.id;
         match.valid = true;
         return match;
     }
     return {};
+}
+
+const std::vector<int>& RecipeManager::itemTagMembers(
+    const std::string& tagName) {
+    ensureLoaded();
+    static const std::vector<int> empty;
+    const std::string name = shortName(tagName);
+    if (name.empty()) return empty;
+    for (const std::string& kind : {"items", "blocks"}) {
+        const auto& ids = expandTagCached(kind + "/" + name);
+        if (!ids.empty()) return ids;
+    }
+    return empty;
 }
 
 } // namespace world

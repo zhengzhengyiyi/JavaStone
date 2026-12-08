@@ -212,7 +212,7 @@ std::string cacheServerIcon(const std::string& favicon) {
         return {};
     }
     const std::filesystem::path dir =
-        std::filesystem::current_path() / "minecraft" / "server_icons";
+        std::filesystem::current_path() / "javastone" / "server_icons";
     std::error_code ec;
     std::filesystem::create_directories(dir, ec);
     // Hash the payload so a changed favicon gets a fresh texture key.

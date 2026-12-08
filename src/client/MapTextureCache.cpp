@@ -40,7 +40,7 @@ void shadeColor(std::uint32_t rgb, int shade, std::uint8_t& r,
 }
 
 std::filesystem::path mapPngPath(int mapId) {
-    return std::filesystem::current_path() / "minecraft" / "maps" /
+    return std::filesystem::current_path() / "javastone" / "maps" /
            ("map_" + std::to_string(mapId) + ".png");
 }
 

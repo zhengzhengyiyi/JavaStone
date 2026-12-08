@@ -55,6 +55,35 @@ struct CommandSource {
     std::function<bool(effect::Id, int amplifier, int durationTicks,
                        std::string& outMessage)> applyStatusEffect;
     std::function<bool(effect::Id)> clearStatusEffect;
+    // /time — the overworld day/night clock. set/add take raw ticks (the
+    // command resolves named presets); values wrap mod 24000. Null on the
+    // client suggestion path.
+    std::function<void(std::int64_t timeOfDay)> setTimeOfDay;
+    std::function<void(std::int64_t delta)> addTimeOfDay;
+    std::function<std::int64_t()> getTimeOfDay;
+    std::function<std::int64_t()> getWorldAge;
+    // /xp — points go through Java addExperience semantics; levels adjust
+    // the level counter directly (addExperience ignores non-positive
+    // amounts). Null on the client suggestion path.
+    std::function<void(float points)> addExperiencePoints;
+    std::function<void(int levels)> addExperienceLevels;
+    std::function<int()> getExperienceLevel;
+    // /seed — the world seed. Null on the client suggestion path.
+    std::function<std::int64_t()> getSeed;
+    // /setblock /fill — world block writes in the player's dimension.
+    // `name` is a block identifier optionally with [prop=val] state
+    // (e.g. "minecraft:oak_stairs[facing=north]"); mode is 0=replace,
+    // 1=destroy (drops loot), 2=keep (air cells only). setBlockAt returns
+    // false when the position is unloaded or keep-mode rejects it;
+    // fillBlocks returns the number of changed cells or -1 on error.
+    // Null on the client suggestion path.
+    std::function<bool(int x, int y, int z, const std::string& name,
+                       int mode)> setBlockAt;
+    std::function<int(int x1, int y1, int z1, int x2, int y2, int z2,
+                      const std::string& name, int mode)> fillBlocks;
+    // /spawnpoint — moves the world respawn point. Null on the client
+    // suggestion path.
+    std::function<void(int x, int y, int z)> setSpawnPoint;
 };
 
 struct CommandResult {

@@ -274,6 +274,139 @@ public:
     BlockTraits traits() const override;
 };
 
+// ---- Redstone component classes ----------------------------------------
+// These carry the powered/facing/level state Java stores in blockstates.
+// All are non-solid except PistonBlock/PistonHeadBlock/FacingBlock
+// (full-cube solids).
+
+// Java: LeverBlock — face=floor|wall|ceiling, facing, powered.
+class LeverBlock : public BlockClass {
+public:
+    const std::vector<std::pair<std::string, std::vector<std::string>>>&
+    properties() const override;
+    Properties rotate(const Properties& props, int quarterTurns) const override;
+    BlockTraits traits() const override;
+};
+
+// Java: WeightedPressurePlateBlock — power=0..15 (entity-count signal).
+class WeightedPressurePlateBlock : public BlockClass {
+public:
+    const std::vector<std::pair<std::string, std::vector<std::string>>>&
+    properties() const override;
+    BlockTraits traits() const override;
+};
+
+// Java: RedstoneWireBlock — power=0..15 plus four connection states
+// (none|side|up) that drive the multipart dust model.
+class WireBlock : public BlockClass {
+public:
+    const std::vector<std::pair<std::string, std::vector<std::string>>>&
+    properties() const override;
+    Properties rotate(const Properties& props, int quarterTurns) const override;
+    BlockTraits traits() const override;
+};
+
+// Java: RepeaterBlock — delay=1..4, facing, locked, powered.
+class RepeaterBlock : public BlockClass {
+public:
+    const std::vector<std::pair<std::string, std::vector<std::string>>>&
+    properties() const override;
+    Properties rotate(const Properties& props, int quarterTurns) const override;
+    BlockTraits traits() const override;
+};
+
+// Java: ComparatorBlock — facing, mode=compare|subtract, powered.
+class ComparatorBlock : public BlockClass {
+public:
+    const std::vector<std::pair<std::string, std::vector<std::string>>>&
+    properties() const override;
+    Properties rotate(const Properties& props, int quarterTurns) const override;
+    BlockTraits traits() const override;
+};
+
+// Java: ObserverBlock — facing, powered (2-tick output pulse).
+class ObserverBlock : public BlockClass {
+public:
+    const std::vector<std::pair<std::string, std::vector<std::string>>>&
+    properties() const override;
+    Properties rotate(const Properties& props, int quarterTurns) const override;
+    BlockTraits traits() const override;
+};
+
+// Java: PistonBlock — facing, extended (sticky_piston shares the class).
+class PistonBlock : public BlockClass {
+public:
+    const std::vector<std::pair<std::string, std::vector<std::string>>>&
+    properties() const override;
+    Properties rotate(const Properties& props, int quarterTurns) const override;
+};
+
+// Java: PistonHeadBlock — facing, short, type=normal|sticky.
+class PistonHeadBlock : public BlockClass {
+public:
+    const std::vector<std::pair<std::string, std::vector<std::string>>>&
+    properties() const override;
+    Properties rotate(const Properties& props, int quarterTurns) const override;
+};
+
+// Java: RedstoneTorchBlock — lit=true|false (floor variant).
+class RedstoneTorchBlock : public BlockClass {
+public:
+    const std::vector<std::pair<std::string, std::vector<std::string>>>&
+    properties() const override;
+    BlockTraits traits() const override;
+};
+
+// Java: WallTorchBlock (redstone variant) — facing + lit.
+class RedstoneWallTorchBlock : public BlockClass {
+public:
+    const std::vector<std::pair<std::string, std::vector<std::string>>>&
+    properties() const override;
+    Properties rotate(const Properties& props, int quarterTurns) const override;
+    BlockTraits traits() const override;
+};
+
+// Java: blocks with a single lit=true|false state (redstone_lamp).
+class LitBlock : public BlockClass {
+public:
+    const std::vector<std::pair<std::string, std::vector<std::string>>>&
+    properties() const override;
+};
+
+// Java: DaylightDetectorBlock — inverted=true|false.
+class DaylightDetectorBlock : public BlockClass {
+public:
+    const std::vector<std::pair<std::string, std::vector<std::string>>>&
+    properties() const override;
+};
+
+// Java: TripWireBlock — attached + four direction booleans.
+class TripwireBlock : public BlockClass {
+public:
+    const std::vector<std::pair<std::string, std::vector<std::string>>>&
+    properties() const override;
+    Properties rotate(const Properties& props, int quarterTurns) const override;
+    BlockTraits traits() const override;
+};
+
+// Java: TripWireHookBlock — attached, facing, powered.
+class TripwireHookBlock : public BlockClass {
+public:
+    const std::vector<std::pair<std::string, std::vector<std::string>>>&
+    properties() const override;
+    Properties rotate(const Properties& props, int quarterTurns) const override;
+    BlockTraits traits() const override;
+};
+
+// Java: HorizontalFacingBlock for solid full-cube blocks (dispenser,
+// dropper, hopper) — facing only, opaque collision.
+class FacingBlock : public BlockClass {
+public:
+    const std::vector<std::pair<std::string, std::vector<std::string>>>&
+    properties() const override;
+    Properties rotate(const Properties& props, int quarterTurns) const override;
+};
+
 // ---- Factory ----------------------------------------------------------
 
 // Returns the BlockClass for a namespaced block name

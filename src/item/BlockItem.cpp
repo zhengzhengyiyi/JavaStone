@@ -126,6 +126,9 @@ ActionResult BlockItem::useOnBlock(ItemUsageContext& context) {
             else *context.stack = inventory::ItemStack();
             if (context.notifyStackChanged) context.notifyStackChanged();
         }
+        context.placedX = placePos.getX();
+        context.placedY = placePos.getY();
+        context.placedZ = placePos.getZ();
         return ActionResult::SUCCESS;
     }
 
@@ -164,6 +167,9 @@ ActionResult BlockItem::useOnBlock(ItemUsageContext& context) {
         }
         if (context.notifyStackChanged) context.notifyStackChanged();
     }
+    context.placedX = placePos.getX();
+    context.placedY = placePos.getY();
+    context.placedZ = placePos.getZ();
     return ActionResult::SUCCESS;
 }
 

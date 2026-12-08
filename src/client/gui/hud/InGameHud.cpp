@@ -7,11 +7,14 @@
 #include "block/Blocks.h"
 #include "inventory/ItemRegistry.h"
 #include "item/Item.h"
+#include "util/text/TranslationStorage.h"
 
 #include <algorithm>
 #include <cctype>
 #include <chrono>
 #include <cmath>
+#include <sstream>
+#include <vector>
 
 namespace Client::Gui::Hud {
 namespace {
@@ -265,42 +268,103 @@ void InGameHud::renderScoreboardSidebar(const DrawContext& context,
 }
 
 void InGameHud::pushAdvancementToast(const inventory::ItemStack& icon,
-                                     const std::string& title) {
-    // Java ToastManager: toasts queue and each lives ~5s before fading.
+                                     const std::string& title, int frame) {
+    // Java ToastManager: toasts queue (max 5 visible) and each lives
+    // ~5s before sliding out.
     constexpr std::size_t kMaxQueued = 5;
     if (advancementToasts_.size() >= kMaxQueued) advancementToasts_.pop_front();
-    advancementToasts_.push_back({icon, title, nowMs()});
+    advancementToasts_.push_back({icon, title, frame, nowMs()});
 }
 
 void InGameHud::renderAdvancementToasts(const DrawContext& context,
                                         int screenWidth, int screenHeight) {
     if (advancementToasts_.empty() || !context.text || !context.textWidth ||
-        !context.fill) return;
+        !context.image) return;
 
-    constexpr std::int64_t kLifetimeMs = 5000;
+    // Java AdvancementToast: 160x32 widget from textures/gui/toasts.png
+    // (region 0,0,160,32), icon at (8,8), header "advancements.toast.<frame>"
+    // at (30,7) in the frame color, title at (30,18). Rendered at 2x to
+    // match this HUD's scale -> 320x64.
+    constexpr std::int64_t kShowMs = 5000;
+    constexpr std::int64_t kSlideMs = 600;
     constexpr int kScale = 2;
-    constexpr int kPad = 6;
-    constexpr int kRowH = 26;
+    constexpr int kToastW = 160 * kScale;
+    constexpr int kToastH = 32 * kScale;
+    constexpr int kPitch = kToastH + 2 * kScale;
     const std::int64_t now = nowMs();
+    static const char* const kFrameNames[] = {"task", "challenge", "goal"};
 
     int slot = 0;
     for (auto it = advancementToasts_.begin(); it != advancementToasts_.end();) {
         const std::int64_t age = now - it->startMs;
-        if (age >= kLifetimeMs) {
+        if (age >= kShowMs + kSlideMs) {
             it = advancementToasts_.erase(it);
             continue;
         }
-        // Measure the title to size the toast like Java's text width.
-        const int textW = context.textWidth(it->title, kScale);
-        const int toastW = kPad * 2 + 18 + 4 + textW;
-        const int toastX = screenWidth - toastW - 8;
-        const int toastY = 6 + slot * (kRowH + 2);
-        context.fill(toastX, toastY, toastW, kRowH, 0xA0000000u);
-        context.fill(toastX, toastY, 1, kRowH, 0xFF804040u);
+        // Java Entry.getDissapearProgress: slide in over the first 600ms,
+        // hold, then slide back out over the last 600ms.
+        int slide = 0; // px the toast is pushed off-screen to the right
+        if (age < kSlideMs) {
+            slide = static_cast<int>(
+                (kSlideMs - age) * kToastW / kSlideMs);
+        } else if (age >= kShowMs) {
+            slide = static_cast<int>(
+                (age - kShowMs) * kToastW / kSlideMs);
+        }
+        const int toastX = screenWidth - kToastW - slide;
+        const int toastY = 4 + slot * kPitch;
+        context.image("minecraft/textures/gui/toasts.png",
+                      toastX, toastY, kToastW, kToastH,
+                      0, 0, 160, 32,
+                      256, 256,
+                      0xffffffffu);
+
+        const int frame = it->frame >= 0 && it->frame <= 2 ? it->frame : 0;
+        // Java: CHALLENGE header is 0xFF88FF, everything else 0xFFFF00.
+        const unsigned int headerColor =
+            frame == 1 ? 0xffff88ffu : 0xffffff00u;
+        const std::string header = Texts::I18n::translate(
+            std::string("advancements.toast.") + kFrameNames[frame]);
+        context.text(header, toastX + 30 * kScale, toastY + 7 * kScale,
+                     headerColor, false, kScale);
+
+        // Java wraps the title to 125px (native) — wrap at 240px here.
+        std::vector<std::string> lines;
+        {
+            std::string word, cur;
+            const auto flush = [&]() {
+                if (!cur.empty()) { lines.push_back(cur); cur.clear(); }
+            };
+            std::istringstream in(it->title);
+            while (in >> word) {
+                const std::string cand =
+                    cur.empty() ? word : cur + " " + word;
+                if (!cur.empty() &&
+                    context.textWidth(cand, kScale) > 240) {
+                    flush();
+                    cur = word;
+                } else {
+                    cur = cand;
+                }
+            }
+            flush();
+            if (lines.empty()) lines.push_back(it->title);
+        }
+        // Single-line titles sit at y=18; multi-line blocks center
+        // vertically like Java's l = 16 - size*fontHeight/2 layout.
+        const int lineH = 9 * kScale;
+        int ty = lines.size() == 1
+            ? toastY + 18 * kScale
+            : toastY + (kToastH - static_cast<int>(lines.size()) * lineH) / 2;
+        for (const auto& line : lines) {
+            context.text(line, toastX + 30 * kScale, ty,
+                         0xffffffffu, false, kScale);
+            ty += lineH;
+        }
+
         Client::Gui::Screens::InGame::AbstractInventoryScreen::drawItemIcon(
-            context, it->icon, toastX + kPad, toastY + (kRowH - 18) / 2, 18);
-        context.text(it->title, toastX + kPad + 18 + 4, toastY + (kRowH - 9 * kScale) / 2,
-                     0xFFFFFFFFu, false, kScale);
+            context, it->icon, toastX + 8 * kScale, toastY + 8 * kScale,
+            16 * kScale);
         ++slot;
         ++it;
     }

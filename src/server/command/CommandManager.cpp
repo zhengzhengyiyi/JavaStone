@@ -2,6 +2,13 @@
 #include "server/command/ClearCommand.h"
 #include "server/command/EffectCommand.h"
 #include "server/command/SummonCommand.h"
+#include "server/command/TimeCommand.h"
+#include "server/command/XpCommand.h"
+#include "server/command/SeedCommand.h"
+#include "server/command/SetBlockCommand.h"
+#include "server/command/FillCommand.h"
+#include "server/command/SpawnPointCommand.h"
+#include "server/command/ChatCommands.h"
 #include "util/Logger.h"
 
 #include <algorithm>
@@ -83,6 +90,83 @@ void CommandManager::init() {
         },
         [](const std::string& command, int cursorPos, const CommandSource& source) {
             return EffectCommand::suggest(command, cursorPos, source);
+        }});
+    commands.push_back({"time", {}, "Changes or queries the world time",
+        [](const CommandSource& source, const std::vector<std::string>& arguments) {
+            return TimeCommand::execute(source, arguments);
+        },
+        [](const std::string& command, int cursorPos, const CommandSource& source) {
+            return TimeCommand::suggest(command, cursorPos, source);
+        }});
+    commands.push_back({"xp", {"experience"}, "Adds experience points or levels",
+        [](const CommandSource& source, const std::vector<std::string>& arguments) {
+            return XpCommand::execute(source, arguments);
+        },
+        [](const std::string& command, int cursorPos, const CommandSource& source) {
+            return XpCommand::suggest(command, cursorPos, source);
+        }});
+    commands.push_back({"seed", {}, "Prints the world seed",
+        [](const CommandSource& source, const std::vector<std::string>& arguments) {
+            return SeedCommand::execute(source, arguments);
+        },
+        [](const std::string& command, int cursorPos, const CommandSource& source) {
+            return SeedCommand::suggest(command, cursorPos, source);
+        }});
+    commands.push_back({"setblock", {}, "Places a single block",
+        [](const CommandSource& source, const std::vector<std::string>& arguments) {
+            return SetBlockCommand::execute(source, arguments);
+        },
+        [](const std::string& command, int cursorPos, const CommandSource& source) {
+            return SetBlockCommand::suggest(command, cursorPos, source);
+        }});
+    commands.push_back({"fill", {}, "Fills a region with a block",
+        [](const CommandSource& source, const std::vector<std::string>& arguments) {
+            return FillCommand::execute(source, arguments);
+        },
+        [](const std::string& command, int cursorPos, const CommandSource& source) {
+            return FillCommand::suggest(command, cursorPos, source);
+        }});
+    commands.push_back({"spawnpoint", {}, "Sets the world respawn point",
+        [](const CommandSource& source, const std::vector<std::string>& arguments) {
+            return SpawnPointCommand::execute(source, arguments);
+        },
+        [](const std::string& command, int cursorPos, const CommandSource& source) {
+            return SpawnPointCommand::suggest(command, cursorPos, source);
+        }});
+    commands.push_back({"me", {}, "Displays an action message",
+        [](const CommandSource& source, const std::vector<std::string>& arguments) {
+            return MeCommand::execute(source, arguments);
+        },
+        [](const std::string& command, int cursorPos, const CommandSource& source) {
+            return MeCommand::suggest(command, cursorPos, source);
+        }});
+    commands.push_back({"say", {}, "Broadcasts a message",
+        [](const CommandSource& source, const std::vector<std::string>& arguments) {
+            return SayCommand::execute(source, arguments);
+        },
+        [](const std::string& command, int cursorPos, const CommandSource& source) {
+            return SayCommand::suggest(command, cursorPos, source);
+        }});
+    commands.push_back({"list", {}, "Lists online players",
+        [](const CommandSource& source, const std::vector<std::string>& arguments) {
+            return ListCommand::execute(source, arguments);
+        },
+        [](const std::string& command, int cursorPos, const CommandSource& source) {
+            return ListCommand::suggest(command, cursorPos, source);
+        }});
+    commands.push_back({"help", {"?"}, "Lists all commands",
+        [](const CommandSource& source, const std::vector<std::string>& arguments) {
+            return HelpCommand::execute(source, arguments);
+        },
+        [](const std::string& command, int cursorPos, const CommandSource& source) {
+            return HelpCommand::suggest(command, cursorPos, source);
+        }});
+    commands.push_back({"msg", {"tell", "w"}, "Sends a private message",
+        [](const CommandSource& source, const std::vector<std::string>& arguments) {
+            return MsgCommand::execute(source, arguments);
+        },
+        [](const std::string& command, int cursorPos, const CommandSource& source) {
+            return MsgCommand::suggest(command, cursorPos, source);
         }});
 }
 

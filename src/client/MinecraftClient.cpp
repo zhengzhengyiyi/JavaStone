@@ -1,4 +1,5 @@
 #include "client/MinecraftClient.h"
+#include "util/JavastonePak.h"
 #include "util/Logger.h"
 #include "client/IntegratedClient.h"
 #include "block/Blocks.h"
@@ -20,6 +21,7 @@
 #include "world/ChunkDistance.h"
 #include "world/LootTables.h"
 #include "world/RecipeManager.h"
+#include "server/advancement/AdvancementManager.h"
 #include "world/WorldSaveHandler.h"
 #include "world/gen/BiomeRegistry.h"
 #include "world/ChunkSerializer.h"
@@ -225,7 +227,7 @@ MinecraftClient::MinecraftClient(MainArguments arguments)
     gameOptions_.load();
 
     // Mirror logs into <gameDir>/minecraft/logs/javastone.log.
-    util::Logger::setLogFile(arguments_.gameDirectory / "minecraft" / "logs" / "javastone.log");
+    util::Logger::setLogFile(util::javastoneDir(arguments_.gameDirectory) / "logs" / "javastone.log");
 
     // Keep the offline-mode name stable: prefer a value persisted in
     // options.txt, otherwise persist the generated default once.
@@ -260,7 +262,11 @@ void MinecraftClient::run() {
 	Render::Renderer renderer;
 
 	initialize();
-	const std::filesystem::path assetRoot = arguments_.assetsDirectory.value_or(arguments_.gameDirectory / "assets");
+	const auto jsDir = util::javastoneDir(arguments_.gameDirectory);
+	std::filesystem::path assetRoot;
+	if (arguments_.assetsDirectory) assetRoot = *arguments_.assetsDirectory;
+	else if (std::filesystem::exists(jsDir / "assets")) assetRoot = jsDir / "assets";
+	else assetRoot = arguments_.gameDirectory / "assets";
 	assetRoot_ = assetRoot;
 
 	// The splash screen and its task monitor go up before any loading work
@@ -313,6 +319,9 @@ void MinecraftClient::run() {
 		});
 		runTask("Indexing recipes", [&] {
 			world::RecipeManager::initialize(assetRoot);
+		});
+		runTask("Loading advancements", [&] {
+			server::advancement::AdvancementManager::initialize(assetRoot);
 		});
 		runTask("Loading language", [&] {
 			translationStorage_ = std::make_shared<Texts::TranslationStorage>();
@@ -502,9 +511,9 @@ void MinecraftClient::run() {
 
 void MinecraftClient::initialize() {
 	// Ensure minecraft directory exists
-	const std::filesystem::path minecraftDir = arguments_.gameDirectory / "minecraft";
-	if (!std::filesystem::exists(minecraftDir)) {
-		std::filesystem::create_directories(minecraftDir);
+	const std::filesystem::path jsDir = util::javastoneDir(arguments_.gameDirectory);
+	if (!std::filesystem::exists(jsDir)) {
+		std::filesystem::create_directories(jsDir);
 	}
 	
 	// Don't create splash screen here - do it after renderer is initialized
@@ -695,7 +704,7 @@ void MinecraftClient::showTitleScreen(Render::Window& window) {
 					});
 				}
 				,
-				arguments_.gameDirectory / "minecraft" / "saves"
+				util::javastoneDir(arguments_.gameDirectory) / "saves"
 			);
 			singleplayerScreen->setSelf(singleplayerScreen);
 			openScreen(singleplayerScreen);
@@ -765,7 +774,7 @@ void MinecraftClient::showInGameScreen(Render::Window& window,
 	const std::string saveName = !saveId.empty() ? saveId : worldName.empty() ? "World" : worldName;
 	std::string levelName = worldName.empty() ? saveName : worldName;
 	std::string selectedGameMode = gameMode;
-	const std::filesystem::path worldDir = arguments_.gameDirectory / "minecraft" / "saves" / saveName;
+	const std::filesystem::path worldDir = util::javastoneDir(arguments_.gameDirectory) / "saves" / saveName;
 	auto saveHandler = std::make_shared<world::WorldSaveHandler>(worldDir.string(), nullptr, nullptr);
 	world::SavedWorldMetadata savedWorld;
 	const bool hasWorldMetadata = saveHandler->loadWorldMetadata(savedWorld);

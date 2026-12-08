@@ -11,6 +11,8 @@
 #include "network/packet/PlayerMoveC2SPacket.h"
 #include "network/packet/PlayerPositionLookS2CPacket.h"
 #include "network/packet/RequestChunksC2SPacket.h"
+#include "network/packet/AdvancementPackets.h"
+#include "network/packet/AdvancementTabC2SPacket.h"
 
 // Additional packets for multiplayer (following Java structure)
 #include "network/packet/SpawnEntityS2CPacket.h"
@@ -30,6 +32,8 @@
 #include "network/packet/ClientCommandC2SPacket.h"
 #include "network/packet/ContainerPropertyUpdateS2CPacket.h"
 #include "network/packet/ContainerSlotUpdateS2CPacket.h"
+#include "network/packet/EntityStatusS2CPacket.h"
+#include "network/packet/ExplosionS2CPacket.h"
 #include "network/packet/GameStateChangeS2CPacket.h"
 #include "network/packet/PlayerInteractEntityC2SPacket.h"
 #include "network/packet/EntityDamageS2CPacket.h"
@@ -437,8 +441,14 @@ void initializePacketRegistry() {
     // registry.registerPacket(NetworkState::PLAY, NetworkSide::CLIENTBOUND, 0x18, [] { return std::make_unique<packet::s2c::play::CustomPayloadS2CPacket>(); });
     // registry.registerPacket(NetworkState::PLAY, NetworkSide::CLIENTBOUND, 0x19, [] { return std::make_unique<packet::s2c::play::PlaySoundIdS2CPacket>(); });
     // registry.registerPacket(NetworkState::PLAY, NetworkSide::CLIENTBOUND, 0x1A, [] { return std::make_unique<packet::s2c::play::DisconnectS2CPacket>(); });
-    // registry.registerPacket(NetworkState::PLAY, NetworkSide::CLIENTBOUND, 0x1B, [] { return std::make_unique<packet::s2c::play::EntityStatusS2CPacket>(); });
-    // registry.registerPacket(NetworkState::PLAY, NetworkSide::CLIENTBOUND, 0x1C, [] { return std::make_unique<packet::s2c::play::ExplosionS2CPacket>(); });
+    registry.registerPacket(NetworkState::PLAY, NetworkSide::CLIENTBOUND, 0x1B,
+        []() -> std::unique_ptr<Packet> {
+            return std::make_unique<packet::s2c::play::EntityStatusS2CPacket>();
+        });
+    registry.registerPacket(NetworkState::PLAY, NetworkSide::CLIENTBOUND, 0x1C,
+        []() -> std::unique_ptr<Packet> {
+            return std::make_unique<packet::s2c::play::ExplosionS2CPacket>();
+        });
     // registry.registerPacket(NetworkState::PLAY, NetworkSide::CLIENTBOUND, 0x1D, [] { return std::make_unique<packet::s2c::play::UnloadChunkS2CPacket>(); });
     // registry.registerPacket(NetworkState::PLAY, NetworkSide::CLIENTBOUND, 0x1E, [] { return std::make_unique<packet::s2c::play::GameStateChangeS2CPacket>(); });
     // registry.registerPacket(NetworkState::PLAY, NetworkSide::CLIENTBOUND, 0x1F, [] { return std::make_unique<packet::s2c::play::OpenHorseContainerS2CPacket>(); });
@@ -470,7 +480,7 @@ void initializePacketRegistry() {
     // registry.registerPacket(NetworkState::PLAY, NetworkSide::CLIENTBOUND, 0x39, [] { return std::make_unique<packet::s2c::play::ResourcePackSendS2CPacket>(); });
     // registry.registerPacket(NetworkState::PLAY, NetworkSide::CLIENTBOUND, 0x3A, [] { return std::make_unique<packet::s2c::play::PlayerRespawnS2CPacket>(); });
     // registry.registerPacket(NetworkState::PLAY, NetworkSide::CLIENTBOUND, 0x3B, [] { return std::make_unique<packet::s2c::play::EntitySetHeadYawS2CPacket>(); });
-    // registry.registerPacket(NetworkState::PLAY, NetworkSide::CLIENTBOUND, 0x3C, [] { return std::make_unique<packet::s2c::play::SelectAdvancementTabS2CPacket>(); });
+    registry.registerPacket(NetworkState::PLAY, NetworkSide::CLIENTBOUND, 0x3C, [] { return std::make_unique<packet::s2c::play::SelectAdvancementTabS2CPacket>(); });
     // registry.registerPacket(NetworkState::PLAY, NetworkSide::CLIENTBOUND, 0x3D, [] { return std::make_unique<packet::s2c::play::WorldBorderS2CPacket>(); });
     // registry.registerPacket(NetworkState::PLAY, NetworkSide::CLIENTBOUND, 0x3E, [] { return std::make_unique<packet::s2c::play::SetCameraEntityS2CPacket>(); });
     // registry.registerPacket(NetworkState::PLAY, NetworkSide::CLIENTBOUND, 0x3F, [] { return std::make_unique<packet::s2c::play::HeldItemChangeS2CPacket>(); });
@@ -497,7 +507,7 @@ void initializePacketRegistry() {
     // registry.registerPacket(NetworkState::PLAY, NetworkSide::CLIENTBOUND, 0x54, [] { return std::make_unique<packet::s2c::play::TagQueryResponseS2CPacket>(); });
     // registry.registerPacket(NetworkState::PLAY, NetworkSide::CLIENTBOUND, 0x55, [] { return std::make_unique<packet::s2c::play::ItemPickupAnimationS2CPacket>(); });
     // registry.registerPacket(NetworkState::PLAY, NetworkSide::CLIENTBOUND, 0x56, [] { return std::make_unique<packet::s2c::play::EntityPositionS2CPacket>(); });
-    // registry.registerPacket(NetworkState::PLAY, NetworkSide::CLIENTBOUND, 0x57, [] { return std::make_unique<packet::s2c::play::AdvancementUpdateS2CPacket>(); });
+    registry.registerPacket(NetworkState::PLAY, NetworkSide::CLIENTBOUND, 0x57, [] { return std::make_unique<packet::s2c::play::AdvancementsS2CPacket>(); });
     // registry.registerPacket(NetworkState::PLAY, NetworkSide::CLIENTBOUND, 0x58, [] { return std::make_unique<packet::s2c::play::EntityAttributesS2CPacket>(); });
     // registry.registerPacket(NetworkState::PLAY, NetworkSide::CLIENTBOUND, 0x59, [] { return std::make_unique<packet::s2c::play::EntityStatusEffectS2CPacket>(); });
     // registry.registerPacket(NetworkState::PLAY, NetworkSide::CLIENTBOUND, 0x5A, [] { return std::make_unique<packet::s2c::play::SynchronizeRecipesS2CPacket>(); });
@@ -537,7 +547,7 @@ void initializePacketRegistry() {
     // registry.registerPacket(NetworkState::PLAY, NetworkSide::SERVERBOUND, 0x1D, [] { return std::make_unique<packet::c2s::play::RecipeBookDataC2SPacket>(); });
     // registry.registerPacket(NetworkState::PLAY, NetworkSide::SERVERBOUND, 0x1E, [] { return std::make_unique<packet::c2s::play::RenameItemC2SPacket>(); });
     // registry.registerPacket(NetworkState::PLAY, NetworkSide::SERVERBOUND, 0x1F, [] { return std::make_unique<packet::c2s::play::ResourcePackStatusC2SPacket>(); });
-    // registry.registerPacket(NetworkState::PLAY, NetworkSide::SERVERBOUND, 0x20, [] { return std::make_unique<packet::c2s::play::AdvancementTabC2SPacket>(); });
+    registry.registerPacket(NetworkState::PLAY, NetworkSide::SERVERBOUND, 0x20, [] { return std::make_unique<packet::c2s::play::AdvancementTabC2SPacket>(); });
     // registry.registerPacket(NetworkState::PLAY, NetworkSide::SERVERBOUND, 0x21, [] { return std::make_unique<packet::c2s::play::SelectVillagerTradeC2SPacket>(); });
     // registry.registerPacket(NetworkState::PLAY, NetworkSide::SERVERBOUND, 0x22, [] { return std::make_unique<packet::c2s::play::UpdateBeaconC2SPacket>(); });
     // registry.registerPacket(NetworkState::PLAY, NetworkSide::SERVERBOUND, 0x23, [] { return std::make_unique<packet::c2s::play::UpdateSelectedSlotC2SPacket>(); });

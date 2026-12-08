@@ -143,7 +143,7 @@ private:
     bool portalPlaneBounds(int px, int py, int pz, char axis,
                            PortalPlaneBounds& out);
     // Java AreaHelper.isValid: every interior cell is still portal and the
-    // one-block border is obsidian on all four sides plus corners.
+    // one-block border is obsidian on all four sides (corners optional).
     bool portalPlaneIntact(int px, int py, int pz, char axis);
     void clearPortalPlane(const PortalPlaneBounds& bounds, char axis);
     // Fluid tick engine — port of net.minecraft.fluid.BaseFluid /
@@ -174,6 +174,12 @@ private:
         }
     };
 
+public:
+    // Positions written via setBlock since the last drain (redstone
+    // engine notifications). Safe to call from any thread.
+    std::vector<FluidPos> drainRedstoneNotifies();
+private:
+
     std::int64_t seed_;
     ::world::Dimension dimension_ = ::world::Dimension::Overworld;
     DiskChunkLoader diskChunkLoader_;
@@ -199,6 +205,12 @@ private:
     // Block mutations awaiting client sync (fluid flow, reactions, ...).
     std::mutex blockChangeMutex_;
     std::vector<BlockChange> pendingBlockChanges_;
+
+    // Positions changed via setBlock, drained once per tick by the
+    // integrated server for the redstone engine (engine callbacks must
+    // not run under chunksMutex_).
+    std::mutex redstoneNotifyMutex_;
+    std::vector<FluidPos> pendingRedstoneNotifies_;
 
     // Fire positions pending burn-out.
     struct FirePos {

@@ -17,7 +17,7 @@ struct AdvancementDisplayData {
     std::string titleJson;
     std::string descriptionJson;
     inventory::ItemStack icon;
-    std::int32_t frame = 0;          // 0 task, 1 challenge, 2 goal
+    std::int32_t frame = 0;          // Java AdvancementFrame: 0 task, 1 challenge, 2 goal
     bool hasBackground = false;      // flags bit0
     bool showToast = false;          // flags bit1
     bool hidden = false;             // flags bit2

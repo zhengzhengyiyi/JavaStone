@@ -301,7 +301,12 @@ void ClientPlayerEntity::tickMovement(const ClientWorld& world) {
     velocity_.x += inputX * acceleration;
     velocity_.z += inputZ * acceleration;
     if (creative_ && creativeFlying_) {
-        velocity_.y = ((jumpDown_ ? 1.0 : 0.0) - (sneakDown_ ? 1.0 : 0.0)) * 0.25;
+        // Java flying travel eases velocity toward the input-driven
+        // speed instead of overwriting it — knockback/explosion impulses
+        // must survive or creative flyers would be explosion-proof.
+        const double flyY =
+            ((jumpDown_ ? 1.0 : 0.0) - (sneakDown_ ? 1.0 : 0.0)) * 0.25;
+        velocity_.y += (flyY - velocity_.y) * 0.4;
     }
     Math::Vec3d movementVelocity = velocity_;
     if (sneakDown_ && (onGround_ || world.hasSupport(getBoundingBox()))) {

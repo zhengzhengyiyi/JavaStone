@@ -161,5 +161,107 @@ double OctavePerlinNoiseSampler::sample(double x, double y, double z,
     return result;
 }
 
+// ============================================================
+// SimplexNoiseSampler
+// ============================================================
+
+namespace {
+// Java SimplexNoiseSampler.gradients
+constexpr int kSimplexGradients[16][3] = {
+    {1, 1, 0}, {-1, 1, 0}, {1, -1, 0}, {-1, -1, 0},
+    {1, 0, 1}, {-1, 0, 1}, {1, 0, -1}, {-1, 0, -1},
+    {0, 1, 1}, {0, -1, 1}, {0, 1, -1}, {0, -1, -1},
+    {1, 1, 0}, {0, -1, 1}, {-1, 1, 0}, {0, -1, -1}
+};
+constexpr double kSqrt3 = 1.7320508075688772;   // Math.sqrt(3.0)
+constexpr double kSkew2D  = 0.5 * (kSqrt3 - 1.0);
+constexpr double kUnskew2D = (3.0 - kSqrt3) / 6.0;
+
+inline double simplexDot(const int* g, double x, double y, double z) {
+    return static_cast<double>(g[0]) * x + static_cast<double>(g[1]) * y +
+           static_cast<double>(g[2]) * z;
+}
+} // namespace
+
+SimplexNoiseSampler::SimplexNoiseSampler(Random& random) {
+    originX = random.nextDouble() * 256.0;
+    originY = random.nextDouble() * 256.0;
+    originZ = random.nextDouble() * 256.0;
+    for (int i = 0; i < 256; ++i) permutations_[i] = i;
+    for (int i = 0; i < 256; ++i) {
+        const int j = random.nextInt(256 - i);
+        const int k = permutations_[i];
+        permutations_[i] = permutations_[j + i];
+        permutations_[j + i] = k;
+    }
+    // Java keeps a 512-entry array: permutations[i+256] = permutations[i].
+    for (int i = 0; i < 256; ++i) permutations_[i + 256] = permutations_[i];
+}
+
+double SimplexNoiseSampler::sample(double x, double y) const {
+    const double d = (x + y) * kSkew2D;
+    const int i = jfloor(x + d);
+    const int j = jfloor(y + d);
+    const double e = static_cast<double>(i + j) * kUnskew2D;
+    const double fx = static_cast<double>(i) - e;   // Java f
+    const double gx = static_cast<double>(j) - e;   // Java g
+    const double h = x - fx;
+    const double k = y - gx;
+    int l, m;
+    if (h > k) { l = 1; m = 0; } else { l = 0; m = 1; }
+    const double n = h - static_cast<double>(l) + kUnskew2D;
+    const double o = k - static_cast<double>(m) + kUnskew2D;
+    const double p = h - 1.0 + 2.0 * kUnskew2D;
+    const double q = k - 1.0 + 2.0 * kUnskew2D;
+    const int r = i & 0xFF;
+    const int s = j & 0xFF;
+    const int t = getGradient(r + getGradient(s)) % 12;
+    const int u = getGradient(r + l + getGradient(s + m)) % 12;
+    const int v = getGradient(r + 1 + getGradient(s + 1)) % 12;
+
+    auto grad = [&](int hash, double gx_, double gy_, double d_) -> double {
+        double e_ = d_ - gx_ * gx_ - gy_ * gy_;   // z = 0
+        if (e_ < 0.0) return 0.0;
+        e_ *= e_;
+        return e_ * e_ * simplexDot(kSimplexGradients[hash], gx_, gy_, 0.0);
+    };
+    const double w  = grad(t, h, k, 0.5);
+    const double z  = grad(u, n, o, 0.5);
+    const double aa = grad(v, p, q, 0.5);
+    return 70.0 * (w + z + aa);
+}
+
+// ============================================================
+// OctaveSimplexNoiseSampler
+// ============================================================
+
+OctaveSimplexNoiseSampler::OctaveSimplexNoiseSampler(Random& random, int octaveCount)
+    : octaveCount_(octaveCount) {
+    octaveSamplers_.reserve(octaveCount);
+    for (int i = 0; i < octaveCount; ++i)
+        octaveSamplers_.push_back(new SimplexNoiseSampler(random));
+}
+
+OctaveSimplexNoiseSampler::~OctaveSimplexNoiseSampler() {
+    for (auto* p : octaveSamplers_) delete p;
+}
+
+double OctaveSimplexNoiseSampler::sample(double x, double y, bool bl) const {
+    double d = 0.0;
+    double e = 1.0;
+    for (int i = 0; i < octaveCount_; ++i) {
+        const SimplexNoiseSampler* s = octaveSamplers_[i];
+        d += s->sample(x * e + (bl ? s->originX : 0.0),
+                       y * e + (bl ? s->originY : 0.0)) / e;
+        e /= 2.0;
+    }
+    return d;
+}
+
+double OctaveSimplexNoiseSampler::sample(double x, double y, double z, double w) const {
+    (void)z; (void)w;
+    return sample(x, y, true) * 0.55;
+}
+
 } // namespace noise
 } // namespace util

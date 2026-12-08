@@ -132,7 +132,9 @@ bool FlintAndSteelItem::tryIgnitePortal(ItemUsageContext& context) {
             const int w = u1 - u0 + 1, h = v1 - v0 + 1;
             if (w < 2 || h < 3 || w > 21 || h > 21) continue;
 
-            // Frame check: obsidian lines all four edges plus the corners.
+            // Frame check: obsidian lines all four edges. The four corner
+            // cells are NOT required — a minimal 2x3 portal needs only the
+            // 10 non-corner frame blocks.
             bool framed = true;
             for (int v = v0; v <= v1 && framed; ++v) {
                 if (!frameAt(u0 - 1, v) || !frameAt(u1 + 1, v)) framed = false;
@@ -140,10 +142,6 @@ bool FlintAndSteelItem::tryIgnitePortal(ItemUsageContext& context) {
             for (int u = u0; u <= u1 && framed; ++u) {
                 if (!frameAt(u, v0 - 1) || !frameAt(u, v1 + 1)) framed = false;
             }
-            if (framed &&
-                (!frameAt(u0 - 1, v0 - 1) || !frameAt(u0 - 1, v1 + 1) ||
-                 !frameAt(u1 + 1, v0 - 1) || !frameAt(u1 + 1, v1 + 1)))
-                framed = false;
             if (!framed) continue;
 
             // Light it: fill the interior with portal blocks. Java's

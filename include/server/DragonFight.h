@@ -223,8 +223,12 @@ private:
     // Current phase target (Java Phase.getTarget).
     Math::Vec3d target_{};
     bool hasTarget_ = false;
-    // Smoothed velocity for kinematic flight (blocks/tick).
+    // Java velocity vector (blocks/tick) — integrated with the same
+    // thrust/drag model as EnderDragonEntity.tickMovement so flight
+    // speeds match vanilla (cruise, strafe, charge, landing).
     Math::Vec3d velocity_{};
+    // Java field_20865: yaw steering momentum, persists across phases.
+    float yawMomentum_ = 0.0f;
 
     // Orbit flip flags (Java field_7044 holding / field_7058 strafe).
     bool orbitFlipHolding_ = false;

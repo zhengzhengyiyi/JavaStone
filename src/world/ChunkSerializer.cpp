@@ -3,6 +3,9 @@
 #include "block/Blocks.h"
 #include "util/Random.h"
 #include "util/noise/NoiseSampler.h"
+#include "world/gen/BiomeLayers.h"
+#include "world/gen/feature/FeatureWorld.h"
+#include "world/gen/feature/VanillaFeatures.h"
 #include "world/Heightmap.h"
 #include "world/gen/BiomeRegistry.h"
 #include "world/structure/StructureManager.h"
@@ -83,45 +86,62 @@ static const std::array<float, 25> BIOME_WEIGHTS = [](){
 // ============================================================
 // Terrain noise sampler bundle.
 //
-// Replicates the exact seeding sequence used by generateBlockVolume:
-//   Random(seed) → 4 biome OPNs(2)
-//   Random(seed) → consume(2620) → depthSampler(16) → noiseA(16)
-//                → noiseB(16) → noiseC(8) → surfDepth(4)
+// Java seeding sequence (SurfaceChunkGenerator + OverworldChunkGenerator
+// constructors share one ChunkRandom(worldSeed)):
+//   Random(seed) → noiseA(16) → noiseB(16) → noiseC(8) → surfDepth(4, simplex)
+//   → consume(2620) → depthSampler(16)
 // Shared with terrainSurfaceY so structure anchors sample the same
 // deterministic terrain field regardless of which chunk generates.
 // ============================================================
 struct TerrainSamplers {
-    Random biomeRng;
+    // Java SurfaceChunkGenerator ctor seeds, in order, from
+    // ChunkRandom(worldSeed): field_16574(16), field_16581(16),
+    // field_16575(8), surfaceDepthNoise = OctaveSimplexNoiseSampler(4)
+    // (useSimplexNoise=true for the Overworld).
+    // OverworldChunkGenerator ctor then does random.consume(2620) and
+    // creates noiseSampler = OctavePerlinNoiseSampler(16) LAST — that is
+    // depthSampler, used only by computeNoiseRange's sampleNoise.
     Random terrainRng;
-    OPN tN, rN, cN, eN;
-    OPN depthSampler, noiseA, noiseB, noiseC, surfDepth;
+    OPN noiseA, noiseB, noiseC;
+    util::noise::OctaveSimplexNoiseSampler surfDepth;
+    OPN depthSampler;
 
     explicit TerrainSamplers(std::int64_t seed)
-        : biomeRng(seed),
-          terrainRng(preparedTerrainRandom(seed)),
-          tN(biomeRng, 2), rN(biomeRng, 2), cN(biomeRng, 2), eN(biomeRng, 2),
-          depthSampler(terrainRng, 16),
+        : terrainRng(seed),
           noiseA(terrainRng, 16), noiseB(terrainRng, 16),
-          noiseC(terrainRng, 8), surfDepth(terrainRng, 4) {}
+          noiseC(terrainRng, 8), surfDepth(terrainRng, 4),
+          depthSampler(makeDepthSampler(terrainRng)) {}
 
-    static Random preparedTerrainRandom(std::int64_t seed) {
-        Random r(seed);
-        for (int i = 0; i < 2620; ++i) r.next(1);
-        return r;
+    static OPN makeDepthSampler(Random& r) {
+        for (int i = 0; i < 2620; ++i) r.next(1);   // Java random.consume(2620)
+        return OPN(r, 16);
     }
 };
 
 // ============================================================
-// Biome lookup  (at block-scale coordinates)
+// Biome lookup — Java 1.14.4 VanillaLayeredBiomeSource.
+// Two samplers like Java's BiomeLayerSampler[0]/[1]:
+//   noiseGen — getBiomeForNoiseGen, sampled at noise-column coords
+//              (feeds OverworldChunkGenerator.computeNoiseRange depths)
+//   cell     — getBiome (CellScaleLayer), sampled at block coords
+//              (feeds surface, decorations, trees, biome array)
+// Values are Java Registry.BIOME raw ids; unknown ids fall back to
+// Biomes.DEFAULT (= ocean, id 0) like BiomeLayerSampler.getBiome.
 // ============================================================
-const gen::BiomeDefinition& biomeAt(
-        OPN& tN, OPN& rN, OPN& cN, OPN& eN, int wx, int wz) {
-    const double t = tN.sample(wx*0.004, 0.0,  wz*0.004);
-    const double r = rN.sample(wx*0.004, 8.0,  wz*0.004);
-    const double c = cN.sample(wx*0.0025,16.0, wz*0.0025);
-    const double e = eN.sample(wx*0.008, 32.0, wz*0.008);
-    const std::uint32_t v = static_cast<std::uint32_t>(wx*73428767 ^ wz*912367);
-    return gen::BiomeRegistry::selectOverworld(t, r, c, e, v);
+// Java Registry.BIOME.get(id): exact raw-id match; unknown ids fall back
+// to Biomes.DEFAULT (= ocean, id 0) — no low-byte truncation.
+const gen::BiomeDefinition& biomeDefForId(int id) {
+    for (const auto& b : gen::BiomeRegistry::all())
+        if (b.id == id) return b;
+    return gen::BiomeRegistry::fromRawId(0);
+}
+
+const gen::BiomeDefinition& biomeAtNoiseGen(std::int64_t seed, int x, int z) {
+    return biomeDefForId(gen::layeredBiomes(seed).noiseGen(x, z));
+}
+
+const gen::BiomeDefinition& biomeAtCell(std::int64_t seed, int x, int z) {
+    return biomeDefForId(gen::layeredBiomes(seed).cell(x, z));
 }
 
 // ============================================================
@@ -145,16 +165,16 @@ static double computeNoiseFalloff(double depth, double scale, int y) {
 struct NoiseRange { double depth; double scale; };
 
 static NoiseRange computeNoiseRange(
-        OPN& tN, OPN& rN, OPN& cN, OPN& eN, OPN& depthSampler,
+        std::int64_t seed, OPN& depthSampler,
         int noiseX, int noiseZ) {
     float wScale = 0, wDepth = 0, wTotal = 0;
     const float centerDepth =
-        biomeAt(tN, rN, cN, eN, noiseX*HRES, noiseZ*HRES).baseHeight;
+        biomeAtNoiseGen(seed, noiseX, noiseZ).baseHeight;
 
     for (int k = -2; k <= 2; ++k) {
         for (int l = -2; l <= 2; ++l) {
             const gen::BiomeDefinition& b =
-                biomeAt(tN, rN, cN, eN, (noiseX+k)*HRES, (noiseZ+l)*HRES);
+                biomeAtNoiseGen(seed, noiseX + k, noiseZ + l);
             float m = b.baseHeight;
             float n = b.heightVariation;
             float o = BIOME_WEIGHTS[(k+2)+(l+2)*5] / (m + 2.0f);
@@ -222,9 +242,9 @@ static double sampleNoise3D(OPN& noiseA, OPN& noiseB, OPN& selector,
 // ============================================================
 static void sampleNoiseColumn(std::vector<double>& buf, int x, int z,
                                OPN& noiseA, OPN& noiseB, OPN& selector,
-                               OPN& tN, OPN& rN, OPN& cN, OPN& eN, OPN& depthS) {
+                               std::int64_t seed, OPN& depthS) {
     auto tnr0 = std::chrono::steady_clock::now();
-    const NoiseRange nr = computeNoiseRange(tN, rN, cN, eN, depthS, x, z);
+    const NoiseRange nr = computeNoiseRange(seed, depthS, x, z);
     if (g_profileChunks) g_profNoiseRangeUs += std::chrono::duration_cast<
         std::chrono::microseconds>(std::chrono::steady_clock::now() - tnr0).count();
     const double depth = nr.depth;
@@ -735,7 +755,6 @@ TCfg treeCfg(const std::string& n) {
 }
 
 void placeTrees(BlockVol& blocks,
-                OPN& tN, OPN& rN, OPN& cN, OPN& eN,
                 const std::vector<int>& floorMap,
                 int originX, int originZ, int W, int D, int minY, int H,
                 std::int64_t seed) {
@@ -764,9 +783,9 @@ void placeTrees(BlockVol& blocks,
             const int cwx = cx * CHUNK;
             const int cwz = cz * CHUNK;
 
-            // Biome at chunk centre
+            // Biome at chunk centre (Java biome array = cell-scaled sampler)
             const gen::BiomeDefinition& cb =
-                biomeAt(tN, rN, cN, eN, cwx + CHUNK/2, cwz + CHUNK/2);
+                biomeAtCell(seed, cwx + CHUNK/2, cwz + CHUNK/2);
             const TCfg cfg = treeCfg(cb.name);
             if (cfg.min == 0 && cfg.extra == 0) continue;
 
@@ -821,101 +840,10 @@ void placeTrees(BlockVol& blocks,
 // (nextInt(nextInt(range)+1) like the carvers), and compact random-walk
 // veins that only replace stone. Seeded per fixed 16x16 chunk exactly
 // like placeTrees so results are snapshot-independent.
-struct OCfg { int count; int size; int minY; int maxY; const char* name; };
-
-const OCfg kOres[] = {
-    {20, 17,   0, 128, "minecraft:coal_ore"},
-    {20,  9,   0,  64, "minecraft:iron_ore"},
-    { 2,  9,   0,  32, "minecraft:gold_ore"},
-    { 4,  8,   0,  15, "minecraft:redstone_ore"},
-    { 1,  8,   0,  16, "minecraft:diamond_ore"},
-    { 1,  7,   0,  32, "minecraft:lapis_ore"},
-    // addMineables: dirt/gravel/granite/diorite/andesite blobs.
-    {10, 33,   0, 256, "minecraft:dirt"},
-    { 8, 33,   0, 256, "minecraft:gravel"},
-    {10, 33,   0,  80, "minecraft:granite"},
-    {10, 33,   0,  80, "minecraft:diorite"},
-    {10, 33,   0,  80, "minecraft:andesite"},
-};
-
-void placeOreVein(BlockVol& blocks, Random& rng,
-                  int cx, int cy, int cz, int size,
-                  int originX, int originZ, int W, int D, int minY, int H,
-                  std::uint16_t oreId) {
-    int wx = cx, wy = cy, wz = cz;
-    const int radius = std::max(2, size / 3);
-    const int radius2 = radius * radius;
-    for (int i = 0; i < size; ++i) {
-        // Random walk, pulled back toward the centre so the vein stays
-        // a compact blob instead of a long tunnel.
-        wx += rng.nextInt(3) - 1;
-        wy += rng.nextInt(3) - 1;
-        wz += rng.nextInt(3) - 1;
-        const int dx = wx - cx, dy = wy - cy, dz = wz - cz;
-        if (dx*dx + dy*dy + dz*dz > radius2) {
-            if (dx) wx -= (dx > 0 ? 1 : -1);
-            if (dy) wy -= (dy > 0 ? 1 : -1);
-            if (dz) wz -= (dz > 0 ? 1 : -1);
-        }
-        if (wy < minY || wy >= minY + H) continue;
-        const int lx = wx - originX;
-        const int lz = wz - originZ;
-        if (lx < 0 || lx >= W || lz < 0 || lz >= D) continue;
-        const std::size_t idx =
-            (static_cast<std::size_t>(wy - minY) * D + lz) * W + lx;
-        if (static_cast<block::BlockId>(blocks[idx]) == block::BlockId::STONE)
-            blocks[idx] = oreId;
-    }
-}
-
-void placeOres(BlockVol& blocks,
-               int originX, int originZ, int W, int D, int minY, int H,
-               std::int64_t seed) {
-    constexpr int CHUNK = 16;
-    auto floorDiv = [](int v, int d) {
-        const int q = v / d;
-        return (v % d != 0 && (v < 0) != (d < 0)) ? q - 1 : q;
-    };
-    const int chunkX0 = floorDiv(originX, CHUNK);
-    const int chunkZ0 = floorDiv(originZ, CHUNK);
-    const int chunkX1 = floorDiv(originX + W - 1, CHUNK);
-    const int chunkZ1 = floorDiv(originZ + D - 1, CHUNK);
-
-    // Resolve ore ids once.
-    std::uint16_t oreIds[sizeof(kOres) / sizeof(kOres[0])] = {};
-    for (std::size_t i = 0; i < sizeof(kOres) / sizeof(kOres[0]); ++i)
-        oreIds[i] = blockIdOf(kOres[i].name);
-
-    for (int cx = chunkX0; cx <= chunkX1; ++cx) {
-        for (int cz = chunkZ0; cz <= chunkZ1; ++cz) {
-            const int cwx = cx * CHUNK;
-            const int cwz = cz * CHUNK;
-            // Same per-chunk seed formula as placeTrees (Java ChunkRandom).
-            Random rng(seed
-                + static_cast<std::int64_t>(cx) * 341873128712LL
-                + static_cast<std::int64_t>(cz) * 132897987541LL);
-
-            for (std::size_t o = 0; o < sizeof(kOres) / sizeof(kOres[0]); ++o) {
-                const OCfg& cfg = kOres[o];
-                if (oreIds[o] == 0) continue;
-                for (int a = 0; a < cfg.count; ++a) {
-                    const int vx = cwx + rng.nextInt(CHUNK);
-                    const int vz = cwz + rng.nextInt(CHUNK);
-                    const int yr = cfg.maxY - cfg.minY;
-                    const int vy = cfg.minY +
-                        (yr > 0 ? rng.nextInt(rng.nextInt(yr) + 1) : 0);
-                    placeOreVein(blocks, rng, vx, vy, vz, cfg.size,
-                                 originX, originZ, W, D, minY, H, oreIds[o]);
-                }
-            }
-        }
-    }
-}
-
 // ---- Decoration pass -----------------------------------------------------
 // Port of Java's DefaultBiomeFeatures VEGETAL_DECORATION + SPRINGS + DISKS
 // features. Per-chunk attempt counts mirror the Java decorator configs;
-// positions are seeded per fixed 16x16 chunk like placeTrees/placeOres so
+// positions are seeded per fixed 16x16 chunk like placeTrees so
 // results are snapshot-independent. Chunk-centre biome selects the feature
 // set (same approximation placeTrees already uses).
 
@@ -1139,7 +1067,6 @@ inline std::uint16_t pickFlower(Random& rng, const std::string& biomeName) {
 }
 
 void placeDecorations(BlockVol& blocks,
-                      OPN& tN, OPN& rN, OPN& cN, OPN& eN,
                       const std::vector<int>& worldSurf,
                       const std::vector<int>& oceanFloor,
                       int originX, int originZ, int W, int D,
@@ -1197,7 +1124,7 @@ void placeDecorations(BlockVol& blocks,
                 + static_cast<std::int64_t>(0x9E3779B97F4A7C15ULL));
 
             const std::string& bname =
-                biomeAt(tN, rN, cN, eN, cwx + CHUNK / 2, cwz + CHUNK / 2).name;
+                biomeAtCell(seed, cwx + CHUNK / 2, cwz + CHUNK / 2).name;
             const DecorCfg cfg = decorCfg(bname);
 
             // -- Feature.SPRING_FEATURE (water 50, lava 20 attempts) --
@@ -1231,101 +1158,10 @@ void placeDecorations(BlockVol& blocks,
                 set(lx, wy, lz, lava ? gD.lava : gD.water);
             }
 
-            // -- Feature.LAKE_LAVA (Java LavaLakeFeature) --
-            // Rare buried blob of lava source blocks inside caves. Kept well
-            // below the surface heightmap so it stays underground and only
-            // seeps into cave systems, like Java's lava lakes.
-            if (gD.lava && rng.nextInt(24) == 0) {
-                const int wx = cwx + rng.nextInt(CHUNK);
-                const int wz = cwz + rng.nextInt(CHUNK);
-                const int wy = 8 + rng.nextInt(32);   // y 8..39
-                const int lx = wx - originX, lz = wz - originZ;
-                if (lx >= 0 && lx < W && lz >= 0 && lz < D &&
-                    wy + 8 < Heightmap::getSurface(worldSurf, lx, lz, W)) {
-                    const std::uint16_t center = at(lx, wy, lz);
-                    if (center == 0 || isStoneFamily(center) || isGrassGround(center)) {
-                        const double rx = 3.0 + rng.nextInt(3);
-                        const double ry = 2.0 + rng.nextInt(3);
-                        const double rz = 3.0 + rng.nextInt(3);
-                        const int x0 = static_cast<int>(std::floor(rx));
-                        const int y0 = static_cast<int>(std::floor(ry));
-                        const int z0 = static_cast<int>(std::floor(rz));
-                        for (int dy = -y0; dy <= y0; ++dy) {
-                            for (int dz = -z0; dz <= z0; ++dz) {
-                                for (int dx = -x0; dx <= x0; ++dx) {
-                                    const double nx = dx / rx, ny = dy / ry,
-                                                 nz = dz / rz;
-                                    if (nx * nx + ny * ny + nz * nz > 1.0) continue;
-                                    const std::uint16_t cur =
-                                        at(lx + dx, wy + dy, lz + dz);
-                                    if (cur != 0 && !isStoneFamily(cur) &&
-                                        !isGrassGround(cur)) continue;
-                                    set(lx + dx, wy + dy, lz + dz, gD.lava);
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-
-            // -- Feature.DISK (sand 3, clay 1, gravel 1 per chunk) --
-            // Only where dirt/grass meets water (beaches, shores, lake
-            // edges), like Java's disk target blocks.
-            const std::pair<std::uint16_t, int> disks[] = {
-                {blockIdOf("minecraft:sand"), 3},
-                {blockIdOf("minecraft:clay"), 1},
-                {blockIdOf("minecraft:gravel"), 1}};
-            for (const auto& [diskId, attempts] : disks) {
-                if (!diskId) continue;
-                for (int a = 0; a < attempts; ++a) {
-                    const int wx = cwx + rng.nextInt(CHUNK);
-                    const int wz = cwz + rng.nextInt(CHUNK);
-                    const int lx = wx - originX, lz = wz - originZ;
-                    if (lx < 0 || lx >= W || lz < 0 || lz >= D) continue;
-                    const int surf =
-                        Heightmap::getSurface(oceanFloor, lx, lz, W);
-                    if (surf < minY || surf + 1 >= minY + H) continue;
-                    const std::uint16_t ground = at(lx, surf, lz);
-                    if (!isGrassGround(ground)) continue;
-                    // Require water within Chebyshev 3 at surface level,
-                    // or a column below sea level (underwater shelf).
-                    bool nearWater = surf < SEA_LEVEL;
-                    for (int dx = -3; !nearWater && dx <= 3; ++dx)
-                        for (int dz = -3; !nearWater && dz <= 3; ++dz) {
-                            const int nx = lx + dx, nz = lz + dz;
-                            if (nx < 0 || nx >= W || nz < 0 || nz >= D) continue;
-                            const int ns = Heightmap::getSurface(
-                                worldSurf, nx, nz, W);
-                            for (int yy = ns - 1; yy <= ns + 1; ++yy)
-                                if (at(nx, yy, nz) == gD.water) {
-                                    nearWater = true; break;
-                                }
-                        }
-                    if (!nearWater) continue;
-                    const int radius = diskId == blockIdOf("minecraft:clay") ? 3 : 4;
-                    const int halfH = diskId == blockIdOf("minecraft:clay") ? 1 : 2;
-                    for (int dx = -radius; dx <= radius; ++dx)
-                        for (int dz = -radius; dz <= radius; ++dz)
-                            for (int dy = 0; dy <= halfH; ++dy) {
-                                if (dx*dx + dz*dz > radius*radius) continue;
-                                // Thinner disk near the rim, like Java's
-                                // flattened-ellipsoid disk shape.
-                                if (dx*dx + dz*dz + dy*dy*4 > radius*radius + halfH*halfH*4)
-                                    continue;
-                                const std::uint16_t cur =
-                                    at(lx+dx, surf-dy, lz+dz);
-                                const block::BlockId cb =
-                                    static_cast<block::BlockId>(cur);
-                                if (cb == block::BlockId::DIRT ||
-                                    cb == block::BlockId::GRASS_BLOCK ||
-                                    cb == block::BlockId::SAND ||
-                                    cb == block::BlockId::CLAY ||
-                                    cb == block::BlockId::GRAVEL ||
-                                    cb == block::BlockId::RED_SAND)
-                                    set(lx+dx, surf-dy, lz+dz, diskId);
-                            }
-                }
-            }
+            // NOTE: lakes, ores and disks are placed by the vanilla
+            // feature pass (generateVanillaFeatures) — the old custom
+            // LAKE_LAVA blob and DISK sections were removed to avoid
+            // double placement.
 
             // -- Vegetation (VEGETAL_DECORATION) --
             auto tryGroundPlant = [&](int attempts, int kind) {
@@ -1551,16 +1387,101 @@ void placeDecorations(BlockVol& blocks,
 
 std::vector<std::uint8_t> ChunkSerializer::generateBiomeMap(
         std::int64_t seed, int originX, int originZ, int W, int D) {
-    Random rng(seed);
-    OPN tN(rng, 2); OPN rN(rng, 2);
-    OPN cN(rng, 2); OPN eN(rng, 2);
     std::vector<std::uint8_t> bm(static_cast<std::size_t>(W)*D, 1);
     for (int z=0;z<D;++z)
         for (int x=0;x<W;++x)
             bm[static_cast<std::size_t>(z)*W+x]=
-                biomeAt(tN,rN,cN,eN,originX+x,originZ+z).id;
+                biomeAtCell(seed, originX+x, originZ+z).id;
     return bm;
 }
+
+// ============================================================
+// FeatureWorld adapter — exposes the chunk's block volume to the
+// vanilla Decorator/Feature pipeline (the FeatureWorld contract).
+// Coordinates are world-space; accesses outside the volume read as
+// air and writes are dropped (Java's per-chunk decoration bounds).
+// ============================================================
+class VolumeFeatureWorld final : public gen::feature::FeatureWorld {
+public:
+    VolumeFeatureWorld(std::vector<std::uint16_t>& blocks,
+                       int W, int D, int minY, int H,
+                       int originX, int originZ, std::int64_t seed,
+                       const std::vector<int>& worldSurface,
+                       const std::vector<int>& oceanFloor)
+        : blocks_(blocks), W_(W), D_(D), minY_(minY), H_(H),
+          originX_(originX), originZ_(originZ), seed_(seed) {
+        maps_[0] = worldSurface;
+        maps_[1] = oceanFloor;
+        maps_[2] = Heightmap::build(blocks_, W_, D_, H_, minY_,
+                                  Heightmap::Type::MOTION_BLOCKING);
+        maps_[3] = Heightmap::build(blocks_, W_, D_, H_, minY_,
+                                  Heightmap::Type::MOTION_BLOCKING_NO_LEAVES);
+    }
+
+    std::uint16_t getBlock(int x, int y, int z) const override {
+        const int lx = x - originX_, lz = z - originZ_;
+        if (lx < 0 || lx >= W_ || lz < 0 || lz >= D_ ||
+            y < minY_ || y >= minY_ + H_) return 0;
+        return blocks_[(static_cast<std::size_t>(y - minY_) * D_ + lz) * W_ + lx];
+    }
+
+    void setBlock(int x, int y, int z, std::uint16_t blockId) override {
+        const int lx = x - originX_, lz = z - originZ_;
+        if (lx < 0 || lx >= W_ || lz < 0 || lz >= D_ ||
+            y < minY_ || y >= minY_ + H_) return;
+        blocks_[(static_cast<std::size_t>(y - minY_) * D_ + lz) * W_ + lx] =
+            blockId;
+    }
+
+    int topY(gen::feature::HeightmapKind kind, int x, int z) const override {
+        const std::vector<int>* map = nullptr;
+        switch (kind) {
+            case gen::feature::HeightmapKind::WORLD_SURFACE_WG: map = &maps_[0]; break;
+            case gen::feature::HeightmapKind::OCEAN_FLOOR_WG:  map = &maps_[1]; break;
+            case gen::feature::HeightmapKind::MOTION_BLOCKING: map = &maps_[2]; break;
+            case gen::feature::HeightmapKind::MOTION_BLOCKING_NO_LEAVES:
+                map = &maps_[3]; break;
+        }
+        const int lx = x - originX_, lz = z - originZ_;
+        if (!map || lx < 0 || lx >= W_ || lz < 0 || lz >= D_) return minY_;
+        // Java World.getTop = stored heightmap + 1 (first cell above the
+        // topmost matching block); Heightmap::getSurface returns the
+        // matching block's own Y, so +1 here. Empty column -> minY.
+        const int surf = Heightmap::getSurface(*map, lx, lz, W_);
+        return surf < minY_ ? minY_ : surf + 1;
+    }
+
+    int seaLevel() const override { return SEA_LEVEL; }
+    int maxY() const override { return minY_ + H_; }
+    int minY() const override { return minY_; }
+
+    const gen::BiomeDefinition& biomeAt(int x, int z) const override {
+        return biomeAtCell(seed_, x, z);
+    }
+
+    // Approximation of Java's sky light during worldgen: 15 when no
+    // light-blocking (solid, non-fluid) block sits above the cell in the
+    // column, else 0. Feature predicates only test <=0 / <10 thresholds.
+    int skyLight(int x, int y, int z) const override {
+        const int lx = x - originX_, lz = z - originZ_;
+        if (lx < 0 || lx >= W_ || lz < 0 || lz >= D_) return 0;
+        for (int yy = minY_ + H_ - 1; yy > y; --yy) {
+            const std::uint16_t id =
+                blocks_[(static_cast<std::size_t>(yy - minY_) * D_ + lz) * W_ + lx];
+            if (gen::feature::isSolidBlock(id) &&
+                !gen::feature::isFluidBlock(id))
+                return 0;
+        }
+        return 15;
+    }
+
+private:
+    std::vector<std::uint16_t>& blocks_;
+    int W_, D_, minY_, H_;
+    int originX_, originZ_;
+    std::int64_t seed_;
+    std::array<std::vector<int>, 4> maps_;
+};
 
 std::vector<std::uint16_t> ChunkSerializer::generateBlockVolume(
         std::int64_t seed,
@@ -1578,11 +1499,10 @@ std::vector<std::uint16_t> ChunkSerializer::generateBlockVolume(
     // seed+{0..3} to keep them consistent and separate.
     // ============================================================
     TerrainSamplers ts(seed);
-    OPN& tN = ts.tN; OPN& rN = ts.rN;
-    OPN& cN = ts.cN; OPN& eN = ts.eN;
     OPN& depthSampler = ts.depthSampler;
     OPN& noiseA = ts.noiseA; OPN& noiseB = ts.noiseB;
-    OPN& noiseC = ts.noiseC; OPN& surfDepth = ts.surfDepth;
+    OPN& noiseC = ts.noiseC;
+    auto& surfDepth = ts.surfDepth;
 
     auto profMark = [&](const char* name, auto& t0) {
         if (!g_profileChunks) return;
@@ -1616,7 +1536,7 @@ std::vector<std::uint16_t> ChunkSerializer::generateBlockVolume(
             std::vector<double> col(colLen);
             sampleNoiseColumn(col, ncx, ncz,
                               noiseA, noiseB, noiseC,
-                              tN, rN, cN, eN, depthSampler);
+                              seed, depthSampler);
             for (int cy = 0; cy < colLen; ++cy)
                 noiseGrid[NI(cx, cz, cy)] = col[cy];
         }
@@ -1707,7 +1627,7 @@ std::vector<std::uint16_t> ChunkSerializer::generateBlockVolume(
         for (int bx = 0; bx < W; ++bx) {
             const int wx = originX + bx;
             const int wz = originZ + bz;
-            const gen::BiomeDefinition& biome = biomeAt(tN,rN,cN,eN, wx, wz);
+            const gen::BiomeDefinition& biome = biomeAtCell(seed, wx, wz);
             const int surfY = Heightmap::getSurface(worldSurface, bx, bz, W);
             if (surfY < minY) continue;
 
@@ -1746,27 +1666,52 @@ std::vector<std::uint16_t> ChunkSerializer::generateBlockVolume(
     structure::StructureContext structureContext{
         blocks, worldSurface, oceanFloor, originX, originZ, W, D, minY, H, seed, 0,
         [&](int worldX, int worldZ) -> const gen::BiomeDefinition& {
-            return biomeAt(tN, rN, cN, eN, worldX, worldZ);
+            return biomeAtCell(seed, worldX, worldZ);
         }
     };
     structure::StructureManager::generateStructures(structureContext);
     profMark("structures", tPhase);
 
+    // ---- Vanilla feature pass (Java ChunkGenerator.generateFeatures) ----
+    // Runs every biome's configured features per GenerationStep.Feature:
+    // lakes (LOCAL_MODIFICATIONS), ores + disks (UNDERGROUND_ORES),
+    // infested stone (UNDERGROUND_DECORATION). Replaces the old custom
+    // placeOres pass; trees/vegetation still come from the custom passes
+    // below until the Feature set covers them.
+    {
+        VolumeFeatureWorld featureWorld(
+            blocks, W, D, minY, H, originX, originZ, seed,
+            worldSurface, oceanFloor);
+        // Java runs generateFeatures per 16x16 chunk — each chunk seeds
+        // its own ChunkRandom, so multi-chunk volumes need one pass per
+        // chunk column (single-chunk callers just do one iteration).
+        auto floorDiv = [](int v, int d) {
+            const int q = v / d;
+            return (v % d != 0 && (v < 0) != (d < 0)) ? q - 1 : q;
+        };
+        const int cx0 = floorDiv(originX, 16);
+        const int cz0 = floorDiv(originZ, 16);
+        const int cx1 = floorDiv(originX + W - 1, 16);
+        const int cz1 = floorDiv(originZ + D - 1, 16);
+        for (int cx = cx0; cx <= cx1; ++cx)
+            for (int cz = cz0; cz <= cz1; ++cz)
+                gen::feature::generateVanillaFeatures(
+                    featureWorld, seed, cx, cz);
+    }
+    profMark("vanilla-features", tPhase);
+
     // ---- Tree pass ----
     loadTreeIds();
     if (gT.loaded)
-        placeTrees(blocks, tN,rN,cN,eN, oceanFloor,
+        placeTrees(blocks, oceanFloor,
                    originX, originZ, W, D, minY, H, seed);
-
-    // ---- Ore pass (after caves so veins never spawn inside cave air) ----
-    placeOres(blocks, originX, originZ, W, D, minY, H, seed);
-    profMark("trees+ores", tPhase);
+    profMark("trees", tPhase);
 
     // ---- Decoration pass (Java DefaultBiomeFeatures: vegetation,
     //      springs, disks). Runs last so plants sit on final terrain. ----
     loadDecorIds();
     gPools.load();
-    placeDecorations(blocks, tN, rN, cN, eN, worldSurface, oceanFloor,
+    placeDecorations(blocks, worldSurface, oceanFloor,
                      originX, originZ, W, D, minY, H, seed);
     profMark("decorations", tPhase);
     profMark("TOTAL", tAll);
@@ -2598,13 +2543,13 @@ int surfaceYImpl(std::int64_t seed, int wx, int wz) {
     // Noise columns at the four corners of the containing cell.
     std::vector<double> c00(NSY + 1), c10(NSY + 1), c01(NSY + 1), c11(NSY + 1);
     sampleNoiseColumn(c00, cx,   cz,   ts.noiseA, ts.noiseB, ts.noiseC,
-                      ts.tN, ts.rN, ts.cN, ts.eN, ts.depthSampler);
+                      seed, ts.depthSampler);
     sampleNoiseColumn(c10, cx+1, cz,   ts.noiseA, ts.noiseB, ts.noiseC,
-                      ts.tN, ts.rN, ts.cN, ts.eN, ts.depthSampler);
+                      seed, ts.depthSampler);
     sampleNoiseColumn(c01, cx,   cz+1, ts.noiseA, ts.noiseB, ts.noiseC,
-                      ts.tN, ts.rN, ts.cN, ts.eN, ts.depthSampler);
+                      seed, ts.depthSampler);
     sampleNoiseColumn(c11, cx+1, cz+1, ts.noiseA, ts.noiseB, ts.noiseC,
-                      ts.tN, ts.rN, ts.cN, ts.eN, ts.depthSampler);
+                      seed, ts.depthSampler);
 
     const double tx = static_cast<double>(wx - cx * HRES) / HRES;
     const double tz = static_cast<double>(wz - cz * HRES) / HRES;

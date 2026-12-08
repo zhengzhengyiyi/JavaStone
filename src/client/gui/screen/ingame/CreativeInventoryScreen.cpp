@@ -257,8 +257,13 @@ std::vector<AbstractInventoryScreen::SlotRect> CreativeInventoryScreen::buildSlo
     if (selectedTab_ == kInventoryTab) {
         // Java's INVENTORY tab: offhand at (35,20), the 27 main-inventory
         // slots at (9+l*18, 54+m*18) and the hotbar at y=112. Armor slots
-        // stay hidden, like Java.
+        // form a 2x2 around the player model — Java positions container
+        // slots 5-8 (head..feet) at (54+l*54, 6+m*27).
         slots.push_back({inventory::PlayerInventory::OFFHAND_INDEX, 0, 35, 20});
+        slots.push_back({inventory::PlayerInventory::ARMOR_BASE + 0, 0, 54, 6});
+        slots.push_back({inventory::PlayerInventory::ARMOR_BASE + 1, 0, 54, 33});
+        slots.push_back({inventory::PlayerInventory::ARMOR_BASE + 2, 0, 108, 6});
+        slots.push_back({inventory::PlayerInventory::ARMOR_BASE + 3, 0, 108, 33});
         for (int i = 0; i < 27; ++i) {
             slots.push_back({9 + i, 0, 9 + (i % 9) * 18, 54 + (i / 9) * 18});
         }
@@ -309,6 +314,26 @@ bool CreativeInventoryScreen::mouseClicked(double mouseX, double mouseY, int but
         }
     }
     return AbstractInventoryScreen::mouseClicked(mouseX, mouseY, button);
+}
+
+void CreativeInventoryScreen::quickMoveSlot(int slotIndex) {
+    // Creative template slots (slotIndex < 0) aren't real inventory slots.
+    if (slotIndex < 0) return;
+    // Armor/offhand equipment branches, same as the survival inventory.
+    if (quickMoveEquipment(slotIndex)) return;
+    // Only the INVENTORY tab exposes the main-inventory region; elsewhere
+    // shift-clicking the hotbar has nowhere Java-accurate to go.
+    if (selectedTab_ != kInventoryTab) return;
+    if (slotIndex >= inventory::PlayerInventory::ARMOR_BASE) return;
+    const inventory::ItemStack stack = getSlotStack(slotIndex);
+    if (stack.isEmpty()) return;
+    const bool fromHotbar =
+        slotIndex < inventory::PlayerInventory::HOTBAR_SIZE;
+    const auto leftover = fromHotbar
+        ? moveStackToSlots(stack, 9, 36)
+        : moveStackToSlots(stack, 0, 9);
+    setSlotStack(slotIndex, leftover);
+    syncSlot(slotIndex);
 }
 
 bool CreativeInventoryScreen::mouseScrolled(double amount) {
