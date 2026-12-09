@@ -5,6 +5,7 @@
 #include "client/network/ClientPlayNetworkHandler.h"
 
 #include <cstdint>
+#include <deque>
 #include <functional>
 #include <string>
 #include <vector>
@@ -22,6 +23,9 @@ namespace Client::Gui {
  */
 class ChatScreen final : public Screen {
 public:
+    // Java keeps the chat history on the client (MinecraftClient.chatHistory),
+    // shared across chat screens — a static deque gives the same lifetime.
+    static std::deque<std::string>& history();
     using CloseCallback = std::function<void()>;
     using ChatHistoryProvider = std::function<std::vector<ChatMessage>()>;
     using CommandSourceProvider = std::function<server::command::CommandSource()>;
@@ -66,6 +70,11 @@ private:
     int suggestionPanelHeight_ = 0;
     int suggestionPanelWidth_ = 0;
     std::vector<ChatLinkRect> chatLinkRects_;
+    // History navigation state: historyIndex_ < 0 = editing current input,
+    // draftText_/draftCursor_ hold the in-progress text while recalling.
+    int historyIndex_ = -1;
+    std::string draftText_;
+    int draftCursor_ = 0;
 };
 
 } // namespace Client::Gui

@@ -24,6 +24,8 @@
 #include "network/packet/SetEnchantingSlotC2SPacket.h"
 #include "network/packet/EnchantItemC2SPacket.h"
 #include "network/packet/TeleportConfirmC2SPacket.h"
+#include "network/packet/VehicleMoveC2SPacket.h"
+#include "network/packet/PlayerInputC2SPacket.h"
 #include "network/Packet.h"
 #include "inventory/ItemStack.h"
 #include "server/command/CommandManager.h"
@@ -80,6 +82,11 @@ public:
     // Java AdvancementTabC2SPacket -> ServerPlayNetworkHandler.
     // onAdvancementTab: openedTab + tabId ("" for CLOSED_SCREEN).
     using AdvancementTabCallback = std::function<void(bool, const std::string&)>;
+    // Java VehicleMoveC2SPacket / BoatPaddleStateC2SPacket /
+    // PlayerInputC2SPacket while riding.
+    using VehicleMoveCallback = std::function<void(double, double, double, float, float)>;
+    using BoatPaddleCallback = std::function<void(bool, bool)>;
+    using PlayerInputCallback = std::function<void(float, float, bool, bool)>;
 
     explicit ServerPlayNetworkHandler(SendPacketCallback sendPacket);
 
@@ -150,6 +157,12 @@ public:
     void setElytraWallHitCallback(ElytraWallHitCallback callback);
     void setTeleportConfirmCallback(TeleportConfirmCallback callback);
     void setAdvancementTabCallback(AdvancementTabCallback callback);
+    void setVehicleMoveCallback(VehicleMoveCallback callback);
+    void setBoatPaddleCallback(BoatPaddleCallback callback);
+    void setPlayerInputCallback(PlayerInputCallback callback);
+    // Java sneak -> BoatEntity.interact returns false and the client
+    // dismounts; the server mirrors it via START_SNEAKING while riding.
+    void setSneakCallback(std::function<void(bool)> callback);
     // Fired whenever the effective game mode changes (/gamemode or
     // setGameModeId) so IntegratedServer can keep saveGameMode_ in sync —
     // damage/gamemode checks read it, not this handler's gameModeId_.
@@ -180,6 +193,10 @@ private:
     EnchantItemCallback enchantItemCallback_;
     BookUpdateCallback bookUpdateCallback_;
     AdvancementTabCallback advancementTabCallback_;
+    VehicleMoveCallback vehicleMoveCallback_;
+    BoatPaddleCallback boatPaddleCallback_;
+    PlayerInputCallback playerInputCallback_;
+    std::function<void(bool)> sneakCallback_;
     RespawnCallback respawnCallback_;
     FallFlyingCallback fallFlyingCallback_;
     ElytraWallHitCallback elytraWallHitCallback_;

@@ -42,7 +42,9 @@ struct AiContext {
     // valid attack targets — chase/melee/fireball paths must check this
     // before moving toward or hitting the player. Empty = attackable.
     std::function<bool()> playerAttackable;
-    std::function<void(float, int)> hurtPlayer;
+    // attackerX/Z is the attacker's position, used for Java's
+    // LivingEntity.takeKnockback direction on the player.
+    std::function<void(float, int, double, double)> hurtPlayer;
     // Java EndermanEntity.isPlayerStaring extras: carved-pumpkin helmet
     // check and the player.canSee(mob) raycast. Both empty = pumpkin never
     // worn / always visible (graceful degradation).

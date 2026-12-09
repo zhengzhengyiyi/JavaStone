@@ -182,7 +182,8 @@ void EndermanGoal::tick() {
         mob_.setSteerVelocity(0.0, 0.0);
         if (attackCooldown_ <= 0 && context_->hurtPlayer) {
             attackCooldown_ = ATTACK_COOLDOWN;
-            context_->hurtPlayer(ATTACK_DAMAGE, mob_.getId());
+            context_->hurtPlayer(ATTACK_DAMAGE, mob_.getId(),
+                                 mob_.getX(), mob_.getZ());
         }
     } else {
         mob_.setSteerVelocity(dx / std::max(distance, 1.0e-3) * SPEED,

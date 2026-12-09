@@ -35,7 +35,8 @@ bool FireballEntity::impact(const ai::AiContext& context,
     const float hitDamage =
         (getType() && getType()->identifier == "minecraft:dragon_fireball")
             ? DRAGON_HIT_DAMAGE : HIT_DAMAGE;
-    if (hurtPlayer && context.hurtPlayer) context.hurtPlayer(hitDamage, -1);
+    if (hurtPlayer && context.hurtPlayer)
+        context.hurtPlayer(hitDamage, -1, x, z);
     if (onImpact) onImpact(x, y, z);
     // Self-destruct: isDead() removes it on the next advanceAnimalsToNow
     // sweep, which also emits the despawn packet.

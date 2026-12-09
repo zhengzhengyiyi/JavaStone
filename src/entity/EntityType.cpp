@@ -1,5 +1,9 @@
 #include "entity/EntityType.h"
 
+#include "entity/BoatEntity.h"
+#include "entity/EndCrystalEntity.h"
+#include "entity/ItemFrameEntity.h"
+
 #include <cctype>
 #include <utility>
 
@@ -201,6 +205,14 @@ util::Registry<EntityTypeDefinition>& EntityTypes::registry() {
             {"minecraft:item_frame", PassiveAnimalKind::PIG, "Item Frame",
              Category::Decoration, Group::None,
              0.4f, 0.4f, 0.0f, false, false, "item_frame"});
+        // Java BOAT — passenger vehicle (BoatEntity). Java dimensions
+        // 1.375 x 0.5625; SpawnGroup::None so it only exists via items.
+        // model "boat" -> assets/minecraft/entities/boat.json; the wood
+        // variant picks textures/entity/boat/<type>.png at render time.
+        reg.registerObject("minecraft:boat",
+            {"minecraft:boat", PassiveAnimalKind::PIG, "Boat",
+             Category::Decoration, Group::None,
+             1.375f, 0.5625f, 40.0f, false, false, "boat"});
     });
     return reg;
 }
@@ -264,6 +276,23 @@ bool EntityTypes::isItemEntityType(int rawId) {
 
 std::size_t EntityTypes::count() {
     return registry().size();
+}
+
+std::shared_ptr<PassiveAnimalEntity> EntityTypes::createEntity(
+    int typeId, std::int32_t id, double x, double y, double z) {
+    const EntityTypeDefinition* def = byId(typeId);
+    const std::string_view idName =
+        def ? std::string_view(def->identifier) : std::string_view{};
+    if (idName == "minecraft:boat") {
+        return std::make_shared<BoatEntity>(typeId, id, x, y, z);
+    }
+    if (idName == "minecraft:ender_crystal") {
+        return std::make_shared<EndCrystalEntity>(typeId, id, x, y, z);
+    }
+    if (idName == "minecraft:item_frame") {
+        return std::make_shared<ItemFrameEntity>(typeId, id, x, y, z);
+    }
+    return std::make_shared<PassiveAnimalEntity>(typeId, id, x, y, z);
 }
 
 } // namespace entity

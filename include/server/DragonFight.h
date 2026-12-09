@@ -49,6 +49,10 @@ enum class DragonPhase : int {
 struct DragonFightHooks {
     // End world block access (generates chunks like ServerWorld::getBlock).
     std::function<std::uint16_t(int, int, int)> getBlock;
+    // Non-generating lookup (ServerWorld::getBlockIfLoaded): returns AIR
+    // for unloaded chunks — used by collision scans that must not trigger
+    // worldgen.
+    std::function<std::uint16_t(int, int, int)> getBlockLoaded;
     std::function<bool(int, int, int, std::uint16_t)> setBlock;
     // MOTION_BLOCKING_NO_LEAVES approximation for the 24 waypoint nodes:
     // highest solid non-leaves Y at (x,z), or 0 for open air.
@@ -70,8 +74,9 @@ struct DragonFightHooks {
     std::function<bool(double, double, double,
                        double, double, double)> losClear;
     // Java LivingEntity.damage on the player (armor reduction is the
-    // implementation's job).
-    std::function<void(float)> hurtPlayer;
+    // implementation's job). x/z is the damage source's position for
+    // Java's takeKnockback direction.
+    std::function<void(float, double, double)> hurtPlayer;
     // Queue a dragon_fireball projectile (StrafePlayerPhase fireball).
     // Args: typePos xyz then velocity xyz.
     std::function<void(double, double, double,
@@ -85,6 +90,10 @@ struct DragonFightHooks {
     std::function<void(int)> removeBreathCloud;
     // Java GameRules.MOB_GRIEFING — gates block destruction.
     std::function<bool()> mobGriefing;
+    // Java DyingPhase.clientTick: one EXPLOSION_EMITTER particle per call
+    // (the brain throttles to every 10 ticks). Relayed as an entity-status
+    // event; the client anchors the burst at the dragon's position.
+    std::function<void(std::int32_t)> dyingParticle;
 };
 
 class EnderDragonBrain {
@@ -251,6 +260,14 @@ private:
     Math::Vec3d landingTarget_{};
     bool dyingTargetValid_ = false;
     Math::Vec3d dyingTarget_{};
+    // Stall detection: Java's move() collision kills the dragon when its
+    // dive clips terrain/the fountain; our collision-free setPosition can
+    // settle into a stable orbit where neither distance check nor block
+    // contact ever fires. Track the closest approach and kill when the
+    // dragon stops making progress — same outcome, ~10s instead of the
+    // 600-tick timeout.
+    double dyingBestD2_ = -1.0;
+    int dyingStallTicks_ = 0;
 
     // TAKEOFF first-tick flag (Java field_7056).
     bool takeoffFirstTick_ = true;

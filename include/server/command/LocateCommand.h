@@ -40,6 +40,13 @@ struct CommandSource {
     // unsupported/unknown. Null on the client suggestion path. Player
     // targets are handled through killPlayer instead.
     std::function<int(const std::string& selector)> killEntities;
+    // /damage — deals `amount` damage to every alive animal matching the
+    // same selector syntax as killEntities (returns count, -1 = bad
+    // selector). damagePlayer applies the LivingEntity.damage pipeline
+    // (armor/resistance/i-frames) to the executor. Null on the client
+    // suggestion path.
+    std::function<int(const std::string& selector, float amount)> damageEntities;
+    std::function<void(float amount)> damagePlayer;
     // Spawns an entity of the given EntityTypes raw id at a position in the
     // player's current dimension (server -> animals_ + spawn packet). Null
     // on the client suggestion path. Returns false when the type can't spawn.

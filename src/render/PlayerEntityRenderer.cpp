@@ -18,9 +18,45 @@
 
 #include <array>
 #include <cmath>
+#include <cstring>
+#include <string_view>
+#include <unordered_set>
 #include <vector>
 
 namespace Render {
+
+ArmorPieceView resolveArmorPiece(int itemId, int javaSlot, int tintColor) {
+    ArmorPieceView piece;
+    if (itemId <= 0 || javaSlot < 2 || javaSlot > 5) return piece;
+    const auto* def = inventory::ItemRegistry::byId(itemId);
+    if (!def) return piece;
+    std::string id = def->identifier;
+    constexpr std::string_view prefix = "minecraft:";
+    if (id.rfind(prefix.data(), 0) == 0) id.erase(0, prefix.size());
+    // javaSlot: 2=feet->_boots, 3=legs->_leggings, 4=chest->_chestplate, 5=head->_helmet
+    static const char* const suffixes[] = {"_boots", "_leggings", "_chestplate", "_helmet"};
+    const char* suffix = suffixes[javaSlot - 2];
+    const std::size_t suffixLen = std::strlen(suffix);
+    if (id.size() <= suffixLen ||
+        id.compare(id.size() - suffixLen, suffixLen, suffix) != 0) {
+        return piece;
+    }
+    std::string material = id.substr(0, id.size() - suffixLen);
+    if (material == "golden") material = "gold"; // texture is gold_layer_*
+    static const std::unordered_set<std::string> materials = {
+        "leather", "chainmail", "iron", "gold", "diamond", "turtle"};
+    if (!materials.count(material)) return piece;
+    piece.slot = javaSlot;
+    piece.texture = "minecraft/textures/models/armor/" + material + "_layer_" +
+                    (javaSlot == 3 ? "2" : "1") + ".png";
+    if (material == "leather" && tintColor >= 0) {
+        piece.r = static_cast<float>((tintColor >> 16) & 0xFF) / 255.0f;
+        piece.g = static_cast<float>((tintColor >> 8) & 0xFF) / 255.0f;
+        piece.b = static_cast<float>(tintColor & 0xFF) / 255.0f;
+    }
+    return piece;
+}
+
 namespace {
 
 using Position = std::array<float, 3>;

@@ -61,6 +61,23 @@ void ServerPlayNetworkHandler::handlePacket(const ::network::Packet& packet) {
         onClientCommand(*command);
     } else if (auto interactEntity = dynamic_cast<const ::network::packet::c2s::play::PlayerInteractEntityC2SPacket*>(&packet)) {
         onPlayerInteractEntity(*interactEntity);
+    } else if (auto vehicleMove = dynamic_cast<const ::network::packet::c2s::play::VehicleMoveC2SPacket*>(&packet)) {
+        // Java ServerPlayNetworkHandler.onVehicleMove.
+        if (vehicleMoveCallback_ &&
+            std::isfinite(vehicleMove->x) && std::isfinite(vehicleMove->y) &&
+            std::isfinite(vehicleMove->z) &&
+            std::isfinite(vehicleMove->yaw) && std::isfinite(vehicleMove->pitch)) {
+            vehicleMoveCallback_(vehicleMove->x, vehicleMove->y, vehicleMove->z,
+                                 vehicleMove->yaw, vehicleMove->pitch);
+        }
+    } else if (auto paddle = dynamic_cast<const ::network::packet::c2s::play::BoatPaddleStateC2SPacket*>(&packet)) {
+        // Java ServerPlayNetworkHandler.onBoatPaddleState.
+        if (boatPaddleCallback_) boatPaddleCallback_(paddle->leftPaddling, paddle->rightPaddling);
+    } else if (auto input = dynamic_cast<const ::network::packet::c2s::play::PlayerInputC2SPacket*>(&packet)) {
+        // Java ServerPlayNetworkHandler.onPlayerInput.
+        if (playerInputCallback_)
+            playerInputCallback_(input->sideways, input->forward,
+                                 input->jumping, input->sneaking);
     } else if (auto keepAlive = dynamic_cast<const ::network::packet::c2s::play::KeepAliveC2SPacket*>(&packet)) {
         // Client responded to a keep-alive; nothing to do for now.
         (void)keepAlive;
@@ -319,8 +336,13 @@ void ServerPlayNetworkHandler::onAdvancementTab(
 void ServerPlayNetworkHandler::onClientCommand(
     const ::network::packet::c2s::play::ClientCommandC2SPacket& packet) {
     using Mode = ::network::packet::c2s::play::ClientCommandC2SPacket::Mode;
-    if (packet.mode == Mode::START_SNEAKING) sneaking_ = true;
-    else if (packet.mode == Mode::STOP_SNEAKING) sneaking_ = false;
+    if (packet.mode == Mode::START_SNEAKING) {
+        sneaking_ = true;
+        if (sneakCallback_) sneakCallback_(true);
+    } else if (packet.mode == Mode::STOP_SNEAKING) {
+        sneaking_ = false;
+        if (sneakCallback_) sneakCallback_(false);
+    }
     else if (packet.mode == Mode::START_SPRINTING) sprinting_ = true;
     else if (packet.mode == Mode::STOP_SPRINTING) sprinting_ = false;
     else if (packet.mode == Mode::PERFORM_RESPAWN && respawnCallback_) {
@@ -486,6 +508,22 @@ void ServerPlayNetworkHandler::setTeleportConfirmCallback(TeleportConfirmCallbac
 
 void ServerPlayNetworkHandler::setAdvancementTabCallback(AdvancementTabCallback callback) {
     advancementTabCallback_ = std::move(callback);
+}
+
+void ServerPlayNetworkHandler::setVehicleMoveCallback(VehicleMoveCallback callback) {
+    vehicleMoveCallback_ = std::move(callback);
+}
+
+void ServerPlayNetworkHandler::setBoatPaddleCallback(BoatPaddleCallback callback) {
+    boatPaddleCallback_ = std::move(callback);
+}
+
+void ServerPlayNetworkHandler::setPlayerInputCallback(PlayerInputCallback callback) {
+    playerInputCallback_ = std::move(callback);
+}
+
+void ServerPlayNetworkHandler::setSneakCallback(std::function<void(bool)> callback) {
+    sneakCallback_ = std::move(callback);
 }
 
 void ServerPlayNetworkHandler::setGameModeChangedCallback(std::function<void(int)> callback) {

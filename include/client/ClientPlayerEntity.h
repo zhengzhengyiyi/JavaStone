@@ -49,12 +49,24 @@ public:
     // Java ClientPlayNetworkHandler.onExplosion: explosion playerVelocity is
     // ADDED to the current velocity, unlike setVelocityClient which replaces.
     void addVelocity(double x, double y, double z);
+    // Java LivingEntity.takeKnockback: dirX/dirZ is the attacker-minus-
+    // victim delta (already jittered server-side); the velocity is
+    // halved and pushed away from the attacker, with an upward pop when
+    // grounded.
+    void takeKnockback(double dirX, double dirZ, double speed);
     bool isOnGround() const;
     // Java Entity.isInFluid(WATER)-ish: set each tickMovement from
     // ClientWorld::isTouchingWater — used for dig-speed penalties.
     bool isInWater() const { return inWater_; }
     bool isSprinting() const;
     bool isSneaking() const;
+    // Raw movement inputs (Java ClientPlayerEntity input flags) — the
+    // boat rider reads these to paddle/steer the vehicle.
+    bool inputForward() const { return inputForward_; }
+    bool inputBackward() const { return inputBackward_; }
+    bool inputLeft() const { return inputLeft_; }
+    bool inputRight() const { return inputRight_; }
+    bool jumpDown() const { return jumpDown_; }
     // Java PlayerEntity.lastAttackedTicks + getAttackCooldownProgress:
     // client-side prediction of the attack-charge meter shown by the
     // crosshair/hotbar attack indicator. attackSpeed is the held item's

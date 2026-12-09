@@ -26,6 +26,22 @@ public:
     // Debug helper: block name at a world position ("minecraft:air" when
     // out of bounds/unloaded) — used by the rubber-band diagnostic log.
     std::string blockNameAt(double x, double y, double z) const;
+    // Raw block id at world coords (0 = air/outside the snapshot). Unlike
+    // isSolidBlock this reports the real streamed data with no y==63
+    // fallback — for gameplay queries (mob AI goals, block scans).
+    std::uint16_t getBlockId(int x, int y, int z) const;
+    // True when (x,z) lies inside the snapshot's XZ bounds — the "is the
+    // player's column streamed in" gate used by movement sim.
+    bool containsPosition(double x, double z) const;
+    // Chunk-column loaded check for entity render gating (Java's
+    // isPositionLoaded on the render path). False without a snapshot.
+    bool isChunkColumnLoaded(double x, double z) const;
+    // Biome name at a column for the F3 overlay ("minecraft:plains",
+    // "?" when the snapshot has no biome data).
+    std::string biomeNameAt(double x, double z) const;
+    // Sight-line blocker: solid, non-fluid block at world coords.
+    // Unloaded/out-of-bounds cells return false (they don't block).
+    bool isRaycastBlocking(int x, int y, int z) const;
     Math::Vec3d adjustMovementForSneaking(const Math::Box& box,
                                          const Math::Vec3d& movement,
                                          double stepHeight = 0.6) const;

@@ -51,16 +51,13 @@ std::vector<PassiveAnimalSpawn> generateNetherMobSpawns(
     std::int64_t worldSeed, int chunkX, int chunkZ,
     const std::vector<std::uint16_t>& chunkBlocks);
 
-// Overworld monster spawning (Java OverworldBiome MONSTER entries:
-// zombie/skeleton/creeper/spider/witch/slime/drowned/...). Scans for
-// surface columns with air above; chunkBiomes gates biome-specific
-// entries (witch in swamps, drowned in oceans/rivers). Without light
-// data we spawn on any solid surface — daylight-exposed undead burn,
-// which approximates Java's light-level spawn rules.
-std::vector<PassiveAnimalSpawn> generateOverworldMobSpawns(
-    std::int64_t worldSeed, int chunkX, int chunkZ,
-    const std::vector<std::uint16_t>& chunkBlocks,
-    const std::vector<std::uint8_t>& chunkBiomes);
+// Overworld monsters are spawned dynamically by IntegratedServer's
+// trySpawnOverworldHostiles (Java SpawnHelper equivalent) — light-level
+// and time-of-day checks can't be baked into chunk generation.
+
+// Java ChunkGenerator.isSlimeChunk hash — shared by the chunk-gen spawn
+// table and the dynamic hostile spawner.
+bool isSlimeChunk(std::int64_t seed, int chunkX, int chunkZ);
 
 // End spawning (Java EndBiome MONSTER entries: enderman). Scans for
 // end_stone surface columns in the chunk's 16x256 block volume.
@@ -92,7 +89,7 @@ public:
     ::world::Dimension getDimension() const { return dimension_; }
     void setDimension(::world::Dimension dimension) { dimension_ = dimension; }
     Math::Box getBoundingBox() const;
-    bool damage(float amount);
+    virtual bool damage(float amount);
     void applyKnockback(double impulseX, double strength, double impulseZ);
     void applyServerHit(float health, bool dead, double x, double y, double z,
                         double velocityX, double velocityY, double velocityZ);
@@ -113,6 +110,9 @@ public:
     void setBurnDamageEnabled(bool enabled) { burnDamageEnabled_ = enabled; }
     bool isOnFire() const { return burnTicks_ > 0; }
     bool isOnGround() const { return onGround_; }
+    // Vehicle subclasses (BoatEntity) run their own collision integration
+    // and report ground contact through this.
+    void setOnGroundFlag(bool onGround) { onGround_ = onGround; }
     double getVelocityX() const { return velocityX_; }
     double getVelocityY() const { return velocityY_; }
     double getVelocityZ() const { return velocityZ_; }

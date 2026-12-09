@@ -82,6 +82,11 @@ void IntegratedServer::dropBlockLoot(std::uint16_t blockState, double x, double 
                                      const inventory::ItemStack* tool) {
     const auto& def = block::Blocks::fromRawId(blockState);
     if (def.name.empty() || def.name == "minecraft:air") return;
+    // Java dropsNothing() blocks (strength(-1) registrations: bedrock,
+    // end portal frames, command blocks, ...) never yield loot — the
+    // no-table self-drop fallback below must not apply to them.
+    if (block::Blocks::getHardness(static_cast<block::BlockId>(blockState)) < 0.0f)
+        return;
     std::string shortName = def.name.substr(def.name.find(':') + 1);
     const int silkTouch =
         tool ? enchantment::effectiveLevel(*tool, enchantment::SILK_TOUCH) : 0;

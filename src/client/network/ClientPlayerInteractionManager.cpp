@@ -461,6 +461,8 @@ void ClientPlayerInteractionManager::interactBlock(int hand,
 void ClientPlayerInteractionManager::interactEntity(int hand,
                                                   const EntityHitResult& target) {
     if (!sendPacket_) return;
+    ::util::Logger::info("[Boat] client interactEntity id=" +
+        std::to_string(target.entityId) + " hand=" + std::to_string(hand));
     syncSelectedSlot();
     auto at = std::make_shared<
         ::network::packet::c2s::play::PlayerInteractEntityC2SPacket>();

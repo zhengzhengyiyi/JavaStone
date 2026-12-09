@@ -8,11 +8,13 @@
 #include "item/FlintAndSteelItem.h"
 #include "item/EyeOfEnderItem.h"
 #include "item/EnderPearlItem.h"
+#include "item/EndCrystalItem.h"
 #include "item/PotionItem.h"
 #include "item/BookItem.h"
 #include "item/ToolItem.h"
 #include "item/ElytraItem.h"
 #include "item/FireworkItem.h"
+#include "item/BoatItem.h"
 
 #include <algorithm>
 
@@ -74,6 +76,8 @@ std::unique_ptr<Item> Item::forDefinition(
         return std::make_unique<EyeOfEnderItem>(def.id);
     if (id == "minecraft:ender_pearl")
         return std::make_unique<EnderPearlItem>(def.id);
+    if (id == "minecraft:end_crystal")
+        return std::make_unique<EndCrystalItem>(def.id);
     if (id == "minecraft:writable_book")
         return std::make_unique<WritableBookItem>(def.id);
     if (id == "minecraft:written_book")
@@ -82,6 +86,14 @@ std::unique_ptr<Item> Item::forDefinition(
     if (id == "minecraft:potion" || id == "minecraft:splash_potion" ||
         id == "minecraft:lingering_potion")
         return std::make_unique<PotionItem>(def.id);
+    // Java BoatItem: "<wood>_boat" ids spawn BoatEntity of that type.
+    const std::string itemShortName = id.substr(id.find(':') + 1);
+    if (itemShortName.size() > 5 &&
+        itemShortName.compare(itemShortName.size() - 5, 5, "_boat") == 0) {
+        const std::string wood =
+            itemShortName.substr(0, itemShortName.size() - 5);
+        return std::make_unique<BoatItem>(def.id, wood);
+    }
     // Java ElytraItem: chest equipment for fall flying (no armor points).
     if (id == "minecraft:elytra")
         return std::make_unique<ElytraItem>(def.id);

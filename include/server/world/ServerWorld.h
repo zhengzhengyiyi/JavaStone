@@ -1,7 +1,6 @@
 #pragma once
 
-#include "world/gen/chunk/ChunkGenerator.h"
-#include "world/ChunkSerializer.h"
+#include "server/world/ChunkManager.h"
 #include "world/Dimension.h"
 #include "util/math/Box.h"
 #include "network/Packets.h"
@@ -13,7 +12,6 @@
 #include <functional>
 #include <map>
 #include <memory>
-#include <map>
 #include <mutex>
 #include <optional>
 #include <queue>
@@ -28,18 +26,43 @@ namespace server::world {
 /**
  * Server-side world manager
  * Mirrors net.minecraft.server.world.ServerWorld
+ *
+ * Chunk storage/generation/block access lives in ChunkManager (the
+ * net.minecraft.world.chunk.ChunkManager analog); this class keeps the
+ * tick-level concerns — fluid/fire/block-tick schedulers, portal
+ * revalidation and redstone notifications — and delegates every chunk
+ * operation so existing callers see the same API.
  */
 class ServerWorld {
-public:
-    struct DirtyChunkSnapshot {
-        ::network::WorldSnapshot snapshot;
-        std::map<std::pair<int, int>, std::uint64_t> chunkVersions;
+private:
+    struct FluidPos {
+        int x = 0, y = 0, z = 0;
+        bool operator==(const FluidPos& other) const {
+            return x == other.x && y == other.y && z == other.z;
+        }
+        bool operator<(const FluidPos& other) const {
+            return x != other.x ? x < other.x
+                 : y != other.y ? y < other.y : z < other.z;
+        }
     };
+    struct FluidTickLater {
+        bool operator()(const std::pair<int, FluidPos>& a,
+                        const std::pair<int, FluidPos>& b) const {
+            return a.first != b.first ? a.first > b.first : b.second < a.second;
+        }
+    };
+
+public:
+    // Type aliases keep ServerWorld::X names valid for existing callers.
+    using ChunkData = ChunkManager::ChunkData;
+    using BlockChange = ChunkManager::BlockChange;
+    using DirtyChunkSnapshot = ChunkManager::DirtyChunkSnapshot;
+    using DiskChunkLoader = ChunkManager::DiskChunkLoader;
 
     ServerWorld(std::int64_t seed,
                 ::world::Dimension dimension = ::world::Dimension::Overworld);
 
-    ::world::Dimension dimension() const { return dimension_; }
+    ::world::Dimension dimension() const { return chunkManager_->dimension(); }
     // Positions of lit nether-portal blocks in this world, maintained as
     // blocks are placed/broken so portal travel can find destinations
     // without scanning terrain (Java's PortalManager cache).
@@ -58,6 +81,12 @@ public:
     // the chunk isn't loaded yet. Used by AI scans (villager POI search)
     // that must not trigger worldgen on the simulation thread.
     bool getBlockIfLoaded(int x, int y, int z, std::uint16_t& out);
+    // Write variant that never generates terrain: returns false when the
+    // target chunk isn't loaded yet. Fluid ticks use this — a flow into
+    // ungenerated frontier must be a no-op (Java's Level.setBlock on an
+    // unloaded chunk also fails silently), not a synchronous worldgen on
+    // the animal thread.
+    bool setBlockIfLoaded(int x, int y, int z, std::uint16_t blockId);
     // Bulk read-only scan: true when any LOADED chunk in the box contains
     // a block whose definition name equals `name`. Unloaded chunks are
     // skipped (never triggers worldgen) — used by the conduit aura check.
@@ -95,10 +124,6 @@ public:
     void tickBlockTicks();
     // One authoritative block change, drained by the server tick so fluid
     // flow (and any other world mutation) can be synced to the client.
-    struct BlockChange {
-        int x = 0, y = 0, z = 0;
-        std::uint16_t block = 0;
-    };
     std::vector<BlockChange> drainBlockChanges();
     std::optional<::network::WorldSnapshot> createSnapshot() const;
     std::vector<DirtyChunkSnapshot> createDirtySnapshots() const;
@@ -110,47 +135,14 @@ public:
     // path (getBlock/setBlock/collides, not just the chunk streamer) sees
     // player edits — otherwise a early getBlock caches generated terrain
     // and the portal/blocks appear to vanish on the next chunk stream.
-    using DiskChunkLoader = std::function<bool(int chunkX, int chunkZ,
-        std::vector<std::uint16_t>& blocks, std::vector<std::uint8_t>& biomes)>;
     void setDiskChunkLoader(DiskChunkLoader loader) {
-        diskChunkLoader_ = std::move(loader);
+        chunkManager_->setDiskChunkLoader(std::move(loader));
     }
+    // Positions written via setBlock since the last drain (redstone
+    // engine notifications). Safe to call from any thread.
+    std::vector<FluidPos> drainRedstoneNotifies();
 
 private:
-    struct ChunkData {
-        std::vector<std::uint16_t> blocks;
-        std::vector<std::uint8_t> biomes;
-    };
-
-    // Caller must hold chunksMutex_.
-    ChunkData* findChunkLocked(int chunkX, int chunkZ);
-    // Generates terrain without holding chunksMutex_.
-    ChunkData makeChunkData(int chunkX, int chunkZ) const;
-    // Ensures the chunk exists, loading saved data or generating outside
-    // the lock on a miss.
-    void ensureChunk(int chunkX, int chunkZ);
-    // Cache-miss path shared by generateChunk/ensureChunk: tries the disk
-    // loader first, falls back to terrain generation. Sets fromDisk.
-    ChunkData loadOrGenerateChunkData(int chunkX, int chunkZ, bool& fromDisk);
-    // Per-chunk generation ticket: when several threads miss the same
-    // chunk at once (stream workers + animal AI + block queries all funnel
-    // here), only the first runs loadOrGenerateChunkData; the rest wait on
-    // the ticket. Without this every concurrent caller duplicated the
-    // ~4 ms worldgen, which is what stalled the server on fresh terrain.
-    struct ChunkGenTicket {
-        std::mutex mutex;
-        std::condition_variable ready;
-        bool done = false;
-    };
-    std::mutex chunkGenMutex_;
-    std::map<std::pair<int, int>, std::shared_ptr<ChunkGenTicket>> chunkGenTickets_;
-    // Returns the stored chunk (chunks_ is a std::map — node addresses are
-    // stable), loading or generating it at most once across all callers.
-    // Sets *selfGenerated when THIS call ran loadOrGenerateChunkData.
-    const ChunkData* acquireChunkData(int chunkX, int chunkZ,
-                                      bool* selfGenerated = nullptr);
-    // setBlock without fluid updates (used by the water flow pass itself).
-    bool setBlockRaw(int x, int y, int z, std::uint16_t blockId);
     // Java NetherPortalBlock.getStateForNeighborUpdate: a non-portal block
     // change next to portal cells revalidates the portal plane — if the
     // obsidian frame is gone the whole plane pops to air.
@@ -170,44 +162,19 @@ private:
     void onFluidScheduledTick(int x, int y, int z);
     void notifyFluidNeighbors(int x, int y, int z);
     // Reschedule fluid ticks for every fluid cell in a freshly loaded
-    // chunk (caller must hold chunksMutex_).
-    void scheduleFluidsInChunk(const ChunkData& chunk, int chunkX, int chunkZ);
-    void indexPortalBlocksInChunk(const ChunkData& chunk, int chunkX, int chunkZ);
-    static bool isPortalBlockId(std::uint16_t blockId);
+    // chunk. Runs under ChunkManager::chunksMutex_ via the
+    // onChunkInserted_ callback; `blockAt` resolves neighbor blocks
+    // without re-taking that lock.
+    void scheduleFluidsInChunk(
+        const ChunkData& chunk, int chunkX, int chunkZ,
+        const ChunkManager::NeighborBlockLookup& blockAt);
+    // Java GrassPathBlock/FarmlandBlock.canPlaceAt: the block above must
+    // not be a solid material (fence gates excepted).
+    bool pathCanPlaceAt(int x, int y, int z);
+    void onBlockScheduledTick(int x, int y, int z);
 
-    struct FluidPos {
-        int x = 0, y = 0, z = 0;
-        bool operator==(const FluidPos& other) const {
-            return x == other.x && y == other.y && z == other.z;
-        }
-        bool operator<(const FluidPos& other) const {
-            return x != other.x ? x < other.x
-                 : y != other.y ? y < other.y : z < other.z;
-        }
-    };
-    struct FluidTickLater {
-        bool operator()(const std::pair<int, FluidPos>& a,
-                        const std::pair<int, FluidPos>& b) const {
-            return a.first != b.first ? a.first > b.first : b.second < a.second;
-        }
-    };
-
-public:
-    // Positions written via setBlock since the last drain (redstone
-    // engine notifications). Safe to call from any thread.
-    std::vector<FluidPos> drainRedstoneNotifies();
 private:
-
-    std::int64_t seed_;
-    ::world::Dimension dimension_ = ::world::Dimension::Overworld;
-    DiskChunkLoader diskChunkLoader_;
-    // Lit portal block positions (world coords), guarded by chunksMutex_.
-    std::set<std::array<int, 3>> portalBlocks_;
-    std::unique_ptr<::world::gen::chunk::ChunkGenerator> chunkGenerator_;
-    mutable std::mutex chunksMutex_;
-    std::map<std::pair<int, int>, ChunkData> chunks_;
-    std::map<std::pair<int, int>, std::uint64_t> dirtyChunks_;
-    std::uint64_t chunkRevision_ = 0;
+    std::unique_ptr<ChunkManager> chunkManager_;
 
     // Scheduled fluid ticks: pos -> game tick when it should run.
     std::mutex fluidMutex_;
@@ -220,13 +187,7 @@ private:
     double fluidCenterZ_ = 0.0;
     std::mt19937 fluidRng_{std::random_device{}()};
 
-    // Block mutations awaiting client sync (fluid flow, reactions, ...).
-    std::mutex blockChangeMutex_;
-    std::vector<BlockChange> pendingBlockChanges_;
-
-    // Positions changed via setBlock, drained once per tick by the
-    // integrated server for the redstone engine (engine callbacks must
-    // not run under chunksMutex_).
+    // Block mutations awaiting redstone-engine notifications.
     std::mutex redstoneNotifyMutex_;
     std::vector<FluidPos> pendingRedstoneNotifies_;
 
@@ -245,10 +206,6 @@ private:
                         std::vector<std::pair<int, FluidPos>>,
                         FluidTickLater> blockTickQueue_;
     std::uint64_t blockTickCounter_ = 0;
-    // Java GrassPathBlock/FarmlandBlock.canPlaceAt: the block above must
-    // not be a solid material (fence gates excepted).
-    bool pathCanPlaceAt(int x, int y, int z);
-    void onBlockScheduledTick(int x, int y, int z);
 
     // Fluid neighbor notifications are drained through a worklist so
     // lava/water reactions (which call setBlock -> notifyFluidNeighbors)

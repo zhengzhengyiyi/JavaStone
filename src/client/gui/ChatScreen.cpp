@@ -9,6 +9,14 @@
 
 namespace Client::Gui {
 
+namespace {
+std::deque<std::string> g_chatHistory;
+}
+
+std::deque<std::string>& ChatScreen::history() {
+    return g_chatHistory;
+}
+
 ChatScreen::ChatScreen(std::shared_ptr<client::network::ClientPlayNetworkHandler> networkHandler,
                        CloseCallback onClose,
                        std::string initialText,
@@ -144,6 +152,7 @@ bool ChatScreen::keyPressed(int key) {
             if (key == GLFW_KEY_X) {
                 inputText_.clear();
                 cursorPosition_ = 0;
+                historyIndex_ = -1;
                 updateSuggestions();
             }
             return true;
@@ -177,6 +186,7 @@ bool ChatScreen::keyPressed(int key) {
         if (cursorPosition_ > 0) {
             inputText_.erase(static_cast<std::size_t>(cursorPosition_ - 1), 1);
             cursorPosition_--;
+            historyIndex_ = -1;
             updateSuggestions();
         }
         return true;
@@ -184,6 +194,7 @@ bool ChatScreen::keyPressed(int key) {
     if (key == GLFW_KEY_DELETE) {
         if (cursorPosition_ < static_cast<int>(inputText_.size())) {
             inputText_.erase(static_cast<std::size_t>(cursorPosition_), 1);
+            historyIndex_ = -1;
             updateSuggestions();
         }
         return true;
@@ -212,15 +223,46 @@ bool ChatScreen::keyPressed(int key) {
         applySelectedSuggestion();
         return true;
     }
-    if ((key == GLFW_KEY_UP || key == GLFW_KEY_DOWN) && !suggestions_.empty()) {
-        const auto count = suggestions_.size();
-        selectedSuggestion_ = key == GLFW_KEY_UP
-            ? (selectedSuggestion_ + count - 1) % count
-            : (selectedSuggestion_ + 1) % count;
-        if (selectedSuggestion_ < suggestionWindowStart_) {
-            suggestionWindowStart_ = selectedSuggestion_;
-        } else if (selectedSuggestion_ >= suggestionWindowStart_ + 5) {
-            suggestionWindowStart_ = selectedSuggestion_ - 4;
+    if (key == GLFW_KEY_UP || key == GLFW_KEY_DOWN) {
+        if (!suggestions_.empty()) {
+            const auto count = suggestions_.size();
+            selectedSuggestion_ = key == GLFW_KEY_UP
+                ? (selectedSuggestion_ + count - 1) % count
+                : (selectedSuggestion_ + 1) % count;
+            if (selectedSuggestion_ < suggestionWindowStart_) {
+                suggestionWindowStart_ = selectedSuggestion_;
+            } else if (selectedSuggestion_ >= suggestionWindowStart_ + 5) {
+                suggestionWindowStart_ = selectedSuggestion_ - 4;
+            }
+            return true;
+        }
+        // Java ChatScreen: up/down recalls the sent-message history.
+        auto& history = ChatScreen::history();
+        if (history.empty()) return false;
+        const int lastIndex = static_cast<int>(history.size()) - 1;
+        if (key == GLFW_KEY_UP) {
+            if (historyIndex_ < 0) {
+                draftText_ = inputText_;
+                draftCursor_ = cursorPosition_;
+                historyIndex_ = lastIndex;
+            } else if (historyIndex_ > 0) {
+                --historyIndex_;
+            }
+        } else if (historyIndex_ >= 0) {
+            if (historyIndex_ < lastIndex) {
+                ++historyIndex_;
+            } else {
+                historyIndex_ = -1;
+                inputText_ = draftText_;
+                cursorPosition_ = draftCursor_;
+                updateSuggestions();
+                return true;
+            }
+        }
+        if (historyIndex_ >= 0) {
+            inputText_ = history[static_cast<std::size_t>(historyIndex_)];
+            cursorPosition_ = static_cast<int>(inputText_.size());
+            updateSuggestions();
         }
         return true;
     }
@@ -231,6 +273,7 @@ bool ChatScreen::charTyped(char character) {
     if (static_cast<unsigned char>(character) < 32 || character == 127) return false;
     inputText_.insert(static_cast<std::size_t>(cursorPosition_), 1, character);
     cursorPosition_++;
+    historyIndex_ = -1;
     updateSuggestions();
     return true;
 }
@@ -337,6 +380,13 @@ void ChatScreen::applySelectedSuggestion() {
 }
 
 void ChatScreen::sendMessage() {
+    if (!inputText_.empty()) {
+        // Java ChatScreen#method_2004 — every sent line joins the history
+        // (capped at 100).
+        auto& history = ChatScreen::history();
+        history.push_back(inputText_);
+        while (history.size() > 100) history.pop_front();
+    }
     if (!inputText_.empty() && networkHandler_) {
         networkHandler_->sendChatMessage(inputText_);
         inputText_.clear();

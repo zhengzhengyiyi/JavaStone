@@ -239,7 +239,7 @@ void IntegratedServer::tickMobSpawners() {
                         std::lock_guard<std::mutex> lock(animalsMutex_);
                         entityId = 2000000000;
                         while (animals_.find(entityId) != animals_.end()) ++entityId;
-                        auto animal = std::make_shared<entity::PassiveAnimalEntity>(
+                        auto animal = ::entity::EntityTypes::createEntity(
                             typeId, entityId, spawnX, spawnY, spawnZ);
                         animal->setDimension(dimension);
                         animals_.emplace(entityId, std::move(animal));

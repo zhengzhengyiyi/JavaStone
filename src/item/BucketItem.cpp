@@ -94,6 +94,15 @@ bool BucketItem::placeFluid(ItemUsageContext& context, int x, int y, int z,
         return false;
     }
 
+    // Java BucketItem.placeFluid: world.dimension.doesWaterVaporize() &&
+    // fluid == WATER — in the Nether (ultrawarm) water evaporates: the use
+    // succeeds, the bucket empties, and no block is placed. Lava is
+    // unaffected; the End is not ultrawarm so water works there.
+    if (context.world->dimension() == ::world::Dimension::Nether &&
+        *fluidName_ == "minecraft:water") {
+        return true;
+    }
+
     const std::uint16_t fluidId = static_cast<std::uint16_t>(
         block::Blocks::getId(*fluidName_));
     if (!context.world->setBlock(x, y, z, fluidId)) return false;

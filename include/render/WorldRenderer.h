@@ -8,6 +8,7 @@
 #include "render/ItemFrameRenderer.h"
 #include "render/EnchantBookRenderer.h"
 #include "render/ExplosionRenderer.h"
+#include "render/DragonBeamRenderer.h"
 #include "entity/PassiveAnimalEntity.h"
 
 #include <array>
@@ -72,6 +73,14 @@ public:
     void setExplosionParticles(std::vector<ExplosionParticleView> particles) {
         explosionParticles_ = std::move(particles);
     }
+    // Ender dragon death beams (Java EnderDragonDeathFeatureRenderer):
+    // active while the corpse animates; origin = dragon body center,
+    // progress = deathTime / 200.
+    void setDragonDeathBeams(bool active, double x, double y, double z,
+                             float progress) {
+        dragonBeamsActive_ = active;
+        beamX_ = x; beamY_ = y; beamZ_ = z; beamProgress_ = progress;
+    }
     void render(std::shared_ptr<const network::WorldSnapshot> world, int width, int height,
                 const Render::RenderEnvironment& renderEnv,
                 double cameraX, double cameraY, double cameraZ, double cameraEyeHeight,
@@ -98,7 +107,11 @@ private:
     ItemFrameRenderer itemFrameRenderer_;
     EnchantBookRenderer enchantBookRenderer_;
     ExplosionRenderer explosionRenderer_;
+    DragonBeamRenderer dragonBeamRenderer_;
     std::vector<ExplosionParticleView> explosionParticles_;
+    bool dragonBeamsActive_ = false;
+    double beamX_ = 0.0, beamY_ = 0.0, beamZ_ = 0.0;
+    float beamProgress_ = 0.0f;
     unsigned int selectionVertexArray_ = 0;
     unsigned int selectionVertexBuffer_ = 0;
     bool initialized_ = false;

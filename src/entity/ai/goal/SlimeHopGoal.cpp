@@ -35,7 +35,7 @@ void SlimeHopGoal::tick() {
                 std::abs(player->y - mob_.getY()) < 1.5) {
                 context_->hurtPlayer(
                     static_cast<float>(std::max(1, mob_.getMobSize())),
-                    mob_.getId());
+                    mob_.getId(), mob_.getX(), mob_.getZ());
             }
         }
     }

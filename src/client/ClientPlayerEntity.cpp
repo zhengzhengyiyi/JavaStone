@@ -651,6 +651,22 @@ void ClientPlayerEntity::addVelocity(double x, double y, double z) {
     velocity_.z += z;
 }
 
+void ClientPlayerEntity::takeKnockback(double dirX, double dirZ,
+                                       double speed) {
+    // Java LivingEntity.takeKnockback: normalize the attacker delta,
+    // scale by speed, then velocity = vel/2 - dir*speed horizontally and
+    // vel.y/2 + speed (capped 0.4) vertically while on the ground.
+    const double len = std::hypot(dirX, dirZ);
+    if (len < 1.0e-4 || speed <= 0.0) return;
+    const double kx = dirX / len * speed;
+    const double kz = dirZ / len * speed;
+    velocity_.x = velocity_.x * 0.5 - kx;
+    velocity_.y = onGround_
+        ? std::min(0.4, velocity_.y * 0.5 + speed)
+        : velocity_.y;
+    velocity_.z = velocity_.z * 0.5 - kz;
+}
+
 bool ClientPlayerEntity::isSprinting() const {
     const bool hasMovement = inputForward_ || inputBackward_ || inputLeft_ || inputRight_;
     const bool canSprint = foodLevel_ > 6 || creative_ || spectator_;

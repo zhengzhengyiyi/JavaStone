@@ -95,6 +95,9 @@ struct SavedEntity {
     int count = 0;
     std::string itemIdentifier;
     std::string itemEnchants; // "id:lvl,s_id:lvl" for dropped items
+    // Boat wood type (identifier == "minecraft:boat"), saved under a
+    // "Boat" compound so the hull texture survives a reload.
+    std::string boatType;
     // Villager trading state (identifier == "minecraft:villager"), saved
     // Java-style under a "VillagerData" compound.
     bool villager = false;

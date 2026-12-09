@@ -81,6 +81,7 @@ void WorldRenderer::initialize(const std::filesystem::path& assetRoot) {
     itemFrameRenderer_.initialize(assetRoot);
     enchantBookRenderer_.initialize(assetRoot);
     explosionRenderer_.initialize(assetRoot);
+    dragonBeamRenderer_.initialize(assetRoot);
     initialized_ = true;
 }
 
@@ -155,6 +156,14 @@ void WorldRenderer::render(std::shared_ptr<const network::WorldSnapshot> world,
         explosionRenderer_.render(viewProjection, right, up,
                                   cameraX, itemCamY, cameraZ, explosionParticles_);
         explosionParticles_.clear();
+    }
+    // Java EnderDragonDeathFeatureRenderer runs inside the dragon's entity
+    // render — additive beams anchored at the corpse, fading over the last
+    // 20% of the 200-tick animation.
+    if (dragonBeamsActive_) {
+        dragonBeamRenderer_.render(viewProjection,
+                                   cameraX, itemCamY, cameraZ,
+                                   beamX_, beamY_, beamZ_, beamProgress_);
     }
     if (renderPlayer) {
         glEnable(GL_DEPTH_TEST);
@@ -413,6 +422,7 @@ void WorldRenderer::shutdown() {
     itemFrameRenderer_.shutdown();
     enchantBookRenderer_.shutdown();
     explosionRenderer_.shutdown();
+    dragonBeamRenderer_.shutdown();
     playerRenderer_.shutdown();
     if (blockRenderer_) blockRenderer_->shutdown();
     blockRenderer_.reset();

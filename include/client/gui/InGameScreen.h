@@ -4,6 +4,7 @@
 #include "client/gui/ChatScreen.h"
 #include "client/gui/ChatText.h"
 #include "client/ClientPlayerEntity.h"
+#include "client/ClientFx.h"
 #include "client/ClientWorld.h"
 #include "client/network/ClientPlayerInteractionManager.h"
 #include "entity/PassiveAnimalEntity.h"
@@ -43,7 +44,7 @@ namespace Render { class Window; }
 namespace world { class WorldSaveHandler; struct SavedPlayerPosition; }
 namespace util { namespace math { class BlockPos; } }
 
-namespace client { class IntegratedClient; }
+namespace client { class IntegratedClient; class ClientChunkManager; }
 namespace Client::Gui {
 
 namespace Screens::InGame { class CraftingScreen; class ChestScreen; class FurnaceScreen; class AnvilScreen; class BrewingStandScreen; class MerchantScreen; class EnchantScreen; class AbstractInventoryScreen; }
@@ -103,28 +104,8 @@ public:
     void updateWorldIcon();
 
 private:
-    struct LoadedChunk {
-        int chunkX = 0;
-        int chunkZ = 0;
-        int dimension = 0;
-        std::vector<std::uint16_t> blocks;
-        std::vector<std::uint8_t> biomes;
-    };
-
     struct ChunkLoadQueue {
         std::mutex mutex;
-        std::deque<LoadedChunk> chunks;
-        // Chunks that arrived outside the current snapshot bounds. They are
-        // held here (not cycled through `chunks`) and re-checked every tick —
-        // unbounded requeue used to spin hundreds of stale entries forever.
-        std::deque<LoadedChunk> heldChunks;
-        struct BlockUpdate {
-            int x = 0;
-            int y = 0;
-            int z = 0;
-            std::uint16_t state = 0;
-            int dimension = 0;
-        };
         struct PlayerPositionUpdate {
             double x = 0.0;
             double y = 0.0;
@@ -205,6 +186,13 @@ private:
             double z = 0.0;
             int dimension = 0;
         };
+        struct ExperienceOrbSpawnUpdate {
+            int entityId = 0;
+            double x = 0.0;
+            double y = 0.0;
+            double z = 0.0;
+            int xpValue = 0;
+        };
         struct ItemFrameUpdate {
             int entityId = 0;
             // -1 = field absent from this tracker update (keep previous).
@@ -231,6 +219,11 @@ private:
             float health = 1.0f;
             std::uint8_t color = 0;
             std::uint8_t style = 0;
+        };
+        struct PlayerKnockbackUpdate {
+            double xMovement = 0.0;
+            double zMovement = 0.0;
+            float speed = 0.4f;
         };
         struct ScoreboardDisplayUpdate {
             std::int32_t position = 0;
@@ -345,11 +338,6 @@ private:
             float velY = 0.0f;
             float velZ = 0.0f;
         };
-        struct ChunkUnloadUpdate {
-            int chunkX = 0;
-            int chunkZ = 0;
-        };
-        std::deque<BlockUpdate> blockUpdates;
         std::deque<EntityDamageUpdate> entityDamageUpdates;
         std::deque<EntityPositionUpdate> entityPositionUpdates;
         std::deque<EntityVelocityUpdate> entityVelocityUpdates;
@@ -359,7 +347,6 @@ private:
         // stat::handler() on the UI thread.
         std::deque<network::packet::s2c::play::StatisticsS2CPacket::Entry> statUpdates;
         std::deque<ExplosionUpdate> explosionUpdates;
-        std::deque<ChunkUnloadUpdate> chunkUnloadUpdates;
         std::deque<EntitySpawnUpdate> entitySpawnUpdates;
         // Spawns received for a dimension the client hasn't switched to
         // yet (same race as heldChunks): promoted once dimension_ matches.
@@ -370,8 +357,10 @@ private:
         std::deque<EntityEmoteUpdate> entityEmoteUpdates;
         std::deque<InventorySlotUpdate> inventorySlotUpdates;
         std::deque<DroppedItemSpawnUpdate> droppedItemSpawns;
+        std::deque<ExperienceOrbSpawnUpdate> experienceOrbSpawns;
         std::deque<ItemFrameUpdate> itemFrameUpdates;
         std::deque<BossBarUpdate> bossBarUpdates;
+        std::deque<PlayerKnockbackUpdate> playerKnockbackUpdates;
         std::deque<ScoreboardDisplayUpdate> scoreboardDisplayUpdates;
         std::deque<ScoreboardObjectiveUpdate> scoreboardObjectiveUpdates;
         std::deque<ScoreboardScoreUpdate> scoreboardScoreUpdates;
@@ -402,8 +391,6 @@ private:
         std::optional<PlayerPositionUpdate> playerPosition;
         std::optional<int> gameModeId;
         std::optional<int> heldItemSlot;
-        // world::Dimension ordinal reported by DimensionChangeS2CPacket.
-        std::optional<int> pendingDimension;
         // WorldTimeUpdateS2CPacket (latest wins) and GameStateChange weather
         // reasons, queued from the network thread and applied on tick.
         std::optional<double> worldTimeOfDay;
@@ -433,15 +420,6 @@ private:
     void openWrittenBookScreen(int hand);
     void applyOpenBookUpdates();
     void openDeathScreen();
-    void maybeRechunk();
-    void prepareSnapshot(int centerChunkX, int centerChunkZ, int radius);
-    void startChunkLoad(int centerChunkX, int centerChunkZ, int radius);
-    void applyLoadedChunks();
-    void applyBlockUpdates();
-    // Client-side prediction: apply a block change to the local snapshot
-    // immediately (like Java's client world) instead of waiting for the
-    // server's BlockUpdateS2CPacket round trip.
-    void predictBlock(int x, int y, int z, std::uint16_t state);
     void applyChatMessages();
     void applyPlayerPositionUpdate();
     void applyGameModeUpdate();
@@ -456,7 +434,6 @@ private:
     void applyEntityStatusUpdates();
     void applyStatUpdates();
     void applyExplosionUpdates();
-    void applyChunkUnloadUpdates();
     void applyEntitySpawnUpdates();
     void applyEntityDespawnUpdates();
     void applyEntityVariantUpdates();
@@ -464,10 +441,12 @@ private:
     void applyInventorySlotUpdates();
     void applyHeldItemUpdate();
     void applyDroppedItemSpawnUpdates();
+    void applyExperienceOrbSpawnUpdates();
     void applyItemFrameUpdates();
     void applyWorldTimeUpdate();
     void applyWeatherUpdates();
     void applyBossBarUpdates();
+    void applyPlayerKnockbackUpdates();
     void applyScoreboardUpdates();
     // Applies queued ClientboundUpdateAdvancementsPacket payloads to
     // advancementStore_ and queues HUD toasts for newly-completed
@@ -501,12 +480,11 @@ private:
     void renderPlayerList(const DrawContext& context);
     // Java DebugHud (F3): two-column debug text over the world.
     void renderDebugOverlay(const DrawContext& context);
+    void renderProfilerPie(const DrawContext& context);
+    void renderFpsGraph(const DrawContext& context);
     // Advances each remote player's limbAngle/limbDistance from its per-tick
     // movement delta (Java LivingEntity.updateLimbs).
     void updateRemotePlayerLimbs();
-    // Maps an internal item id + Java EquipmentSlot ordinal to a renderable
-    // armor piece; empty texture when the item isn't that slot's armor.
-    Render::ArmorPieceView resolveArmorPiece(int itemId, int javaSlot, int tintColor) const;
     // Returns the absolute path of a cached skin PNG for the given Mojang
     // skin URL, downloading it in the background on first request. Empty
     // string while the download is in flight or after failure.
@@ -532,7 +510,13 @@ private:
     Render::Window& window_;
     std::shared_ptr<Render::GameRenderer> gameRenderer_;
     std::shared_ptr<client::IntegratedClient> integratedClient_;
-    std::shared_ptr<network::WorldSnapshot> snapshot_;
+    // Chunk pipeline lives in ClientChunkManager; snapshot_ is a const
+    // reference to the manager's shared_ptr so all ~50 read sites keep
+    // working while every write (rechunk, block updates, dimension
+    // change) stays inside the manager where revision/dirty bookkeeping
+    // belongs.
+    std::shared_ptr<client::ClientChunkManager> chunkManager_;
+    const std::shared_ptr<network::WorldSnapshot>& snapshot_;
     std::unique_ptr<client::ClientWorld> clientWorld_;
     client::ClientPlayerEntity player_;
     std::string playerUuid_;
@@ -560,6 +544,25 @@ private:
     double debugFps_ = 0.0;
     std::uint64_t debugFrames_ = 0;
     std::chrono::steady_clock::time_point debugFpsSampleTime_{};
+    // F3+1: reduced debug info (Java's debugReducedInfo).
+    bool debugReducedInfo_ = false;
+    // F3+2: profiler pie chart overlay (Java's F3+2 profiler).
+    bool showProfilerPie_ = false;
+    // F3+3: rolling FPS history graph.
+    bool showFpsGraph_ = false;
+    // Per-frame instant FPS samples for the F3+3 graph.
+    std::deque<double> debugInstantFpsHistory_;
+    std::chrono::steady_clock::time_point debugLastFrameTime_{};
+    // Profiler pie: tick() phases timed via markPhase into a rolling 1s
+    // window; debugPieSlices_ holds the last completed window's totals.
+    std::unordered_map<std::string, double> debugPhaseMs_;
+    std::string debugPhaseName_;
+    std::chrono::steady_clock::time_point debugPhaseStart_{};
+    // End of the previous tick() — phase spans are clamped to it so the
+    // last phase doesn't absorb render/idle time until the next tick.
+    std::chrono::steady_clock::time_point debugTickBoundary_{};
+    std::chrono::steady_clock::time_point debugPieWindowStart_{};
+    std::vector<std::pair<std::string, double>> debugPieSlices_;
     double mouseSensitivity_ = 0.5;
     bool invertYMouse_ = false;
 
@@ -580,15 +583,10 @@ private:
     std::int32_t ownEntityId_ = -1;
     std::filesystem::path worldIconPath_;
     bool worldIconPresent_ = false;
-    std::chrono::steady_clock::time_point lastWorldIconUpdate_{};
     int clientViewDistance_ = 12;
-    bool viewDistanceChanged_ = false;
-    int pendingSnapshotViewDistance_ = 0;
     // Fractional scroll-wheel accumulator for hotbar cycling (Java keeps the
     // same sub-notch remainder between events).
     double hotbarScrollAccum_ = 0.0;
-    bool initialMeshSubmitted_ = false;
-    bool expandedSnapshotPrepared_ = false;
     std::vector<ChatMessage> chatMessages_;
     std::vector<std::shared_ptr<entity::PassiveAnimalEntity>> passiveAnimals_;
     std::set<std::pair<int, int>> spawnedAnimalChunks_;
@@ -627,6 +625,14 @@ private:
     // Variants that arrived before their entity's spawn packet (ordering
     // edge): applied when the animal is created.
     std::unordered_map<int, std::string> pendingEntityVariants_;
+    // Vehicle riding (Java ClientPlayerEntity.hasVehicle): the entity id
+    // of the boat the local player sits in (-1 = on foot), set by
+    // SetPassengersS2CPacket. While riding, movement packets go out as
+    // VehicleMoveC2SPacket and the player position tracks the seat.
+    int ridingVehicleId_ = -1;
+    // Last BoatPaddleStateC2SPacket payload — sent only on change.
+    bool lastBoatPaddleLeft_ = false;
+    bool lastBoatPaddleRight_ = false;
     // Java ClientPlayerInteractionManager: owns item use, block breaking and
     // entity attacks. The screen only forwards raw mouse input to it.
     std::unique_ptr<client::network::ClientPlayerInteractionManager> interactionManager_;
@@ -665,17 +671,12 @@ private:
     // far enough from the current snapshot centre.
     std::shared_ptr<ChunkLoadQueue> chunkLoadQueue_ = std::make_shared<ChunkLoadQueue>();
     std::shared_ptr<ChatMessageQueue> chatMessageQueue_ = std::make_shared<ChatMessageQueue>();
-    std::future<bool> pendingSnapshot_;
-    int pendingCenterChunkX_ = 0;
-    int pendingCenterChunkZ_ = 0;
-    // Snapshot centre tracked to decide when to re-request
-    int snapshotCentreX_ = 0;
-    int snapshotCentreZ_ = 0;
-    // Monotonically increasing revision so BlockRenderer always detects a new snapshot
-    std::uint64_t nextRevision_ = 1;
 
     // Dropped item entities (loot) synced from the server.
     std::vector<std::shared_ptr<entity::ItemEntity>> droppedItems_;
+    // Client-side FX (explosion/totem/firework particles, experience orbs,
+    // dragon death state) — see client/ClientFx.h.
+    Client::ClientFx fx_;
     // Item-frame tracker updates whose entity hasn't spawned yet — retried
     // each tick in applyItemFrameUpdates (bounded).
     std::deque<ChunkLoadQueue::ItemFrameUpdate> pendingItemFrameUpdates_;
@@ -743,48 +744,6 @@ private:
     std::unordered_set<std::string> skinFailed_;
     std::vector<Render::RemotePlayerView> renderableRemotePlayers_;
 
-    // Client-side explosion particles (Java ExplosionParticleManager):
-    // spawned from ExplosionS2CPacket, integrated per rendered frame,
-    // handed to GameRenderer as billboard views.
-    struct ExplosionParticleFx {
-        double x = 0.0, y = 0.0, z = 0.0;
-        double vx = 0.0, vy = 0.0, vz = 0.0;
-        float age = 0.0f;
-        float life = 1.0f;
-        float size0 = 0.5f, size1 = 1.0f;
-        int kind = 0; // 0 = blast (explosion_N), 1 = smoke (big_smoke_N), 2 = totem spark (spark_N)
-        // Packed 0xRRGGBB tint override (-1 = kind default). Firework
-        // sparks/bursts use this for the explosion's dye colors.
-        int color = -1;
-    };
-    std::vector<ExplosionParticleFx> explosionParticles_;
-    std::vector<Render::ExplosionParticleView> explosionViews_;
-    std::chrono::steady_clock::time_point lastExplosionFxTime_{};
-    std::mt19937 explosionRng_{std::random_device{}()};
-
-    // Client-side firework rocket (Java FireworkEntity launched by
-    // useOnBlock): rises on accelerating Y velocity for lifeTime ticks,
-    // trailing sparks, then bursts with its explosion payload.
-    struct FireworkRocketFx {
-        double x = 0.0, y = 0.0, z = 0.0;
-        double vx = 0.0, vy = 0.0, vz = 0.0;
-        int ticksLeft = 0;
-        int trailTicks = 0;
-        std::vector<inventory::FireworkExplosion> explosions;
-    };
-    std::vector<FireworkRocketFx> fireworkRockets_;
-    void spawnFireworkTrail(double x, double y, double z,
-                            double vx, double vy, double vz);
-    void spawnFireworkBurst(
-        double x, double y, double z,
-        const std::vector<inventory::FireworkExplosion>& explosions);
-    void spawnFireworkRocketFx(double x, double y, double z,
-                               const inventory::ItemStack& stack);
-    void updateFireworkRockets();
-    void spawnExplosionParticles(double x, double y, double z, float radius);
-    void spawnTotemParticles(double x, double y, double z);
-    void updateExplosionParticles();
-
     // Scoreboard state (Java ServerScoreboard/ScoreboardObjective): display
     // slots hold objective names ("" = none); objectives map name -> display
     // text (already §-formatted) + hearts flag; scores nest objective ->
@@ -810,11 +769,6 @@ private:
     // the AdvancementsScreen. Written only on the main thread.
     std::shared_ptr<AdvancementStore> advancementStore_ =
         std::make_shared<AdvancementStore>();
-    // View-projection matrix captured during renderWorld() so nametags can
-    // project world positions to screen space in render().
-    Render::Camera::Matrix4 lastViewProjection_{};
-    double lastCamX_ = 0.0, lastCamY_ = 0.0, lastCamZ_ = 0.0;
-    bool hasViewProjection_ = false;
     // Server-authoritative health; <=0 shows the Java-style death screen.
     float playerHealth_ = 20.0f;
     bool deathScreenWasOpen_ = false;
