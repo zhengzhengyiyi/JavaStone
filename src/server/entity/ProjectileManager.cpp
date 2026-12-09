@@ -445,12 +445,16 @@ void IntegratedServer::explodeFireworkRocket(
                 }
             }
         }
+        float appliedDamage = 0.0f;
         if (playerDamage > 0.0f) {
             {
                 std::lock_guard<std::mutex> lock(playerStateMutex_);
-                damagePlayerLocked(playerDamage);
+                appliedDamage = damagePlayerLocked(playerDamage);
             }
             syncVitalsIfChanged();
+            // Java: the rocket is the damage entity — landed hits apply
+            // the base 0.4 takeKnockback away from the burst.
+            if (appliedDamage > 0.0f) sendPlayerKnockback(bx, bz);
         }
     }
 
@@ -513,7 +517,9 @@ void IntegratedServer::explodeFireworkRocket(
     }
     for (const auto& [name, lx, ly, lz, xp] : deadLoot) {
         dropEntityLoot(name, lx, ly, lz);
-        if (xp > 0.0f) addExperience(xp);
+        if (xp > 0.0f)
+            spawnExperienceOrbs(lx, ly, lz, static_cast<int>(xp),
+                                rocket.dimension);
     }
 }
 

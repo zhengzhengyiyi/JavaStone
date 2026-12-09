@@ -5,6 +5,7 @@
 #include "server/command/SummonCommand.h"
 #include "server/command/TimeCommand.h"
 #include "server/command/XpCommand.h"
+#include "server/command/DamageCommand.h"
 #include "server/command/SeedCommand.h"
 #include "server/command/SetBlockCommand.h"
 #include "server/command/FillCommand.h"
@@ -56,6 +57,13 @@ void CommandManager::init() {
         },
         [](const std::string& command, int cursorPos, const CommandSource& source) {
             return KillCommand::suggest(command, cursorPos, source);
+        }});
+    commands.push_back({"damage", {}, "Applies damage to entities",
+        [](const CommandSource& source, const std::vector<std::string>& arguments) {
+            return DamageCommand::execute(source, arguments);
+        },
+        [](const std::string& command, int cursorPos, const CommandSource& source) {
+            return DamageCommand::suggest(command, cursorPos, source);
         }});
     commands.push_back({"give", {}, "Gives an item to a player",
         [](const CommandSource& source, const std::vector<std::string>& arguments) {

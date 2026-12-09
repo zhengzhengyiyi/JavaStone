@@ -319,6 +319,20 @@ float hardnessForName(const std::string& name) {
     if (name == "minecraft:air" || name == "minecraft:cave_air" ||
         name == "minecraft:void_air") return 0.0f;
     if (name == "minecraft:bedrock") return -1.0f;
+    // Java AbstractBlock.Settings.strength(-1.0F): calcBlockBreakingDelta
+    // returns 0, so these can never accumulate break progress in
+    // survival. Creative's breakBlock bypasses the check (Java parity).
+    if (name == "minecraft:barrier" ||
+        name == "minecraft:end_portal" ||
+        name == "minecraft:end_portal_frame" ||
+        name == "minecraft:end_gateway" ||
+        name == "minecraft:nether_portal" ||
+        name == "minecraft:moving_piston" ||
+        name == "minecraft:command_block" ||
+        name == "minecraft:chain_command_block" ||
+        name == "minecraft:repeating_command_block" ||
+        name == "minecraft:structure_block" ||
+        name == "minecraft:jigsaw") return -1.0f;
     if (name == "minecraft:stone" || name == "minecraft:granite" ||
         name == "minecraft:diorite" || name == "minecraft:andesite" ||
         name == "minecraft:coal_ore" || name == "minecraft:iron_ore") return 1.5f;

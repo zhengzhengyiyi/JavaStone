@@ -1,6 +1,7 @@
 #include "client/ClientWorld.h"
 
 #include "block/Blocks.h"
+#include "world/gen/BiomeRegistry.h"
 
 #include <algorithm>
 #include <cmath>
@@ -446,6 +447,61 @@ ClientWorld::MoveResult ClientWorld::moveResolved(const Math::Box& box, const Ma
     // Java Entity.move: onGround = verticalCollision && movement.y < 0.
     result.onGround = result.verticalCollision && movement.y < 0.0;
     return result;
+}
+
+std::uint16_t ClientWorld::getBlockId(int x, int y, int z) const {
+    if (!snapshot_) return 0;
+    const int localX = x - snapshot_->originX;
+    const int localZ = z - snapshot_->originZ;
+    if (localX < 0 || localX >= snapshot_->width || localZ < 0 ||
+        localZ >= snapshot_->depth || y < snapshot_->minY ||
+        y >= snapshot_->minY + snapshot_->height) {
+        return 0;
+    }
+    return snapshot_->getBlock(localX, y, localZ);
+}
+
+bool ClientWorld::containsPosition(double x, double z) const {
+    if (!snapshot_) return true;   // no snapshot: don't gate the sim
+    return x >= snapshot_->originX &&
+           x < snapshot_->originX + snapshot_->width &&
+           z >= snapshot_->originZ &&
+           z < snapshot_->originZ + snapshot_->depth;
+}
+
+bool ClientWorld::isChunkColumnLoaded(double x, double z) const {
+    if (!snapshot_ || snapshot_->loadedChunks.empty()) return false;
+    const int columns = snapshot_->width / 16;
+    const int rows = snapshot_->depth / 16;
+    const int chunkX = static_cast<int>(std::floor(x / 16.0)) -
+                       snapshot_->originX / 16;
+    const int chunkZ = static_cast<int>(std::floor(z / 16.0)) -
+                       snapshot_->originZ / 16;
+    if (chunkX < 0 || chunkX >= columns || chunkZ < 0 || chunkZ >= rows)
+        return false;
+    return snapshot_->loadedChunks[
+        static_cast<std::size_t>(chunkZ) * columns + chunkX] != 0;
+}
+
+std::string ClientWorld::biomeNameAt(double x, double z) const {
+    if (!snapshot_ || snapshot_->width <= 0 || snapshot_->depth <= 0 ||
+        snapshot_->biomes.empty()) {
+        return "?";
+    }
+    const int lx = static_cast<int>(std::floor(x)) - snapshot_->originX;
+    const int lz = static_cast<int>(std::floor(z)) - snapshot_->originZ;
+    if (lx < 0 || lx >= snapshot_->width || lz < 0 || lz >= snapshot_->depth)
+        return "?";
+    return world::gen::BiomeRegistry::fromRawId(
+        snapshot_->biomes[static_cast<std::size_t>(lz) * snapshot_->width + lx])
+        .name;
+}
+
+bool ClientWorld::isRaycastBlocking(int x, int y, int z) const {
+    const std::uint16_t id = getBlockId(x, y, z);
+    if (id == 0) return false;
+    const auto& def = block::Blocks::fromRawId(id);
+    return def.solid && !def.fluid;
 }
 
 }

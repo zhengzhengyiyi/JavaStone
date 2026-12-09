@@ -4,6 +4,7 @@
 #include "util/Registry.h"
 
 #include <cstdint>
+#include <memory>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -73,6 +74,13 @@ public:
     static int itemEntityTypeId();
     static bool isItemEntityType(int rawId);
     static std::size_t count();
+    // Spawn the concrete entity class for a registry id — Java's
+    // EntityType.createEntity path. Special-cased subclasses (boats,
+    // end crystals, item frames) get their real type so server logic
+    // (boarding, break drops, facing) works after world reload; every
+    // other id yields a plain PassiveAnimalEntity.
+    static std::shared_ptr<PassiveAnimalEntity> createEntity(
+        int typeId, std::int32_t id, double x, double y, double z);
 };
 
 } // namespace entity

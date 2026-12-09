@@ -9,6 +9,7 @@
 #include "network/packet/ContainerSlotUpdateS2CPacket.h"
 #include "network/packet/ContainerPropertyUpdateS2CPacket.h"
 #include "network/packet/DroppedItemSpawnS2CPacket.h"
+#include "network/packet/ExperienceOrbSpawnS2CPacket.h"
 #include "network/packet/RemotePlayerSpawnS2CPacket.h"
 #include "network/packet/CloseContainerS2CPacket.h"
 #include "network/packet/CommandTreeS2CPacket.h"
@@ -28,6 +29,8 @@
 #include "network/packet/ResourcePackSendS2CPacket.h"
 #include "network/packet/MapUpdateS2CPacket.h"
 #include "network/packet/StatusEffectsS2CPacket.h"
+#include "network/packet/SetPassengersS2CPacket.h"
+#include "network/packet/PlayerKnockbackS2CPacket.h"
 #include "client/StatusEffects.h"
 #include "network/packet/KeepAliveC2SPacket.h"
 #include "network/packet/AdvancementTabC2SPacket.h"
@@ -180,6 +183,8 @@ void ClientPlayNetworkHandler::handlePacket(const ::network::Packet& packet) {
         if (remotePlayerSpawnCallback_) remotePlayerSpawnCallback_(*remotePlayer);
     } else if (auto itemSpawn = dynamic_cast<const ::network::packet::s2c::play::DroppedItemSpawnS2CPacket*>(&packet)) {
         onDroppedItemSpawn(*itemSpawn);
+    } else if (auto orbSpawn = dynamic_cast<const ::network::packet::s2c::play::ExperienceOrbSpawnS2CPacket*>(&packet)) {
+        onExperienceOrbSpawn(*orbSpawn);
     } else if (auto frameUpdate = dynamic_cast<const ::network::packet::s2c::play::ItemFrameUpdateS2CPacket*>(&packet)) {
         onItemFrameUpdate(*frameUpdate);
     } else if (auto dimensionChange = dynamic_cast<const ::network::packet::s2c::play::DimensionChangeS2CPacket*>(&packet)) {
@@ -212,6 +217,10 @@ void ClientPlayNetworkHandler::handlePacket(const ::network::Packet& packet) {
         if (entityVariantCallback_) entityVariantCallback_(*entityVariant);
     } else if (auto entityEmote = dynamic_cast<const ::network::packet::s2c::play::EntityEmoteS2CPacket*>(&packet)) {
         if (entityEmoteCallback_) entityEmoteCallback_(*entityEmote);
+    } else if (auto passengers = dynamic_cast<const ::network::packet::s2c::play::SetPassengersS2CPacket*>(&packet)) {
+        if (passengersCallback_) passengersCallback_(*passengers);
+    } else if (auto knockback = dynamic_cast<const ::network::packet::s2c::play::PlayerKnockbackS2CPacket*>(&packet)) {
+        if (playerKnockbackCallback_) playerKnockbackCallback_(*knockback);
     } else if (auto explosion = dynamic_cast<const ::network::packet::s2c::play::ExplosionS2CPacket*>(&packet)) {
         if (explosionCallback_) explosionCallback_(*explosion);
     } else if (auto unloadChunk = dynamic_cast<const ::network::packet::s2c::play::UnloadChunkS2CPacket*>(&packet)) {
@@ -247,8 +256,8 @@ void ClientPlayNetworkHandler::handlePacket(const ::network::Packet& packet) {
         ::client::StatusEffects::set(entries, effects->absorptionHearts,
                                      effects->fireTicks, effects->useHand,
                                      effects->useTicksLeft);
-        ::util::Logger::info("Fx", "client received " +
-            std::to_string(entries.size()) + " effects");
+        // ::util::Logger::info("Fx", "client received " +
+        //     std::to_string(entries.size()) + " effects");
     } else if (auto resourcePack = dynamic_cast<const ::network::packet::s2c::play::ResourcePackSendS2CPacket*>(&packet)) {
         // Java opens a confirmation screen; we have no pack downloader, so
         // answer DECLINED like pressing "No" — servers that enforce packs
@@ -424,6 +433,16 @@ void ClientPlayNetworkHandler::setDroppedItemSpawnCallback(
     droppedItemSpawnCallback_ = std::move(callback);
 }
 
+void ClientPlayNetworkHandler::onExperienceOrbSpawn(
+    const ::network::packet::s2c::play::ExperienceOrbSpawnS2CPacket& packet) {
+    if (experienceOrbSpawnCallback_) experienceOrbSpawnCallback_(packet);
+}
+
+void ClientPlayNetworkHandler::setExperienceOrbSpawnCallback(
+    std::function<void(const ::network::packet::s2c::play::ExperienceOrbSpawnS2CPacket&)> callback) {
+    experienceOrbSpawnCallback_ = std::move(callback);
+}
+
 void ClientPlayNetworkHandler::onItemFrameUpdate(
     const ::network::packet::s2c::play::ItemFrameUpdateS2CPacket& packet) {
     if (itemFrameUpdateCallback_) itemFrameUpdateCallback_(packet);
@@ -512,6 +531,16 @@ void ClientPlayNetworkHandler::setEntityVariantCallback(
 void ClientPlayNetworkHandler::setEntityEmoteCallback(
     std::function<void(const ::network::packet::s2c::play::EntityEmoteS2CPacket&)> callback) {
     entityEmoteCallback_ = std::move(callback);
+}
+
+void ClientPlayNetworkHandler::setPassengersCallback(
+    std::function<void(const ::network::packet::s2c::play::SetPassengersS2CPacket&)> callback) {
+    passengersCallback_ = std::move(callback);
+}
+
+void ClientPlayNetworkHandler::setPlayerKnockbackCallback(
+    std::function<void(const ::network::packet::s2c::play::PlayerKnockbackS2CPacket&)> callback) {
+    playerKnockbackCallback_ = std::move(callback);
 }
 
 void ClientPlayNetworkHandler::setChatMessageCallback(std::function<void(const std::string&, const std::string&)> callback) {

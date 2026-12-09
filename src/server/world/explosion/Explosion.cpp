@@ -89,6 +89,15 @@ void IntegratedServer::explodeAt(double x, double y, double z, float power) {
     std::unordered_set<std::uint64_t> affected;
     std::mt19937 rng(std::random_device{}());
     std::uniform_real_distribution<float> unit(0.0f, 1.0f);
+    // Java explosions only affect loaded chunks — its chunk cache reads
+    // unloaded cells as air. getBlock() would ensureChunk -> generate
+    // ~4 ms of terrain per miss on the animal thread (a creeper at the
+    // world edge fired thousands of ray steps into ungenerated chunks).
+    auto blockAt = [&](int bx, int by, int bz) -> std::uint16_t {
+        std::uint16_t id = 0;
+        serverWorld_->getBlockIfLoaded(bx, by, bz, id);
+        return id;
+    };
     auto isAirName = [](const std::string& n) {
         return n == "minecraft:air" || n == "minecraft:cave_air" ||
                n == "minecraft:void_air";
@@ -110,7 +119,7 @@ void IntegratedServer::explodeAt(double x, double y, double z, float power) {
                     const int bx = static_cast<int>(std::floor(m));
                     const int by = static_cast<int>(std::floor(n));
                     const int bz = static_cast<int>(std::floor(o));
-                    const std::uint16_t id = serverWorld_->getBlock(bx, by, bz);
+                    const std::uint16_t id = blockAt(bx, by, bz);
                     const auto& def = block::Blocks::fromRawId(id);
                     const bool air = isAirName(def.name);
                     if (!air || def.fluid) {
@@ -145,7 +154,7 @@ void IntegratedServer::explodeAt(double x, double y, double z, float power) {
     // Destroy the collected set. Bed halves come down in pairs like
     // Java's BedBlock.onStateReplaced.
     auto removeBedPartner = [&](int bx, int by, int bz) {
-        const std::uint16_t id = serverWorld_->getBlock(bx, by, bz);
+        const std::uint16_t id = blockAt(bx, by, bz);
         const std::string& name = block::Blocks::fromRawId(id).name;
         if (name.size() < 4 ||
             name.compare(name.size() - 4, 4, "_bed") != 0) return;
@@ -174,7 +183,7 @@ void IntegratedServer::explodeAt(double x, double y, double z, float power) {
         const bool head = part == "head";
         const int px = bx + (head ? -ox : ox);
         const int pz = bz + (head ? -oz : oz);
-        const std::uint16_t pid = serverWorld_->getBlock(px, by, pz);
+        const std::uint16_t pid = blockAt(px, by, pz);
         if (block::Blocks::fromRawId(pid).name == name) {
             serverWorld_->setBlock(px, by, pz, 0);
             sendBlockUpdate(px, by, pz, 0, playerDimension_);
@@ -188,7 +197,7 @@ void IntegratedServer::explodeAt(double x, double y, double z, float power) {
             static_cast<std::int64_t>((key >> 21) & 0x1FFFFF) - kBias);
         const int wz = static_cast<int>(
             static_cast<std::int64_t>(key & 0x1FFFFF) - kBias);
-        const std::uint16_t id = serverWorld_->getBlock(wx, wy, wz);
+        const std::uint16_t id = blockAt(wx, wy, wz);
         const std::string& name = block::Blocks::fromRawId(id).name;
         if (name == "minecraft:air" || name == "minecraft:cave_air" ||
             name == "minecraft:void_air") continue;
@@ -219,7 +228,7 @@ void IntegratedServer::explodeAt(double x, double y, double z, float power) {
             const int by = static_cast<int>(std::floor(y + ey * t));
             const int bz = static_cast<int>(std::floor(z + ez * t));
             const auto& def = block::Blocks::fromRawId(
-                serverWorld_->getBlock(bx, by, bz));
+                blockAt(bx, by, bz));
             if (def.solid && !def.fluid) return 0.0;
         }
         return 1.0;
@@ -297,7 +306,9 @@ void IntegratedServer::explodeAt(double x, double y, double z, float power) {
     }
     for (const auto& [name, lx, ly, lz, xp] : blastDeadLoot) {
         dropEntityLoot(name, lx, ly, lz);
-        if (xp > 0.0f) addExperience(xp);
+        if (xp > 0.0f)
+            spawnExperienceOrbs(lx, ly, lz, static_cast<int>(xp),
+                                playerDimension_);
     }
 
     // Java Explosion also hits ItemEntitys: they aren't immune, take the

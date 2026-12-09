@@ -114,6 +114,14 @@ struct ItemUsageContext {
     // carrying the stack's potionType (server-only). Returns true when
     // the projectile was spawned.
     std::function<bool(const inventory::ItemStack& stack)> throwPotion;
+    // EndCrystalItem.useOnBlock: validates the entity box, spawns the
+    // crystal and triggers the dragon respawn check (server-only).
+    // bx/by/bz = the clicked block; false = placement rejected.
+    std::function<bool(int blockX, int blockY, int blockZ)> spawnEndCrystal;
+    // BoatItem: spawns the boat entity at the raycast hit and consumes
+    // the item (server-only). boatType is the wood name ("oak" ...).
+    std::function<bool(const std::string& boatType, double x, double y,
+                       double z, float yaw)> spawnBoat;
     // FireworkItem: launches the FireworkEntity rocket (server-only).
     // `attached` = Java wasShotByEntity (use() while fall flying — the
     // rocket follows the shooter); free rockets (useOnBlock) simulate

@@ -16,8 +16,11 @@
 #include "world/ChunkSerializer.h"
 #include "world/WorldSaveHandler.h"
 
+#include <algorithm>
+#include <cctype>
 #include <chrono>
 #include <condition_variable>
+#include <cstdio>
 #include <filesystem>
 #include <iostream>
 
@@ -47,7 +50,16 @@ DedicatedServer::~DedicatedServer() {
 }
 
 bool DedicatedServer::start(const Options& options, const std::string& assetRoot) {
+    const auto bootStart = std::chrono::steady_clock::now();
     options_ = options;
+    // Java DedicatedServer boot lines, in vanilla order.
+    ::util::Logger::info("Server", "Starting minecraft server version 1.14.4");
+    ::util::Logger::info("Server", "Loading properties");
+    // Java prints the server.properties game type uppercased.
+    std::string defaultGameType = options_.gameMode;
+    std::transform(defaultGameType.begin(), defaultGameType.end(),
+                   defaultGameType.begin(), ::toupper);
+    ::util::Logger::info("Server", "Default game type: " + defaultGameType);
     saveHandler_ = std::make_shared<::world::WorldSaveHandler>(
         (std::filesystem::path("minecraft/saves") / options_.worldName).string(), nullptr, nullptr);
     ::world::SavedWorldMetadata savedMetadata;
@@ -71,18 +83,26 @@ bool DedicatedServer::start(const Options& options, const std::string& assetRoot
 
     ::network::initializePacketRegistry();
 
+    ::util::Logger::info("Server", "Preparing level \"" + options_.worldName + "\"");
     world_ = std::make_shared<IntegratedServer>();
     biomeLookup_ = [seed = options_.seed](int worldX, int worldZ) -> const ::world::gen::BiomeDefinition& {
         const std::vector<std::uint8_t> biome =
             ::world::ChunkSerializer::generateBiomeMap(seed, worldX, worldZ, 1, 1);
         return ::world::gen::BiomeRegistry::fromRawId(biome.front());
     };
+    const auto levelPrepStart = std::chrono::steady_clock::now();
     world_->initialize(options_.seed, biomeLookup_);
     world_->configureAutosave(saveHandler_, {}, options_.gameMode, options_.worldName,
         static_cast<int>(std::floor(options_.spawnX)), static_cast<int>(std::floor(options_.spawnY)),
         static_cast<int>(std::floor(options_.spawnZ)));
+    ::util::Logger::info("Server", "Preparing start region for dimension minecraft:overworld");
+    ::util::Logger::info("Server", "Time elapsed: " +
+        std::to_string(std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::steady_clock::now() - levelPrepStart).count()) + " ms");
 
     serverConnection_ = std::make_unique<::network::ServerConnection>();
+    ::util::Logger::info("Server", "Starting Minecraft server on *:" +
+        std::to_string(options_.port));
     const int boundPort = serverConnection_->start(
         options_.port,
         [this](std::shared_ptr<::network::RemoteClientConnection> remote) {
@@ -95,6 +115,11 @@ bool DedicatedServer::start(const Options& options, const std::string& assetRoot
     }
 
     options_.port = boundPort;
+    const double bootSeconds = std::chrono::duration<double>(
+        std::chrono::steady_clock::now() - bootStart).count();
+    char doneBuf[64];
+    std::snprintf(doneBuf, sizeof(doneBuf), "Done (%.3fs)! For help, type \"help\"", bootSeconds);
+    ::util::Logger::info("Server", doneBuf);
     ::util::Logger::info("Server", "DedicatedServer: started. World '" + options_.worldName
               + "' seed=" + std::to_string(options_.seed) + " on port " + std::to_string(boundPort)
               + ". Connect with Direct Connect to this host.");
@@ -128,10 +153,13 @@ void DedicatedServer::onClientConnected(std::shared_ptr<::network::RemoteClientC
 
     std::weak_ptr<ClientSession> weakSession = session;
     remote->setDisconnectCallback([this, weakSession]() {
-        ::util::Logger::info("Server", "DedicatedServer: client disconnected");
         std::lock_guard<std::mutex> lock(sessionsMutex_);
         if (auto s = weakSession.lock()) {
-            if (activeSession_ == s) activeSession_.reset();
+            if (activeSession_ == s) {
+                if (!s->playerName.empty())
+                    ::util::Logger::info("Server", s->playerName + " left the game");
+                activeSession_.reset();
+            }
         }
     });
 
@@ -210,7 +238,7 @@ void DedicatedServer::onClientConnected(std::shared_ptr<::network::RemoteClientC
                 join.levelName = options_.worldName;
                 session->remote->send(join);
 
-                ::util::Logger::info("Server", "DedicatedServer: player '" + hello->playerName + "' joined");
+                ::util::Logger::info("Server", hello->playerName + " joined the game");
                 return;
             }
             return;
@@ -229,13 +257,18 @@ void DedicatedServer::run() {
 
 void DedicatedServer::stop() {
     if (!running_.exchange(false)) return;
+    // Java DedicatedServer.shutdown order.
+    ::util::Logger::info("Server", "Stopping server");
     if (serverConnection_) serverConnection_->stop();
     {
         std::lock_guard<std::mutex> lock(sessionsMutex_);
         activeSession_.reset();
     }
+    ::util::Logger::info("Server", "Saving players");
+    ::util::Logger::info("Server", "Saving worlds");
     world_.reset();
     serverConnection_.reset();
+    ::util::Logger::info("Server", "All dimensions are saved");
     runCondition_.notify_all();
     ::util::Logger::info("Server", "DedicatedServer: stopped");
 }

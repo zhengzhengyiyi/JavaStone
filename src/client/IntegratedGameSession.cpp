@@ -4,6 +4,7 @@
 #include "network/InMemoryNetworkBridge.h"
 #include "network/PacketRegistry.h"
 #include "server/IntegratedServer.h"
+#include "util/Logger.h"
 #include "world/Dimension.h"
 
 namespace client {
@@ -36,6 +37,8 @@ void IntegratedGameSession::start(
     const ::world::SavedPlayerPosition* savedPlayer,
     ::world::Dimension dimension, int difficulty) {
     ::network::initializePacketRegistry();
+    // Java IntegratedServer boot lines (Server thread).
+    ::util::Logger::info("Server", "Starting integrated minecraft server version 1.14.4");
     state_->server->initialize(worldSeed, std::move(biomeLookup));
     state_->server->configureAutosave(std::move(saveHandler), playerUuid,
         std::move(gameMode), std::move(levelName), worldSpawnX, worldSpawnY, worldSpawnZ,

@@ -70,7 +70,8 @@ void PhantomSwoopGoal::tick() {
         mob_.getType()->identifier == "minecraft:vex";
     if (context_->hurtPlayer && distXZ < 1.6 && std::abs(dy) < 2.0 &&
         phaseTimer_ % 20 == 0) {
-        context_->hurtPlayer(isVex ? 4.0f : 3.0f, mob_.getId());
+        context_->hurtPlayer(isVex ? 4.0f : 3.0f, mob_.getId(),
+                             mob_.getX(), mob_.getZ());
         if (!isVex && context_->applyPlayerEffect) {
             // Java PhantomEntity: Hunger II for 6 seconds (120 ticks).
             context_->applyPlayerEffect(

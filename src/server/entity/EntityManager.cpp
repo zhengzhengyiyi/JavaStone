@@ -381,7 +381,9 @@ bool IntegratedServer::handleAnimalAttack(int entityId) {
     }
     for (const auto& [name, x, y, z, xp] : sweepDeadLoot) {
         dropEntityLoot(name, x, y, z, lootingLevel);
-        if (xp > 0.0f) addExperience(xp);
+        // Java: sweep kills drop physical XP orbs, not instant XP.
+        if (xp > 0.0f)
+            spawnExperienceOrbs(x, y, z, static_cast<int>(xp), playerDimension_);
     }
     if (weaponDamaged && heldSlot >= 0) {
         {
@@ -395,9 +397,11 @@ bool IntegratedServer::handleAnimalAttack(int entityId) {
         // Java: LivingEntity.dropLoot -> entity loot table.
         dropEntityLoot(deadAnimalLootName, response.x, response.y + 0.5, response.z,
                        lootingLevel);
-        // Java: killing a mob drops XP orbs worth experiencePoints —
-        // awarded directly (no orb entity in this codebase).
-        if (deadMobExperience > 0.0f) addExperience(deadMobExperience);
+        // Java: killing a mob drops XP orbs worth experiencePoints.
+        if (deadMobExperience > 0.0f)
+            spawnExperienceOrbs(response.x, response.y, response.z,
+                                static_cast<int>(deadMobExperience),
+                                playerDimension_);
     }
     // Java LivingEntity.damage -> PLAYER_HURT_ENTITY (every damaging hit)
     // and PLAYER_KILLED_ENTITY per kill (primary target + sweep victims).
@@ -489,25 +493,28 @@ void IntegratedServer::advanceAnimalsToNow() {
             if (animal->second->getDimension() == ::world::Dimension::End) {
                 const auto* type = animal->second->getType();
                 if (type && type->identifier == "minecraft:ender_dragon") {
-                    dragonMinds_.erase(animal->first);
-                    sendDragonBossBarRemove();   // EnderDragonFight.bossEvent end
-                    // Java EnderDragonEntity drops 12000 XP on the first
-                    // kill and 500 on respawned dragons (experienceReward);
-                    // the egg also only seats on the FIRST kill
-                    // (EnderDragonFight.previouslyKilled).
-                    const bool firstKill = !dragonKilledBefore_;
-                    addExperience(firstKill ? 12000.0f : 500.0f);
-                    dragonKilledBefore_ = true;
-                    generateEndFountain(true);   // EnderDragonFight.dragonKilled
-                    generateEndGateway();      // -> generateNewEndGateway
-                    if (firstKill && endFountainPosY_ > 0 && endWorld_) {
-                        const int eggY = endFountainPosY_ + 4;
-                        const std::uint16_t eggId = static_cast<std::uint16_t>(
-                            block::Blocks::fromName("minecraft:dragon_egg").id);
-                        if (endWorld_->setBlock(0, eggY, 0, eggId))
-                            sendBlockUpdate(0, eggY, 0, eggId,
-                                            ::world::Dimension::End);
+                    // Java EnderDragonEntity.updatePostDeath: the corpse
+                    // keeps ticking for 200 ticks — rises 0.1/tick, spins
+                    // 20°/tick, emits explosion particles (180-200) and
+                    // drips XP orbs (>150, 8% every 5th tick + 20% at 200)
+                    // — before dragonKilled() cleanup and removal.
+                    // tickDragonDeathAnims drives it; status 201 starts
+                    // the client's death-beam renderer. The corpse stays
+                    // in animals_ for the whole 200-tick sequence, so
+                    // only arm the animation once — re-initializing here
+                    // every sweep would pin ticks at 0 and the corpse
+                    // would rise/spin forever.
+                    if (dragonDeathAnims_.find(animal->first) ==
+                        dragonDeathAnims_.end()) {
+                        const bool firstKill = !dragonKilledBefore_;
+                        dragonKilledBefore_ = true;
+                        dragonDeathAnims_[animal->first] =
+                            DragonDeathAnim{0, firstKill ? 12000 : 500,
+                                            firstKill};
+                        sendEntityStatus(animal->first, 201);
                     }
+                    ++animal;
+                    continue;
                 }
             }
             // Java SlimeEntity.remove: a slime/magma_cube larger than
@@ -575,6 +582,19 @@ void IntegratedServer::advanceAnimalsToNow() {
             }
             villagerTrades_.erase(animal->first);
             villagerInteractCooldown_.erase(animal->first);
+            boatInteractCooldown_.erase(animal->first);
+            // A destroyed vehicle ejects its rider (Java Entity.remove ->
+            // stopRiding for every passenger).
+            bool ejectedRider = false;
+            {
+                std::lock_guard<std::mutex> plock(playerStateMutex_);
+                if (playerVehicleId_ == animal->first) {
+                    playerVehicleId_ = -1;
+                    playerX_ += 1.0;
+                    ejectedRider = true;
+                }
+            }
+            if (ejectedRider) sendPassengersUpdate(-1, {});
             // Java PoiManager: a dead villager releases its job site so
             // another villager can claim it.
             for (auto site = claimedJobSites_.begin();
@@ -661,7 +681,8 @@ void IntegratedServer::advanceAnimalsToNow() {
         }
         return true;
     };
-    animalContext.hurtPlayer = [this](float amount, int attackerId) {
+    animalContext.hurtPlayer = [this](float amount, int attackerId,
+                                       double attackerX, double attackerZ) {
         float healthDamage = 0.0f;
         {
             std::lock_guard<std::mutex> lock(playerStateMutex_);
@@ -677,6 +698,10 @@ void IntegratedServer::advanceAnimalsToNow() {
             healthDamage = damagePlayerLocked(amount);
         }
         syncVitalsIfChanged();
+        // Java LivingEntity.damage: a landed hit applies 0.4 takeKnockback
+        // away from the attacker (attacker-minus-victim direction).
+        if (healthDamage > 0.0f)
+            sendPlayerKnockback(attackerX, attackerZ);
         // Java EnchantmentHelper.onUserDamaged -> ThornsEnchantment: any
         // damage dealt wears thorns armor (3 on a reflect proc, else 1);
         // the attacker takes 1-4 thorns damage with p = 0.15*level.
@@ -746,9 +771,13 @@ void IntegratedServer::advanceAnimalsToNow() {
     };
     // Hostile-mob hooks (Java MobEntity.attack / CreeperEntity.explode /
     // projectile throws). All run on the animal thread with
-    // animalsMutex_ held.
+    // animalsMutex_ held — explodeAt re-locks animalsMutex_ internally,
+    // so it must be deferred until advanceAnimalsToNow releases the lock
+    // (calling it inline self-deadlocked the animal thread, freezing the
+    // server mid-explosion and leaving the creeper corpse on the client).
     animalContext.explode = [this](double x, double y, double z, float power) {
-        explodeAt(x, y, z, power);
+        std::lock_guard<std::mutex> lock(explosionQueueMutex_);
+        pendingExplosions_.push_back({x, y, z, power});
     };
     animalContext.shootProjectile = [this](const entity::ai::AiContext::ProjectileShot& shot) {
         PendingProjectile pending;
@@ -839,6 +868,11 @@ void IntegratedServer::advanceAnimalsToNow() {
     std::mt19937 despawnRng(std::random_device{}());
     std::uniform_int_distribution<int> despawnRoll(0, 799);
     for (int tick = 0; tick < ticks; ++tick) {
+        // Quit joins this thread: a starved loop can owe up to 20 catch-up
+        // ticks, and at the generation frontier each tick's collision
+        // queries are expensive. Bail between ticks so shutdown waits for
+        // at most one tick of work instead of the whole backlog.
+        if (!animalThreadRunning_) break;
         for (auto& [entityId, animal] : animals_) {
             (void)entityId;
             if (!animal || animal->isDead()) continue;
@@ -870,7 +904,10 @@ void IntegratedServer::advanceAnimalsToNow() {
                 (std::abs(animalChunkX - playerChunkX) > tickChunkRadius ||
                  std::abs(animalChunkZ - playerChunkZ) > tickChunkRadius)) continue;
             if (isDragon) {
-                tickEnderDragon(entityId, *animal);
+                // Dead dragons stay in animals_ for the 200-tick
+                // updatePostDeath animation — the brain must not move
+                // or re-damage the corpse (tickDragonDeathAnims does).
+                if (!animal->isDead()) tickEnderDragon(entityId, *animal);
                 continue;
             }
             if (type && type->category == entity::EntityTypeDefinition::Category::Monster &&
@@ -948,8 +985,21 @@ void IntegratedServer::advanceAnimalsToNow() {
 void IntegratedServer::animalLoop() {
     int chunkResyncCounter = 0;
     int entityResyncCounter = 0;
+    int hostileSpawnCounter = 0;
     while (animalThreadRunning_) {
         advanceAnimalsToNow();
+        // Deferred explosions (creeper fuse etc.): explodeAt locks
+        // animalsMutex_ itself, so it can only run now that
+        // advanceAnimalsToNow has released it.
+        {
+            std::deque<PendingExplosion> explosions;
+            {
+                std::lock_guard<std::mutex> lock(explosionQueueMutex_);
+                explosions.swap(pendingExplosions_);
+            }
+            for (const auto& e : explosions)
+                explodeAt(e.x, e.y, e.z, e.power);
+        }
         // Fluid/fire/block-change simulation runs for every loaded
         // dimension (Java ticks all server worlds), each tagged with its
         // own dimension so the client can route the updates.
@@ -1036,7 +1086,15 @@ void IntegratedServer::animalLoop() {
                 advancements_.sendUpdate(*networkHandler_);
         }
         tickDroppedItems();
+        tickExperienceOrbs();
+        tickDragonDeathAnims();
         tickMobSpawners();
+        // Java SpawnHelper cadence: a few spawn attempts around the
+        // player every ~0.5 s (20 TPS loop, 10 iterations).
+        if (++hostileSpawnCounter >= 10) {
+            hostileSpawnCounter = 0;
+            trySpawnOverworldHostiles();
+        }
         tickPressurePlates();
         tickFurnaces();
         tickBrewingStands();
@@ -1185,6 +1243,240 @@ void IntegratedServer::broadcastAnimalPositions() {
 
 
 
+namespace {
+
+// Sky exposure for spawn light checks — same approximation as the
+// exposedToDaylight hook: no opaque non-fluid block (leaves/glass
+// excluded) above the cell means skylight reaches it.
+bool skyExposedAt(world::ServerWorld& w, int x, int y, int z) {
+    for (int by = y + 2; by < 256; ++by) {
+        std::uint16_t id = 0;
+        if (!w.getBlockIfLoaded(x, by, z, id)) return true;
+        const auto& def = block::Blocks::fromRawId(id);
+        if (def.solid && !def.fluid) {
+            const std::string& n = def.name;
+            if (n.find("leaves") == std::string::npos &&
+                n.find("glass") == std::string::npos)
+                return false;
+        }
+    }
+    return true;
+}
+
+} // namespace
+
+void IntegratedServer::trySpawnOverworldHostiles() {
+    if (playerDimension_ != ::world::Dimension::Overworld || !serverWorld_)
+        return;
+    if (!::server::command::GameRule::getBool("doMobSpawning", true)) return;
+
+    double px = 0.0, pz = 0.0;
+    {
+        std::lock_guard<std::mutex> lock(playerStateMutex_);
+        px = playerX_;
+        pz = playerZ_;
+    }
+    // Same daylight window as exposedToDaylight: [100,12300] is day.
+    const std::int64_t tod =
+        ((overworldTimeOfDay_ % 24000) + 24000) % 24000;
+    const bool night = tod < 100 || tod > 12300;
+
+    const auto idOf = [](const char* name) {
+        return entity::EntityTypes::registry().getId(name);
+    };
+    const int zombieId = idOf("minecraft:zombie");
+    const int skeletonId = idOf("minecraft:skeleton");
+    const int creeperId = idOf("minecraft:creeper");
+    const int spiderId = idOf("minecraft:spider");
+    const int huskId = idOf("minecraft:husk");
+    const int strayId = idOf("minecraft:stray");
+    const int witchId = idOf("minecraft:witch");
+    const int slimeId = idOf("minecraft:slime");
+    const int drownedId = idOf("minecraft:drowned");
+    const int phantomId = idOf("minecraft:phantom");
+    if (zombieId < 0 || skeletonId < 0 || creeperId < 0 || spiderId < 0)
+        return;
+
+    // Java monster cap approximation: skip the cycle when the area is
+    // already saturated (despawn rules thin out beyond 128 blocks).
+    {
+        std::lock_guard<std::mutex> lock(animalsMutex_);
+        int nearby = 0;
+        for (const auto& [id, animal] : animals_) {
+            (void)id;
+            if (!animal || animal->isDead() ||
+                animal->getDimension() != ::world::Dimension::Overworld)
+                continue;
+            const auto* type = animal->getType();
+            if (!type ||
+                type->category != entity::EntityTypeDefinition::Category::Monster ||
+                type->identifier == "minecraft:ender_dragon")
+                continue;
+            const double dx = animal->getX() - px;
+            const double dz = animal->getZ() - pz;
+            if (dx * dx + dz * dz <= 128.0 * 128.0) ++nearby;
+        }
+        if (nearby >= 24) return;
+    }
+
+    std::mt19937 rng(static_cast<std::uint32_t>(
+        std::chrono::steady_clock::now().time_since_epoch().count()) ^
+        static_cast<std::uint32_t>(px * 31.0) ^
+        static_cast<std::uint32_t>(pz * 57.0));
+    std::uniform_real_distribution<double> unit(0.0, 1.0);
+    std::uniform_int_distribution<int> yawDist(0, 360);
+
+    // Java OverworldBiome MONSTER weights (same table the old chunk-gen
+    // spawner used); biome flags and the slime-chunk test are evaluated
+    // per attempt at the spawn position.
+    struct Entry { int typeId; int weight; };
+    std::vector<Entry> baseTable = {
+        {zombieId, 24}, {skeletonId, 20}, {creeperId, 20}, {spiderId, 15},
+    };
+
+    constexpr std::uint16_t kAir =
+        static_cast<std::uint16_t>(block::BlockId::AIR);
+    for (int attempt = 0; attempt < 3; ++attempt) {
+        const double angle = unit(rng) * 6.283185307179586;
+        const double distBlocks = 24.0 + unit(rng) * 40.0;  // 24-64
+        const int wx = static_cast<int>(std::floor(
+            px + std::cos(angle) * distBlocks));
+        const int wz = static_cast<int>(std::floor(
+            pz + std::sin(angle) * distBlocks));
+
+        const std::string biomeName =
+            biomeLookup_ ? biomeLookup_(wx, wz).name : std::string();
+        const bool desert = biomeName.find("desert") != std::string::npos;
+        const bool frozen = biomeName.find("ice") != std::string::npos ||
+                            biomeName.find("snow") != std::string::npos ||
+                            biomeName.find("frozen") != std::string::npos;
+        const bool swamp = biomeName.find("swamp") != std::string::npos;
+        const bool waterBiome =
+            biomeName.find("ocean") != std::string::npos ||
+            biomeName.find("river") != std::string::npos;
+
+        std::vector<Entry> table = baseTable;
+        if (huskId >= 0 && desert) table.push_back({huskId, 12});
+        if (strayId >= 0 && frozen) table.push_back({strayId, 12});
+        if (witchId >= 0 && swamp) table.push_back({witchId, 5});
+        const int schunkX = static_cast<int>(std::floor(wx / 16.0));
+        const int schunkZ = static_cast<int>(std::floor(wz / 16.0));
+        if (slimeId >= 0 &&
+            (swamp || entity::isSlimeChunk(worldSeed_, schunkX, schunkZ)))
+            table.push_back({slimeId, swamp ? 8 : 12});
+        int totalWeight = 0;
+        for (const auto& e : table) totalWeight += e.weight;
+        if (totalWeight <= 0) continue;
+
+        // Topmost non-air cell in the column (loaded chunks only —
+        // spawn positions this close to the player are always loaded).
+        int surfaceY = -1;
+        bool topWater = false;
+        bool blocked = false;
+        for (int y = 127; y >= 4; --y) {
+            std::uint16_t id = 0;
+            if (!serverWorld_->getBlockIfLoaded(wx, y, wz, id)) {
+                blocked = true;
+                break;
+            }
+            if (id == kAir) continue;
+            const std::string& name = block::Blocks::fromRawId(id).name;
+            if (name == "minecraft:water") { topWater = true; surfaceY = y; }
+            else if (name != "minecraft:lava" &&
+                     name.find("leaves") == std::string::npos)
+                surfaceY = y;
+            break;
+        }
+        if (blocked || surfaceY < 0) continue;
+
+        double spawnX = wx + 0.5;
+        double spawnY = 0.0;
+        double spawnZ = wz + 0.5;
+        int typeId = -1;
+        int mobSize = 0;
+
+        if (topWater) {
+            // Java drowned spawn in oceans/rivers; anything else on a
+            // water column has no footing.
+            if (drownedId < 0 || !waterBiome || unit(rng) >= 0.65) continue;
+            typeId = drownedId;
+            spawnY = static_cast<double>(surfaceY) + 0.5;
+        } else {
+            // ~35% of attempts probe a random underground Y for cave
+            // spawns; the rest take the surface.
+            bool cave = unit(rng) < 0.35 && surfaceY > 12;
+            int feetY = surfaceY + 1;
+            if (cave) {
+                feetY = 4 + static_cast<int>(unit(rng) *
+                                             (surfaceY - 8));
+                std::uint16_t below = 0, feet = 0, head = 0;
+                const bool ok =
+                    serverWorld_->getBlockIfLoaded(wx, feetY - 1, wz, below) &&
+                    serverWorld_->getBlockIfLoaded(wx, feetY, wz, feet) &&
+                    serverWorld_->getBlockIfLoaded(wx, feetY + 1, wz, head) &&
+                    below != kAir && feet == kAir && head == kAir &&
+                    !skyExposedAt(*serverWorld_, wx, feetY, wz);
+                if (!ok) continue;
+            }
+            // Java SpawnRestriction light check: sky-exposed cells need
+            // night; covered cells (caves, overhangs) are dark anytime.
+            if (skyExposedAt(*serverWorld_, wx, feetY, wz) && !night)
+                continue;
+            spawnY = static_cast<double>(feetY);
+            int roll = static_cast<int>(unit(rng) * totalWeight);
+            for (const auto& e : table) {
+                roll -= e.weight;
+                if (roll < 0) { typeId = e.typeId; break; }
+            }
+            if (typeId < 0) typeId = table.front().typeId;
+            if (typeId == slimeId)
+                mobSize = 1 + static_cast<int>(unit(rng) * 3.0);
+        }
+
+        // Phantom: night-only air spawn above sky-exposed ground, like
+        // Java's PhantomEntity natural spawn. The exposure check keeps
+        // it out of cave attempts (it would spawn inside the mountain).
+        if (!topWater && night && phantomId >= 0 && unit(rng) < 0.06 &&
+            skyExposedAt(*serverWorld_, wx, surfaceY + 1, wz)) {
+            typeId = phantomId;
+            mobSize = 0;  // clear any slime size picked above
+            spawnY = static_cast<double>(surfaceY) + 8.0 + unit(rng) * 16.0;
+        }
+        if (typeId < 0) continue;
+
+        // Above the chunk-hash id range (max ~2.07e9) so dynamic spawns
+        // can never collide with a deterministic chunk-gen entity id.
+        int entityId = 2100000000;
+        std::shared_ptr<entity::PassiveAnimalEntity> animal;
+        {
+            std::lock_guard<std::mutex> lock(animalsMutex_);
+            while (animals_.find(entityId) != animals_.end()) ++entityId;
+            animal = ::entity::EntityTypes::createEntity(
+                typeId, entityId, spawnX, spawnY, spawnZ);
+            animal->setDimension(::world::Dimension::Overworld);
+            animal->setPosition(spawnX, spawnY, spawnZ,
+                                static_cast<float>(yawDist(rng)), 0.0f);
+            if (mobSize > 0) {
+                animal->setMobSize(mobSize);
+                animal->setVariant(std::to_string(mobSize));
+            }
+            animals_.emplace(entityId, std::move(animal));
+            auto packet = std::make_shared<EntitySpawnS2CPacket>();
+            packet->id = entityId;
+            packet->entityData = typeId;
+            packet->x = spawnX; packet->y = spawnY; packet->z = spawnZ;
+            packet->dimension = 0;
+            pendingEntitySpawnPackets_.push_back(std::move(packet));
+            if (mobSize > 0) {
+                auto variant = std::make_shared<EntityVariantS2CPacket>();
+                variant->entityId = entityId;
+                variant->variant = std::to_string(mobSize);
+                pendingEntitySpawnPackets_.push_back(std::move(variant));
+            }
+        }
+    }
+}
+
 void IntegratedServer::spawnAnimalByType(::world::Dimension dimension,
                                          const std::string& identifier,
                                          double x, double y, double z) {
@@ -1194,7 +1486,7 @@ void IntegratedServer::spawnAnimalByType(::world::Dimension dimension,
     {
         std::lock_guard<std::mutex> lock(animalsMutex_);
         while (animals_.count(id)) ++id;
-        auto animal = std::make_shared<entity::PassiveAnimalEntity>(
+        auto animal = ::entity::EntityTypes::createEntity(
             typeId, id, x, y, z);
         animal->setDimension(dimension);
         animal->setPosition(x, y, z, 0.0f, 0.0f);

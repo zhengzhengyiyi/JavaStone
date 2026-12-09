@@ -87,11 +87,19 @@ IntegratedServer::IntegratedServer() {
 
 
 IntegratedServer::~IntegratedServer() {
+    const auto teardownStart = std::chrono::steady_clock::now();
     animalThreadRunning_ = false;
     if (animalThread_.joinable()) animalThread_.join();
+    const auto animalJoinMs = std::chrono::duration_cast<
+        std::chrono::milliseconds>(
+            std::chrono::steady_clock::now() - teardownStart).count();
     overworldChunkManager_.reset();
     netherChunkManager_.reset();
     endChunkManager_.reset();
+    const auto managersMs = std::chrono::duration_cast<
+        std::chrono::milliseconds>(
+            std::chrono::steady_clock::now() - teardownStart).count() -
+        animalJoinMs;
     overworldWorld_.reset();
     netherWorld_.reset();
     endWorld_.reset();
@@ -103,7 +111,20 @@ IntegratedServer::~IntegratedServer() {
     }
     autosaveCondition_.notify_all();
     if (autosaveThread_.joinable()) autosaveThread_.join();
+    const auto autosaveMs = std::chrono::duration_cast<
+        std::chrono::milliseconds>(
+            std::chrono::steady_clock::now() - teardownStart).count() -
+        animalJoinMs - managersMs;
     saveBasicData();
+    const auto saveMs = std::chrono::duration_cast<
+        std::chrono::milliseconds>(
+            std::chrono::steady_clock::now() - teardownStart).count() -
+        animalJoinMs - managersMs - autosaveMs;
+    ::util::Logger::info("Server",
+        "teardown: animalJoin=" + std::to_string(animalJoinMs) +
+        "ms chunkManagers=" + std::to_string(managersMs) +
+        "ms autosave=" + std::to_string(autosaveMs) +
+        "ms save=" + std::to_string(saveMs) + "ms");
 }
 
 
@@ -186,13 +207,11 @@ void IntegratedServer::configureChunkManager(world::ServerWorld* world,
             if (dimension == ::world::Dimension::Overworld) {
                 mobSpawns = entity::generatePassiveAnimalSpawns(
                     worldSeed_, chunkX, chunkZ, chunkBlocks);
-                // Java OverworldBiome MONSTER entries (zombie/skeleton/
-                // creeper/spider/witch/slime/...) alongside passive mobs.
-                auto monsterSpawns = entity::generateOverworldMobSpawns(
-                    worldSeed_, chunkX, chunkZ, chunkBlocks, chunkBiomes);
-                mobSpawns.insert(mobSpawns.end(),
-                                 std::make_move_iterator(monsterSpawns.begin()),
-                                 std::make_move_iterator(monsterSpawns.end()));
+                // Overworld monsters are NOT baked into chunk generation:
+                // Java spawns them via SpawnHelper around players with a
+                // light-level check, so they only appear at night or in
+                // darkness. trySpawnOverworldHostiles() does that on the
+                // animal thread instead.
                 // Java VillageGenerator: villagers + iron golems spawn in
                 // village chunks (village structure start grid), gated to
                 // the same biome whitelist the structure generator uses.
@@ -224,7 +243,7 @@ void IntegratedServer::configureChunkManager(world::ServerWorld* world,
             {
                 std::lock_guard<std::mutex> lock(animalsMutex_);
                 if (animals_.find(spawn.entityId) == animals_.end()) {
-                    auto animal = std::make_shared<entity::PassiveAnimalEntity>(
+                    auto animal = ::entity::EntityTypes::createEntity(
                         spawn.typeId, spawn.entityId, spawn.x, spawn.y, spawn.z);
                     animal->setDimension(dimension);
                     if (spawn.mobSize > 0) animal->setMobSize(spawn.mobSize);
@@ -730,6 +749,19 @@ void IntegratedServer::configureHandlerCallbacks() {
             "survival", "creative", "adventure", "spectator"};
         if (id >= 0 && id <= 3) saveGameMode_ = kModeNames[id];
     });
+    // Java ServerPlayNetworkHandler.onVehicleMove / onBoatPaddleState /
+    // onPlayerInput — riding packets route to the vehicle, not the
+    // player position handler.
+    networkHandler_->setVehicleMoveCallback(
+        [this](double x, double y, double z, float yaw, float pitch) {
+            handleVehicleMove(x, y, z, yaw, pitch);
+        });
+    networkHandler_->setBoatPaddleCallback(
+        [this](bool left, bool right) { handleBoatPaddleState(left, right); });
+    networkHandler_->setPlayerInputCallback(
+        [this](float sideways, float forward, bool jumping, bool sneaking) {
+            handlePlayerInput(sideways, forward, jumping, sneaking);
+        });
 }
 
 

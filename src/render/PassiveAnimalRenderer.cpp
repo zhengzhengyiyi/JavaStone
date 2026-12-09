@@ -471,6 +471,14 @@ void PassiveAnimalRenderer::render(const std::array<float, 16>& viewProjection,
             }
             model = EntityModels::forModelIdWithTexture(modelId, spec);
         }
+        // Java BoatEntityRenderer: SKIN[boatType.ordinal()] — the wood
+        // variant picks textures/entity/boat/<type>.png.
+        if (model && type->identifier == "minecraft:boat" &&
+            !animal->getVariant().empty()) {
+            model = EntityModels::forModelIdWithTexture(
+                modelId, "minecraft/textures/entity/boat/" +
+                             animal->getVariant() + ".png");
+        }
         if (!model) continue;
 
         const double radius = model->boundsRadius > 0.0f ? model->boundsRadius : 1.0f;

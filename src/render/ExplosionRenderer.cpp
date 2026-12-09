@@ -129,7 +129,9 @@ void ExplosionRenderer::render(const std::array<float, 16>& viewProjection,
 
     constexpr int cornerIndex[6] = {0, 1, 2, 0, 2, 3};
     constexpr float corners[4][2] = {{-1, -1}, {1, -1}, {1, 1}, {-1, 1}};
-    constexpr float uvs[4][2] = {{0, 1}, {1, 1}, {1, 0}, {0, 0}};
+    // Bottom-left/bottom-right sample v1, top corners sample v0 — the
+    // same convention as the old full-texture {0,1},{1,1},{1,0},{0,0}.
+    constexpr float uvCorners[4][2] = {{0, 1}, {1, 1}, {1, 0}, {0, 0}};
 
     glBindVertexArray(vertexArray_);
     glBindBuffer(GL_ARRAY_BUFFER, vertexBuffer_);
@@ -148,8 +150,8 @@ void ExplosionRenderer::render(const std::array<float, 16>& viewProjection,
                 const int c = cornerIndex[i];
                 vertices.push_back(corners[c][0]);
                 vertices.push_back(corners[c][1]);
-                vertices.push_back(uvs[c][0]);
-                vertices.push_back(uvs[c][1]);
+                vertices.push_back(p->u0 + (p->u1 - p->u0) * uvCorners[c][0]);
+                vertices.push_back(p->v0 + (p->v1 - p->v0) * uvCorners[c][1]);
                 vertices.push_back(cx);
                 vertices.push_back(cy);
                 vertices.push_back(cz);

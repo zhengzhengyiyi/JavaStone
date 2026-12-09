@@ -56,7 +56,8 @@ void ArrowEntity::tickWithCollision(
             const double dy = (player->y + 1.1) - ny;
             const double dz = player->z - nz;
             if (dx * dx + dy * dy + dz * dz < HIT_RADIUS * HIT_RADIUS) {
-                context.hurtPlayer(damage_, static_cast<int>(ownerId_));
+                context.hurtPlayer(damage_, static_cast<int>(ownerId_),
+                                   nx, nz);
                 if (effectId_ >= 0 && context.applyPlayerEffect) {
                     context.applyPlayerEffect(effectId_, effectAmplifier_,
                                               effectDurationTicks_);

@@ -2425,7 +2425,14 @@ std::vector<std::uint16_t> ChunkSerializer::generateEndBlockVolume(
              {"south", s ? "true" : "false"}, {"west", w ? "true" : "false"}}));
     };
     for (const EndSpike& spike : spikes) {
-        if ((spike.centerX >> 4) != chunkX || (spike.centerZ >> 4) != chunkZ)
+        // Java generates a spike during the pass of the chunk holding its
+        // CENTER, but the pillar writes spill into neighbor chunks — so a
+        // chunk must emit every spike whose iterate box
+        // [cx+-r, 0..h+10, cz+-r] intersects its own block range.
+        if (spike.centerX + spike.radius < originX ||
+            spike.centerX - spike.radius >= originX + W ||
+            spike.centerZ + spike.radius < originZ ||
+            spike.centerZ - spike.radius >= originZ + D)
             continue;
         const int i = spike.radius;
         // Pillar cylinder + air cleared above y=65 (Java generateSpike).
@@ -2433,7 +2440,9 @@ std::vector<std::uint16_t> ChunkSerializer::generateEndBlockVolume(
             for (int bx = spike.centerX - i; bx <= spike.centerX + i; ++bx) {
                 const double dx = bx - spike.centerX;
                 const double dz = bz - spike.centerZ;
-                const bool inside = dx * dx + dz * dz <= static_cast<double>(i) * i;
+                // Java isWithinDistance(pos, r): STRICT sqDist < r*r.
+                const bool inside = dx * dx + dz * dz <
+                    static_cast<double>(i) * i;
                 for (int by = 0; by <= spike.height + 10; ++by) {
                     if (inside && by < spike.height) {
                         set(bx, by, bz, obsidian);
@@ -2454,9 +2463,11 @@ std::vector<std::uint16_t> ChunkSerializer::generateEndBlockVolume(
                         if (!bEdge && !bEdge2 && !bTop) continue;
                         const bool bH = m == -2 || m == 2 || bTop;
                         const bool bV = n == -2 || n == 2 || bTop;
+                        // Java: NORTH/SOUTH gate on bH && n!=-2 / n!=2;
+                        // WEST/EAST gate on bV && m!=-2 / m!=2.
                         set(spike.centerX + m, spike.height + o, spike.centerZ + n,
-                            barsId(bH && n != -2, bV && m != -2,
-                                   bH && n != 2,  bV && m != 2));
+                            barsId(bH && n != -2, bV && m != 2,
+                                   bH && n != 2,  bV && m != -2));
                     }
                 }
             }
@@ -2468,43 +2479,74 @@ std::vector<std::uint16_t> ChunkSerializer::generateEndBlockVolume(
     // ---- Pass 3: EndIslandDecorator + EndIslandFeature ----
     // Only the small_end_islands biome zone (method_8757 < -20) outside
     // the main island (chunk radius^2 > 4096) receives island features.
-    {
-        const long bi = chunkX, bj = chunkZ;
+    // Island discs reach ~7 blocks past their chunk, so every chunk must
+    // evaluate the decoration of its 3x3 neighborhood — Java writes the
+    // spill into neighbor chunks during the decorating chunk's feature
+    // pass; set() clips each chunk's volume to its own cells.
+    auto decorateEndChunk = [&](int dcx, int dcz) {
+        const int bi = dcx, bj = dcz;
         const bool mainZone = bi * bi + bj * bj <= 4096L;
         const double f8757 = endMethod8757(biomeNoise,
                                            static_cast<int>(bi * 2 + 1),
                                            static_cast<int>(bj * 2 + 1));
-        if (!mainZone && f8757 < -20.0) {
-            // Decorator RNG: Java uses the per-chunk decoration random;
-            // we derive a deterministic per-chunk stream from the seed.
-            Random drng(static_cast<std::int64_t>(
-                static_cast<std::uint64_t>(seed)
-                ^ (static_cast<std::uint64_t>(static_cast<std::uint32_t>(chunkX)) * 0x9E3779B97F4A7C15ULL)
-                ^ (static_cast<std::uint64_t>(static_cast<std::uint32_t>(chunkZ)) * 0xC2B2AE3D27D4EB4FULL)));
-            if (drng.nextInt(14) == 0) {
-                const int tries = 1 + (drng.nextInt(4) == 0 ? 1 : 0);
-                for (int t = 0; t < tries; ++t) {
-                    const int px = originX + drng.nextInt(16);
-                    const int py = 55 + drng.nextInt(16);
-                    const int pz = originZ + drng.nextInt(16);
-                    // EndIslandFeature.generate: layered shrinking discs.
-                    float fr = static_cast<float>(drng.nextInt(3) + 4);
-                    int layer = 0;
-                    while (fr > 0.5f) {
-                        const int lo = static_cast<int>(std::floor(-fr));
-                        const int hi = static_cast<int>(std::ceil(fr));
-                        const float lim = (fr + 1.0f) * (fr + 1.0f);
-                        for (int j = lo; j <= hi; ++j)
-                            for (int k = lo; k <= hi; ++k)
-                                if (static_cast<float>(j * j + k * k) <= lim)
-                                    set(px + j, py + layer, pz + k, endStone);
-                        fr -= static_cast<float>(drng.nextInt(2)) + 0.5f;
-                        --layer;
-                    }
-                }
+        if (mainZone || f8757 >= -20.0) return;
+        const int dOx = dcx * 16, dOz = dcz * 16;
+        // Java ChunkGenerator.generateFeatures ->
+        // Biome.generateFeatureStep -> DecoratedFeature ->
+        // EndIslandDecorator.getPositions -> EndIslandFeature.generate.
+        // Seed chain (ChunkRandom):
+        //   setSeed(worldSeed, x=chunkX*16, z=chunkZ*16):
+        //     seed=worldSeed; l=nextLong()|1; m=nextLong()|1;
+        //     n = x*l + z*m ^ worldSeed; setSeed(n); return n.
+        //   setFeatureSeed(n, index=0, RAW_GENERATION ordinal=0):
+        //     setSeed(n + 0 + 0) — identical state, so the ChunkRandom
+        //     below IS the decorator's random.
+        Random cr(seed);
+        const std::int64_t l1 = cr.nextLong() | 1LL;
+        const std::int64_t l2 = cr.nextLong() | 1LL;
+        const std::int64_t n =
+            (static_cast<std::int64_t>(dOx) * l1 +
+             static_cast<std::int64_t>(dOz) * l2) ^ seed;
+        cr.setSeed(n);
+        // EndIslandDecorator.getPositions: positions are computed
+        // eagerly (Stream.of args), THEN each EndIslandFeature
+        // generates — do not interleave the two RNG streams.
+        if (cr.nextInt(14) != 0) return;
+        std::array<std::array<int, 3>, 2> positions{};
+        int count = 0;
+        positions[count++] = {
+            dOx + cr.nextInt(16),
+            55 + cr.nextInt(16),
+            dOz + cr.nextInt(16)};
+        if (cr.nextInt(4) == 0) {
+            positions[count++] = {
+                dOx + cr.nextInt(16),
+                55 + cr.nextInt(16),
+                dOz + cr.nextInt(16)};
+        }
+        for (int t = 0; t < count; ++t) {
+            const int px = positions[t][0];
+            const int py = positions[t][1];
+            const int pz = positions[t][2];
+            // EndIslandFeature.generate: layered shrinking discs.
+            float fr = static_cast<float>(cr.nextInt(3) + 4);
+            int layer = 0;
+            while (fr > 0.5f) {
+                const int lo = static_cast<int>(std::floor(-fr));
+                const int hi = static_cast<int>(std::ceil(fr));
+                const float lim = (fr + 1.0f) * (fr + 1.0f);
+                for (int j = lo; j <= hi; ++j)
+                    for (int k = lo; k <= hi; ++k)
+                        if (static_cast<float>(j * j + k * k) <= lim)
+                            set(px + j, py + layer, pz + k, endStone);
+                fr -= static_cast<float>(cr.nextInt(2)) + 0.5f;
+                --layer;
             }
         }
-    }
+    };
+    for (int oz = -1; oz <= 1; ++oz)
+        for (int ox = -1; ox <= 1; ++ox)
+            decorateEndChunk(chunkX + ox, chunkZ + oz);
 
     // No buildBedrock pass: Java's FloatingIslandsChunkGeneratorConfig
     // inherits ChunkGeneratorConfig.getMaxY()=0 / getMinY()=256, so

@@ -25,6 +25,7 @@
 #include "network/packet/PlayerPositionLookS2CPacket.h"
 #include "network/packet/PlayerInteractItemC2SPacket.h"
 #include "network/packet/UpdateHealthS2CPacket.h"
+#include "network/packet/PlayerKnockbackS2CPacket.h"
 #include "network/packet/DroppedItemSpawnS2CPacket.h"
 #include "network/packet/DimensionChangeS2CPacket.h"
 #include "network/packet/BossBarS2CPacket.h"
@@ -730,8 +731,8 @@ void IntegratedServer::sendEffectsUpdate() {
         std::lock_guard<std::mutex> sendLock(networkSendMutex_);
         networkHandler_->sendPacket(packet);
     }
-    ::util::Logger::info("Fx", "sendEffectsUpdate: " +
-        std::to_string(packet->effects.size()) + " effects");
+    // ::util::Logger::info("Fx", "sendEffectsUpdate: " +
+    //     std::to_string(packet->effects.size()) + " effects");
 }
 
 
@@ -1147,6 +1148,36 @@ void IntegratedServer::syncVitalsIfChanged() {
         vitals.air != lastSentVitals_.air) {
         sendVitalsUpdate();
     }
+}
+
+
+
+void IntegratedServer::sendPlayerKnockback(double attackerX, double attackerZ) {
+    // Java LivingEntity.damage: d = attacker.x - x, e = attacker.z - z,
+    // jittered while degenerate, then takeKnockback(attacker, 0.4, d, e).
+    // The client applies the velocity math with its own velocity.
+    double px = 0.0, pz = 0.0;
+    {
+        std::lock_guard<std::mutex> lock(playerStateMutex_);
+        px = playerX_;
+        pz = playerZ_;
+    }
+    double dx = attackerX - px;
+    double dz = attackerZ - pz;
+    static thread_local std::mt19937 jitterRng(std::random_device{}());
+    std::uniform_real_distribution<double> unit(-1.0, 1.0);
+    while (dx * dx + dz * dz < 1.0e-4) {
+        dx = (unit(jitterRng) - unit(jitterRng)) * 0.01;
+        dz = (unit(jitterRng) - unit(jitterRng)) * 0.01;
+    }
+    if (!networkHandler_) return;
+    auto packet = std::make_shared<
+        ::network::packet::s2c::play::PlayerKnockbackS2CPacket>();
+    packet->xMovement = dx;
+    packet->zMovement = dz;
+    packet->speed = 0.4f;
+    std::lock_guard<std::mutex> sendLock(networkSendMutex_);
+    networkHandler_->sendPacket(packet);
 }
 
 

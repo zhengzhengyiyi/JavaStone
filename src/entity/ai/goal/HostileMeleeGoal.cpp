@@ -92,7 +92,8 @@ void HostileMeleeGoal::tick() {
         mob_.setSteerVelocity(0.0, 0.0);
         if (attackCooldown_ <= 0) {
             attackCooldown_ = cooldownTicks_;
-            context_->hurtPlayer(damage_, mob_.getId());
+            context_->hurtPlayer(damage_, mob_.getId(),
+                                 mob_.getX(), mob_.getZ());
             // Java LivingEntity.onAttacking -> status effect on hit
             // (husk hunger, wither skeleton wither, cave spider poison).
             if (effectId_ >= 0 && context_->applyPlayerEffect) {

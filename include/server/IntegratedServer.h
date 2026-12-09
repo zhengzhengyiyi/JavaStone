@@ -145,6 +145,10 @@ private:
     float applyDamageLocked(float amount, bool useArmor,
                             bool useResistance, PlayerDamageKind kind,
                             bool outOfWorld);
+    // Java LivingEntity.damage -> takeKnockback(attacker, 0.4, ...): sends
+    // PlayerKnockbackS2CPacket so the client applies the velocity math
+    // with its own simulated velocity. attackerX/Z is the attacker pos.
+    void sendPlayerKnockback(double attackerX, double attackerZ);
     // Java LivingEntity.method_6095 (tryUseTotem): when health reaches 0
     // a totem in either hand is consumed instead of dying. Call with
     // playerStateMutex_ held.
@@ -280,6 +284,11 @@ private:
     // Java MobSpawnerBaseLogic: monster_spawner blocks near the player
     // periodically spawn mobs (zombie pigman in the Nether, pig elsewhere).
     void tickMobSpawners();
+    // Java SpawnHelper/SpawnRestriction equivalent: overworld hostile
+    // mobs spawn dynamically around the player at night or in darkness
+    // (caves/shade), never baked into chunk generation — which is why
+    // they used to appear in daylight.
+    void trySpawnOverworldHostiles();
     bool tryPickupDroppedItem(entity::ItemEntity& item);
     // Dimension system (Java ServerWorld per dimension + portal travel):
     // each dimension owns a ServerWorld + ServerChunkManager; the player
@@ -311,12 +320,24 @@ private:
     // withPortal=false builds the dry fountain when the fight starts;
     // withPortal=true fills the 3x3 end_portal on dragonKilled.
     void generateEndFountain(bool withPortal);
+    // EnderDragonFight.spawnDragon / spike-crystal spawn, split out of
+    // ensureEndDragonFight so the respawn sequence can reuse them.
+    void spawnEnderDragon();
+    void spawnMissingEndCrystals();
+    // EnderDragonFight.respawnDragon: with the exit portal open and no
+    // dragon alive, four End Crystals on the portal rim reseal the
+    // portal, regenerate the spikes and respawn the dragon.
+    void tryRespawnDragon();
     // EnderDragonFight.bossEvent: the dragon's boss bar (Java shows a pink
     // "Ender Dragon" bar while the fight is active). Sends the BossBar
     // add packet on fight start and progress/remove as health changes.
     void sendDragonBossBarAdd(float fraction);
     void sendDragonBossBarProgress(float health, float maxHealth);
     void sendDragonBossBarRemove();
+    // Java EnderDragonFight.updatePlayers (every 20 ticks): the boss bar
+    // only tracks players inside The End within 192 blocks of (0,128,0) —
+    // leaving the dimension (or straying too far) removes it.
+    void updateDragonBossBarMembership();
     // Entity persistence (Java LevelStorage entities/ region files): every
     // autosave rewrites each dimension's live entity set; on connect the
     // saved entities are restored and re-broadcast to the client.
@@ -482,6 +503,26 @@ private:
     // trade state keyed by animal id, guarded by animalsMutex_. Profession is
     // assigned heuristically at first trade/spawn — there's no POI system.
     void handleEntityInteract(int entityId);
+    // BoatItem.use -> spawn a BoatEntity at the raycast hit (Java
+    // BoatEntity + BoatItem). boatType is the wood name ("oak" ...).
+    bool spawnBoatEntity(const std::string& boatType, double x, double y,
+                         double z, float yaw);
+    // EndCrystalItem.useOnBlock server half: validates the entity box,
+    // spawns the EndCrystalEntity (SHOW_BOTTOM=false) and triggers
+    // tryRespawnDragon in The End. bx/by/bz = the clicked block.
+    bool spawnEndCrystal(int blockX, int blockY, int blockZ);
+    // VehicleMoveC2SPacket: client-authoritative vehicle position, like
+    // Java ServerPlayNetworkHandler.onVehicleMove — validated, clamped,
+    // then applied to the ridden boat; the player sits at the seat.
+    void handleVehicleMove(double x, double y, double z,
+                           float yaw, float pitch);
+    // BoatPaddleStateC2SPacket: paddle animation flags (Java
+    // BoatEntity.setPaddleMovings).
+    void handleBoatPaddleState(bool leftPaddling, bool rightPaddling);
+    // PlayerInputC2SPacket while riding (Java onPlayerInput) — accepted
+    // for protocol parity; boats read inputs client-side.
+    void handlePlayerInput(float sideways, float forward, bool jumping,
+                           bool sneaking);
     void handleMerchantTrade(int entityId, int offerIndex);
     void sendMerchantOffers(int entityId,
                             const village::VillagerTradeState& state);
@@ -497,6 +538,10 @@ private:
     std::map<int, village::VillagerTradeState> villagerTrades_;
     std::unordered_map<int, std::chrono::steady_clock::time_point>
         villagerInteractCooldown_;
+    // INTERACT_AT + INTERACT arrive as a pair per right-click — collapse
+    // boat boarding the same way villagers collapse merchant opens.
+    std::unordered_map<int, std::chrono::steady_clock::time_point>
+        boatInteractCooldown_;
     // POI job-site claims (Java PoiManager/PoiType): world pos -> claiming
     // villager entity id. Guarded by animalsMutex_ like villagerTrades_.
     std::map<std::tuple<int, int, int>, int> claimedJobSites_;
@@ -756,6 +801,32 @@ private:
     int nextDroppedItemId_ = kDroppedItemIdBase;
     std::vector<DroppedItemEntry> droppedItems_;
     std::mutex droppedItemsMutex_;
+    // Experience orb entities (Java ExperienceOrbEntity): lightweight
+    // non-living entities dropped by kills, magnetised to the player and
+    // collected on touch. Ids use a dedicated range below the animal ids;
+    // positions ride EntityPositionS2CPacket like dropped items.
+    struct ExperienceOrbEntry {
+        std::int32_t id = 0;
+        double x = 0.0, y = 0.0, z = 0.0;
+        double vx = 0.0, vy = 0.0, vz = 0.0;
+        int xpValue = 0;
+        int age = 0;
+        int pickupDelay = 0;
+        bool onGround = false;
+        bool netDirty = true;   // position changed since last broadcast
+        ::world::Dimension dimension = ::world::Dimension::Overworld;
+    };
+    static constexpr std::int32_t kExperienceOrbIdBase = 1500000000;
+    std::int32_t nextExperienceOrbId_ = kExperienceOrbIdBase;
+    std::vector<ExperienceOrbEntry> experienceOrbs_;
+    std::mutex experienceOrbsMutex_;
+    // Java PlayerEntity.experiencePickUpDelay: 2-tick cooldown after each
+    // orb pickup so a burst doesn't vacuum in one tick.
+    int playerXpPickupDelay_ = 0;
+    void spawnExperienceOrbs(double x, double y, double z, int totalXp,
+                             ::world::Dimension dimension);
+    void tickExperienceOrbs();
+    void sendExperienceOrbDespawn(std::int32_t id);
     // Last vitals pushed to the client; tickPlayerVitals only re-sends on change.
     item::PlayerVitals lastSentVitals_;
     bool vitalsSyncInit_ = false;
@@ -773,6 +844,18 @@ private:
     // PlayerInventory::SLOT_COUNT. Guarded by inventoryMutex_.
     std::vector<inventory::ItemStack> lastSyncedSlots_;
     std::mutex playerStateMutex_;
+    // Vehicle riding (Java Entity.startRiding/stopRiding for boats):
+    // playerVehicleId_ is the boat entity id the player rides (-1 = on
+    // foot), guarded by playerStateMutex_. lastVehicle* is the last
+    // accepted VehicleMove position for the too-fast sanity check.
+    void boardVehicle(int entityId);
+    void dismountVehicle();
+    void sendPassengersUpdate(std::int32_t vehicleId,
+                              const std::vector<std::int32_t>& passengerIds);
+    std::int32_t playerVehicleId_ = -1;
+    double lastVehicleX_ = 0.0;
+    double lastVehicleY_ = 0.0;
+    double lastVehicleZ_ = 0.0;
     std::mutex animalTickMutex_;
     std::chrono::steady_clock::time_point lastAnimalTickTime_{};
     std::chrono::duration<double> animalTickRemainder_{};
@@ -811,6 +894,17 @@ private:
         std::int32_t ownerId = -1;
     };
     std::deque<PendingProjectile> pendingProjectiles_;
+    // Explosions queued by AI goals (creeper fuse) while animalsMutex_ is
+    // held — explodeAt re-locks animalsMutex_ internally, so running it
+    // inline deadlocked the animal thread. Drained by animalLoop right
+    // after advanceAnimalsToNow returns (lock released). Own mutex because
+    // the producer runs under animalsMutex_ while the consumer doesn't.
+    struct PendingExplosion {
+        double x = 0.0, y = 0.0, z = 0.0;
+        float power = 0.0f;
+    };
+    std::deque<PendingExplosion> pendingExplosions_;
+    std::mutex explosionQueueMutex_;
     // EnderDragonFight per-dragon phase brains (Java PhaseManager),
     // keyed by entity id. Created at fight spawn or lazily on first tick.
     std::unordered_map<std::int32_t, std::unique_ptr<server::EnderDragonBrain>>
@@ -822,12 +916,34 @@ private:
     // Java EnderDragonFight.previouslyKilled: first dragon kill drops
     // 12000 XP, respawned dragons only 500.
     bool dragonKilledBefore_ = false;
+    // Java EnderDragonEntity.updatePostDeath: after health hits 0 the
+    // dragon keeps ticking for 200 ticks — rising 0.1/tick, spinning 20°,
+    // emitting explosion particles (180-200) and XP orbs (>150, every 5th
+    // tick at 8% then the last 20% at 200) — before dragonKilled() cleanup
+    // and removal. Keyed by entity id while the corpse animates.
+    struct DragonDeathAnim {
+        int ticks = 0;
+        int totalXp = 0;
+        bool firstKill = false;
+    };
+    std::unordered_map<std::int32_t, DragonDeathAnim> dragonDeathAnims_;
+    void tickDragonDeathAnims();
+    void finalizeDragonKill(std::int32_t entityId,
+                            entity::PassiveAnimalEntity& dragon,
+                            bool firstKill);
+    // EntityStatusS2CPacket helper for private status codes (200 = dying
+    // dive particles, 201 = death beams).
+    void sendEntityStatus(std::int32_t entityId, std::uint8_t status);
     // Y of the 0,0 fountain floor block (Java exitPortalLocation), set by
     // generateEndFountain; used to seat the dragon egg on top after a kill.
     int endFountainPosY_ = -1;
     // Boss-bar bookkeeping for the dragon fight (single player: one bar).
     bool dragonBossBarSent_ = false;
     float dragonBossBarHealth_ = -1.0f;   // last fraction sent, -1 = none
+    // Ticks until the next boss-bar ADD resend (see tickEnderDragon).
+    int dragonBossBarResendTicks_ = 0;
+    // Java playerUpdateTimer: 20-tick cadence for updatePlayers().
+    int dragonBossBarPlayerTimer_ = 0;
     // EnderDragonFight.gateways: indices 0-19 shuffled by java.util.Random
     // (world seed); popped from the back on each dragon kill.
     std::vector<int> endGatewayOrder_;

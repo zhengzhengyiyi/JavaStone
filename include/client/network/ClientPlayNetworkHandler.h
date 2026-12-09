@@ -13,6 +13,7 @@
 #include "network/packet/UpdateHealthS2CPacket.h"
 #include "network/packet/ExperienceBarUpdateS2CPacket.h"
 #include "network/packet/DroppedItemSpawnS2CPacket.h"
+#include "network/packet/ExperienceOrbSpawnS2CPacket.h"
 #include "network/packet/ItemFrameUpdateS2CPacket.h"
 #include "network/packet/RemotePlayerSpawnS2CPacket.h"
 #include "network/packet/DimensionChangeS2CPacket.h"
@@ -26,6 +27,8 @@
 #include "network/packet/OpenEnchantingTableS2CPacket.h"
 #include "network/packet/OpenWrittenBookS2CPacket.h"
 #include "network/packet/EntityVariantS2CPacket.h"
+#include "network/packet/SetPassengersS2CPacket.h"
+#include "network/packet/PlayerKnockbackS2CPacket.h"
 #include "network/packet/EntityEmoteS2CPacket.h"
 #include "network/packet/CraftingResultS2CPacket.h"
 #include "network/packet/CooldownUpdateS2CPacket.h"
@@ -125,6 +128,7 @@ public:
     void onHealthUpdate(const ::network::packet::s2c::play::HealthUpdateS2CPacket& packet);
     void onExperienceUpdate(const ::network::packet::s2c::play::ExperienceBarUpdateS2CPacket& packet);
     void onDroppedItemSpawn(const ::network::packet::s2c::play::DroppedItemSpawnS2CPacket& packet);
+    void onExperienceOrbSpawn(const ::network::packet::s2c::play::ExperienceOrbSpawnS2CPacket& packet);
     void onItemFrameUpdate(const ::network::packet::s2c::play::ItemFrameUpdateS2CPacket& packet);
     void onBossBar(const ::network::packet::s2c::play::BossBarS2CPacket& packet);
 
@@ -163,6 +167,7 @@ public:
     void setHealthUpdateCallback(std::function<void(float, int, float, int)> callback);
     void setExperienceUpdateCallback(std::function<void(float, int, int)> callback);
     void setDroppedItemSpawnCallback(std::function<void(const ::network::packet::s2c::play::DroppedItemSpawnS2CPacket&)> callback);
+    void setExperienceOrbSpawnCallback(std::function<void(const ::network::packet::s2c::play::ExperienceOrbSpawnS2CPacket&)> callback);
     // ItemFrameEntity tracked data (held item + rotation) decoded from
     // Java's EntityTrackerUpdateS2CPacket.
     void setItemFrameUpdateCallback(std::function<void(const ::network::packet::s2c::play::ItemFrameUpdateS2CPacket&)> callback);
@@ -188,6 +193,12 @@ public:
     // skin suffix, sent on spawn and on profession change.
     void setEntityVariantCallback(std::function<void(const ::network::packet::s2c::play::EntityVariantS2CPacket&)> callback);
     void setEntityEmoteCallback(std::function<void(const ::network::packet::s2c::play::EntityEmoteS2CPacket&)> callback);
+    // Vehicle passenger sync (private protocol, Java EntityPassengers):
+    // vehicleId is the ridden entity, -1 = the player dismounted.
+    void setPassengersCallback(std::function<void(const ::network::packet::s2c::play::SetPassengersS2CPacket&)> callback);
+    // LivingEntity.takeKnockback for the local player (private protocol):
+    // attacker-minus-player delta + speed; applied on the client tick.
+    void setPlayerKnockbackCallback(std::function<void(const ::network::packet::s2c::play::PlayerKnockbackS2CPacket&)> callback);
     // Fired when the server switches the player's dimension (portal travel);
     // the client must swap its world snapshot before later packets arrive.
     void setDimensionChangeCallback(std::function<void(const ::network::packet::s2c::play::DimensionChangeS2CPacket&)> callback);
@@ -248,6 +259,7 @@ private:
     std::function<void(float, int, float, int)> healthUpdateCallback_;
     std::function<void(float, int, int)> experienceUpdateCallback_;
     std::function<void(const ::network::packet::s2c::play::DroppedItemSpawnS2CPacket&)> droppedItemSpawnCallback_;
+    std::function<void(const ::network::packet::s2c::play::ExperienceOrbSpawnS2CPacket&)> experienceOrbSpawnCallback_;
     std::function<void(const ::network::packet::s2c::play::ItemFrameUpdateS2CPacket&)> itemFrameUpdateCallback_;
     std::function<void(const ::network::packet::s2c::play::RemotePlayerSpawnS2CPacket&)> remotePlayerSpawnCallback_;
     std::function<void(const ::network::packet::s2c::play::DimensionChangeS2CPacket&)> dimensionChangeCallback_;
@@ -265,6 +277,8 @@ private:
     std::function<void(const ::network::packet::s2c::play::OpenWrittenBookS2CPacket&)> openWrittenBookCallback_;
     std::function<void(const ::network::packet::s2c::play::EntityVariantS2CPacket&)> entityVariantCallback_;
     std::function<void(const ::network::packet::s2c::play::EntityEmoteS2CPacket&)> entityEmoteCallback_;
+    std::function<void(const ::network::packet::s2c::play::SetPassengersS2CPacket&)> passengersCallback_;
+    std::function<void(const ::network::packet::s2c::play::PlayerKnockbackS2CPacket&)> playerKnockbackCallback_;
     std::function<void(int, const std::vector<std::pair<int, inventory::ItemStack>>&)> containerInventoryCallback_;
     std::function<void(int, int, const inventory::ItemStack&)> containerSlotUpdateCallback_;
     std::function<void(int)> containerCloseCallback_;

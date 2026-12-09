@@ -238,7 +238,9 @@ MinecraftClient::MinecraftClient(MainArguments arguments)
             gameOptions_.playerName = arguments_.username;
         }
     }
-    
+    // Java MinecraftClient logs the resolved session name on startup.
+    ::util::Logger::info("Client", "Setting user: " + arguments_.username);
+
     // Initialize audio system and music tracker
     auto audioSystem = std::make_shared<Audio::SimpleAudioSystem>();
     audioSystem->setMusicVolume(gameOptions_.musicVolume);
@@ -814,6 +816,11 @@ void MinecraftClient::showInGameScreen(Render::Window& window,
 		playerY = 80.0;
 		::util::Logger::debug("World", "Using default spawn Y: " + std::to_string(playerY));
 	}
+	// Java ServerWorld.initServer: the integrated server prepares the
+	// spawn region before the player is let in.
+	::util::Logger::info("Server", std::string("Preparing start region for dimension ") +
+		::world::dimensionName(playerDimension));
+	const auto spawnPrepStart = std::chrono::steady_clock::now();
     network::WorldSnapshot snapshot;
 	const int clientViewDistance = world::ChunkDistance::clampClientViewDistance(gameOptions_.viewDistance);
 	constexpr int initialChunkCount = 2;
@@ -859,6 +866,9 @@ void MinecraftClient::showInGameScreen(Render::Window& window,
 			playerZ = spawnZ + 0.5;
 		}
 	}
+	::util::Logger::info("Server", "Time elapsed: " +
+		std::to_string(std::chrono::duration_cast<std::chrono::milliseconds>(
+			std::chrono::steady_clock::now() - spawnPrepStart).count()) + " ms");
 
 	if (hasWorldMetadata || !std::filesystem::exists(worldDir / "level.dat")) {
 		saveHandler->saveWorld(worldSeed, selectedGameMode, levelName,

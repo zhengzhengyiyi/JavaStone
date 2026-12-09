@@ -352,6 +352,18 @@ public:
                                 }
                             }
                             if (vType != 0) return false;
+                        } else if (childType == 10 && field == "Boat") {
+                            std::uint8_t bType = 0;
+                            while (readByte(bType) && bType != 0) {
+                                std::string bField;
+                                if (!readString(bField)) return false;
+                                if (bType == 8 && bField == "Type") {
+                                    if (!readString(entity.boatType)) return false;
+                                } else if (!skipPayload(bType)) {
+                                    return false;
+                                }
+                            }
+                            if (bType != 0) return false;
                         } else if (!skipPayload(childType)) {
                             return false;
                         }
@@ -1699,6 +1711,14 @@ std::vector<std::uint8_t> writeEntityChunkNbt(int chunkX, int chunkZ,
             nbt.byte(3);
             nbt.intValue(static_cast<std::int32_t>(e.villagerOfferUses.size()));
             for (int uses : e.villagerOfferUses) nbt.intValue(uses);
+            nbt.endCompound();
+        }
+        if (!e.boatType.empty()) {
+            // BoatEntity's wood type ("oak" ... "dark_oak") under a
+            // "Boat" compound — Java writes the same tag shape.
+            nbt.tag(10, "Boat");
+            nbt.tag(8, "Type");
+            nbt.string(e.boatType);
             nbt.endCompound();
         }
         if (e.item) {

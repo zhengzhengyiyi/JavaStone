@@ -20,6 +20,10 @@ struct ExplosionParticleView {
     float size = 1.0f;    // billboard quad edge length in blocks
     float r = 1.0f, g = 1.0f, b = 1.0f, a = 1.0f;
     std::string texture; // e.g. "minecraft/textures/particle/explosion_3.png"
+    // Optional UV sub-rect (top-left u0/v0, bottom-right u1/v1) for
+    // sprite-sheet particles like the experience orb. Defaults to the
+    // full texture.
+    float u0 = 0.0f, v0 = 0.0f, u1 = 1.0f, v1 = 1.0f;
 };
 
 /**

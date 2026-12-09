@@ -3,6 +3,7 @@
 #include "server/IntegratedServerInternal.h"
 #include "server/IntegratedServerInternal.h"
 #include "entity/EntityType.h"
+#include "entity/BoatEntity.h"
 #include "util/text/TextPackage.h"
 #include "entity/EndCrystalEntity.h"
 #include "entity/FireballEntity.h"
@@ -44,6 +45,7 @@
 #include "village/PointOfInterest.h"
 #include "network/packet/CraftingCursorS2CPacket.h"
 #include "network/packet/ExplosionS2CPacket.h"
+#include "network/packet/SetPassengersS2CPacket.h"
 #include "network/packet/WorldTimeUpdateS2CPacket.h"
 #include "world/ChestLoot.h"
 #include "world/LootTables.h"
@@ -77,6 +79,73 @@
 using namespace ::network::packet::s2c::play;
 
 namespace server {
+namespace {
+
+// Java EntitySelector subset shared by /kill and /damage: "@e" with an
+// optional [type=...] filter, a bare entity-type name ("cow" or
+// "minecraft:cow"), or a numeric entity id (entities have no UUID here,
+// so the int id is the closest equivalent).
+struct AnimalSelector {
+    bool matchAll = false;    // "@e" with no type filter
+    bool hasType = false;     // explicit type filter or bare type name
+    std::string typeFilter;   // bare type name when hasType
+    int idFilter = -1;        // numeric entity id
+
+    bool matches(int entityId, int typeId) const {
+        if (idFilter >= 0) return entityId == idFilter;
+        if (hasType) {
+            const auto* def = entity::EntityTypes::byId(typeId);
+            if (!def) return false;
+            const auto colon = def->identifier.rfind(':');
+            const std::string bare = colon == std::string::npos
+                ? def->identifier : def->identifier.substr(colon + 1);
+            return bare == typeFilter;
+        }
+        return matchAll;
+    }
+};
+
+// Returns false for malformed selectors (mirrors the old -1 path).
+bool parseAnimalSelector(const std::string& selector, AnimalSelector& out) {
+    std::string s = selector;
+    if (s.rfind("@e", 0) == 0) {
+        out.matchAll = true;
+        const auto lb = s.find('[');
+        const auto rb = s.rfind(']');
+        if (lb != std::string::npos && rb != std::string::npos && rb > lb) {
+            const std::string args = s.substr(lb + 1, rb - lb - 1);
+            const auto eq = args.find('=');
+            if (eq == std::string::npos ||
+                args.substr(0, eq) != "type") {
+                return false;
+            }
+            out.typeFilter = args.substr(eq + 1);
+            out.hasType = true;
+        } else if (lb != std::string::npos || s.size() > 2) {
+            return false;   // malformed @e selector
+        }
+    } else {
+        const bool digits = !s.empty() &&
+            std::all_of(s.begin(), s.end(),
+                        [](char c) { return std::isdigit(c); });
+        if (digits) {
+            try { out.idFilter = std::stoi(s); }
+            catch (...) { return false; }
+        } else {
+            out.typeFilter = s;
+            out.hasType = true;
+        }
+    }
+    if (out.hasType) {
+        // Accept "cow" and "minecraft:cow" interchangeably.
+        const auto colon = out.typeFilter.rfind(':');
+        out.typeFilter = colon == std::string::npos
+            ? out.typeFilter : out.typeFilter.substr(colon + 1);
+    }
+    return true;
+}
+
+} // namespace
 
 void IntegratedServer::handlePlayerAction(
     const ::network::packet::c2s::play::PlayerActionC2SPacket& packet) {
@@ -119,6 +188,11 @@ void IntegratedServer::handlePlayerAction(
         serverWorld_->getBlock(packet.blockX, packet.blockY, packet.blockZ);
     // Fluids have no collision shape — they can't be mined (Java).
     if (targetId == 0 || block::Blocks::fromRawId(targetId).fluid) return;
+    // Java strength(-1) blocks (bedrock, end portal frames, command
+    // blocks, ...): calcBlockBreakingDelta is 0 so survival can never
+    // break them. Creative bypasses the check like Java's breakBlock.
+    if (block::Blocks::getHardness(static_cast<block::BlockId>(targetId)) < 0.0f &&
+        saveGameMode_ != "creative") return;
     // Nether portal cells can't be mined directly (Java's
     // NetherPortalBlock.getPickStack returns EMPTY and the block only
     // pops when its obsidian frame breaks — handled by ServerWorld's
@@ -443,6 +517,16 @@ void IntegratedServer::handleBlockInteract(
     context.notifyStackChanged = [&stackChanged]() { stackChanged = true; };
     context.throwEyeOfEnder = [this]() { return throwEyeOfEnder(); };
     context.throwEnderPearl = [this]() { return throwEnderPearl(); };
+    // Java BoatItem.use -> world.spawnEntity(boat).
+    context.spawnBoat = [this](const std::string& boatType, double x,
+                               double y, double z, float yaw) {
+        return spawnBoatEntity(boatType, x, y, z, yaw);
+    };
+    // Java EndCrystalItem.useOnBlock -> world.spawnEntity(crystal) +
+    // EnderDragonFight.respawnDragon in The End.
+    context.spawnEndCrystal = [this](int bx, int by, int bz) {
+        return spawnEndCrystal(bx, by, bz);
+    };
     context.throwPotion = [this](const inventory::ItemStack& s) {
         return throwPotion(s);
     };
@@ -562,6 +646,11 @@ void IntegratedServer::handleInteractItem(
     context.notifyStackChanged = [&stackChanged]() { stackChanged = true; };
     context.throwEyeOfEnder = [this]() { return throwEyeOfEnder(); };
     context.throwEnderPearl = [this]() { return throwEnderPearl(); };
+    // Java BoatItem.use -> world.spawnEntity(boat).
+    context.spawnBoat = [this](const std::string& boatType, double x,
+                               double y, double z, float yaw) {
+        return spawnBoatEntity(boatType, x, y, z, yaw);
+    };
     // Java ServerPlayerEntity.openEditBookScreen: WrittenBookItem.use
     // asks the client to open the BookScreen for this hand.
     context.openWrittenBook = [this, hand]() {
@@ -833,56 +922,8 @@ void IntegratedServer::updatePlayerPosition(double x, double y, double z,
     };
     source.killPlayer = [this]() { killPlayer(); };
     source.killEntities = [this](const std::string& selector) -> int {
-        // Java EntitySelector: "@e" with optional [type=...] filter, a bare
-        // entity-type name, or a numeric entity id (entities have no UUID
-        // here, so the int id is the closest equivalent).
-        bool matchAll = false;
-        bool hasType = false;
-        std::string typeFilter;
-        int idFilter = -1;
-        std::string s = selector;
-        if (s.rfind("@e", 0) == 0) {
-            matchAll = true;
-            const auto lb = s.find('[');
-            const auto rb = s.rfind(']');
-            if (lb != std::string::npos && rb != std::string::npos && rb > lb) {
-                const std::string args = s.substr(lb + 1, rb - lb - 1);
-                const auto eq = args.find('=');
-                if (eq == std::string::npos ||
-                    args.substr(0, eq) != "type") {
-                    return -1;
-                }
-                typeFilter = args.substr(eq + 1);
-                hasType = true;
-            } else if (lb != std::string::npos || s.size() > 2) {
-                return -1; // malformed @e selector
-            }
-        } else {
-            bool digits = !s.empty() &&
-                std::all_of(s.begin(), s.end(), [](char c) { return std::isdigit(c); });
-            if (digits) {
-                try { idFilter = std::stoi(s); }
-                catch (...) { return -1; }
-            } else {
-                typeFilter = s;
-                hasType = true;
-            }
-        }
-        if (hasType) {
-            // Accept "cow" and "minecraft:cow" interchangeably.
-            const auto colon = typeFilter.rfind(':');
-            const std::string bare = colon == std::string::npos
-                ? typeFilter : typeFilter.substr(colon + 1);
-            typeFilter = bare;
-        }
-        auto typeMatches = [&](int typeId) {
-            const auto* def = entity::EntityTypes::byId(typeId);
-            if (!def) return false;
-            const auto colon = def->identifier.rfind(':');
-            const std::string bare = colon == std::string::npos
-                ? def->identifier : def->identifier.substr(colon + 1);
-            return bare == typeFilter;
-        };
+        AnimalSelector sel;
+        if (!parseAnimalSelector(selector, sel)) return -1;
         ::world::Dimension dim;
         {
             std::lock_guard<std::mutex> lock(playerStateMutex_);
@@ -893,26 +934,23 @@ void IntegratedServer::updatePlayerPosition(double x, double y, double z,
             std::lock_guard<std::mutex> lock(animalsMutex_);
             for (auto& [id, animal] : animals_) {
                 if (animal->getDimension() != dim || animal->isDead()) continue;
-                // "@e" alone matches everything; "@e[type=...]" must NOT
-                // fall through to matchAll — the filter replaces it.
-                const bool match = (matchAll && !hasType) ||
-                    (hasType && typeMatches(animal->getTypeId())) ||
-                    (idFilter >= 0 && id == idFilter);
-                if (match) {
+                if (sel.matches(id, animal->getTypeId())) {
                     animal->damage(1000.0f);
                     ++killed;
                 }
             }
         }
         std::vector<int> killedItemIds;
-        if ((matchAll && !hasType) || (hasType && typeFilter == "item") ||
-            (idFilter >= 0 && idFilter >= kDroppedItemIdBase)) {
+        const bool itemScope = (sel.matchAll && !sel.hasType) ||
+            (sel.hasType && sel.typeFilter == "item") ||
+            (sel.idFilter >= kDroppedItemIdBase);
+        if (itemScope) {
             std::lock_guard<std::mutex> lock(droppedItemsMutex_);
             for (auto it = droppedItems_.begin(); it != droppedItems_.end();) {
                 const bool match = it->dimension == dim &&
-                    ((matchAll && !hasType) ||
-                     (hasType && typeFilter == "item") ||
-                     (idFilter >= 0 && it->item->getId() == idFilter));
+                    ((sel.matchAll && !sel.hasType) ||
+                     (sel.hasType && sel.typeFilter == "item") ||
+                     (sel.idFilter >= 0 && it->item->getId() == sel.idFilter));
                 if (match) {
                     killedItemIds.push_back(it->item->getId());
                     it = droppedItems_.erase(it);
@@ -930,6 +968,34 @@ void IntegratedServer::updatePlayerPosition(double x, double y, double z,
             for (const int id : killedItemIds) pendingEntityDespawns_.push_back(id);
         }
         return killed;
+    };
+    // Java DamageCommand: /damage <target> <amount> — entity targets share
+    // the killEntities selector; player targets go through damagePlayer.
+    source.damageEntities = [this](const std::string& selector,
+                                   float amount) -> int {
+        AnimalSelector sel;
+        if (!parseAnimalSelector(selector, sel)) return -1;
+        ::world::Dimension dim;
+        {
+            std::lock_guard<std::mutex> lock(playerStateMutex_);
+            dim = playerDimension_;
+        }
+        int damaged = 0;
+        {
+            std::lock_guard<std::mutex> lock(animalsMutex_);
+            for (auto& [id, animal] : animals_) {
+                if (animal->getDimension() != dim || animal->isDead()) continue;
+                if (sel.matches(id, animal->getTypeId())) {
+                    animal->damage(amount);
+                    ++damaged;
+                }
+            }
+        }
+        return damaged;
+    };
+    source.damagePlayer = [this](float amount) {
+        std::lock_guard<std::mutex> lock(playerStateMutex_);
+        damagePlayerLocked(amount, true, true, PlayerDamageKind::kGeneric);
     };
     source.spawnEntity = [this](int typeId, double x, double y, double z) {
         const auto* def = entity::EntityTypes::byId(typeId);
@@ -951,15 +1017,12 @@ void IntegratedServer::updatePlayerPosition(double x, double y, double z,
             // skip any id already in use.
             entityId = 2000000000;
             while (animals_.find(entityId) != animals_.end()) ++entityId;
-            std::shared_ptr<entity::PassiveAnimalEntity> animal;
+            auto animal = ::entity::EntityTypes::createEntity(
+                typeId, entityId, x, y, z);
             if (isCrystal) {
-                auto crystal = std::make_shared<entity::EndCrystalEntity>(
-                    typeId, entityId, x, y, z);
-                crystal->setShowBottom(showBottom);
-                animal = std::move(crystal);
-            } else {
-                animal = std::make_shared<entity::PassiveAnimalEntity>(
-                    typeId, entityId, x, y, z);
+                if (auto* crystal =
+                        dynamic_cast<entity::EndCrystalEntity*>(animal.get()))
+                    crystal->setShowBottom(showBottom);
             }
             animal->setDimension(dimension);
             animals_.emplace(entityId, std::move(animal));
@@ -1049,6 +1112,48 @@ void IntegratedServer::handleEntityInteract(int entityId) {
         playerDim = playerDimension_;
     }
     const double reachSq = 8.0 * 8.0; // Java merchant reach ~4.5, generous here
+    // Java BoatEntity.interact: right-click boards the boat (single
+    // rider). Checked in its own lock scope — boardVehicle re-locks
+    // animalsMutex_ internally, so it must run after this block.
+    bool boardBoat = false;
+    {
+        std::lock_guard<std::mutex> lock(animalsMutex_);
+        const auto found = animals_.find(entityId);
+        util::Logger::info("[Boat] interact id=" + std::to_string(entityId) +
+            " found=" + (found != animals_.end() ? "1" : "0") +
+            (found != animals_.end() && found->second
+                 ? " dead=" + std::to_string(found->second->isDead() ? 1 : 0) +
+                   " dim=" + std::to_string(static_cast<int>(found->second->getDimension())) +
+                   " boat=" + (dynamic_cast<const entity::BoatEntity*>(found->second.get()) ? "1" : "0") +
+                   " pos=(" + std::to_string(found->second->getX()) + "," +
+                   std::to_string(found->second->getY()) + "," +
+                   std::to_string(found->second->getZ()) + ")"
+                 : "") +
+            " playerDim=" + std::to_string(static_cast<int>(playerDim)) +
+            " playerPos=(" + std::to_string(playerX) + "," +
+            std::to_string(playerY) + "," + std::to_string(playerZ) + ")");
+        if (found != animals_.end() && found->second &&
+            !found->second->isDead() &&
+            found->second->getDimension() == playerDim &&
+            dynamic_cast<const entity::BoatEntity*>(found->second.get())) {
+            const auto dx = found->second->getX() - playerX;
+            const double dy = found->second->getY() - playerY;
+            const double dz = found->second->getZ() - playerZ;
+            if (dx * dx + dy * dy + dz * dz <= reachSq) {
+                const auto now = std::chrono::steady_clock::now();
+                auto& last = boatInteractCooldown_[entityId];
+                if (last.time_since_epoch().count() == 0 ||
+                    now - last >= std::chrono::milliseconds(500)) {
+                    last = now;
+                    boardBoat = true;
+                }
+            }
+        }
+    }
+    if (boardBoat) {
+        boardVehicle(entityId);
+        return;
+    }
     {
         std::lock_guard<std::mutex> lock(animalsMutex_);
         const auto found = animals_.find(entityId);
@@ -1084,6 +1189,284 @@ void IntegratedServer::handleEntityInteract(int entityId) {
             return;
         }
         sendMerchantOffers(entityId, state);
+    }
+}
+
+bool IntegratedServer::spawnBoatEntity(const std::string& boatType,
+                                       double x, double y, double z,
+                                       float yaw) {
+    const int typeId = entity::EntityTypes::idForIdentifier("minecraft:boat");
+    if (typeId < 0) return false;
+    ::world::Dimension dimension;
+    {
+        std::lock_guard<std::mutex> lock(playerStateMutex_);
+        dimension = playerDimension_;
+    }
+    // Java BoatItem.use: doesNotCollide(box.expand(-0.1)) gate.
+    entity::BoatEntity probe(typeId, 0, x, y, z);
+    if (!serverWorld_ || serverWorld_->collides(probe.getBoundingBox()))
+        return false;
+
+    std::int32_t entityId = 0;
+    {
+        std::lock_guard<std::mutex> lock(animalsMutex_);
+        entityId = 2000000000;
+        while (animals_.find(entityId) != animals_.end()) ++entityId;
+        auto boat = std::make_shared<entity::BoatEntity>(
+            typeId, entityId, x, y, z);
+        boat->setBoatType(boatType);
+        boat->setVariant(boatType);
+        boat->setRotation(yaw, 0.0f);
+        boat->setDimension(dimension);
+        animals_.emplace(entityId, std::move(boat));
+    }
+    auto packet = std::make_shared<::network::packet::s2c::play::EntitySpawnS2CPacket>();
+    packet->id = entityId;
+    packet->x = x;
+    packet->y = y;
+    packet->z = z;
+    packet->entityData = typeId;
+    packet->dimension = static_cast<int>(dimension);
+    packet->yaw = static_cast<int>(std::floor(yaw * 256.0f / 360.0f));
+    {
+        std::lock_guard<std::mutex> sendLock(networkSendMutex_);
+        if (networkHandler_) networkHandler_->sendPacket(packet);
+    }
+    // Wood type -> entity texture (renderer reads the variant).
+    auto variant = std::make_shared<::network::packet::s2c::play::EntityVariantS2CPacket>();
+    variant->entityId = entityId;
+    variant->variant = boatType;
+    {
+        std::lock_guard<std::mutex> sendLock(networkSendMutex_);
+        if (networkHandler_) networkHandler_->sendPacket(variant);
+    }
+    return true;
+}
+
+bool IntegratedServer::spawnEndCrystal(int blockX, int blockY, int blockZ) {
+    const int crystalType = entity::EntityTypes::idForIdentifier(
+        "minecraft:ender_crystal");
+    if (crystalType < 0) return false;
+    ::world::Dimension dimension;
+    {
+        std::lock_guard<std::mutex> lock(playerStateMutex_);
+        dimension = playerDimension_;
+    }
+    const double x = blockX + 0.5;
+    const double y = static_cast<double>(blockY) + 1.0;
+    const double z = blockZ + 0.5;
+    // Java EndCrystalItem.useOnBlock: the 1x2x1 box above the clicked
+    // block must be empty of entities.
+    const Math::Box box(static_cast<double>(blockX),
+                        static_cast<double>(blockY) + 1.0,
+                        static_cast<double>(blockZ),
+                        static_cast<double>(blockX) + 1.0,
+                        static_cast<double>(blockY) + 3.0,
+                        static_cast<double>(blockZ) + 1.0);
+    {
+        std::lock_guard<std::mutex> lock(animalsMutex_);
+        for (const auto& [id, animal] : animals_) {
+            if (!animal || animal->isDead() ||
+                animal->getDimension() != dimension) continue;
+            if (animal->getBoundingBox().intersects(box)) return false;
+        }
+        std::int32_t entityId = 2000000000;
+        while (animals_.find(entityId) != animals_.end()) ++entityId;
+        auto crystal = std::make_shared<entity::EndCrystalEntity>(
+            crystalType, entityId, x, y, z);
+        // Java: enderCrystalEntity.setShowBottom(false) for placed
+        // crystals (spike crystals keep SHOW_BOTTOM).
+        crystal->setShowBottom(false);
+        crystal->setDimension(dimension);
+        crystal->setPosition(x, y, z, 0.0f, 0.0f);
+        animals_.emplace(entityId, std::move(crystal));
+        auto packet = std::make_shared<
+            ::network::packet::s2c::play::EntitySpawnS2CPacket>();
+        packet->id = entityId;
+        packet->x = x; packet->y = y; packet->z = z;
+        packet->entityData = crystalType;
+        packet->dimension = static_cast<int>(dimension);
+        packet->showBottom = false;
+        std::lock_guard<std::mutex> sendLock(networkSendMutex_);
+        if (networkHandler_) networkHandler_->sendPacket(packet);
+    }
+    // Java: world.dimension instanceof TheEndDimension ->
+    // enderDragonFight.respawnDragon().
+    if (dimension == ::world::Dimension::End) tryRespawnDragon();
+    return true;
+}
+
+void IntegratedServer::sendPassengersUpdate(
+    std::int32_t vehicleId, const std::vector<std::int32_t>& passengerIds) {
+    if (!networkHandler_) return;
+    auto packet = std::make_shared<
+        ::network::packet::s2c::play::SetPassengersS2CPacket>();
+    packet->vehicleId = vehicleId;
+    packet->passengerIds = passengerIds;
+    std::lock_guard<std::mutex> sendLock(networkSendMutex_);
+    networkHandler_->sendPacket(packet);
+}
+
+void IntegratedServer::boardVehicle(int entityId) {
+    // Java Entity.startRiding: single-rider boat; the player id is 1.
+    constexpr std::int32_t kPlayerEntityId = 1;
+    ::world::Dimension playerDim;
+    {
+        std::lock_guard<std::mutex> plock(playerStateMutex_);
+        if (playerVehicleId_ == entityId) return; // already aboard
+        playerDim = playerDimension_;
+    }
+    entity::BoatEntity* boat = nullptr;
+    {
+        std::lock_guard<std::mutex> alock(animalsMutex_);
+        const auto it = animals_.find(entityId);
+        if (it == animals_.end() || !it->second || it->second->isDead()) {
+            util::Logger::info("[Boat] boardVehicle id=" + std::to_string(entityId) + " missing/dead");
+            return;
+        }
+        auto* candidate = dynamic_cast<entity::BoatEntity*>(it->second.get());
+        if (!candidate || candidate->getDimension() != playerDim) {
+            util::Logger::info("[Boat] boardVehicle id=" + std::to_string(entityId) + " not-boat/dim");
+            return;
+        }
+        // Java BoatEntity.interact: one rider; a second right-click is a
+        // no-op (dismount is sneak, not re-click).
+        if (candidate->hasPassengers()) {
+            util::Logger::info("[Boat] boardVehicle id=" + std::to_string(entityId) + " hasPassengers");
+            return;
+        }
+        candidate->addPassenger(kPlayerEntityId);
+        boat = candidate;
+    }
+    double sx = 0.0, sy = 0.0, sz = 0.0;
+    if (boat) boat->getSeatPosition(sx, sy, sz);
+    {
+        std::lock_guard<std::mutex> plock(playerStateMutex_);
+        playerVehicleId_ = entityId;
+        playerX_ = sx;
+        playerY_ = sy;
+        playerZ_ = sz;
+        lastVehicleX_ = boat ? boat->getX() : sx;
+        lastVehicleY_ = boat ? boat->getY() : sy;
+        lastVehicleZ_ = boat ? boat->getZ() : sz;
+    }
+    sendPassengersUpdate(entityId, {kPlayerEntityId});
+}
+
+void IntegratedServer::dismountVehicle() {
+    constexpr std::int32_t kPlayerEntityId = 1;
+    std::int32_t vehicleId = -1;
+    {
+        std::lock_guard<std::mutex> plock(playerStateMutex_);
+        vehicleId = playerVehicleId_;
+        playerVehicleId_ = -1;
+    }
+    if (vehicleId < 0) return;
+    {
+        std::lock_guard<std::mutex> alock(animalsMutex_);
+        const auto it = animals_.find(vehicleId);
+        if (it != animals_.end() && it->second) {
+            if (auto* boat =
+                    dynamic_cast<entity::BoatEntity*>(it->second.get()))
+                boat->removePassenger(kPlayerEntityId);
+        }
+    }
+    // Step the player off to the side like Java's dismount offset.
+    {
+        std::lock_guard<std::mutex> plock(playerStateMutex_);
+        playerX_ += 1.0;
+    }
+    sendPassengersUpdate(-1, {});
+}
+
+void IntegratedServer::handleVehicleMove(double x, double y, double z,
+                                         float yaw, float pitch) {
+    std::int32_t vehicleId = -1;
+    {
+        std::lock_guard<std::mutex> plock(playerStateMutex_);
+        vehicleId = playerVehicleId_;
+    }
+    if (vehicleId < 0) return;
+
+    // Java onVehicleMove sanity: reject implausible jumps (>10 blocks per
+    // packet vs the last accepted position) — boats can't teleport.
+    {
+        std::lock_guard<std::mutex> plock(playerStateMutex_);
+        const double dx = x - lastVehicleX_;
+        const double dy = y - lastVehicleY_;
+        const double dz = z - lastVehicleZ_;
+        if (dx * dx + dy * dy + dz * dz > 100.0) return;
+        lastVehicleX_ = x;
+        lastVehicleY_ = y;
+        lastVehicleZ_ = z;
+    }
+
+    // Mutate under animalsMutex_ — the animal thread ticks the same
+    // entity concurrently.
+    double sx = 0.0, sy = 0.0, sz = 0.0;
+    bool applied = false;
+    {
+        std::lock_guard<std::mutex> alock(animalsMutex_);
+        const auto it = animals_.find(vehicleId);
+        if (it != animals_.end() && it->second && !it->second->isDead()) {
+            if (auto* boat =
+                    dynamic_cast<entity::BoatEntity*>(it->second.get())) {
+                boat->setPosition(x, y, z);
+                boat->setRotation(yaw, pitch);
+                boat->getSeatPosition(sx, sy, sz);
+                applied = true;
+            }
+        }
+    }
+    if (!applied) {
+        // Vehicle vanished — drop the riding state.
+        {
+            std::lock_guard<std::mutex> plock(playerStateMutex_);
+            playerVehicleId_ = -1;
+        }
+        sendPassengersUpdate(-1, {});
+        return;
+    }
+    // The player rides at the seat — keep the authoritative player
+    // position (chunk streaming, vitals, respawn) in sync.
+    {
+        std::lock_guard<std::mutex> plock(playerStateMutex_);
+        playerX_ = sx;
+        playerY_ = sy;
+        playerZ_ = sz;
+        playerYaw_ = yaw;
+        playerPitch_ = pitch;
+    }
+}
+
+void IntegratedServer::handleBoatPaddleState(bool leftPaddling,
+                                             bool rightPaddling) {
+    std::int32_t vehicleId = -1;
+    {
+        std::lock_guard<std::mutex> plock(playerStateMutex_);
+        vehicleId = playerVehicleId_;
+    }
+    if (vehicleId < 0) return;
+    std::lock_guard<std::mutex> alock(animalsMutex_);
+    const auto it = animals_.find(vehicleId);
+    if (it != animals_.end() && it->second) {
+        if (auto* boat =
+                dynamic_cast<entity::BoatEntity*>(it->second.get()))
+            boat->setPaddleMovings(leftPaddling, rightPaddling);
+    }
+}
+
+void IntegratedServer::handlePlayerInput(float /*sideways*/, float /*forward*/,
+                                         bool /*jumping*/, bool sneaking) {
+    // Java onPlayerInput -> player.setSneaking; sneak while riding is the
+    // dismount key (handled via the sneak callback too).
+    if (sneaking) {
+        std::int32_t vehicleId = -1;
+        {
+            std::lock_guard<std::mutex> plock(playerStateMutex_);
+            vehicleId = playerVehicleId_;
+        }
+        if (vehicleId >= 0) dismountVehicle();
     }
 }
 

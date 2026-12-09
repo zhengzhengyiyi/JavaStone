@@ -1,6 +1,7 @@
 #include "server/DragonFight.h"
 
 #include "block/Blocks.h"
+#include "util/Logger.h"
 
 #include <algorithm>
 #include <cmath>
@@ -22,6 +23,49 @@ inline double wrapDegrees(double deg) {
     deg = std::fmod(deg + 180.0, 360.0);
     if (deg < 0.0) deg += 360.0;
     return deg - 180.0;
+}
+
+// Java EnderDragonEntity.horizontalCollision/verticalCollision: set by
+// move() when the entity bounding box overlaps a movement-blocking
+// block. Our dragon integrates position without collision resolution,
+// so DyingPhase approximates it by testing the body volume for solid
+// blocks through the End world hook.
+bool dragonCollides(const entity::PassiveAnimalEntity& dragon,
+                    const DragonFightHooks& hooks) {
+    // Non-generating lookup only — a collision scan must never trigger
+    // chunk worldgen (unloaded reads as air, matching Java's loaded-only
+    // collision).
+    const auto getBlock = hooks.getBlockLoaded ? hooks.getBlockLoaded
+                                               : hooks.getBlock;
+    if (!getBlock) return false;
+    const Math::Box box = dragon.getBoundingBox();
+    const double hw = box.x2 - dragon.getX();
+    // Java's dragon PARTS (wings ~4.5 out, head/neck/tail further) carry
+    // their own hitboxes well beyond the body box, so the effective
+    // collision volume is much larger — expand the body half-width by a
+    // part margin. Sample every block across the underside band where a
+    // dive clips the fountain column/rim.
+    const double margin = 4.0;   // wing/neck parts reach ~4-5 past torso
+    const double x0 = dragon.getX() - hw - margin, x1 = dragon.getX() + hw + margin;
+    // Java's move() sweeps the whole body (8 tall) plus head/neck/tail
+    // parts above and below — scan the full body height with a part
+    // margin, not just the underside band.
+    const double y0 = box.y1 - 2.0, y1 = box.y2 + 2.0;
+    const double z0 = dragon.getZ() - hw - margin, z1 = dragon.getZ() + hw + margin;
+    for (int bx = static_cast<int>(std::floor(x0));
+         bx <= static_cast<int>(std::floor(x1)); bx += 2) {
+        for (int by = static_cast<int>(std::floor(y0));
+             by <= static_cast<int>(std::floor(y1)); ++by) {
+            for (int bz = static_cast<int>(std::floor(z0));
+                 bz <= static_cast<int>(std::floor(z1)); bz += 2) {
+                const std::uint16_t id = getBlock(bx, by, bz);
+                if (id == 0) continue;
+                const auto& def = ::block::Blocks::fromRawId(id);
+                if (def.solid && !def.fluid) return true;
+            }
+        }
+    }
+    return false;
 }
 
 // Java Phase.getMaxYAcceleration (method_6846): caps how fast the dragon
@@ -316,6 +360,8 @@ void EnderDragonBrain::beginPhase(entity::PassiveAnimalEntity& dragon,
             break;
         case DragonPhase::kDying:
             dyingTargetValid_ = false;
+            dyingBestD2_ = -1.0;
+            dyingStallTicks_ = 0;
             break;
         case DragonPhase::kHover:
             hoverTarget_ = Math::Vec3d(dragon.getX(), dragon.getY(),
@@ -568,10 +614,10 @@ void EnderDragonBrain::moveToward(entity::PassiveAnimalEntity& dragon,
             const double hd2 = hdx * hdx + hdy * hdy + hdz * hdz;
             const double bd2 = bdx * bdx + bdy * bdy + bdz * bdz;
             if (hd2 < 16.0) {
-                hooks.hurtPlayer(10.0f);   // method_6827 head/neck
+                hooks.hurtPlayer(10.0f, head.x, head.z);   // method_6827 head/neck
                 pushDamageCooldown_ = 10;
             } else if (bd2 < 49.0) {
-                hooks.hurtPlayer(5.0f);    // method_6825 wings
+                hooks.hurtPlayer(5.0f, bodyX, bodyZ);      // method_6825 wings
                 pushDamageCooldown_ = 10;
             }
         }
@@ -978,7 +1024,7 @@ void EnderDragonBrain::tickChargingPlayer(
                 player->y > dragon.getY() - 2.0 &&
                 player->y < dragon.getY() + 8.0) {
                 chargeHitCooldown_ = 10;
-                hooks.hurtPlayer(10.0f);
+                hooks.hurtPlayer(10.0f, dragon.getX(), dragon.getZ());
             }
         }
     }
@@ -989,6 +1035,11 @@ void EnderDragonBrain::tickDying(entity::PassiveAnimalEntity& dragon,
     // Java DyingPhase: pin health at 1 while diving at the fountain
     // top; once within 10 blocks (or out of range) health hits 0.
     ++phaseTicks_;
+    // Java DyingPhase.clientTick: EXPLOSION_EMITTER burst every 10 ticks.
+    // The client has no phase brain, so the server relays each burst as
+    // an entity-status event anchored at the dragon.
+    if ((phaseTicks_ % 10) == 0 && hooks.dyingParticle)
+        hooks.dyingParticle(dragon.getId());
     if (!dyingTargetValid_) {
         const Math::Vec3d top = fountainTop(hooks);
         dyingTarget_ = Math::Vec3d(top.x, top.y + 1.0, top.z);
@@ -998,7 +1049,40 @@ void EnderDragonBrain::tickDying(entity::PassiveAnimalEntity& dragon,
     hasTarget_ = true;
     const double d2 = dist2(dyingTarget_.x, dyingTarget_.y, dyingTarget_.z,
                             dragon.getX(), dragon.getY(), dragon.getZ());
-    if (d2 < 100.0 || d2 > 22500.0) {
+    // Java also kills on horizontalCollision/verticalCollision. Our
+    // collision-free setPosition movement can orbit the fountain point
+    // inside the dead-band (10 < d < 150) where neither distance check
+    // fires, so contact with terrain/fountain and a long-dive timeout
+    // stand in for the collision Java relies on.
+    const bool collided = dragonCollides(dragon, hooks);
+    // ~30s: comfortably longer than the worst legit dive (the d2>22500
+    // cutoff caps approach distance at ~150 blocks ≈ 300 ticks), so this
+    // only fires when the dragon is truly stuck orbiting.
+    const bool stuckDive = phaseTicks_ > 600;
+    // Orbit-stall kill: if the dragon is inside the dive zone (d2 <
+    // 22500, where Java would be approaching) but hasn't gotten 0.5%
+    // closer to the fountain for 120 ticks (6s), it is in a stable orbit
+    // that Java's collision would have ended — kill it now.
+    if (d2 < dyingBestD2_ * 0.995 || dyingBestD2_ < 0.0) {
+        dyingBestD2_ = d2;
+        dyingStallTicks_ = 0;
+    } else {
+        ++dyingStallTicks_;
+    }
+    const bool orbitStuck = dyingStallTicks_ > 120 && d2 < 22500.0;
+    if ((phaseTicks_ % 40) == 1) {
+        util::Logger::info("[Dragon] dying t=" + std::to_string(phaseTicks_) +
+            " pos=(" + std::to_string(dragon.getX()) + "," +
+            std::to_string(dragon.getY()) + "," + std::to_string(dragon.getZ()) +
+            ") target=(" + std::to_string(dyingTarget_.x) + "," +
+            std::to_string(dyingTarget_.y) + "," + std::to_string(dyingTarget_.z) +
+            ") d2=" + std::to_string(static_cast<long long>(d2)) +
+            " coll=" + (collided ? "1" : "0") +
+            " stall=" + std::to_string(dyingStallTicks_) +
+            " vel=(" + std::to_string(velocity_.x) + "," +
+            std::to_string(velocity_.y) + "," + std::to_string(velocity_.z) + ")");
+    }
+    if (d2 < 100.0 || d2 > 22500.0 || collided || orbitStuck || stuckDive) {
         dragon.damage(dragon.getHealth());   // -> dead, fight cleanup runs
     } else {
         dragon.setHealth(1.0f);

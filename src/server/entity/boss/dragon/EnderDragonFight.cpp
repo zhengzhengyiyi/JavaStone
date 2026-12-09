@@ -80,12 +80,28 @@ namespace server {
 void IntegratedServer::ensureEndDragonFight() {
     world::ServerWorld* end = ensureWorld(::world::Dimension::End);
     if (!end) return;
-    // Java EnderDragonFight: once the exit portal exists the fight is over.
-    // The portal lives at the world origin; getBlock generates its chunk.
+    // Java EnderDragonFight: once the exit portal exists the fight is over
+    // (worldContainsEndPortal -> previouslyKilled). The portal is a ring
+    // around the bedrock center pillar — the (0,y,0) column stays bedrock
+    // — so scan the inner ring cells for end_portal instead.
     const std::uint16_t portalId = static_cast<std::uint16_t>(
         block::Blocks::fromName("minecraft:end_portal").id);
-    for (int y = 140; y >= 30; --y) {
-        if (end->getBlock(0, y, 0) == portalId) return;   // fight already won
+    bool portalFound = false;
+    for (int y = 140; y >= 30 && !portalFound; --y) {
+        if (end->getBlock(1, y, 0) == portalId ||
+            end->getBlock(-1, y, 0) == portalId ||
+            end->getBlock(0, y, 1) == portalId ||
+            end->getBlock(0, y, -1) == portalId)
+            portalFound = true;
+    }
+    if (portalFound) {
+        // Java previouslyKilled persists across sessions: a found portal
+        // means the dragon was killed before (first-kill XP stays spent).
+        dragonKilledBefore_ = true;
+        // Recover endFountainPosY_ — tryRespawnDragon needs the portal
+        // level even when the player joins after the kill.
+        generateEndFountain(false);
+        return;   // fight already won
     }
     const int dragonType = ::entity::EntityTypes::idForIdentifier(
         "minecraft:ender_dragon");
@@ -108,42 +124,7 @@ void IntegratedServer::ensureEndDragonFight() {
         // the main island from fight start; only the end_portal cells wait
         // for dragonKilled.
         generateEndFountain(false);
-        // Java spawnDragon: the dragon appears near the fight origin and
-        // begins its circling flight; place it above the main island.
-        const int surfaceY = ::world::ChunkSerializer::endSurfaceY(worldSeed_, 0, 0);
-        const double spawnY = surfaceY > 0 ? surfaceY + 30.0 : 85.0;
-        std::int32_t entityId = 0;
-        {
-            std::lock_guard<std::mutex> lock(animalsMutex_);
-            entityId = 2000000000;
-            while (animals_.find(entityId) != animals_.end()) ++entityId;
-            auto dragon = std::make_shared<entity::PassiveAnimalEntity>(
-                dragonType, entityId, 0.0, spawnY, 0.0);
-            dragon->setDimension(::world::Dimension::End);
-            animals_.emplace(entityId, std::move(dragon));
-        }
-        // Java EnderDragonEntity.onSummoned -> SUMMONED_ENTITY.trigger.
-        {
-            std::lock_guard<std::mutex> lock(summonMutex_);
-            pendingSummonedEntity_ = "minecraft:ender_dragon";
-        }
-        dragonMinds_[entityId] =
-            std::make_unique<server::EnderDragonBrain>(worldSeed_);
-        {
-            std::lock_guard<std::mutex> sendLock(networkSendMutex_);
-            if (networkHandler_) {
-                auto packet = std::make_shared<::network::packet::s2c::play::EntitySpawnS2CPacket>();
-                packet->id = entityId;
-                packet->x = 0.0; packet->y = spawnY; packet->z = 0.0;
-                packet->entityData = dragonType;
-                packet->dimension = static_cast<int>(::world::Dimension::End);
-                networkHandler_->sendPacket(packet);
-            }
-        }
-        // Java EnderDragonFight.showDragon or bossEvent: the fight's boss bar
-        // appears as soon as the dragon spawns.
-        dragonBossBarHealth_ = -1.0f;
-        sendDragonBossBarAdd(1.0f);
+        spawnEnderDragon();
     } else if (!dragonBossBarSent_) {
         // Fight already running (e.g. rejoin): re-add the boss bar like
         // Java's EnderDragonFight re-showing it on fight load.
@@ -163,39 +144,106 @@ void IntegratedServer::ensureEndDragonFight() {
     // EnderCrystalEntity on its bedrock cap at (cx+0.5, height+1, cz+0.5);
     // only the two guarded spikes additionally get the iron-bar cage.
     // Crystals are independent of the dragon — spawn them whenever none
-    // exist (first visit or a world whose crystals were lost).
+    // exist (first visit, lost crystals, or the respawn sequence's
+    // regenerated spikes).
     if (crystalType >= 0 && !crystalsExist) {
-        Random crystalYawRand(worldSeed_);
-        for (const auto& spike : ::world::ChunkSerializer::endSpikes(worldSeed_)) {
-            const double cx = spike.centerX + 0.5;
-            const double cy = spike.height + 1.0;
-            const double cz = spike.centerZ + 0.5;
-            const float yaw = static_cast<float>(crystalYawRand.nextFloat() * 360.0);
-            std::int32_t crystalId = 0;
-            {
-                std::lock_guard<std::mutex> lock(animalsMutex_);
-                crystalId = 2000000000;
-                while (animals_.find(crystalId) != animals_.end()) ++crystalId;
-                // Spike crystals rest on the bedrock cap -> SHOW_BOTTOM.
-                auto crystal = std::make_shared<entity::EndCrystalEntity>(
-                    crystalType, crystalId, cx, cy, cz);
-                crystal->setShowBottom(crystalShowBottom(
-                    ::world::Dimension::End, cx, cy, cz));
-                crystal->setDimension(::world::Dimension::End);
-                crystal->setPosition(cx, cy, cz, yaw, 0.0f);
-                animals_.emplace(crystalId, std::move(crystal));
-            }
-            std::lock_guard<std::mutex> sendLock(networkSendMutex_);
-            if (networkHandler_) {
-                auto packet = std::make_shared<::network::packet::s2c::play::EntitySpawnS2CPacket>();
-                packet->id = crystalId;
-                packet->x = cx; packet->y = cy; packet->z = cz;
-                packet->entityData = crystalType;
-                packet->dimension = static_cast<int>(::world::Dimension::End);
-                packet->showBottom = crystalShowBottom(
-                    ::world::Dimension::End, cx, cy, cz);
-                networkHandler_->sendPacket(packet);
-            }
+        spawnMissingEndCrystals();
+    }
+}
+
+void IntegratedServer::spawnEnderDragon() {
+    const int dragonType = ::entity::EntityTypes::idForIdentifier(
+        "minecraft:ender_dragon");
+    if (dragonType < 0) return;
+    // Java spawnDragon: the dragon appears near the fight origin and
+    // begins its circling flight; place it above the main island.
+    const int surfaceY = ::world::ChunkSerializer::endSurfaceY(worldSeed_, 0, 0);
+    const double spawnY = surfaceY > 0 ? surfaceY + 30.0 : 85.0;
+    std::int32_t entityId = 0;
+    {
+        std::lock_guard<std::mutex> lock(animalsMutex_);
+        entityId = 2000000000;
+        while (animals_.find(entityId) != animals_.end()) ++entityId;
+        auto dragon = std::make_shared<entity::PassiveAnimalEntity>(
+            dragonType, entityId, 0.0, spawnY, 0.0);
+        dragon->setDimension(::world::Dimension::End);
+        animals_.emplace(entityId, std::move(dragon));
+    }
+    // Java EnderDragonEntity.onSummoned -> SUMMONED_ENTITY.trigger.
+    {
+        std::lock_guard<std::mutex> lock(summonMutex_);
+        pendingSummonedEntity_ = "minecraft:ender_dragon";
+    }
+    dragonMinds_[entityId] =
+        std::make_unique<server::EnderDragonBrain>(worldSeed_);
+    {
+        std::lock_guard<std::mutex> sendLock(networkSendMutex_);
+        if (networkHandler_) {
+            auto packet = std::make_shared<::network::packet::s2c::play::EntitySpawnS2CPacket>();
+            packet->id = entityId;
+            packet->x = 0.0; packet->y = spawnY; packet->z = 0.0;
+            packet->entityData = dragonType;
+            packet->dimension = static_cast<int>(::world::Dimension::End);
+            networkHandler_->sendPacket(packet);
+        }
+    }
+    // Java EnderDragonFight.showDragon or bossEvent: the fight's boss bar
+    // appears as soon as the dragon spawns.
+    dragonBossBarHealth_ = -1.0f;
+    sendDragonBossBarAdd(1.0f);
+}
+
+void IntegratedServer::spawnMissingEndCrystals() {
+    const int crystalType = ::entity::EntityTypes::idForIdentifier(
+        "minecraft:ender_crystal");
+    if (crystalType < 0) return;
+    const auto spikes = ::world::ChunkSerializer::endSpikes(worldSeed_);
+    // Skip spikes that already have a living crystal — the respawn
+    // sequence only restores destroyed ones.
+    auto crystalNear = [&](double cx, double cy, double cz) {
+        std::lock_guard<std::mutex> lock(animalsMutex_);
+        for (const auto& [id, animal] : animals_) {
+            if (!animal || animal->isDead() ||
+                animal->getDimension() != ::world::Dimension::End ||
+                animal->getTypeId() != crystalType) continue;
+            const double dx = animal->getX() - cx;
+            const double dy = animal->getY() - cy;
+            const double dz = animal->getZ() - cz;
+            if (dx * dx + dy * dy + dz * dz < 4.0) return true;
+        }
+        return false;
+    };
+    Random crystalYawRand(worldSeed_);
+    for (const auto& spike : spikes) {
+        const double cx = spike.centerX + 0.5;
+        const double cy = spike.height + 1.0;
+        const double cz = spike.centerZ + 0.5;
+        if (crystalNear(cx, cy, cz)) continue;
+        const float yaw = static_cast<float>(crystalYawRand.nextFloat() * 360.0);
+        std::int32_t crystalId = 0;
+        {
+            std::lock_guard<std::mutex> lock(animalsMutex_);
+            crystalId = 2000000000;
+            while (animals_.find(crystalId) != animals_.end()) ++crystalId;
+            // Spike crystals rest on the bedrock cap -> SHOW_BOTTOM.
+            auto crystal = std::make_shared<entity::EndCrystalEntity>(
+                crystalType, crystalId, cx, cy, cz);
+            crystal->setShowBottom(crystalShowBottom(
+                ::world::Dimension::End, cx, cy, cz));
+            crystal->setDimension(::world::Dimension::End);
+            crystal->setPosition(cx, cy, cz, yaw, 0.0f);
+            animals_.emplace(crystalId, std::move(crystal));
+        }
+        std::lock_guard<std::mutex> sendLock(networkSendMutex_);
+        if (networkHandler_) {
+            auto packet = std::make_shared<::network::packet::s2c::play::EntitySpawnS2CPacket>();
+            packet->id = crystalId;
+            packet->x = cx; packet->y = cy; packet->z = cz;
+            packet->entityData = crystalType;
+            packet->dimension = static_cast<int>(::world::Dimension::End);
+            packet->showBottom = crystalShowBottom(
+                ::world::Dimension::End, cx, cy, cz);
+            networkHandler_->sendPacket(packet);
         }
     }
 }
@@ -246,6 +294,45 @@ void IntegratedServer::sendDragonBossBarRemove() {
     packet->uuid = 0x454E4445524444LL;
     packet->action = ::network::packet::s2c::play::BossBarS2CPacket::REMOVE;
     networkHandler_->sendPacket(packet);
+}
+
+
+
+// Java EnderDragonFight.updatePlayers: bossBar membership = players in
+// the End world within 192 blocks of (0,128,0). Single-player port:
+// recompute membership every 20 ticks; ADD on join-in-range, REMOVE on
+// leaving The End (or straying out of range).
+void IntegratedServer::updateDragonBossBarMembership() {
+    bool member = false;
+    {
+        std::lock_guard<std::mutex> lock(playerStateMutex_);
+        if (playerDimension_ == ::world::Dimension::End) {
+            const double dx = playerX_;
+            const double dy = playerY_ - 128.0;
+            const double dz = playerZ_;
+            member = dx * dx + dy * dy + dz * dz <= 192.0 * 192.0;
+        }
+    }
+    if (member && !dragonBossBarSent_) {
+        float fraction = 1.0f;
+        const int dragonType = ::entity::EntityTypes::idForIdentifier(
+            "minecraft:ender_dragon");
+        {
+            std::lock_guard<std::mutex> lock(animalsMutex_);
+            for (const auto& [id, animal] : animals_) {
+                if (animal && !animal->isDead() &&
+                    animal->getTypeId() == dragonType &&
+                    animal->getDimension() == ::world::Dimension::End &&
+                    animal->getMaxHealth() > 0.0f) {
+                    fraction = animal->getHealth() / animal->getMaxHealth();
+                    break;
+                }
+            }
+        }
+        sendDragonBossBarAdd(fraction);
+    } else if (!member && dragonBossBarSent_) {
+        sendDragonBossBarRemove();
+    }
 }
 
 
@@ -432,6 +519,11 @@ const server::DragonFightHooks& IntegratedServer::dragonHooks() {
         return end ? end->getBlock(x, y, z)
                    : static_cast<std::uint16_t>(block::BlockId::AIR);
     };
+    dragonHooks_.getBlockLoaded = [this](int x, int y, int z) -> std::uint16_t {
+        world::ServerWorld* end = ensureWorld(::world::Dimension::End);
+        std::uint16_t out = 0;
+        return (end && end->getBlockIfLoaded(x, y, z, out)) ? out : 0;
+    };
     dragonHooks_.setBlock = [this](int x, int y, int z,
                                    std::uint16_t id) -> bool {
         world::ServerWorld* end = ensureWorld(::world::Dimension::End);
@@ -524,12 +616,16 @@ const server::DragonFightHooks& IntegratedServer::dragonHooks() {
         }
         return true;
     };
-    dragonHooks_.hurtPlayer = [this](float amount) {
+    dragonHooks_.hurtPlayer = [this](float amount, double x, double z) {
+        float healthDamage = 0.0f;
         {
             std::lock_guard<std::mutex> lock(playerStateMutex_);
-            damagePlayerLocked(amount);
+            healthDamage = damagePlayerLocked(amount);
         }
         syncVitalsIfChanged();
+        // Java LivingEntity.damage: landed hits knock the player back
+        // away from the damage source (dragon part / breath cloud).
+        if (healthDamage > 0.0f) sendPlayerKnockback(x, z);
     };
     dragonHooks_.spawnFireball = [this](double x, double y, double z,
                                         double vx, double vy, double vz) {
@@ -551,6 +647,9 @@ const server::DragonFightHooks& IntegratedServer::dragonHooks() {
     };
     dragonHooks_.mobGriefing = [this]() -> bool {
         return ::server::command::GameRule::getBool("mobGriefing", true);
+    };
+    dragonHooks_.dyingParticle = [this](std::int32_t entityId) {
+        sendEntityStatus(entityId, 200);   // client: explosion-emitter burst
     };
     return dragonHooks_;
 }
@@ -623,7 +722,7 @@ void IntegratedServer::tickDragonBreathClouds() {
             // then applies the XZ radius check.
             if (std::abs(py - cloud.y) <= cloud.radius &&
                 dx * dx + dz * dz <= static_cast<double>(cloud.radius) * cloud.radius) {
-                dragonHooks_.hurtPlayer(cloud.damage);
+                dragonHooks_.hurtPlayer(cloud.damage, cloud.x, cloud.z);
             }
         }
         ++it;
@@ -677,9 +776,26 @@ void IntegratedServer::tickEnderDragon(std::int32_t entityId,
                                        entity::PassiveAnimalEntity& dragon) {
     auto& brain = dragonMindFor(entityId, dragon);
     brain.tick(dragon, dragonHooks());
+    // Java EnderDragonFight.tick -> updatePlayers every 20 ticks: the
+    // boss bar only tracks End players in range — leaving The End
+    // removes it.
+    if (++dragonBossBarPlayerTimer_ >= 20) {
+        dragonBossBarPlayerTimer_ = 0;
+        updateDragonBossBarMembership();
+    }
     // Boss bar progress mirrors the dragon's health fraction (Java's
     // bossEvent(BossBar.Color...) updates on damage).
     sendDragonBossBarProgress(dragon.getHealth(), dragon.getMaxHealth());
+    // The first ADD can be dropped when it is sent during world load,
+    // before the client's boss-bar callback is registered (join race);
+    // UPDATE_PROGRESS for an unknown uuid is then ignored forever.
+    // Resend the ADD every ~5s while the bar is tracked so it always
+    // converges (client applyBossBar overwrites the entry).
+    if (dragonBossBarSent_ && ++dragonBossBarResendTicks_ >= 100) {
+        dragonBossBarResendTicks_ = 0;
+        sendDragonBossBarAdd(dragon.getMaxHealth() > 0.0f
+            ? dragon.getHealth() / dragon.getMaxHealth() : 1.0f);
+    }
 }
 
 
@@ -748,6 +864,263 @@ bool IntegratedServer::crystalShowBottom(::world::Dimension dimension,
                            static_cast<int>(std::floor(y)) - 1,
                            static_cast<int>(std::floor(z))) ==
            static_cast<std::uint16_t>(block::BlockId::BEDROCK);
+}
+
+
+
+void IntegratedServer::sendEntityStatus(std::int32_t entityId,
+                                        std::uint8_t status) {
+    std::lock_guard<std::mutex> sendLock(networkSendMutex_);
+    if (!networkHandler_) return;
+    auto packet = std::make_shared<
+        ::network::packet::s2c::play::EntityStatusS2CPacket>();
+    packet->entityId = entityId;
+    packet->status = status;
+    networkHandler_->sendPacket(packet);
+}
+
+
+
+// Java EnderDragonEntity.updatePostDeath: 200 ticks of corpse animation —
+// rise 0.1/tick, spin 20°/tick, XP orbs at the Java cadence (>150 every
+// 5th tick worth 8%, plus the final 20% at tick 200), then dragonKilled()
+// cleanup and removal. Explosion particles are client-driven off status
+// 201 (this function only relays transforms and orbs).
+void IntegratedServer::tickDragonDeathAnims() {
+    if (dragonDeathAnims_.empty()) return;
+    struct OrbDrop {
+        double x, y, z;
+        int xp;
+        ::world::Dimension dimension;
+    };
+    std::vector<OrbDrop> orbDrops;
+    std::vector<std::int32_t> finished;
+    std::vector<std::shared_ptr<::network::packet::s2c::play::
+        EntityPositionS2CPacket>> moves;
+    {
+        std::lock_guard<std::mutex> animalsLock(animalsMutex_);
+        for (auto& [id, anim] : dragonDeathAnims_) {
+            auto it = animals_.find(id);
+            if (it == animals_.end() || !it->second) {
+                finished.push_back(id);
+                continue;
+            }
+            auto& dragon = *it->second;
+            ++anim.ticks;
+            const int t = anim.ticks;
+            dragon.setPosition(dragon.getX(), dragon.getY() + 0.1,
+                               dragon.getZ(),
+                               dragon.getYaw() + 20.0f, dragon.getPitch());
+            if (t > 150 && (t % 5) == 0) {
+                const int xp = static_cast<int>(anim.totalXp * 0.08f);
+                if (xp > 0)
+                    orbDrops.push_back({dragon.getX(), dragon.getY(),
+                                        dragon.getZ(), xp,
+                                        dragon.getDimension()});
+            }
+            // Java updatePostDeath: EXPLOSION_EMITTER particle every tick
+            // while deathTime is in [180, 200].
+            if (t >= 180 && t <= 200) sendEntityStatus(id, 200);
+            if (t >= 200) {
+                const int xp = static_cast<int>(anim.totalXp * 0.20f);
+                if (xp > 0)
+                    orbDrops.push_back({dragon.getX(), dragon.getY(),
+                                        dragon.getZ(), xp,
+                                        dragon.getDimension()});
+                finished.push_back(id);
+            } else {
+                // Corpse transform rides EntityPositionS2CPacket like a
+                // live fight entity (whole-island range, no chunk cutoff).
+                auto packet = std::make_shared<
+                    ::network::packet::s2c::play::EntityPositionS2CPacket>();
+                packet->id = id;
+                packet->x = dragon.getX();
+                packet->y = dragon.getY();
+                packet->z = dragon.getZ();
+                packet->yaw = dragon.getYaw();
+                packet->pitch = dragon.getPitch();
+                packet->onGround = dragon.isOnGround();
+                moves.push_back(std::move(packet));
+            }
+        }
+    }
+    for (const auto& drop : orbDrops)
+        spawnExperienceOrbs(drop.x, drop.y, drop.z, drop.xp, drop.dimension);
+    if (!moves.empty()) {
+        std::lock_guard<std::mutex> sendLock(networkSendMutex_);
+        if (networkHandler_) {
+            for (const auto& packet : moves)
+                networkHandler_->sendPacket(packet);
+        }
+    }
+    if (finished.empty()) return;
+    std::lock_guard<std::mutex> animalsLock(animalsMutex_);
+    for (const std::int32_t id : finished) {
+        const auto animIt = dragonDeathAnims_.find(id);
+        const bool firstKill =
+            animIt != dragonDeathAnims_.end() && animIt->second.firstKill;
+        auto it = animals_.find(id);
+        if (it != animals_.end() && it->second)
+            finalizeDragonKill(id, *it->second, firstKill);
+        dragonDeathAnims_.erase(id);
+    }
+}
+
+
+
+// Java EnderDragonFight.dragonKilled + EnderDragonEntity.remove at the end
+// of updatePostDeath: boss bar down, exit portal, gateway, first-kill egg,
+// then the corpse despawns.
+void IntegratedServer::finalizeDragonKill(std::int32_t entityId,
+                                          entity::PassiveAnimalEntity& dragon,
+                                          bool firstKill) {
+    (void)dragon;
+    dragonMinds_.erase(entityId);
+    sendDragonBossBarRemove();   // EnderDragonFight.bossEvent end
+    generateEndFountain(true);   // EnderDragonFight.dragonKilled
+    generateEndGateway();        // -> generateNewEndGateway
+    if (firstKill && endFountainPosY_ > 0 && endWorld_) {
+        const int eggY = endFountainPosY_ + 4;
+        const std::uint16_t eggId = static_cast<std::uint16_t>(
+            block::Blocks::fromName("minecraft:dragon_egg").id);
+        if (endWorld_->setBlock(0, eggY, 0, eggId))
+            sendBlockUpdate(0, eggY, 0, eggId, ::world::Dimension::End);
+    }
+    animals_.erase(entityId);
+    if (networkHandler_) {
+        auto despawn = std::make_shared<
+            ::network::packet::s2c::play::EntityDespawnS2CPacket>();
+        despawn->entityId = entityId;
+        std::lock_guard<std::mutex> sendLock(networkSendMutex_);
+        networkHandler_->sendPacket(despawn);
+    }
+}
+
+// Java EnderDragonFight.respawnDragon() + respawnDragon(list): called
+// when a player places an End Crystal in The End after the dragon was
+// killed. Requires one EnderCrystalEntity inside each of the four unit
+// boxes at exitPortal.up(1).offset(dir, 2); on success the exit portal
+// is resealed, every spike crystal is cleared and regenerated, and a
+// fresh dragon spawns (Java runs the ~500-tick EnderDragonSpawnState
+// sequence — pillars regenerate with explosions — this port resolves
+// it immediately).
+void IntegratedServer::tryRespawnDragon() {
+    if (!dragonKilledBefore_ || endFountainPosY_ <= 0) return;
+    const int crystalType = ::entity::EntityTypes::idForIdentifier(
+        "minecraft:ender_crystal");
+    const int dragonType = ::entity::EntityTypes::idForIdentifier(
+        "minecraft:ender_dragon");
+    if (crystalType < 0) return;
+    {
+        std::lock_guard<std::mutex> lock(animalsMutex_);
+        for (const auto& [id, animal] : animals_) {
+            if (animal && !animal->isDead() &&
+                animal->getTypeId() == dragonType &&
+                animal->getDimension() == ::world::Dimension::End)
+                return;   // dragon already alive
+        }
+    }
+    // Java dragonSpawnState == null gate: no respawn while the previous
+    // dragon's death sequence is still playing out.
+    if (!dragonDeathAnims_.empty()) return;
+    // exitPortalLocation = (0, endFountainPosY_, 0); Java checks
+    // Box(exitPortal.up(1).offset(dir, 2)) — a unit cube one block above
+    // the portal plane, two blocks out cardinally. The 2x2 crystal hitbox
+    // placed on the distance-3 bedrock rim intersects it.
+    const double checkY = static_cast<double>(endFountainPosY_) + 1.0;
+    static const int kDirs[4][2] = {{2, 0}, {-2, 0}, {0, 2}, {0, -2}};
+    std::array<bool, 4> sideFound{};
+    // Java list.addAll(list2): EVERY crystal inside a check box is
+    // consumed by the respawn, not just the first per side.
+    std::vector<std::int32_t> matchedIds;
+    {
+        std::lock_guard<std::mutex> lock(animalsMutex_);
+        for (const auto& [id, animal] : animals_) {
+            if (!animal || animal->isDead() ||
+                animal->getDimension() != ::world::Dimension::End ||
+                animal->getTypeId() != crystalType) continue;
+            const Math::Box box = animal->getBoundingBox();
+            bool matched = false;
+            for (int d = 0; d < 4; ++d) {
+                const double bx = static_cast<double>(kDirs[d][0] * 2);
+                const double bz = static_cast<double>(kDirs[d][1] * 2);
+                if (box.x1 < bx + 1.0 && box.x2 > bx &&
+                    box.y1 < checkY + 1.0 && box.y2 > checkY &&
+                    box.z1 < bz + 1.0 && box.z2 > bz) {
+                    sideFound[d] = true;
+                    matched = true;
+                }
+            }
+            if (matched) matchedIds.push_back(id);
+        }
+        for (int d = 0; d < 4; ++d)
+            if (!sideFound[d]) return;   // missing a side
+    }
+    // Java respawnDragon(list): the old fountain pattern cells become
+    // END_STONE, then generateEndPortal(false) rebuilds the closed
+    // fountain — net effect: end_portal cells -> AIR.
+    world::ServerWorld* end = ensureWorld(::world::Dimension::End);
+    if (end) {
+        const std::uint16_t portalId = static_cast<std::uint16_t>(
+            block::Blocks::fromName("minecraft:end_portal").id);
+        const std::uint16_t airId = static_cast<std::uint16_t>(block::BlockId::AIR);
+        std::vector<std::array<int, 3>> updates;
+        for (int bz = -2; bz <= 2; ++bz) {
+            for (int bx = -2; bx <= 2; ++bx) {
+                if (bx * bx + bz * bz > 6) continue;
+                if (bx == 0 && bz == 0) continue;
+                if (end->getBlock(bx, endFountainPosY_, bz) != portalId)
+                    continue;
+                if (!end->setBlock(bx, endFountainPosY_, bz, airId)) continue;
+                updates.push_back({bx, endFountainPosY_, bz});
+            }
+        }
+        for (const auto& u : updates)
+            sendBlockUpdate(u[0], u[1], u[2], airId, ::world::Dimension::End);
+    }
+    // Consume the four exit crystals and every spike crystal — Java's
+    // pillar-regeneration explosions destroy the old spike crystals and
+    // fresh ones spawn with the rebuilt pillars. Stray crystals placed
+    // away from spikes are left alone.
+    const auto spikes = ::world::ChunkSerializer::endSpikes(worldSeed_);
+    std::vector<std::int32_t> removeIds = matchedIds;
+    {
+        std::lock_guard<std::mutex> lock(animalsMutex_);
+        for (const auto& [id, animal] : animals_) {
+            if (!animal || animal->isDead() ||
+                animal->getDimension() != ::world::Dimension::End ||
+                animal->getTypeId() != crystalType) continue;
+            bool onSpike = false;
+            for (const auto& spike : spikes) {
+                const double dx = animal->getX() - (spike.centerX + 0.5);
+                const double dz = animal->getZ() - (spike.centerZ + 0.5);
+                if (dx * dx + dz * dz <=
+                        static_cast<double>(spike.radius + 2) *
+                            (spike.radius + 2) &&
+                    animal->getY() > spike.height - 4.0 &&
+                    animal->getY() < spike.height + 8.0) {
+                    onSpike = true;
+                    break;
+                }
+            }
+            if (onSpike) removeIds.push_back(id);
+        }
+        std::sort(removeIds.begin(), removeIds.end());
+        removeIds.erase(std::unique(removeIds.begin(), removeIds.end()),
+                        removeIds.end());
+        for (std::int32_t id : removeIds) animals_.erase(id);
+    }
+    if (networkHandler_) {
+        std::lock_guard<std::mutex> sendLock(networkSendMutex_);
+        for (std::int32_t id : removeIds) {
+            auto despawn = std::make_shared<
+                ::network::packet::s2c::play::EntityDespawnS2CPacket>();
+            despawn->entityId = id;
+            networkHandler_->sendPacket(despawn);
+        }
+    }
+    spawnMissingEndCrystals();   // regenerated spike crystals
+    spawnEnderDragon();          // EnderDragonFight.createDragon + spawn state END
 }
 
 } // namespace server

@@ -25,6 +25,11 @@ struct ArmorPieceView {
     int slot = -1;
 };
 
+// Resolves an inventory item id + Java EquipmentSlot ordinal (2=feet..
+// 5=head) + leather tint into an ArmorPieceView. Empty view when the item
+// is not wearable armor. Moved from InGameScreen — pure view resolution.
+ArmorPieceView resolveArmorPiece(int itemId, int javaSlot, int tintColor);
+
 /**
  * Player entity renderer
  * Mirrors net.minecraft.client.render.entity.PlayerEntityRenderer

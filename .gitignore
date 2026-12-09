@@ -9,6 +9,8 @@ lib/
 .vscode/
 .idea/
 .DS_Store
+/javastone/
+
 minecraftsource/
 assets/
 data/

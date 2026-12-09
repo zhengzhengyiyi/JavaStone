@@ -3,7 +3,9 @@
 #include "server/IntegratedServerInternal.h"
 #include "entity/EntityType.h"
 #include "util/text/TextPackage.h"
+#include "entity/BoatEntity.h"
 #include "entity/EndCrystalEntity.h"
+#include "entity/ItemFrameEntity.h"
 #include "entity/FireballEntity.h"
 #include "enchantment/Enchantment.h"
 #include "item/Item.h"
@@ -106,6 +108,10 @@ void IntegratedServer::savePersistedEntities() {
                 saved.pitch = animal->getPitch();
                 saved.health = animal->getHealth();
                 saved.onGround = animal->isOnGround();
+                if (const auto* boat =
+                        dynamic_cast<const entity::BoatEntity*>(animal.get())) {
+                    saved.boatType = boat->getBoatType();
+                }
                 if (type->identifier == "minecraft:villager") {
                     const auto tit = villagerTrades_.find(id);
                     if (tit != villagerTrades_.end()) {
@@ -175,7 +181,7 @@ void IntegratedServer::loadPersistedEntities() {
     constexpr double spawnRadiusSquared = 160.0 * 160.0;
     std::vector<std::shared_ptr<::network::packet::s2c::play::EntitySpawnS2CPacket>> animalPackets;
     std::vector<std::shared_ptr<::network::packet::s2c::play::DroppedItemSpawnS2CPacket>> itemPackets;
-    std::vector<std::pair<int, std::string>> villagerVariants;
+    std::vector<std::pair<int, std::string>> entityVariants;
 
     for (const auto dimension : {
             ::world::Dimension::Overworld, ::world::Dimension::Nether,
@@ -223,15 +229,26 @@ void IntegratedServer::loadPersistedEntities() {
             const bool isCrystal = saved.identifier == "minecraft:ender_crystal";
             const bool showBottom = isCrystal &&
                 crystalShowBottom(dimension, saved.x, saved.y, saved.z);
-            std::shared_ptr<entity::PassiveAnimalEntity> animal;
+            // EntityTypes::createEntity restores the concrete subclass —
+            // boats must come back as BoatEntity or boarding/physics
+            // silently stop working after a reload.
+            auto animal = ::entity::EntityTypes::createEntity(
+                typeId, saved.id, saved.x, saved.y, saved.z);
             if (isCrystal) {
-                auto crystal = std::make_shared<entity::EndCrystalEntity>(
-                    typeId, saved.id, saved.x, saved.y, saved.z);
-                crystal->setShowBottom(showBottom);
-                animal = std::move(crystal);
-            } else {
-                animal = std::make_shared<entity::PassiveAnimalEntity>(
-                    typeId, saved.id, saved.x, saved.y, saved.z);
+                if (auto* crystal =
+                        dynamic_cast<entity::EndCrystalEntity*>(animal.get()))
+                    crystal->setShowBottom(showBottom);
+            }
+            if (auto* boat =
+                    dynamic_cast<entity::BoatEntity*>(animal.get())) {
+                if (!saved.boatType.empty()) {
+                    boat->setBoatType(saved.boatType);
+                    boat->setVariant(saved.boatType);
+                }
+            }
+            if (auto* frame =
+                    dynamic_cast<entity::ItemFrameEntity*>(animal.get())) {
+                frame->setFacingFromAngles(saved.yaw, saved.pitch);
             }
             animal->setDimension(dimension);
             animal->setPosition(saved.x, saved.y, saved.z, saved.yaw, saved.pitch);
@@ -255,11 +272,16 @@ void IntegratedServer::loadPersistedEntities() {
                     villagerTrades_.emplace(saved.id, std::move(vs));
                     if (nearPlayer) {
                         const auto& vs = villagerTrades_.at(saved.id);
-                        villagerVariants.emplace_back(saved.id,
+                        entityVariants.emplace_back(saved.id,
                             std::string(village::typeSkinName(vs.type)) + "/" +
                             village::professionSkinName(vs.profession) + "/" +
                             std::to_string(vs.level));
                     }
+                }
+                if (nearPlayer && !saved.boatType.empty()) {
+                    // Boat wood type -> hull texture, same channel as
+                    // villager skins (EntityVariantS2CPacket).
+                    entityVariants.emplace_back(saved.id, saved.boatType);
                 }
             }
             if (nearPlayer) {
@@ -275,12 +297,12 @@ void IntegratedServer::loadPersistedEntities() {
         }
     }
     if (!animalPackets.empty() || !itemPackets.empty() ||
-        !villagerVariants.empty()) {
+        !entityVariants.empty()) {
         std::lock_guard<std::mutex> sendLock(networkSendMutex_);
         if (networkHandler_) {
             for (const auto& packet : animalPackets) networkHandler_->sendPacket(packet);
             for (const auto& packet : itemPackets) networkHandler_->sendPacket(packet);
-            for (const auto& [id, skin] : villagerVariants) {
+            for (const auto& [id, skin] : entityVariants) {
                 auto variant = std::make_shared<
                     ::network::packet::s2c::play::EntityVariantS2CPacket>();
                 variant->entityId = id;
@@ -353,19 +375,29 @@ void IntegratedServer::spawnImportedChunkEntities(
             crystalShowBottom(dimension, saved.x, saved.y, saved.z);
         std::int32_t entityId = 0;
         std::string villagerSkin;
+        std::string boatType;
         {
             std::lock_guard<std::mutex> lock(animalsMutex_);
             entityId = 2000000000;
             while (animals_.find(entityId) != animals_.end()) ++entityId;
-            std::shared_ptr<entity::PassiveAnimalEntity> animal;
+            auto animal = ::entity::EntityTypes::createEntity(
+                typeId, entityId, saved.x, saved.y, saved.z);
             if (isCrystal) {
-                auto crystal = std::make_shared<entity::EndCrystalEntity>(
-                    typeId, entityId, saved.x, saved.y, saved.z);
-                crystal->setShowBottom(showBottom);
-                animal = std::move(crystal);
-            } else {
-                animal = std::make_shared<entity::PassiveAnimalEntity>(
-                    typeId, entityId, saved.x, saved.y, saved.z);
+                if (auto* crystal =
+                        dynamic_cast<entity::EndCrystalEntity*>(animal.get()))
+                    crystal->setShowBottom(showBottom);
+            }
+            if (auto* boat =
+                    dynamic_cast<entity::BoatEntity*>(animal.get())) {
+                if (!saved.boatType.empty()) {
+                    boat->setBoatType(saved.boatType);
+                    boat->setVariant(saved.boatType);
+                    boatType = saved.boatType;
+                }
+            }
+            if (auto* frame =
+                    dynamic_cast<entity::ItemFrameEntity*>(animal.get())) {
+                frame->setFacingFromAngles(saved.yaw, saved.pitch);
             }
             animal->setDimension(dimension);
             animal->setPosition(saved.x, saved.y, saved.z, saved.yaw, saved.pitch);
@@ -407,6 +439,13 @@ void IntegratedServer::spawnImportedChunkEntities(
                         ::network::packet::s2c::play::EntityVariantS2CPacket>();
                     variant->entityId = entityId;
                     variant->variant = villagerSkin;
+                    networkHandler_->sendPacket(variant);
+                }
+                if (!boatType.empty()) {
+                    auto variant = std::make_shared<
+                        ::network::packet::s2c::play::EntityVariantS2CPacket>();
+                    variant->entityId = entityId;
+                    variant->variant = boatType;
                     networkHandler_->sendPacket(variant);
                 }
             }
