@@ -17,6 +17,8 @@
 #include "item/ElytraItem.h"
 #include "item/FireworkItem.h"
 #include "item/BoatItem.h"
+#include "item/TridentItem.h"
+#include "item/ShieldItem.h"
 
 #include <algorithm>
 
@@ -81,6 +83,12 @@ std::unique_ptr<Item> Item::forDefinition(
     // Java BowItem: draw-and-release arrow firing.
     if (id == "minecraft:bow")
         return std::make_unique<BowItem>(def.id);
+    // Java TridentItem: SPEAR use action, charge for at least 10 ticks.
+    if (id == "minecraft:trident")
+        return std::make_unique<TridentItem>(def.id);
+    // Java ShieldItem: BLOCK use action, raises to block frontal damage.
+    if (id == "minecraft:shield")
+        return std::make_unique<ShieldItem>(def.id);
     // Java SnowballItem/EggItem/ExperienceBottleItem (ThrownItemEntity).
     if (id == "minecraft:snowball")
         return std::make_unique<ThrowableItem>(def.id, "snowball");

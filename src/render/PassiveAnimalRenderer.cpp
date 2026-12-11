@@ -505,6 +505,7 @@ void PassiveAnimalRenderer::render(const std::array<float, 16>& viewProjection,
     std::vector<const entity::PassiveAnimalEntity*> crystals;
     std::vector<const entity::PassiveAnimalEntity*> fireballs;
     std::vector<const entity::PassiveAnimalEntity*> arrows;
+    std::vector<const entity::PassiveAnimalEntity*> tridents;
     std::vector<const entity::PassiveAnimalEntity*> burning;
     // Java mob equipment: skeleton/stray always hold a bow, pillagers a
     // crossbow — rendered as a textured quad at the right hand.
@@ -523,6 +524,8 @@ void PassiveAnimalRenderer::render(const std::array<float, 16>& viewProjection,
             fireballs.push_back(animal.get());
         } else if (type->identifier == "minecraft:arrow") {
             arrows.push_back(animal.get());
+        } else if (type->identifier == "minecraft:trident") {
+            tridents.push_back(animal.get());
         } else if (!animal->isDead() &&
                    (type->identifier == "minecraft:skeleton" ||
                     type->identifier == "minecraft:stray")) {
@@ -541,7 +544,8 @@ void PassiveAnimalRenderer::render(const std::array<float, 16>& viewProjection,
             type->identifier == "minecraft:ender_crystal" ||
             type->identifier == "minecraft:small_fireball" ||
             type->identifier == "minecraft:dragon_fireball" ||
-            type->identifier == "minecraft:arrow") continue;
+            type->identifier == "minecraft:arrow" ||
+            type->identifier == "minecraft:trident") continue;
         const std::string_view modelId = type->model.empty()
             ? std::string_view(type->identifier) : std::string_view(type->model);
         const EntityModel* model = EntityModels::forModelId(modelId);
@@ -781,6 +785,11 @@ void PassiveAnimalRenderer::render(const std::array<float, 16>& viewProjection,
             renderArrow(*arrow, viewProjection, cameraX, cameraY, cameraZ);
         }
     }
+    for (const auto* trident : tridents) {
+        if (trident && !trident->isDead()) {
+            renderTrident(*trident, viewProjection, cameraX, cameraY, cameraZ);
+        }
+    }
     renderEntityFire(burning, viewProjection, cameraX, cameraY, cameraZ,
                      cameraYaw);
     renderHeldWeapons(heldWeapons, viewProjection, cameraX, cameraY,
@@ -1015,6 +1024,93 @@ void emitQuadRegion(std::vector<float>& vertices,
     }
 }
 
+// Java TridentEntityModel cuboids for the thrown-trident projectile,
+// emitted as world-space quads. Model space is Java pixels/16 with +Y up
+// the shaft; TridentEntityRenderer applies Ry(yaw-90) then Rz(pitch+90)
+// (GL post-multiply: Rz hits the vertex first) and translates to the
+// entity position. UVs follow Java's Box polygon rects on the 32x32
+// entity/trident.png with v flipped for the bottom-up upload.
+struct TridentProjectileBox {
+    float x0, y0, z0, x1, y1, z1;
+    float tu, tv, w, h, d;
+};
+
+void emitTridentBox(std::vector<float>& vertices,
+                    const TridentProjectileBox& b,
+                    double yawDeg, double pitchDeg,
+                    double ex, double ey, double ez,
+                    double camX, double camY, double camZ) {
+    constexpr double kPi = 3.14159265358979323846;
+    const double yaw = (yawDeg - 90.0) * kPi / 180.0;
+    const double pitch = (pitchDeg + 90.0) * kPi / 180.0;
+    const double cy = std::cos(yaw), sy = std::sin(yaw);
+    const double cp = std::cos(pitch), sp = std::sin(pitch);
+    auto world = [&](float px, float py, float pz,
+                     double& ox, double& oy, double& oz) {
+        const double x = px / 16.0, y = py / 16.0, z = pz / 16.0;
+        // Rz(pitch) first, then Ry(yaw) — GL call order in the renderer.
+        const double rx = cp * x - sp * y;
+        const double ry = sp * x + cp * y;
+        const double rz = z;
+        ox = ex + rx * cy + rz * sy;
+        oy = ey + ry;
+        oz = ez - rx * sy + rz * cy;
+    };
+    const float x0 = b.x0, y0 = b.y0, z0 = b.z0;
+    const float x1 = b.x1, y1 = b.y1, z1 = b.z1;
+    const float u = b.tu, v = b.tv;
+    const float w = b.w, h = b.h, d = b.d;
+    // Corner letters a..h in model pixels (Java Box vertex order).
+    const float corners[8][3] = {
+        {x0, y0, z0}, {x1, y0, z0}, {x1, y1, z0}, {x0, y1, z0},
+        {x0, y0, z1}, {x1, y0, z1}, {x1, y1, z1}, {x0, y1, z1}};
+    // Java Box polygon vertex orders: [f,b,c,g] [a,e,h,d] [f,e,a,b]
+    // [c,d,h,g] [b,a,d,c] [e,f,g,h] -> corner indices {5,1,2,6}
+    // {0,4,7,3} {5,4,0,1} {2,3,7,6} {1,0,3,2} {4,5,6,7}.
+    const int faces[6][4] = {
+        {5, 1, 2, 6}, {0, 4, 7, 3}, {5, 4, 0, 1},
+        {2, 3, 7, 6}, {1, 0, 3, 2}, {4, 5, 6, 7}};
+    const float rects[6][4] = {
+        {u + d + w,     u + d + w + d, v + d,     v + d + h},
+        {u,             u + d,         v + d,     v + d + h},
+        {u + d,         u + d + w,     v,         v + d},
+        {u + d + w,     u + d + 2 * w, v + d,     v},
+        {u + d,         u + d + w,     v + d,     v + d + h},
+        {u + w + 2 * d,   u + 2 * w + 2 * d, v + d,     v + d + h}};
+    for (int face = 0; face < 6; ++face) {
+        double p[4][3];
+        for (int i = 0; i < 4; ++i) {
+            world(corners[faces[face][i]][0], corners[faces[face][i]][1],
+                  corners[faces[face][i]][2], p[i][0], p[i][1], p[i][2]);
+        }
+        const float u0 = rects[face][0], u1 = rects[face][1];
+        const float v0 = rects[face][2], v1 = rects[face][3];
+        const float uvs[4][2] = {
+            {u1 / 32.0f, 1.0f - v0 / 32.0f},
+            {u0 / 32.0f, 1.0f - v0 / 32.0f},
+            {u0 / 32.0f, 1.0f - v1 / 32.0f},
+            {u1 / 32.0f, 1.0f - v1 / 32.0f}};
+        emitQuadRegion(vertices, p, uvs, camX, camY, camZ);
+    }
+}
+
+void emitTridentModel(std::vector<float>& vertices,
+                      double yawDeg, double pitchDeg,
+                      double ex, double ey, double ez,
+                      double camX, double camY, double camZ) {
+    // TridentEntityModel: 1x31x1 shaft, 3x2x1 crossguard, two 1x4x1
+    // prongs — all child parts sit at the origin pivot.
+    const TridentProjectileBox boxes[4] = {
+        {-0.5f, -4.0f, -0.5f, 0.5f, 27.0f, 0.5f, 0.0f, 0.0f, 1.0f, 31.0f, 1.0f},
+        {-1.5f, 0.0f, -0.5f, 1.5f, 2.0f, 0.5f, 4.0f, 0.0f, 3.0f, 2.0f, 1.0f},
+        {-2.5f, -3.0f, -0.5f, -1.5f, 1.0f, 0.5f, 4.0f, 3.0f, 1.0f, 4.0f, 1.0f},
+        {1.5f, -3.0f, -0.5f, 2.5f, 1.0f, 0.5f, 4.0f, 3.0f, 1.0f, 4.0f, 1.0f}};
+    for (const auto& box : boxes) {
+        emitTridentBox(vertices, box, yawDeg, pitchDeg, ex, ey, ez,
+                       camX, camY, camZ);
+    }
+}
+
 } // namespace
 
 void PassiveAnimalRenderer::renderCrystalBeam(
@@ -1197,6 +1293,42 @@ void PassiveAnimalRenderer::renderArrow(
     setInstanceAttribs();
     glDepthMask(GL_FALSE);
     textures_->bindTexture(arrowTexture);
+    glDrawArraysInstanced(GL_TRIANGLES, 0,
+        static_cast<GLsizei>(fxVertices_.size() / 9), 1);
+    glDepthMask(GL_TRUE);
+    (void)viewProjection;
+}
+
+// Java TridentEntityRenderer: the thrown trident is the
+// TridentEntityModel cuboid (entity/trident.png) oriented by the
+// synced yaw/pitch — same FX-quad instanced path as renderArrow.
+void PassiveAnimalRenderer::renderTrident(
+    const entity::PassiveAnimalEntity& trident,
+    const std::array<float, 16>& viewProjection,
+    double cameraX, double cameraY, double cameraZ) {
+    fxVertices_.clear();
+    emitTridentModel(fxVertices_, trident.getYaw(), trident.getPitch(),
+                     trident.getX(), trident.getY(), trident.getZ(),
+                     cameraX, cameraY, cameraZ);
+    if (fxVertices_.empty()) return;
+
+    constexpr const char* tridentTexture =
+        "minecraft/textures/entity/trident.png";
+    if (!textures_->getTexture(tridentTexture)) {
+        textures_->loadTexture(tridentTexture);
+    }
+
+    glBindBuffer(GL_ARRAY_BUFFER, dragonVertexBuffer_);
+    glBufferData(GL_ARRAY_BUFFER,
+        static_cast<GLsizeiptr>(fxVertices_.size() * sizeof(float)),
+        fxVertices_.data(), GL_STREAM_DRAW);
+    setVertexAttribs();
+    const float instance[12] = {0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, -1.0f, 1.0f, 1.0f, 1.0f, 0.0f};
+    glBindBuffer(GL_ARRAY_BUFFER, instanceBuffer_);
+    glBufferData(GL_ARRAY_BUFFER, sizeof(instance), instance, GL_STREAM_DRAW);
+    setInstanceAttribs();
+    glDepthMask(GL_FALSE);
+    textures_->bindTexture(tridentTexture);
     glDrawArraysInstanced(GL_TRIANGLES, 0,
         static_cast<GLsizei>(fxVertices_.size() / 9), 1);
     glDepthMask(GL_TRUE);

@@ -17,6 +17,10 @@ public:
     double velocityX = 0.0;
     double velocityY = 0.0;
     double velocityZ = 0.0;
+    // Private-protocol extension: when true the client ADDS the vector to
+    // the entity's velocity (Java LivingEntity.addVelocity — riptide)
+    // instead of replacing it (Java setVelocityClient).
+    bool additive = false;
 
     void read(PacketByteBuf& buf) override;
     void write(PacketByteBuf& buf) const override;

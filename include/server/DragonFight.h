@@ -107,6 +107,23 @@ public:
 
     // Damage kinds mirroring DamageSource categories.
     enum class DamageKind { kMelee, kExplosion, kProjectile, kOther };
+    // Which dragon part a hit landed on. Java routes damage through 8
+    // EnderDragonPart hitboxes: partHead takes full damage, every other
+    // part takes f/4 + min(f,1). Callers that know the part (explosions
+    // iterate partAnchors) pass it explicitly; kGuess keeps the
+    // head-distance heuristic for melee/projectile hits.
+    enum class HitPart { kGuess, kHead, kBody };
+
+    // Java EnderDragonEntity.method_5690: approximate anchor positions
+    // of the 8 parts (head, neck, body, tail1-3, wingRight, wingLeft)
+    // for blast/melee hit tests. Only the head anchor has isHead set —
+    // it is the sole part that takes undiminished damage.
+    struct PartAnchor {
+        Math::Vec3d pos;
+        bool isHead = false;
+    };
+    std::array<PartAnchor, 8> partAnchors(
+        const entity::PassiveAnimalEntity& dragon) const;
 
     // Java EnderDragonEntity.damagePart + Phase.modifyDamageTaken.
     // hitX/Y/Z is the damage source position used for the head-vs-body
@@ -116,7 +133,8 @@ public:
     bool damage(entity::PassiveAnimalEntity& dragon, float amount,
                 DamageKind kind,
                 double hitX, double hitY, double hitZ,
-                const DragonFightHooks& hooks);
+                const DragonFightHooks& hooks,
+                HitPart part = HitPart::kGuess);
 
     // Java EnderDragonEntity.crystalDestroyed + EnderDragonFight.
     // crystalEntityId is the destroyed crystal's entity id.

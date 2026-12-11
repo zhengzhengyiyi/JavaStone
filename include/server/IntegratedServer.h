@@ -154,6 +154,15 @@ private:
     // a totem in either hand is consumed instead of dying. Call with
     // playerStateMutex_ held.
     bool tryUseTotemOfUndying();
+    // Java LivingEntity.method_6061 + PlayerEntity.method_6039: true when
+    // the player is actively blocking (BLOCK use action held >= 5 ticks)
+    // and the damage source at attackerX/Z sits inside the frontal 180°.
+    // Call with playerStateMutex_ held.
+    bool isBlockingPlayerHitLocked(double attackerX, double attackerZ);
+    // Java LivingEntity.damageShield + PlayerEntity.damageShield: a
+    // blocked hit of >= 3 damage wears the raised shield by
+    // 1 + floor(amount). Call with playerStateMutex_ held.
+    void damageBlockingShieldLocked(float amount);
     // Java ServerLevel.tickTime: advances the Overworld day/night cycle
     // (worldAge + timeOfDay) and pushes WorldTimeUpdateS2CPacket.
     void tickWorldTime();
@@ -227,6 +236,11 @@ private:
     // /weather duration bookkeeping: worldAgeTicks_ value at which the
     // current weather auto-clears; -1 = indefinite.
     std::int64_t weatherClearTick_ = -1;
+    // Current overworld weather for gameplay checks (Java
+    // isTouchingWaterOrRain / isRaining). Set by /weather and the
+    // scheduled auto-clear in tickWorldTime.
+    bool weatherRaining_ = false;
+    bool weatherThundering_ = false;
     // /bossbar registry: command bar name -> stable uuid + display state.
     struct CommandBossBar {
         std::int64_t uuid = 0;
@@ -262,6 +276,21 @@ private:
     bool isItemOnCooldown(int itemId) const;
     void sendBlockUpdate(int x, int y, int z, std::uint16_t blockState,
                          ::world::Dimension dimension);
+    // Java WorldEventS2CPacket (0x22): one-shot world events. Event 2001
+    // = block break crack particles (data = block state id).
+    void sendWorldEvent(int eventId, int x, int y, int z, int data,
+                        ::world::Dimension dimension);
+    // Java ParticleS2CPacket (0x23): spawns `count` particles of a
+    // vanilla ParticleTypes registry id near (x,y,z).
+    void sendParticleEffect(int particleType, bool longDistance,
+                            double x, double y, double z,
+                            float offsetX, float offsetY, float offsetZ,
+                            float speed, int count,
+                            std::int32_t blockStateId = -1,
+                            float dustR = 1.0f, float dustG = 1.0f,
+                            float dustB = 1.0f, float dustScale = 1.0f,
+                            std::int32_t itemId = -1,
+                            std::int32_t itemCount = 1);
     // Java: LivingEntity.applyArmorToDamage — shared by vitals/fall damage.
     float reduceDamageByArmor(float damage,
                               PlayerDamageKind kind = PlayerDamageKind::kGeneric);
@@ -689,7 +718,9 @@ private:
                             entity::PassiveAnimalEntity& dragon,
                             float amount,
                             server::EnderDragonBrain::DamageKind kind,
-                            double hitX, double hitY, double hitZ);
+                            double hitX, double hitY, double hitZ,
+                            server::EnderDragonBrain::HitPart part =
+                                server::EnderDragonBrain::HitPart::kGuess);
     // Java EnderDragonFight.crystalDestroyed: notifies the dragon's
     // brain when any EnderCrystalEntity dies (any damage source).
     void notifyCrystalDestroyed(std::int32_t crystalId,

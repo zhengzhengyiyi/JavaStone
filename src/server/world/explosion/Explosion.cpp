@@ -252,28 +252,76 @@ void IntegratedServer::explodeAt(double x, double y, double z, float power) {
             const double edz = ez - z;
             const double dist = std::sqrt(edx * edx + edy * edy + edz * edz);
             const double norm = dist / blastRadius;
-            if (norm > 1.0) continue;
-            const double exposure = explosionExposure(ex, ey, ez);
-            const double ad = (1.0 - norm) * exposure;
-            if (ad <= 0.0) continue;
-            const int damage = static_cast<int>(
-                ((ad * ad + ad) * 0.5) * 7.0 * blastRadius + 1.0);
             const bool animalIsDragon =
                 animal->getType() &&
                 animal->getType()->identifier == "minecraft:ender_dragon";
-            if (damage <= 0 ||
-                (animalIsDragon
-                     ? !damageDragonEntity(entityId, *animal,
-                                           static_cast<float>(damage),
-                                           server::EnderDragonBrain::
-                                               DamageKind::kExplosion,
-                                           ex, ey, ez)
-                     : !animal->damage(static_cast<float>(damage))))
-                continue;
-            const double inv = dist > 1.0e-4 ? 1.0 / dist : 0.0;
-            animal->setVelocity(animal->getVelocityX() + edx * inv * ad,
-                                animal->getVelocityY() + edy * inv * ad,
-                                animal->getVelocityZ() + edz * inv * ad);
+            float dealtDamage = 0.0f;
+            if (animalIsDragon) {
+                // Java WorldChunk.getEntities adds every EnderDragonPart
+                // whose box intersects the blast query, and each part
+                // takes its own damage roll: distance/exposure are
+                // measured per part, the head takes the full amount and
+                // every other part f/4 + min(f,1). The main entity's
+                // damage() refuses explosion sources, but it still
+                // receives knockback below.
+                auto& brain = dragonMindFor(entityId, *animal);
+                bool dragonHit = false;
+                for (const auto& part : brain.partAnchors(*animal)) {
+                    const double pdx = part.pos.x - x;
+                    const double pdy = part.pos.y - y;
+                    const double pdz = part.pos.z - z;
+                    const double pdist =
+                        std::sqrt(pdx * pdx + pdy * pdy + pdz * pdz);
+                    const double pnorm = pdist / blastRadius;
+                    if (pnorm > 1.0) continue;
+                    const double pad = (1.0 - pnorm) *
+                        explosionExposure(part.pos.x, part.pos.y,
+                                          part.pos.z);
+                    // Java has no exposure>0 gate: the formula's +1
+                    // floor means even a fully blocked part takes 1.
+                    const int pdamage = static_cast<int>(
+                        ((pad * pad + pad) * 0.5) * 7.0 * blastRadius + 1.0);
+                    if (pdamage <= 0) continue;
+                    if (brain.damage(
+                            *animal, static_cast<float>(pdamage),
+                            server::EnderDragonBrain::DamageKind::kExplosion,
+                            part.pos.x, part.pos.y, part.pos.z, dragonHooks(),
+                            part.isHead
+                                ? server::EnderDragonBrain::HitPart::kHead
+                                : server::EnderDragonBrain::HitPart::kBody)) {
+                        dragonHit = true;
+                        dealtDamage += static_cast<float>(pdamage);
+                    }
+                }
+                // Knockback uses the body centre like other entities;
+                // Java applies it to the main entity even when every
+                // damagePart call is refused.
+                if (norm <= 1.0 && dist > 1.0e-4) {
+                    const double exposure =
+                        explosionExposure(ex, ey, ez);
+                    const double ad = (1.0 - norm) * exposure;
+                    const double inv = 1.0 / dist;
+                    animal->setVelocity(
+                        animal->getVelocityX() + edx * inv * ad,
+                        animal->getVelocityY() + edy * inv * ad,
+                        animal->getVelocityZ() + edz * inv * ad);
+                }
+                if (!dragonHit && norm > 1.0) continue;
+            } else {
+                if (norm > 1.0) continue;
+                const double exposure = explosionExposure(ex, ey, ez);
+                const double ad = (1.0 - norm) * exposure;
+                if (ad <= 0.0) continue;
+                const int damage = static_cast<int>(
+                    ((ad * ad + ad) * 0.5) * 7.0 * blastRadius + 1.0);
+                if (damage <= 0 || !animal->damage(static_cast<float>(damage)))
+                    continue;
+                dealtDamage = static_cast<float>(damage);
+                const double inv = dist > 1.0e-4 ? 1.0 / dist : 0.0;
+                animal->setVelocity(animal->getVelocityX() + edx * inv * ad,
+                                    animal->getVelocityY() + edy * inv * ad,
+                                    animal->getVelocityZ() + edz * inv * ad);
+            }
 
             ::network::packet::s2c::play::EntityDamageS2CPacket packet;
             packet.entityId = entityId;
@@ -285,7 +333,7 @@ void IntegratedServer::explodeAt(double x, double y, double z, float power) {
             packet.velocityX = animal->getVelocityX();
             packet.velocityY = animal->getVelocityY();
             packet.velocityZ = animal->getVelocityZ();
-            packet.damage = static_cast<float>(damage);
+            packet.damage = dealtDamage;
             packet.fireTicks = animal->getBurnTicks();
             blastDamagePackets.push_back(packet);
             if (animal->isDead()) {

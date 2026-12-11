@@ -133,10 +133,13 @@ util::Registry<EntityTypeDefinition>& EntityTypes::registry() {
              16.0f, 8.0f, 200.0f, true, true, "ender_dragon"});
         // Java END_CRYSTAL — decorative End crystal atop guarded spikes;
         // damageable like Java (crystals are attackable entities).
+        // Java EntityType.ENDER_CRYSTAL: setDimensions(2.0, 2.0) — the
+        // 2-block hitbox is what lets rim-placed crystals intersect the
+        // respawnDragon check boxes.
         reg.registerObject("minecraft:ender_crystal",
             {"minecraft:ender_crystal", PassiveAnimalKind::COW, "Ender Crystal",
              Category::Monster, Group::None,
-             1.0f, 2.0f, 1.0f, false, true, "ender_crystal"});
+             2.0f, 2.0f, 1.0f, false, true, "ender_crystal"});
         // Java VILLAGER / ZOMBIE_VILLAGER — 1.14 village NPCs. SpawnGroup::None:
         // villages aren't generated yet, so they only arrive via server spawns
         // (or future /summon). 20 HP, villager dimensions 0.6x1.95.
@@ -227,6 +230,18 @@ util::Registry<EntityTypeDefinition>& EntityTypes::registry() {
             def.category = Category::Monster;
             def.width = 0.5f; def.height = 0.5f; def.maxHealth = 1.0f;
             reg.registerObject("minecraft:arrow", std::move(def));
+        }
+        // Java TRIDENT — thrown trident projectile (TridentEntity).
+        // Same Category::Monster treatment as ARROW; ArrowEntity drives
+        // its flight until loyalty/pickup are ported.
+        {
+            EntityTypeDefinition def;
+            def.identifier = "minecraft:trident";
+            def.kind = PassiveAnimalKind::PIG;
+            def.displayName = "Trident";
+            def.category = Category::Monster;
+            def.width = 0.5f; def.height = 0.5f; def.maxHealth = 1.0f;
+            reg.registerObject("minecraft:trident", std::move(def));
         }
         // Java ITEM_FRAME — wall/floor decoration holding one item.
         // SpawnGroup::None: servers spawn it, never natural generation.

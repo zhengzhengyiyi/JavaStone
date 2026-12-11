@@ -288,6 +288,9 @@ void IntegratedServer::handlePlayerAction(
     }
     if (serverWorld_->setBlock(packet.blockX, packet.blockY, packet.blockZ, 0)) {
         sendBlockUpdate(packet.blockX, packet.blockY, packet.blockZ, 0, playerDimension_);
+        // Java WorldEventS2CPacket 2001: block-break crack particles.
+        sendWorldEvent(2001, packet.blockX, packet.blockY, packet.blockZ,
+                       static_cast<int>(targetId), playerDimension_);
         // Java DoorBlock.onBreak/onStateReplaced: breaking either half
         // removes the whole door (one item drop, handled above).
         const auto& targetDef = block::Blocks::fromRawId(targetId);
@@ -720,6 +723,7 @@ void IntegratedServer::handleInteractItem(
         context.vitals = &playerVitals_;
         context.creative = networkHandler_ && networkHandler_->gameModeId() == 1;
         context.fallFlying = playerFallFlying_;
+        context.weatherRaining = weatherRaining_;
     }
     context.notifyBlockChanged = [this](int x, int y, int z, std::uint16_t state) {
         sendBlockUpdate(x, y, z, state, playerDimension_);
@@ -2015,6 +2019,8 @@ void IntegratedServer::setWeatherForCommand(bool raining, bool thundering,
     weatherClearTick_ = clearAfterTicks > 0
         ? worldAgeTicks_.load() + clearAfterTicks
         : -1;
+    weatherRaining_ = raining;
+    weatherThundering_ = thundering;
     // Java GameEvent reasons the client already maps: 1/2 rain edges,
     // 7/8 streamed rain/thunder levels.
     sendGameStateEvent(raining ? 1 : 2, 0.0f);

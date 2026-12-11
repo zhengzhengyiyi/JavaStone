@@ -443,6 +443,8 @@ void StatsScreen::renderItemRow(const DrawContext& context, int index,
     } else if (!icon.sprite.empty() && context.image) {
         context.image(icon.sprite, rowX + 42, rowY + 2, 16, 16,
                       0, 0, 16, 16, 16, 16, 0xffffffffu);
+    } else if (context.builtinItem) {
+        context.builtinItem(itemId, rowX + 42, rowY + 2, 16);
     }
 
     if (!context.text) return;

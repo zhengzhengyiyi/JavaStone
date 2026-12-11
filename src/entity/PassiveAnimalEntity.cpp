@@ -586,7 +586,8 @@ void PassiveAnimalEntity::initGoals() {
     }
     if (id == "minecraft:small_fireball" ||
         id == "minecraft:dragon_fireball" ||
-        id == "minecraft:arrow") {
+        id == "minecraft:arrow" ||
+        id == "minecraft:trident") {
         // Projectile: FireballEntity/ArrowEntity::tickWithCollision
         // drives motion; no goals.
         return;
@@ -774,6 +775,44 @@ void PassiveAnimalEntity::initGoals() {
             mid == "minecraft:skeleton" || mid == "minecraft:stray" ||
             mid == "minecraft:wither_skeleton")
             goalSelector_.add(3, std::make_unique<ai::AvoidSunlightGoal>(*this));
+        // Java per-mob wander goals: hostile mobs mill around when they
+        // have no target. Slimes hop via SlimeHopGoal, phantoms/vex swoop,
+        // guardians/blazes have their own movement goals — exempt.
+        if (mid == "minecraft:vindicator" || mid == "minecraft:evoker" ||
+            mid == "minecraft:pillager" || mid == "minecraft:illusioner") {
+            // Java IllagerEntity subclasses: WanderAroundGoal(0.6) @ 8.
+            goalSelector_.add(8, std::make_unique<ai::WanderAroundGoal>(
+                *this, 0.6));
+        } else if (mid == "minecraft:ravager") {
+            goalSelector_.add(5, std::make_unique<ai::WanderAroundFarGoal>(
+                *this, 0.4));
+        } else if (mid == "minecraft:witch") {
+            goalSelector_.add(2, std::make_unique<ai::WanderAroundFarGoal>(
+                *this, 1.0));
+        } else if (mid == "minecraft:zombie" ||
+                   mid == "minecraft:zombie_villager" ||
+                   mid == "minecraft:husk" ||
+                   mid == "minecraft:wither_skeleton" ||
+                   mid == "minecraft:drowned") {
+            // ZombieEntity family: WanderAroundFarGoal(1.0) @ 7.
+            goalSelector_.add(7, std::make_unique<ai::WanderAroundFarGoal>(
+                *this, 1.0));
+        } else if (mid == "minecraft:skeleton" || mid == "minecraft:stray" ||
+                   mid == "minecraft:spider" || mid == "minecraft:cave_spider" ||
+                   mid == "minecraft:creeper") {
+            // AbstractSkeleton/Spider/CreeperEntity: @ 5 (creeper/spider
+            // use 0.8 speed).
+            goalSelector_.add(5, std::make_unique<ai::WanderAroundFarGoal>(
+                *this, mid == "minecraft:creeper" ||
+                           mid == "minecraft:spider" ||
+                           mid == "minecraft:cave_spider" ? 0.8 : 1.0));
+        } else if (mid != "minecraft:slime" && mid != "minecraft:magma_cube" &&
+                   mid != "minecraft:phantom" && mid != "minecraft:vex" &&
+                   mid != "minecraft:guardian" && mid != "minecraft:blaze") {
+            // Unknown monster fallback: generic far wander like zombies.
+            goalSelector_.add(7, std::make_unique<ai::WanderAroundFarGoal>(
+                *this, 1.0));
+        }
         lookGoals();
         return;
     }

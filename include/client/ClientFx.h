@@ -64,6 +64,30 @@ public:
     };
 
     void spawnExplosionParticles(double x, double y, double z, float radius);
+
+    // ---- Java ParticleS2CPacket / WorldEventS2CPacket -----------------
+    // Type-specific parameter payload decoded from the packet (matches
+    // net.minecraft.particle.*Effect.write order).
+    struct ParticleParams {
+        std::int32_t blockStateId = -1; // types 3 block / 23 falling_dust
+        float dustR = 1.0f, dustG = 1.0f, dustB = 1.0f;
+        float dustScale = 1.0f;         // type 14 dust
+        std::int32_t itemId = -1;       // type 32 item
+        std::int32_t itemCount = 1;
+    };
+
+    // Spawns `count` particles of a vanilla ParticleTypes registry id at
+    // (x,y,z) with the packet's offset box + speed (Java
+    // ParticleManager.addParticle semantics).
+    void spawnParticlePacket(std::int32_t particleType, bool longDistance,
+                             double x, double y, double z,
+                             float offsetX, float offsetY, float offsetZ,
+                             float speed, int count,
+                             const ParticleParams& params);
+    // Java WorldEventS2CPacket: 2001 = block-break crack burst.
+    void spawnWorldEvent(std::int32_t eventId, std::int32_t x, std::int32_t y,
+                         std::int32_t z, std::int32_t data, bool global);
+
     void spawnTotemParticles(double x, double y, double z);
     void spawnFireworkTrail(double x, double y, double z,
                             double vx, double vy, double vz);
@@ -96,6 +120,29 @@ public:
     void clearTransient();
 
 private:
+    // Generic ParticleS2CPacket particle. Texture is a base path plus an
+    // optional numbered frame suffix ("generic" + 8 -> generic_0..7.png);
+    // blockStateId/itemId >= 0 override the sprite with the block face /
+    // item icon texture resolved at spawn time.
+    struct GenericParticleFx {
+        double x = 0.0, y = 0.0, z = 0.0;
+        double vx = 0.0, vy = 0.0, vz = 0.0;
+        float age = 0.0f;
+        float life = 1.0f;
+        float size0 = 0.2f, size1 = 0.2f;
+        float r = 1.0f, g = 1.0f, b = 1.0f;
+        std::int32_t typeId = 0;
+        std::string texBase;   // e.g. "minecraft/textures/particle/generic"
+        int frameCount = 1;    // >1 appends "_<frame>.png"
+        bool singleFile = true; // texBase already ends in .png
+        int blockStateId = -1;
+        int itemId = -1;
+        float gravity = 0.0f;  // blocks/sec^2 downward accel
+        float damp = 0.0f;     // exponential velocity damping /sec
+        float spinPhase = 0.0f; // unused phase for future rotation
+    };
+
+    std::vector<GenericParticleFx> particles_;
     std::vector<ExplosionParticleFx> explosionParticles_;
     std::vector<OrbView> experienceOrbs_;
     std::vector<FireworkRocketFx> fireworkRockets_;

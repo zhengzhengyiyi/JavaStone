@@ -74,6 +74,11 @@ private:
     void renderArrow(const entity::PassiveAnimalEntity& arrow,
                      const std::array<float, 16>& viewProjection,
                      double cameraX, double cameraY, double cameraZ);
+    // Thrown trident: TridentEntityModel cuboid (entity/trident.png)
+    // oriented by the synced yaw/pitch, like Java's TridentEntityRenderer.
+    void renderTrident(const entity::PassiveAnimalEntity& trident,
+                       const std::array<float, 16>& viewProjection,
+                       double cameraX, double cameraY, double cameraZ);
     // Java mob equipment (skeleton bow, pillager crossbow): one textured
     // quad per entity at the right hand, drawn like renderArrow's FX
     // quads through fxVertices_/dragonVertexBuffer_.

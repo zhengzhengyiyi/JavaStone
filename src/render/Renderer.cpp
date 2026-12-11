@@ -1,4 +1,5 @@
 #include "render/Renderer.h"
+#include "inventory/ItemRegistry.h"
 #include "render/ShaderProgram.h"
 #include "render/Camera.h"
 #include "render/BlockModelResolver.h"
@@ -80,6 +81,12 @@ std::array<float, 3> rotateY(const std::array<float, 3>& value, float angle) {
     const float cosine = std::cos(angle);
     const float sine = std::sin(angle);
     return {cosine * value[0] + sine * value[2], value[1], -sine * value[0] + cosine * value[2]};
+}
+
+std::array<float, 3> rotateZ(const std::array<float, 3>& value, float angle) {
+    const float cosine = std::cos(angle);
+    const float sine = std::sin(angle);
+    return {cosine * value[0] - sine * value[1], sine * value[0] + cosine * value[1], value[2]};
 }
 
 void appendVertex(std::vector<float>& vertices, float x, float y, float red, float green,
@@ -286,6 +293,9 @@ Client::Gui::DrawContext Renderer::createDrawContext() {
     };
     context.blockModel = [this](const std::string& blockName, int x, int y, int size) {
         addBlockModelItem(blockName, x, y, size);
+    };
+    context.builtinItem = [this](int itemId, int x, int y, int size) {
+        addBuiltinItemModel(itemId, x, y, size);
     };
     context.playerModel = [this](int x, int y, int w, int h, float yawDegrees) {
         if (!playerPreviewRenderer_ || w <= 0 || h <= 0 || guiHeight_ <= 0) return;
@@ -646,6 +656,189 @@ void Renderer::addBlockModelItem(const std::string& blockName, int x, int y, int
         }
         std::array<Point2, 4> projected{};
         for (std::size_t i = 0; i < 4; ++i) projected[i] = project(quad.points[i]);
+        const auto append = [&](int index) {
+            appendVertex(guiVertices_, projected[index].x, projected[index].y,
+                         1.0f, 1.0f, 1.0f, 1.0f,
+                         quad.uvs[index][0], quad.uvs[index][1]);
+        };
+        append(0); append(1); append(2);
+        append(0); append(2); append(3);
+    }
+}
+
+// ---- Builtin/entity item icons (Java BuiltinModelItemRenderer) ---------
+// The shield and other builtin/entity items have no baked sprite; Java
+// renders an entity model cuboid set even in GUIs. The GUI batch has no
+// depth buffer, so every face is emitted and sorted far-to-near like
+// addBlockModelItem.
+
+struct GuiItemQuad {
+    float depth;
+    std::string texture;
+    std::array<std::array<float, 3>, 4> points;
+    std::array<std::array<float, 2>, 4> uvs;
+};
+
+// Port of PlayerEntityRenderer's appendTridentBox face table: Java Box
+// polygon order/UV rects (ModelPart.addCuboid) in model pixels. The
+// corner() mapping (x/16, -y/16, -z/16) bakes in the
+// BuiltinModelItemRenderer scale(1,-1,-1); UVs use the same
+// (u/texSize, 1-v/texSize) convention the GUI batch samples with.
+void appendGuiShieldBox(std::vector<GuiItemQuad>& quads,
+                        const std::string& texture,
+                        float x0, float y0, float z0,
+                        float x1, float y1, float z1,
+                        float tu, float tv, float w, float h, float d) {
+    constexpr float texSize = 64.0f;  // shield_base_nopattern.png
+    const auto corner = [](float x, float y, float z) {
+        return std::array<float, 3>{x / 16.0f, -y / 16.0f, -z / 16.0f};
+    };
+    const auto a = corner(x0, y0, z0), b = corner(x1, y0, z0);
+    const auto c = corner(x1, y1, z0), dd = corner(x0, y1, z0);
+    const auto e = corner(x0, y0, z1), f = corner(x1, y0, z1);
+    const auto g = corner(x1, y1, z1), hh = corner(x0, y1, z1);
+    const float u = tu, v = tv;
+    // (positions, u0, u1, v0, v1) — identical face table to
+    // PlayerEntityRenderer's appendTridentBox.
+    const std::array<std::pair<std::array<std::array<float, 3>, 4>,
+                               std::array<float, 4>>, 6> faces = {{
+        {std::array<std::array<float, 3>, 4>{f, b, c, g},
+         {u + d + w, u + d + w + d, v + d, v + d + h}},
+        {std::array<std::array<float, 3>, 4>{a, e, hh, dd},
+         {u, u + d, v + d, v + d + h}},
+        {std::array<std::array<float, 3>, 4>{f, e, a, b},
+         {u + d, u + d + w, v, v + d}},
+        {std::array<std::array<float, 3>, 4>{c, dd, hh, g},
+         {u + d + w, u + d + 2.0f * w, v + d, v}},
+        {std::array<std::array<float, 3>, 4>{b, a, dd, c},
+         {u + d, u + d + w, v + d, v + d + h}},
+        {std::array<std::array<float, 3>, 4>{e, f, g, hh},
+         {u + d + w + d, u + d + w + d + w, v + d, v + d + h}},
+    }};
+    for (const auto& face : faces) {
+        const auto& points = face.first;
+        const auto& uvRect = face.second;
+        GuiItemQuad quad;
+        quad.texture = texture;
+        quad.points = points;
+        quad.depth = 0.0f;
+        const float us[4] = {uvRect[1], uvRect[0], uvRect[0], uvRect[1]};
+        const float vs[4] = {uvRect[2], uvRect[2], uvRect[3], uvRect[3]};
+        for (int i = 0; i < 4; ++i)
+            quad.uvs[i] = {us[i] / texSize, 1.0f - vs[i] / texSize};
+        quads.push_back(std::move(quad));
+    }
+}
+
+void Renderer::addBuiltinItemModel(int itemId, int x, int y, int size) {
+    if (size <= 0) return;
+    const inventory::ItemDefinition* def =
+        inventory::ItemRegistry::byId(itemId);
+    if (!def) return;
+
+    constexpr const char* kShieldTexture =
+        "minecraft/textures/entity/shield_base_nopattern.png";
+    std::vector<GuiItemQuad> quads;
+    // Java ShieldEntityModel (64x64 texture): 12x22x1 board plus the
+    // 2x6x6 handle boss, matching PlayerEntityRenderer's held-item port.
+    if (def->identifier == "minecraft:shield") {
+        appendGuiShieldBox(quads, kShieldTexture,
+                           -6.0f, -11.0f, -2.0f, 6.0f, 11.0f, -1.0f,
+                           0.0f, 0.0f, 12.0f, 22.0f, 1.0f);
+        appendGuiShieldBox(quads, kShieldTexture,
+                           -1.0f, -3.0f, -1.0f, 1.0f, 3.0f, 5.0f,
+                           26.0f, 0.0f, 2.0f, 6.0f, 6.0f);
+    } else {
+        return;
+    }
+
+    // shield.json "gui" display transform: rotation [15,-25,-5],
+    // translation [2,3,0] (1/16 units), scale 0.65 — same composition as
+    // the held-item path (scale, then Rz/Ry/Rx, then translate).
+    const float deg = PI / 180.0f;
+    const float rx = 15.0f * deg, ry = -25.0f * deg, rz = -5.0f * deg;
+    const std::array<float, 3> translate{2.0f / 16.0f, 3.0f / 16.0f, 0.0f};
+    const float scale = 0.65f;
+    auto transformPoint = [&](std::array<float, 3> p) {
+        p = {p[0] * scale, p[1] * scale, p[2] * scale};
+        p = rotateZ(p, rz);
+        p = rotateY(p, ry);
+        p = rotateX(p, rx);
+        return std::array<float, 3>{p[0] + translate[0], p[1] + translate[1],
+                                    p[2] + translate[2]};
+    };
+    for (auto& quad : quads)
+        for (auto& point : quad.points) point = transformPoint(point);
+
+    // Normalize the model bounds into the unit cube project() expects
+    // ([0,1] centered on 0.5), like Java's fixed GUI framing.
+    float lo[3] = {1e30f, 1e30f, 1e30f};
+    float hi[3] = {-1e30f, -1e30f, -1e30f};
+    for (const auto& quad : quads)
+        for (const auto& p : quad.points)
+            for (int axis = 0; axis < 3; ++axis) {
+                lo[axis] = std::min(lo[axis], p[axis]);
+                hi[axis] = std::max(hi[axis], p[axis]);
+            }
+    float extent = 0.0f;
+    for (int axis = 0; axis < 3; ++axis)
+        extent = std::max(extent, hi[axis] - lo[axis]);
+    if (extent < 1e-6f) return;
+    const float fit = 0.8f / extent;
+    const float center[3] = {(lo[0] + hi[0]) * 0.5f,
+                             (lo[1] + hi[1]) * 0.5f,
+                             (lo[2] + hi[2]) * 0.5f};
+    // Painter depth along the isometric camera direction (4,3,5).
+    const std::array<float, 3> campos{4.0f, 3.0f, 5.0f};
+    for (auto& quad : quads) {
+        quad.depth = 0.0f;
+        for (auto& p : quad.points) {
+            for (int axis = 0; axis < 3; ++axis)
+                p[axis] = (p[axis] - center[axis]) * fit + 0.5f;
+            quad.depth += p[0] * campos[0] + p[1] * campos[1] +
+                          p[2] * campos[2];
+        }
+    }
+    std::stable_sort(quads.begin(), quads.end(),
+                     [](const GuiItemQuad& a, const GuiItemQuad& b) {
+                         return a.depth < b.depth;
+                     });
+
+    // Same isometric projection as addBlockItem/addBlockModelItem.
+    struct Point2 { float x; float y; };
+    constexpr float invCameraLength = 1.0f / 7.0710678f;
+    constexpr float invHorizontalLength = 1.0f / 6.4031242f;
+    const std::array<float, 3> camera = {4.0f * invCameraLength,
+                                         3.0f * invCameraLength,
+                                         5.0f * invCameraLength};
+    const std::array<float, 3> right = {5.0f * invHorizontalLength, 0.0f,
+                                        -4.0f * invHorizontalLength};
+    const std::array<float, 3> up = {
+        camera[1] * right[2] - camera[2] * right[1],
+        camera[2] * right[0] - camera[0] * right[2],
+        camera[0] * right[1] - camera[1] * right[0]};
+    const float pxScale = static_cast<float>(size) * 0.72f;
+    const float centerX = static_cast<float>(x) + static_cast<float>(size) * 0.5f;
+    const float centerY = static_cast<float>(y) + static_cast<float>(size) * 0.57f;
+    const auto project = [&](const std::array<float, 3>& point) {
+        const float localX = point[0] - 0.5f;
+        const float localY = point[1] - 0.5f;
+        const float localZ = point[2] - 0.5f;
+        return Point2{
+            centerX + (right[0] * localX + right[1] * localY + right[2] * localZ) * pxScale,
+            centerY - (up[0] * localX + up[1] * localY + up[2] * localZ) * pxScale};
+    };
+
+    for (const GuiItemQuad& quad : quads) {
+        const unsigned int textureId = loadTexture(quad.texture);
+        if (batchTexture_ != static_cast<int>(textureId)) {
+            flushGui();
+            batchTexture_ = static_cast<int>(textureId);
+            batchTextureKey_ = quad.texture;
+        }
+        std::array<Point2, 4> projected{};
+        for (std::size_t i = 0; i < 4; ++i)
+            projected[i] = project(quad.points[i]);
         const auto append = [&](int index) {
             appendVertex(guiVertices_, projected[index].x, projected[index].y,
                          1.0f, 1.0f, 1.0f, 1.0f,

@@ -555,7 +555,8 @@ std::string guessCreativeTab(const std::string& name, bool isBlock) {
         return "combat";
     }
     if (endsWith(name, "_sword") || name == "bow" || name == "trident" ||
-        name == "crossbow" || name == "arrow" || name == "spectral_arrow") {
+        name == "crossbow" || name == "arrow" || name == "spectral_arrow" ||
+        name == "shield") {
         return "combat";
     }
     if (endsWith(name, "_pickaxe") || endsWith(name, "_axe") ||
@@ -639,7 +640,7 @@ void registerModelItems(const std::filesystem::path& assetRoot) {
 
         const bool isBlock = block::Blocks::contains(identifier);
         static const std::unordered_set<std::string> unstackable = {
-            "crossbow", "fishing_rod", "carrot_on_a_stick",
+            "crossbow", "fishing_rod", "carrot_on_a_stick", "shield",
             "warped_fungus_on_a_stick", "end_crystal", "brush", "spyglass",
             "recovery_compass", "echo_shard"};
         // Java: shulker boxes (all colours) have max stack size 1;
@@ -792,8 +793,42 @@ ItemIcon iconForItem(int itemId) {
                     } else if (!layer0.empty()) {
                         icon.sprite = "minecraft/textures/" + layer0 + ".png";
                     }
-                } else if (!layer0.empty()) {
-                    icon.sprite = "minecraft/textures/" + layer0 + ".png";
+                } else {
+                    // Java ModelLoader resolves textures through the parent
+                    // chain: template_*/generated parents often carry the
+                    // layer0 the child JSON omits (e.g. every spawn egg
+                    // inherits item/spawn_egg from template_spawn_egg).
+                    std::string ref = parent;
+                    for (int depth = 0; layer0.empty() && !ref.empty() && depth < 8;
+                         ++depth) {
+                        if (ref.rfind("item/", 0) != 0) break;
+                        std::ifstream pin(g_assetRoot / "minecraft" / "models" /
+                                          (ref.substr(5) + ".json"));
+                        if (!pin) break;
+                        std::ostringstream pcontents;
+                        pcontents << pin.rdbuf();
+                        try {
+                            const Texts::JsonValue ancestor =
+                                Texts::JsonValue::parse(pcontents.str());
+                            if (ancestor.contains("textures") &&
+                                ancestor.at("textures").isObject() &&
+                                ancestor.at("textures").contains("layer0") &&
+                                ancestor.at("textures").at("layer0").isString()) {
+                                layer0 =
+                                    ancestor.at("textures").at("layer0").asString();
+                                break;
+                            }
+                            ref = ancestor.contains("parent") &&
+                                          ancestor.at("parent").isString()
+                                      ? ancestor.at("parent").asString()
+                                      : "";
+                        } catch (...) {
+                            break;
+                        }
+                    }
+                    if (!layer0.empty()) {
+                        icon.sprite = "minecraft/textures/" + layer0 + ".png";
+                    }
                 }
             } catch (...) {
             }
@@ -908,10 +943,12 @@ ItemDisplayTransform parseDisplayTransform(const Texts::JsonValue& model,
     return result;
 }
 
-ItemDisplayTransform lookupDisplayTransform(int itemId, bool leftHand, bool thirdPerson) {
+ItemDisplayTransform lookupDisplayTransform(int itemId, bool leftHand,
+                                            bool thirdPerson, int variant,
+                                            const char* modelRef) {
     const std::int64_t key =
-        (static_cast<std::int64_t>(itemId) * 2 + (leftHand ? 1 : 0)) * 2 +
-        (thirdPerson ? 1 : 0);
+        ((static_cast<std::int64_t>(itemId) * 2 + (leftHand ? 1 : 0)) * 2 +
+         (thirdPerson ? 1 : 0)) * 2 + variant;
     if (const auto it = displayCache().transforms.find(key);
         it != displayCache().transforms.end()) {
         return it->second;
@@ -920,7 +957,7 @@ ItemDisplayTransform lookupDisplayTransform(int itemId, bool leftHand, bool thir
     const ItemDefinition* def = findById(itemId);
     if (def && !g_assetRoot.empty()) {
         const std::string shortName = def->identifier.substr(def->identifier.find(':') + 1);
-        std::string ref = "item/" + shortName;
+        std::string ref = modelRef ? modelRef : "item/" + shortName;
         for (int depth = 0; depth < 8 && !ref.empty(); ++depth) {
             const auto model = readModelJson(ref);
             if (!model) break;
@@ -947,11 +984,35 @@ ItemDisplayTransform lookupDisplayTransform(int itemId, bool leftHand, bool thir
 }
 
 ItemDisplayTransform firstPersonDisplayTransform(int itemId, bool leftHand) {
-    return lookupDisplayTransform(itemId, leftHand, false);
+    return lookupDisplayTransform(itemId, leftHand, false, 0, nullptr);
 }
 
 ItemDisplayTransform thirdPersonDisplayTransform(int itemId, bool leftHand) {
-    return lookupDisplayTransform(itemId, leftHand, true);
+    return lookupDisplayTransform(itemId, leftHand, true, 0, nullptr);
+}
+
+ItemDisplayTransform heldItemDisplayTransform(int itemId, bool leftHand,
+                                              bool thirdPerson, bool inUse) {
+    const ItemDefinition* def = findById(itemId);
+    if (def && def->identifier == "minecraft:trident") {
+        // Java ItemRenderer.getHeldItemModel: trident always renders the
+        // builtin/entity trident_in_hand model; the "throwing" property
+        // swaps in trident_throwing while the use action is active.
+        return lookupDisplayTransform(itemId, leftHand, thirdPerson,
+            inUse ? 1 : 0,
+            inUse ? "item/trident_throwing" : "item/trident_in_hand");
+    }
+    if (def && def->identifier == "minecraft:shield" && inUse) {
+        // Java ItemRenderer.getHeldItemModel: while the shield's BLOCK
+        // use action is active the raised shield_blocking model (its own
+        // display transforms) replaces shield.json.
+        if (const item::Item* itemObj = ItemRegistry::itemForId(itemId);
+            itemObj && itemObj->getUseAction() == util::UseAction::BLOCK) {
+            return lookupDisplayTransform(itemId, leftHand, thirdPerson, 1,
+                                          "item/shield_blocking");
+        }
+    }
+    return lookupDisplayTransform(itemId, leftHand, thirdPerson, 0, nullptr);
 }
 
 // Java FuelRegistry values in ticks (lava_bucket 20000, blaze_rod 2400,

@@ -99,6 +99,12 @@ ItemDisplayTransform firstPersonDisplayTransform(int itemId, bool leftHand);
 // Same lookup for display.thirdperson_righthand/lefthand (falls back to
 // "thirdperson"), used for items held by other players.
 ItemDisplayTransform thirdPersonDisplayTransform(int itemId, bool leftHand);
+// In-hand display transform like Java ItemRenderer.getHeldItemModel:
+// the trident always uses the builtin/entity trident_in_hand model
+// (trident_throwing while the use action is active, which only changes
+// the third-person pose); every other item uses its regular model.
+ItemDisplayTransform heldItemDisplayTransform(int itemId, bool leftHand,
+                                              bool thirdPerson, bool inUse);
 
 // Java FuelRegistry values in ticks: how long one item burns in a furnace.
 // 0 = not fuel. Shared by the server's furnace tick and the client GUI's

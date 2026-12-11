@@ -751,10 +751,11 @@ server::EnderDragonBrain& IntegratedServer::dragonMindFor(
 bool IntegratedServer::damageDragonEntity(
     std::int32_t entityId, entity::PassiveAnimalEntity& dragon,
     float amount, server::EnderDragonBrain::DamageKind kind,
-    double hitX, double hitY, double hitZ) {
+    double hitX, double hitY, double hitZ,
+    server::EnderDragonBrain::HitPart part) {
     auto& brain = dragonMindFor(entityId, dragon);
     return brain.damage(dragon, amount, kind, hitX, hitY, hitZ,
-                        dragonHooks());
+                        dragonHooks(), part);
 }
 
 

@@ -49,8 +49,13 @@ void ArrowEntity::tickWithCollision(
     const Math::Box next(nx - halfWidth, ny, nz - halfWidth,
                          nx + halfWidth, ny + height, nz + halfWidth);
 
-    // Player hit check (Java onEntityHit -> damageEntity).
-    if (context.nearestPlayer && context.hurtPlayer) {
+    // Player hit check (Java onEntityHit -> damageEntity). Java
+    // ProjectileEntity.getEntityCollision ignores the owner for the
+    // first 5 ticks in air (entity == getOwner() && ticksInAir < 5) —
+    // without it a fresh arrow clips its own shooter at spawn.
+    // ownerId_ == 1 is the integrated-server player entity id.
+    const bool ownerImmune = ageTicks_ < 5 && ownerId_ == 1;
+    if (context.nearestPlayer && context.hurtPlayer && !ownerImmune) {
         if (const auto player = context.nearestPlayer()) {
             const double dx = player->x - nx;
             const double dy = (player->y + 1.1) - ny;

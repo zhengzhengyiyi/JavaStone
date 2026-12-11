@@ -225,6 +225,10 @@ void ClientPlayNetworkHandler::handlePacket(const ::network::Packet& packet) {
         if (explosionCallback_) explosionCallback_(*explosion);
     } else if (auto unloadChunk = dynamic_cast<const ::network::packet::s2c::play::UnloadChunkS2CPacket*>(&packet)) {
         if (unloadChunkCallback_) unloadChunkCallback_(*unloadChunk);
+    } else if (auto particle = dynamic_cast<const ::network::packet::s2c::play::ParticleS2CPacket*>(&packet)) {
+        if (particleCallback_) particleCallback_(*particle);
+    } else if (auto worldEvent = dynamic_cast<const ::network::packet::s2c::play::WorldEventS2CPacket*>(&packet)) {
+        if (worldEventCallback_) worldEventCallback_(*worldEvent);
     } else if (auto playerList = dynamic_cast<const ::network::packet::s2c::play::PlayerListS2CPacket*>(&packet)) {
         if (playerListCallback_) playerListCallback_(*playerList);
     } else if (auto equipment = dynamic_cast<const ::network::packet::s2c::play::EntityEquipmentS2CPacket*>(&packet)) {
@@ -682,6 +686,16 @@ void ClientPlayNetworkHandler::setContainerCloseCallback(
 void ClientPlayNetworkHandler::setExplosionCallback(
     std::function<void(const ::network::packet::s2c::play::ExplosionS2CPacket&)> callback) {
     explosionCallback_ = std::move(callback);
+}
+
+void ClientPlayNetworkHandler::setParticleCallback(
+    std::function<void(const ::network::packet::s2c::play::ParticleS2CPacket&)> callback) {
+    particleCallback_ = std::move(callback);
+}
+
+void ClientPlayNetworkHandler::setWorldEventCallback(
+    std::function<void(const ::network::packet::s2c::play::WorldEventS2CPacket&)> callback) {
+    worldEventCallback_ = std::move(callback);
 }
 
 void ClientPlayNetworkHandler::setUnloadChunkCallback(
