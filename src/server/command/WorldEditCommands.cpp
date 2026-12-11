@@ -158,4 +158,121 @@ int IntegratedServer::fillBlocksForCommand(int x1, int y1, int z1,
     return changed;
 }
 
+
+
+server::command::CommandResult IntegratedServer::cloneBlocksForCommand(
+    int x1, int y1, int z1, int x2, int y2, int z2,
+    int destX, int destY, int destZ,
+    int filterMode, const std::string& filterSpec, int overlapMode) {
+    if (!serverWorld_) return {false, "Clone requires a world."};
+
+    const int minX = std::min(x1, x2), maxX = std::max(x1, x2);
+    const int minY = std::min(y1, y2), maxY = std::max(y1, y2);
+    const int minZ = std::min(z1, z2), maxZ = std::max(z1, z2);
+    const int sizeX = maxX - minX, sizeY = maxY - minY, sizeZ = maxZ - minZ;
+    // Java: `destination` is the min corner of the destination box, which
+    // spans destination..destination+dimensions.
+    const int dstMinX = destX, dstMinY = destY, dstMinZ = destZ;
+    const int dstMaxX = destX + sizeX, dstMaxY = destY + sizeY,
+              dstMaxZ = destZ + sizeZ;
+
+    // Java CloneCommand.Mode: NORMAL rejects overlap, FORCE/MOVE allow it.
+    if (overlapMode == 0 &&
+        dstMinX <= maxX && dstMaxX >= minX &&
+        dstMinY <= maxY && dstMaxY >= minY &&
+        dstMinZ <= maxZ && dstMaxZ >= minZ) {
+        return {false, "Cannot clone: the source and destination regions overlap"};
+    }
+    const std::int64_t volume =
+        static_cast<std::int64_t>(sizeX + 1) * (sizeY + 1) * (sizeZ + 1);
+    if (volume <= 0 || volume > 32768) {
+        return {false, "Cannot clone: region too large (max 32768 blocks)"};
+    }
+
+    const std::uint16_t airId =
+        static_cast<std::uint16_t>(block::BlockId::AIR);
+    std::uint16_t filterState = 0;
+    if (filterMode == 2) {
+        bool ok = false;
+        filterState = commandBlockState(filterSpec, ok);
+        if (!ok) return {false, "Invalid filter block: " + filterSpec};
+    }
+
+    ::world::Dimension dim;
+    {
+        std::lock_guard<std::mutex> lock(playerStateMutex_);
+        dim = playerDimension_;
+    }
+
+    // Java requires both regions fully loaded (getLoadedBlockPos /
+    // isRegionLoaded). Snapshot every source block first so overlapping
+    // clones read pre-write state.
+    struct CloneEntry {
+        int sx, sy, sz;
+        int dx, dy, dz;
+        std::uint16_t state;
+    };
+    std::vector<CloneEntry> entries;
+    entries.reserve(static_cast<std::size_t>(volume));
+    {
+        std::uint16_t state = 0;
+        for (int x = minX; x <= maxX; ++x) {
+            for (int y = minY; y <= maxY; ++y) {
+                for (int z = minZ; z <= maxZ; ++z) {
+                    if (!serverWorld_->getBlockIfLoaded(x, y, z, state)) {
+                        return {false, "Cannot clone: source area is not loaded"};
+                    }
+                    const bool copy = filterMode == 0 ? true
+                        : filterMode == 1 ? state != airId
+                        : state == filterState;
+                    if (!copy) continue;
+                    entries.push_back({x, y, z,
+                                       x + (dstMinX - minX),
+                                       y + (dstMinY - minY),
+                                       z + (dstMinZ - minZ), state});
+                }
+            }
+        }
+    }
+    {
+        std::uint16_t tmp = 0;
+        for (int x = dstMinX; x <= dstMaxX; ++x) {
+            for (int y = dstMinY; y <= dstMaxY; ++y) {
+                for (int z = dstMinZ; z <= dstMaxZ; ++z) {
+                    if (!serverWorld_->getBlockIfLoaded(x, y, z, tmp)) {
+                        return {false, "Cannot clone: destination area is not loaded"};
+                    }
+                }
+            }
+        }
+    }
+
+    struct BlockUpdate { int x, y, z; std::uint16_t state; };
+    std::vector<BlockUpdate> updates;
+    if (overlapMode == 2) {
+        // Java Mode.MOVE clears the copied source positions to air before
+        // writing (barrier two-phase suppresses neighbor updates — we
+        // write air directly; block updates may fire mid-clear).
+        for (const auto& e : entries) {
+            if (serverWorld_->setBlock(e.sx, e.sy, e.sz, airId)) {
+                updates.push_back({e.sx, e.sy, e.sz, airId});
+            }
+        }
+    }
+
+    int changed = 0;
+    for (const auto& e : entries) {
+        if (!serverWorld_->setBlock(e.dx, e.dy, e.dz, e.state)) continue;
+        updates.push_back({e.dx, e.dy, e.dz, e.state});
+        ++changed;
+    }
+    for (const auto& u : updates) {
+        sendBlockUpdate(u.x, u.y, u.z, u.state, dim);
+    }
+    return {changed > 0,
+            changed > 0 ? "Successfully cloned " + std::to_string(changed) +
+                              " block(s)"
+                        : "Clone failed"};
+}
+
 } // namespace server

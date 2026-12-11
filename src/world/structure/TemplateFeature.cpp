@@ -54,7 +54,8 @@ void TemplateFeature::forEachStart(
         const StructureContext& context,
         int spacing, int separation, int seedModifier, int scanChunks,
         const std::function<bool(int worldX, int worldZ)>& biomeOk,
-        const std::function<void(int startWorldX, int startWorldZ)>& fn) {
+        const std::function<void(int startWorldX, int startWorldZ)>& fn,
+        bool averagePairs) {
     constexpr int CHUNK = 16;
     const int firstChunkX = StructureFeature::floorDiv(context.originX, CHUNK) - scanChunks;
     const int firstChunkZ = StructureFeature::floorDiv(context.originZ, CHUNK) - scanChunks;
@@ -66,7 +67,8 @@ void TemplateFeature::forEachStart(
     for (int chunkX = firstChunkX; chunkX <= lastChunkX; ++chunkX) {
         for (int chunkZ = firstChunkZ; chunkZ <= lastChunkZ; ++chunkZ) {
             const auto [startX, startZ] = StructureFeature::getSpacedStartChunk(
-                context.worldSeed, chunkX, chunkZ, spacing, separation, seedModifier);
+                context.worldSeed, chunkX, chunkZ, spacing, separation, seedModifier,
+                averagePairs);
             if (chunkX != startX || chunkZ != startZ) continue;
 
             const int worldX = startX * CHUNK;

@@ -12,6 +12,7 @@
 #include "client/gui/SingleplayerScreen.h"
 #include "client/gui/TitleScreen.h"
 #include "util/text/TranslationStorage.h"
+#include "world/Dimension.h"
 
 #include <chrono>
 #include <cstdint>
@@ -23,9 +24,34 @@
 namespace Render { class Window; }
 namespace Client::Gui { class InGameScreen; }
 namespace Client::Gui { struct MultiplayerJoinData; }
-namespace network { class ClientConnection; }
+namespace network { class ClientConnection; struct WorldSnapshot; }
+namespace world { class WorldSaveHandler; struct SavedPlayerPosition; enum class Dimension; class WorldGenProgressTracker; }
 
 namespace Client {
+
+// Everything showInGameScreen needs after the world-entry preparation
+// (level.dat read, spawn-chunk load/generate, safe-spawn search, first
+// save). Produced on a worker thread while LevelLoadingScreen reports
+// progress, then consumed on the render thread — mirrors Java splitting
+// IntegratedServer load (progress-tracked) from client join.
+struct PreparedWorldJoin {
+    std::shared_ptr<world::WorldSaveHandler> saveHandler;
+    std::shared_ptr<network::WorldSnapshot> snapshot;
+    std::int64_t worldSeed = 0;
+    double worldSpawnX = 0.0, worldSpawnY = 0.0, worldSpawnZ = 0.0;
+    double playerX = 0.0, playerY = 0.0, playerZ = 0.0;
+    float playerYaw = 0.0f, playerPitch = 0.0f;
+    std::shared_ptr<world::SavedPlayerPosition> savedPosition;
+    world::Dimension playerDimension = world::Dimension::Overworld;
+    std::string playerUuid;
+    std::string levelName;
+    std::string selectedGameMode;
+    int clientViewDistance = 0;
+    int difficulty = 2;
+    bool hardcore = false;
+    bool hasWorldMetadata = false;
+    std::filesystem::path worldDir;
+};
 
 class MinecraftClient {
 public:
@@ -49,6 +75,17 @@ public:
 
 private:
     void showTitleScreen(Render::Window& window);
+    // Phase 1 of world entry (no GL): level.dat read, initial chunk
+    // load/generate, safe-spawn search, first save. Runs on a worker
+    // thread while LevelLoadingScreen shows live progress.
+    PreparedWorldJoin prepareWorldJoin(std::int64_t worldSeed,
+                                       double spawnX, double spawnY, double spawnZ,
+                                       const std::string& worldName,
+                                       const std::string& gameMode,
+                                       const std::string& saveId,
+                                       world::WorldGenProgressTracker* progress);
+    // Phase 2: GL init + integrated session + InGameScreen (render thread).
+    void showPreparedWorldScreen(Render::Window& window, PreparedWorldJoin prepared);
     void showInGameScreen(Render::Window& window,
                           std::int64_t worldSeed,
                           double spawnX, double spawnY, double spawnZ,

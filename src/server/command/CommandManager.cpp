@@ -11,6 +11,11 @@
 #include "server/command/FillCommand.h"
 #include "server/command/SpawnPointCommand.h"
 #include "server/command/ChatCommands.h"
+#include "server/command/CloneCommand.h"
+#include "server/command/ReplaceItemCommand.h"
+#include "server/command/SpreadPlayersCommand.h"
+#include "server/command/WorldCommands.h"
+#include "server/command/ServerCommands.h"
 #include "util/Logger.h"
 
 #include <algorithm>
@@ -183,6 +188,118 @@ void CommandManager::init() {
         },
         [](const std::string& command, int cursorPos, const CommandSource& source) {
             return MsgCommand::suggest(command, cursorPos, source);
+        }});
+    commands.push_back({"clone", {}, "Copies a block region",
+        [](const CommandSource& source, const std::vector<std::string>& arguments) {
+            return CloneCommand::execute(source, arguments);
+        },
+        [](const std::string& command, int cursorPos, const CommandSource& source) {
+            return CloneCommand::suggest(command, cursorPos, source);
+        }});
+    commands.push_back({"replaceitem", {}, "Replaces items in inventories",
+        [](const CommandSource& source, const std::vector<std::string>& arguments) {
+            return ReplaceItemCommand::execute(source, arguments);
+        },
+        [](const std::string& command, int cursorPos, const CommandSource& source) {
+            return ReplaceItemCommand::suggest(command, cursorPos, source);
+        }});
+    commands.push_back({"spreadplayers", {}, "Spreads entities out",
+        [](const CommandSource& source, const std::vector<std::string>& arguments) {
+            return SpreadPlayersCommand::execute(source, arguments);
+        },
+        [](const std::string& command, int cursorPos, const CommandSource& source) {
+            return SpreadPlayersCommand::suggest(command, cursorPos, source);
+        }});
+    commands.push_back({"setworldspawn", {}, "Sets the world spawn point",
+        [](const CommandSource& source, const std::vector<std::string>& arguments) {
+            return SetWorldSpawnCommand::execute(source, arguments);
+        },
+        [](const std::string& command, int cursorPos, const CommandSource& source) {
+            return SetWorldSpawnCommand::suggest(command, cursorPos, source);
+        }});
+    commands.push_back({"weather", {}, "Sets the weather",
+        [](const CommandSource& source, const std::vector<std::string>& arguments) {
+            return WeatherCommand::execute(source, arguments);
+        },
+        [](const std::string& command, int cursorPos, const CommandSource& source) {
+            return WeatherCommand::suggest(command, cursorPos, source);
+        }});
+    commands.push_back({"defaultgamemode", {}, "Sets the default game mode for new players",
+        [](const CommandSource& source, const std::vector<std::string>& arguments) {
+            return DefaultGameModeCommand::execute(source, arguments);
+        },
+        [](const std::string& command, int cursorPos, const CommandSource& source) {
+            return DefaultGameModeCommand::suggest(command, cursorPos, source);
+        }});
+    commands.push_back({"tellraw", {}, "Sends a raw JSON message",
+        [](const CommandSource& source, const std::vector<std::string>& arguments) {
+            return TellRawCommand::execute(source, arguments);
+        },
+        [](const std::string& command, int cursorPos, const CommandSource& source) {
+            return TellRawCommand::suggest(command, cursorPos, source);
+        }});
+    commands.push_back({"title", {}, "Displays a title (delivered via chat)",
+        [](const CommandSource& source, const std::vector<std::string>& arguments) {
+            return TitleCommand::execute(source, arguments);
+        },
+        [](const std::string& command, int cursorPos, const CommandSource& source) {
+            return TitleCommand::suggest(command, cursorPos, source);
+        }});
+    commands.push_back({"bossbar", {}, "Manages boss bars",
+        [](const CommandSource& source, const std::vector<std::string>& arguments) {
+            return BossBarCommand::execute(source, arguments);
+        },
+        [](const std::string& command, int cursorPos, const CommandSource& source) {
+            return BossBarCommand::suggest(command, cursorPos, source);
+        }});
+    commands.push_back({"advancement", {}, "Grants, revokes or tests advancements",
+        [](const CommandSource& source, const std::vector<std::string>& arguments) {
+            return AdvancementCommand::execute(source, arguments);
+        },
+        [](const std::string& command, int cursorPos, const CommandSource& source) {
+            return AdvancementCommand::suggest(command, cursorPos, source);
+        }});
+    commands.push_back({"loot", {}, "Spawns or gives loot table drops",
+        [](const CommandSource& source, const std::vector<std::string>& arguments) {
+            return LootCommand::execute(source, arguments);
+        },
+        [](const std::string& command, int cursorPos, const CommandSource& source) {
+            return LootCommand::suggest(command, cursorPos, source);
+        }});
+    commands.push_back({"recipe", {}, "Unlocks or locks recipes",
+        [](const CommandSource& source, const std::vector<std::string>& arguments) {
+            return RecipeCommand::execute(source, arguments);
+        },
+        [](const std::string& command, int cursorPos, const CommandSource& source) {
+            return RecipeCommand::suggest(command, cursorPos, source);
+        }});
+    commands.push_back({"save-all", {}, "Saves the server",
+        [](const CommandSource& source, const std::vector<std::string>& arguments) {
+            return SaveAllCommand::execute(source, arguments);
+        },
+        [](const std::string& command, int cursorPos, const CommandSource& source) {
+            return SaveAllCommand::suggest(command, cursorPos, source);
+        }});
+    commands.push_back({"save-off", {}, "Disables autosave",
+        [](const CommandSource& source, const std::vector<std::string>& arguments) {
+            return SaveOffCommand::execute(source, arguments);
+        },
+        [](const std::string& command, int cursorPos, const CommandSource& source) {
+            return SaveOffCommand::suggest(command, cursorPos, source);
+        }});
+    commands.push_back({"save-on", {}, "Enables autosave",
+        [](const CommandSource& source, const std::vector<std::string>& arguments) {
+            return SaveOnCommand::execute(source, arguments);
+        },
+        [](const std::string& command, int cursorPos, const CommandSource& source) {
+            return SaveOnCommand::suggest(command, cursorPos, source);
+        }});
+    commands.push_back({"setidletimeout", {}, "Sets the idle kick timeout",
+        [](const CommandSource& source, const std::vector<std::string>& arguments) {
+            return SetIdleTimeoutCommand::execute(source, arguments);
+        },
+        [](const std::string& command, int cursorPos, const CommandSource& source) {
+            return SetIdleTimeoutCommand::suggest(command, cursorPos, source);
         }});
 }
 

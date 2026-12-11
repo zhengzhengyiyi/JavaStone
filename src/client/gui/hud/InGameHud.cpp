@@ -124,12 +124,12 @@ void InGameHud::renderExperienceBar(const DrawContext& context, int screenWidth,
                       0, 69, progressPx, 5, 256, 256, 0xffffffffu);
     }
 
-    if (experienceLevel_ > 0 && context.text) {
+    if (context.text) {
         const std::string levelText = std::to_string(experienceLevel_);
         constexpr int kTextScale = 2;
-        // Approximate text width at 2x scale for centering (Java measures the
-        // font precisely; this matches the ~4px-per-char average at this size).
-        const int textWidth = static_cast<int>(levelText.size()) * 8 * kTextScale;
+        const int textWidth = context.textWidth
+            ? context.textWidth(levelText, kTextScale)
+            : static_cast<int>(levelText.size()) * 8 * kTextScale;
         const int textX = screenWidth / 2 - textWidth / 2;
         const int textY = screenHeight - (31 + 4) * kScale;
         for (const auto [dx, dy] : {std::pair{-2, 0}, {2, 0}, {0, -2}, {0, 2}}) {
@@ -477,13 +477,23 @@ void InGameHud::renderHotbar(const DrawContext& context, int screenWidth, int sc
                 if (h > 0) context.fill(slotX, top, 48, h, 0x7fffffffU);
             }
 
+            // Java ItemRenderer.renderGuiItemOverlay durability strip.
+            Client::Gui::Screens::InGame::AbstractInventoryScreen::
+                drawItemDurabilityBar(context, stack, slotX, slotY - 8, 48);
+
             // Render item count if > 1 (scale-2 glyphs, bottom-right of icon)
             if (stack.count > 1 && context.text) {
                 const std::string countText = std::to_string(stack.count);
                 const int countW = context.textWidth
                     ? context.textWidth(countText, 2)
                     : static_cast<int>(countText.size()) * 12;
-                context.text(countText, slotX + 48 - countW - 2, slotY + 22,
+                const int countX = slotX + 48 - countW;
+                const int countY = slotY + 24;
+                // Java FontRenderer.drawStringWithShadow: dark offset copy
+                // first so the count stays readable on light icons.
+                context.text(countText, countX + 2, countY + 2,
+                             0xFF3F3F3Fu, false, 2);
+                context.text(countText, countX, countY,
                              0xFFFFFFFF, false, 2);
             }
         }

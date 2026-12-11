@@ -525,6 +525,22 @@ class DarkOakTreeDecoratorImpl final : public Decorator<NopeDecoratorConfig> {
     }
 };
 
+// ---- top_layer_modification (TopLayerModificationDecorator) ----
+// Java's decorator for freeze_top_layer: one position per chunk column.
+class TopLayerModificationDecoratorImpl final
+    : public Decorator<NopeDecoratorConfig> {
+    std::vector<BlockPos> positions(FeatureWorld&,
+        Random&, const NopeDecoratorConfig&, const BlockPos& pos) const
+        override {
+        std::vector<BlockPos> out;
+        out.reserve(256);
+        for (int i = 0; i < 16; ++i)
+            for (int j = 0; j < 16; ++j)
+                out.emplace_back(pos.getX() + i, pos.getY(), pos.getZ() + j);
+        return out;
+    }
+};
+
 // ---- end_island (EndIslandDecorator) ----
 class EndIslandDecoratorImpl final : public SimpleDecoratorT<NopeDecoratorConfig> {
     std::vector<BlockPos> simplePositions(Random& r, const NopeDecoratorConfig&,
@@ -644,6 +660,7 @@ const std::map<std::string, Factory>& registry() {
         REG("water_lake", LakeDecoratorT<false>),
         REG("dungeons", DungeonsDecoratorImpl),
         REG("dark_oak_tree", DarkOakTreeDecoratorImpl),
+        REG("top_layer_modification", TopLayerModificationDecoratorImpl),
         REG("end_island", EndIslandDecoratorImpl),
         REG("chorus_plant", ChorusPlantDecoratorImpl),
         REG("end_gateway", EndGatewayDecoratorImpl),

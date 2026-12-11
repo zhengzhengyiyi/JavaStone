@@ -187,4 +187,12 @@ void ItemEntity::signalThrownPotion(double vx, double vy, double vz,
     setVelocity(vx, vy, vz);
 }
 
+void ItemEntity::signalThrownItem(double vx, double vy, double vz,
+                                  const std::string& kind) {
+    thrownItem_ = true;
+    thrownItemKind_ = kind;
+    pickupDelay_ = std::numeric_limits<int>::max();
+    setVelocity(vx, vy, vz);
+}
+
 } // namespace entity

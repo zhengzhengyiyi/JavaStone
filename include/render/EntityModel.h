@@ -95,6 +95,15 @@ private:
     static EntityModel magmaCubeModel();
     static EntityModel witchModel();
     static EntityModel phantomModel();
+    // Rideable horse family (Java HorseEntityModel / LlamaEntityModel
+    // ports). The body models carry a placeholder texture — the renderer
+    // swaps slot 0 for the per-variant composite spec. The saddle/reins
+    // models are geometry-only overlays pushed as extra instances when
+    // the horse isSaddled()/hasPassengers().
+    static EntityModel horseModel();
+    static EntityModel horseSaddleModel();
+    static EntityModel horseReinsModel();
+    static EntityModel llamaModel();
 
     static std::filesystem::path assetRoot_;
     static std::unordered_map<std::string, EntityModel> cache_;

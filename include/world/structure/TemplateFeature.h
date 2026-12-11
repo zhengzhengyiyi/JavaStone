@@ -41,7 +41,8 @@ public:
                              int spacing, int separation, int seedModifier,
                              int scanChunks,
                              const std::function<bool(int worldX, int worldZ)>& biomeOk,
-                             const std::function<void(int startWorldX, int startWorldZ)>& fn);
+                             const std::function<void(int startWorldX, int startWorldZ)>& fn,
+                             bool averagePairs = false);
 
     // Deterministic per-start RNG for variant/rotation selection.
     static ::Random structureRandom(std::int64_t worldSeed,

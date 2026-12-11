@@ -106,6 +106,10 @@ void IntegratedServer::openFurnace(::world::Dimension dimension, int x, int y,
         std::lock_guard<std::mutex> lock(brewingMutex_);
         openBrewingKey_.reset();
     }
+    {
+        std::lock_guard<std::mutex> lock(redstoneInvMutex_);
+        openHopperKey_.reset();
+    }
 
     auto packet = std::make_shared<OpenChestS2CPacket>();
     packet->blockX = x;

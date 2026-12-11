@@ -1,5 +1,6 @@
 #include "render/WorldRenderer.h"
 
+#include "block/Blocks.h"
 #include "entity/ItemEntity.h"
 #include "entity/EntityType.h"
 #include "render/BlockRenderer.h"
@@ -16,6 +17,8 @@
 #include <utility>
 #include <cmath>
 #include <array>
+#include <mutex>
+#include <vector>
 
 namespace Render {
 namespace {
@@ -367,31 +370,68 @@ void WorldRenderer::render(std::shared_ptr<const network::WorldSnapshot> world,
     }
     if (hasBlockTarget) {
         constexpr float expansion = 0.002f;
-        const float minX = static_cast<float>(
-            static_cast<double>(targetX) - camOffset.hi[0] - camOffset.lo[0]) - expansion;
-        const float minY = static_cast<float>(
-            static_cast<double>(targetY) - camOffset.hi[1] - camOffset.lo[1]) - expansion;
-        const float minZ = static_cast<float>(
-            static_cast<double>(targetZ) - camOffset.hi[2] - camOffset.lo[2]) - expansion;
-        const float maxX = minX + 1.0f + 2.0f * expansion;
-        const float maxY = minY + 1.0f + 2.0f * expansion;
-        const float maxZ = minZ + 1.0f + 2.0f * expansion;
-        const std::array<std::array<float, 3>, 8> corners = {{
-            {{minX, minY, minZ}}, {{maxX, minY, minZ}},
-            {{maxX, minY, maxZ}}, {{minX, minY, maxZ}},
-            {{minX, maxY, minZ}}, {{maxX, maxY, minZ}},
-            {{maxX, maxY, maxZ}}, {{minX, maxY, maxZ}}
-        }};
+        // Java WorldRenderer.renderBlockOutline draws the outline shape's
+        // edges; collisionShapes is our closest shape table (empty for
+        // non-solid decor -> fall back to the full cube).
+        std::vector<std::array<float, 6>> boxes;
+        std::uint16_t targetId = 0;
+        if (world) {
+            std::lock_guard<std::mutex> lock(*world->blocksMutex);
+            targetId = world->getBlock(targetX - world->originX, targetY,
+                                       targetZ - world->originZ);
+        }
+        const auto& targetShapes = block::Blocks::collisionShapes(targetId);
+        const bool fullCube = targetShapes.size() == 1 &&
+            targetShapes[0][0] == 0.0f && targetShapes[0][1] == 0.0f &&
+            targetShapes[0][2] == 0.0f && targetShapes[0][3] == 1.0f &&
+            targetShapes[0][4] == 1.0f && targetShapes[0][5] == 1.0f;
+        if (!targetShapes.empty() && !fullCube) {
+            for (const auto& s : targetShapes) {
+                boxes.push_back({
+                    static_cast<float>(static_cast<double>(targetX) + s[0] -
+                                       camOffset.hi[0] - camOffset.lo[0]) - expansion,
+                    static_cast<float>(static_cast<double>(targetY) + s[1] -
+                                       camOffset.hi[1] - camOffset.lo[1]) - expansion,
+                    static_cast<float>(static_cast<double>(targetZ) + s[2] -
+                                       camOffset.hi[2] - camOffset.lo[2]) - expansion,
+                    static_cast<float>(static_cast<double>(targetX) + s[3] -
+                                       camOffset.hi[0] - camOffset.lo[0]) + expansion,
+                    static_cast<float>(static_cast<double>(targetY) + s[4] -
+                                       camOffset.hi[1] - camOffset.lo[1]) + expansion,
+                    static_cast<float>(static_cast<double>(targetZ) + s[5] -
+                                       camOffset.hi[2] - camOffset.lo[2]) + expansion});
+            }
+        } else {
+            const float minX = static_cast<float>(
+                static_cast<double>(targetX) - camOffset.hi[0] - camOffset.lo[0]) - expansion;
+            const float minY = static_cast<float>(
+                static_cast<double>(targetY) - camOffset.hi[1] - camOffset.lo[1]) - expansion;
+            const float minZ = static_cast<float>(
+                static_cast<double>(targetZ) - camOffset.hi[2] - camOffset.lo[2]) - expansion;
+            boxes.push_back({minX, minY, minZ,
+                             minX + 1.0f + 2.0f * expansion,
+                             minY + 1.0f + 2.0f * expansion,
+                             minZ + 1.0f + 2.0f * expansion});
+        }
         constexpr std::array<std::array<int, 2>, 12> edges = {{
             {{0, 1}}, {{1, 2}}, {{2, 3}}, {{3, 0}},
             {{4, 5}}, {{5, 6}}, {{6, 7}}, {{7, 4}},
             {{0, 4}}, {{1, 5}}, {{2, 6}}, {{3, 7}}
         }};
-        std::array<float, 72> vertices{};
-        std::size_t vertexOffset = 0;
-        for (const auto& edge : edges) {
-            for (int cornerIndex : edge) {
-                for (float coordinate : corners[cornerIndex]) vertices[vertexOffset++] = coordinate;
+        std::vector<float> vertices;
+        vertices.reserve(boxes.size() * 24 * 3);
+        for (const auto& box : boxes) {
+            const std::array<std::array<float, 3>, 8> corners = {{
+                {{box[0], box[1], box[2]}}, {{box[3], box[1], box[2]}},
+                {{box[3], box[1], box[5]}}, {{box[0], box[1], box[5]}},
+                {{box[0], box[4], box[2]}}, {{box[3], box[4], box[2]}},
+                {{box[3], box[4], box[5]}}, {{box[0], box[4], box[5]}}
+            }};
+            for (const auto& edge : edges) {
+                for (int cornerIndex : edge) {
+                    for (float coordinate : corners[cornerIndex])
+                        vertices.push_back(coordinate);
+                }
             }
         }
 
@@ -406,7 +446,9 @@ void WorldRenderer::render(std::shared_ptr<const network::WorldSnapshot> world,
         selectionProgram_->setUniform4("lineColor", 1.0f, 1.0f, 1.0f, 0.85f);
         glBindVertexArray(selectionVertexArray_);
         glBindBuffer(GL_ARRAY_BUFFER, selectionVertexBuffer_);
-        glBufferData(GL_ARRAY_BUFFER, static_cast<GLsizeiptr>(sizeof(vertices)), vertices.data(), GL_DYNAMIC_DRAW);
+        glBufferData(GL_ARRAY_BUFFER,
+            static_cast<GLsizeiptr>(vertices.size() * sizeof(float)),
+            vertices.data(), GL_DYNAMIC_DRAW);
         glDrawArrays(GL_LINES, 0, static_cast<GLsizei>(vertices.size() / 3));
         glBindVertexArray(0);
         ShaderProgram::stopUsing();

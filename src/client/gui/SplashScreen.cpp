@@ -106,14 +106,14 @@ void SplashScreen::render(const DrawContext& context, double mouseX, double mous
     if (context.text) {
         const auto tasks = reloadMonitor_->getStartupTasks();
         if (!tasks.empty()) {
-            constexpr int lineHeight = 10;
-            const int barY = screenHeight * 3 / 4;
-            int startY = screenHeight / 2 + 140;
+            constexpr int lineHeight = 18;
+            const int barY = screenHeight * 4 / 5;
+            int startY = screenHeight / 2 + 150;
             const int needed = static_cast<int>(tasks.size()) * lineHeight;
-            if (startY + needed > barY - 14)
-                startY = barY - 14 - needed;
-            if (startY < screenHeight / 2 + 134)
-                startY = screenHeight / 2 + 134;
+            if (startY + needed > barY - 18)
+                startY = barY - 18 - needed;
+            if (startY < screenHeight / 2 + 144)
+                startY = screenHeight / 2 + 144;
             int index = 0;
             for (const auto& task : tasks) {
                 const char* marker = task.state == Resource::StartupTask::State::Done ? "[x] "
@@ -123,7 +123,7 @@ void SplashScreen::render(const DrawContext& context, double mouseX, double mous
                     task.state == Resource::StartupTask::State::Running ? 0xFFFFFFFFu : 0xFF555555u;
                 context.text(std::string(marker) + task.name,
                              screenWidth / 2, startY + index * lineHeight,
-                             color, true, 1);
+                             color, true, 2);
                 ++index;
             }
         }
@@ -136,9 +136,9 @@ void SplashScreen::render(const DrawContext& context, double mouseX, double mous
     if (fadeTime < 1.0f) {
         renderProgressBar(context,
                           screenWidth / 2 - 150,
-                          screenHeight * 3 / 4,
+                          screenHeight * 4 / 5,
                           screenWidth / 2 + 150,
-                          screenHeight * 3 / 4 + 5,
+                          screenHeight * 4 / 5 + 2,
                           smoothedProgress_,
                           1.0f - clamp(fadeTime, 0.0f, 1.0f));
     }
@@ -165,7 +165,7 @@ void SplashScreen::renderProgressBar(const DrawContext& context, int minX, int m
     // Dark border, dim track, bright fill — visible over the dark clear color.
     fillRectangle(context, minX - 1, minY - 1, maxX + 1, maxY + 1, BLACK);
     fillRectangle(context, minX, minY, maxX, maxY, makeColor(40, 40, 40, 255));
-    fillRectangle(context, minX + 1, minY + 1, minX + barWidth, maxY - 1, WHITE);
+    fillRectangle(context, minX + 1, minY + 1, minX + barWidth, maxY, WHITE);
     (void)fadeAmount;
 }
 

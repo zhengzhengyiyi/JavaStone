@@ -47,7 +47,7 @@ namespace util { namespace math { class BlockPos; } }
 namespace client { class IntegratedClient; class ClientChunkManager; }
 namespace Client::Gui {
 
-namespace Screens::InGame { class CraftingScreen; class ChestScreen; class FurnaceScreen; class AnvilScreen; class BrewingStandScreen; class MerchantScreen; class EnchantScreen; class AbstractInventoryScreen; }
+namespace Screens::InGame { class CraftingScreen; class ChestScreen; class FurnaceScreen; class AnvilScreen; class BrewingStandScreen; class HopperScreen; class MerchantScreen; class EnchantScreen; class AbstractInventoryScreen; }
 
 /**
  * The main in-game screen. Owns the GameRenderer and world snapshot, handles
@@ -137,6 +137,8 @@ private:
             float yaw = 0.0f;
             float pitch = 0.0f;
             bool onGround = false;
+            // Creeper fuse progress for the swell animation (0 = calm).
+            float swell = 0.0f;
         };
         struct EntityVelocityUpdate {
             int entityId = 0;
@@ -791,6 +793,9 @@ private:
     // Live brewing-stand screen (private protocol, containerType 10) —
     // receives container property 0/1 (brewTime/fuel) updates.
     std::weak_ptr<Client::Gui::Screens::InGame::BrewingStandScreen> brewingScreen_;
+    // Live hopper screen (containerType 15) — receives live slot updates
+    // pushed by the redstone engine while items transfer.
+    std::weak_ptr<Client::Gui::Screens::InGame::HopperScreen> hopperScreen_;
     // Any open Java-protocol container screen (chest/furnace/crafting) —
     // slot/inventory/property syncs route here by syncId.
     std::weak_ptr<Client::Gui::Screens::InGame::AbstractInventoryScreen> containerScreen_;

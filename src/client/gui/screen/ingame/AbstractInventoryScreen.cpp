@@ -450,6 +450,57 @@ void AbstractInventoryScreen::drawItemIcon(const DrawContext& context, const inv
         const int h = static_cast<int>(std::ceil(size * cd));
         if (h > 0) context.fill(x, top, size, h, 0x7fffffffU);
     }
+    drawItemDurabilityBar(context, stack, x, y, size);
+}
+
+// Java MathHelper.hsvToRgb(hue, saturation, value) -> 0xRRGGBB.
+static unsigned int hsvToRgb(float hue, float saturation, float value) {
+    int i = static_cast<int>(hue * 6.0f) % 6;
+    const float f = hue * 6.0f - static_cast<float>(i);
+    const float p = value * (1.0f - saturation);
+    const float q = value * (1.0f - f * saturation);
+    const float t = value * (1.0f - (1.0f - f) * saturation);
+    float r, g, b;
+    switch (i) {
+        case 0: r = value; g = t;     b = p; break;
+        case 1: r = q;     g = value; b = p; break;
+        case 2: r = p;     g = value; b = t; break;
+        case 3: r = p;     g = q;     b = value; break;
+        case 4: r = t;     g = p;     b = value; break;
+        default: r = value; g = p;    b = q; break;
+    }
+    const auto ch = [](float v) {
+        return static_cast<unsigned int>(
+            std::clamp(static_cast<int>(v * 255.0f + 0.5f), 0, 255));
+    };
+    return (ch(r) << 16) | (ch(g) << 8) | ch(b);
+}
+
+void AbstractInventoryScreen::drawItemDurabilityBar(
+    const DrawContext& context, const inventory::ItemStack& stack,
+    int x, int y, int size) {
+    // Java ItemRenderer.renderGuiItemOverlay damaged branch: black 13x2
+    // strip at the item's bottom edge with a 1px color fill whose width
+    // and hue track remaining durability. Icon space is 16x16; scale to
+    // whatever pixel size the caller uses.
+    if (!context.fill || stack.isEmpty() || stack.damage <= 0) return;
+    const int maxDamage = inventory::itemMaxDamage(stack.item);
+    if (maxDamage <= 0) return;
+    const float remaining =
+        std::max(0.0f, static_cast<float>(maxDamage - stack.damage) /
+                          static_cast<float>(maxDamage));
+    const float s = static_cast<float>(size) / 16.0f;
+    const int bx = x + static_cast<int>(std::lround(2.0f * s));
+    const int by = y + static_cast<int>(std::lround(13.0f * s));
+    const int bw = static_cast<int>(std::lround(13.0f * s));
+    const int bh = std::max(1, static_cast<int>(std::lround(2.0f * s)));
+    context.fill(bx, by, bw, bh, 0xFF000000u);
+    const int fw = static_cast<int>(
+        std::lround(13.0f * s * remaining));
+    const int fh = std::max(1, static_cast<int>(std::lround(s)));
+    if (fw <= 0) return;
+    const unsigned int color = hsvToRgb(remaining / 3.0f, 1.0f, 1.0f);
+    context.fill(bx, by, fw, fh, 0xFF000000u | color);
 }
 
 bool AbstractInventoryScreen::stackHasGlint(const inventory::ItemStack& stack) {
@@ -631,14 +682,19 @@ void AbstractInventoryScreen::render(const DrawContext& context, double mouseX, 
             drawItemIcon(context, stack, sx + iconPad, sy + iconPad, iconSize);
             if (stack.count > 1 && context.text) {
                 // Bigger count readout: scale-2 glyphs (16px), bottom-right
-                // of the slot like Java's item-count overlay.
+                // of the slot like Java's item-count overlay. Java draws
+                // drawStringWithShadow — dark offset copy under the bright
+                // text so it stays readable on light icons.
                 constexpr int countScale = 2;
                 const std::string countText = std::to_string(stack.count);
                 const int countW = context.textWidth
                     ? context.textWidth(countText, countScale)
                     : static_cast<int>(countText.size()) * 6 * countScale;
-                context.text(countText, sx + pitch - countW - 2,
-                             sy + pitch - 8 * countScale - 2,
+                const int countX = sx + pitch - countW - 2;
+                const int countY = sy + pitch - 8 * countScale - 2;
+                context.text(countText, countX + countScale, countY + countScale,
+                             0xFF3F3F3Fu, false, countScale);
+                context.text(countText, countX, countY,
                              0xFFFFFFFFu, false, countScale);
             }
         }

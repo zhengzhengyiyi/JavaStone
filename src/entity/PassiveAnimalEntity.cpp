@@ -1,5 +1,6 @@
 #include "entity/PassiveAnimalEntity.h"
 
+#include "entity/HorseEntity.h"
 #include "block/Blocks.h"
 #include "entity/EntityType.h"
 #include "entity/ai/goal/BlazeGoal.h"
@@ -19,6 +20,13 @@
 #include "entity/ai/goal/LookAroundGoal.h"
 #include "entity/ai/goal/LookAtEntityGoal.h"
 #include "entity/ai/goal/WanderAroundFarGoal.h"
+#include "entity/ai/goal/TemptGoal.h"
+#include "entity/ai/goal/SwimGoal.h"
+#include "entity/ai/goal/AvoidSunlightGoal.h"
+#include "entity/ai/goal/MoveGoals.h"
+#include "entity/ai/goal/TargetGoals.h"
+#include "entity/ai/goal/VillageGoals.h"
+#include "entity/ai/AiContext.h"
 #include "world/structure/StructureFeature.h"
 #include "world/gen/BiomeRegistry.h"
 
@@ -30,11 +38,126 @@
 
 namespace entity {
 
+namespace {
+
+using SpawnEntry = std::pair<std::string, int>; // entity id, weight
+
+// Java OverworldBiome CREATURE spawn entries (SpawnEntry weight, min,
+// max group size) — we only need the weight for our per-chunk bake.
+// Biomes absent from the table (oceans, rivers, badlands, stone shores…)
+// spawn no passive animals, matching Java.
+const std::vector<SpawnEntry>& spawnTableForBiome(const std::string& name) {
+    static const std::vector<SpawnEntry> kLivestock = {
+        {"minecraft:sheep", 12}, {"minecraft:pig", 10},
+        {"minecraft:chicken", 10}, {"minecraft:cow", 8}};
+    static const std::vector<SpawnEntry> kForest = {
+        {"minecraft:sheep", 12}, {"minecraft:pig", 10},
+        {"minecraft:chicken", 10}, {"minecraft:cow", 8},
+        {"minecraft:wolf", 5}};
+    static const std::vector<SpawnEntry> kFlowerForest = {
+        {"minecraft:sheep", 12}, {"minecraft:pig", 10},
+        {"minecraft:chicken", 10}, {"minecraft:cow", 8},
+        {"minecraft:rabbit", 4}};
+    static const std::vector<SpawnEntry> kPlains = {
+        {"minecraft:sheep", 12}, {"minecraft:pig", 10},
+        {"minecraft:chicken", 10}, {"minecraft:cow", 8},
+        {"minecraft:horse", 5}, {"minecraft:donkey", 1}};
+    static const std::vector<SpawnEntry> kSavanna = {
+        {"minecraft:sheep", 12}, {"minecraft:pig", 10},
+        {"minecraft:chicken", 10}, {"minecraft:cow", 8},
+        {"minecraft:horse", 1}, {"minecraft:donkey", 1}};
+    static const std::vector<SpawnEntry> kSavannaPlateau = {
+        {"minecraft:sheep", 12}, {"minecraft:pig", 10},
+        {"minecraft:chicken", 10}, {"minecraft:cow", 8},
+        {"minecraft:horse", 1}, {"minecraft:donkey", 1},
+        {"minecraft:llama", 8}};
+    static const std::vector<SpawnEntry> kTaiga = {
+        {"minecraft:sheep", 12}, {"minecraft:pig", 10},
+        {"minecraft:chicken", 10}, {"minecraft:cow", 8},
+        {"minecraft:wolf", 8}, {"minecraft:rabbit", 4}};
+    // Fox/parrot aren't registered yet — their Java entries are omitted.
+    static const std::vector<SpawnEntry> kMountains = {
+        {"minecraft:sheep", 12}, {"minecraft:pig", 10},
+        {"minecraft:chicken", 10}, {"minecraft:cow", 8},
+        {"minecraft:llama", 5}};
+    static const std::vector<SpawnEntry> kJungle = {
+        {"minecraft:sheep", 12}, {"minecraft:pig", 10},
+        {"minecraft:chicken", 10}, {"minecraft:cow", 8},
+        {"minecraft:panda", 1}};
+    static const std::vector<SpawnEntry> kBambooJungle = {
+        {"minecraft:sheep", 12}, {"minecraft:pig", 10},
+        {"minecraft:chicken", 10}, {"minecraft:cow", 8},
+        {"minecraft:panda", 80}};
+    static const std::vector<SpawnEntry> kJungleEdge = {
+        {"minecraft:sheep", 12}, {"minecraft:pig", 10},
+        {"minecraft:chicken", 10}, {"minecraft:cow", 8}};
+    static const std::vector<SpawnEntry> kDesert = {
+        {"minecraft:rabbit", 4}};
+    static const std::vector<SpawnEntry> kBeach = {
+        {"minecraft:turtle", 5}};
+    static const std::vector<SpawnEntry> kMushroom = {
+        {"minecraft:mooshroom", 8}};
+    static const std::vector<SpawnEntry> kSnowy = {
+        {"minecraft:rabbit", 10}, {"minecraft:polar_bear", 1}};
+    static const std::vector<SpawnEntry> kFrozenOcean = {
+        {"minecraft:polar_bear", 1}};
+    static const std::vector<std::pair<const char*, const std::vector<SpawnEntry>*>> kMap = {
+        {"plains", &kPlains}, {"sunflower_plains", &kPlains},
+        {"forest", &kForest}, {"birch_forest", &kForest},
+        {"birch_forest_hills", &kForest}, {"dark_forest", &kForest},
+        {"dark_forest_hills", &kForest}, {"wooded_hills", &kForest},
+        {"tall_birch_forest", &kForest}, {"tall_birch_hills", &kForest},
+        {"flower_forest", &kFlowerForest},
+        {"taiga", &kTaiga}, {"taiga_hills", &kTaiga},
+        {"taiga_mountains", &kTaiga}, {"snowy_taiga", &kTaiga},
+        {"snowy_taiga_hills", &kTaiga}, {"snowy_taiga_mountains", &kTaiga},
+        {"giant_tree_taiga", &kTaiga}, {"giant_tree_taiga_hills", &kTaiga},
+        {"giant_spruce_taiga", &kTaiga}, {"giant_spruce_taiga_hills", &kTaiga},
+        {"mountains", &kMountains}, {"mountain_edge", &kMountains},
+        {"gravelly_mountains", &kMountains},
+        {"modified_gravelly_mountains", &kMountains},
+        {"wooded_mountains", &kMountains},
+        {"jungle", &kJungle}, {"jungle_hills", &kJungle},
+        {"bamboo_jungle", &kBambooJungle}, {"bamboo_jungle_hills", &kBambooJungle},
+        {"jungle_edge", &kJungleEdge}, {"modified_jungle", &kJungleEdge},
+        {"modified_jungle_edge", &kJungleEdge},
+        {"savanna", &kSavanna}, {"shattered_savanna", &kSavanna},
+        {"savanna_plateau", &kSavannaPlateau},
+        {"shattered_savanna_plateau", &kSavannaPlateau},
+        {"swamp", &kLivestock}, {"swamp_hills", &kLivestock},
+        {"desert", &kDesert}, {"desert_hills", &kDesert},
+        {"desert_lakes", &kDesert},
+        {"beach", &kBeach},
+        {"mushroom_fields", &kMushroom}, {"mushroom_field_shore", &kMushroom},
+        {"ice_spikes", &kSnowy}, {"snowy_tundra", &kSnowy},
+        {"snowy_mountains", &kSnowy},
+        {"frozen_ocean", &kFrozenOcean}, {"deep_frozen_ocean", &kFrozenOcean},
+    };
+    for (const auto& [biome, table] : kMap)
+        if (name == biome) return *table;
+    static const std::vector<SpawnEntry> kEmpty;
+    return kEmpty;
+}
+
+// Java animal spawn ground rule: grass-family soil or snow cover.
+bool isAnimalSpawnGround(const std::string& name) {
+    return name == "minecraft:grass_block" || name == "minecraft:dirt" ||
+           name == "minecraft:podzol" || name == "minecraft:mycelium" ||
+           name == "minecraft:coarse_dirt" || name == "minecraft:rooted_dirt" ||
+           name == "minecraft:farmland" || name == "minecraft:grass_path" ||
+           name == "minecraft:snow" || name == "minecraft:snow_block";
+}
+
+} // namespace
+
 std::vector<PassiveAnimalSpawn> generatePassiveAnimalSpawns(
     std::int64_t worldSeed, int chunkX, int chunkZ,
-    const std::vector<std::uint16_t>& chunkBlocks) {
+    const std::vector<std::uint16_t>& chunkBlocks,
+    const std::vector<std::uint8_t>* chunkBiomes) {
     constexpr std::size_t expectedSize = 16u * 16u * 256u;
     if (chunkBlocks.size() != expectedSize) return {};
+    const bool hasBiomes =
+        chunkBiomes && chunkBiomes->size() == 16u * 16u;
 
     std::uint32_t seed = static_cast<std::uint32_t>(worldSeed) ^
         static_cast<std::uint32_t>(static_cast<std::uint64_t>(worldSeed) >> 32) ^
@@ -48,7 +171,8 @@ std::vector<PassiveAnimalSpawn> generatePassiveAnimalSpawns(
                 const std::uint16_t block = chunkBlocks[(static_cast<std::size_t>(y) * 16 + z) * 16 + x];
                 if (block == static_cast<std::uint16_t>(block::BlockId::AIR) ||
                     block == static_cast<std::uint16_t>(block::BlockId::WATER)) continue;
-                if (block == static_cast<std::uint16_t>(block::BlockId::GRASS_BLOCK)) {
+                if (isAnimalSpawnGround(
+                        block::Blocks::fromRawId(block).name)) {
                     grassColumns.push_back({x, z, y + 1});
                 }
                 break;
@@ -57,11 +181,6 @@ std::vector<PassiveAnimalSpawn> generatePassiveAnimalSpawns(
     }
     if (grassColumns.empty()) return {};
     std::shuffle(grassColumns.begin(), grassColumns.end(), random);
-
-    // Spawn pool comes from the entity-type registry's OverworldPassive
-    // group, so newly registered passive types spawn automatically.
-    const auto spawnableIds = EntityTypes::typeIdsInSpawnGroup(
-        EntityTypeDefinition::SpawnGroup::OverworldPassive);
 
     std::vector<PassiveAnimalSpawn> spawns;
     const std::size_t count = std::min<std::size_t>(2, grassColumns.size());
@@ -78,10 +197,48 @@ std::vector<PassiveAnimalSpawn> generatePassiveAnimalSpawns(
         idHash *= 0x7feb352d;
         idHash ^= idHash >> 15;
         const std::int32_t entityId = 1000000000 + static_cast<std::int32_t>(idHash & 0x3fffffff);
-        const int typeId = spawnableIds.empty()
-            ? static_cast<int>(PassiveAnimalKind::COW)
-            : spawnableIds[random() % spawnableIds.size()];
-        spawns.push_back({entityId, typeId, worldX + 0.5, static_cast<double>(localY), worldZ + 0.5});
+        // Java biome CREATURE table: weighted pick per spawn column's biome.
+        int typeId = -1;
+        if (hasBiomes) {
+            const std::string& biomeName =
+                world::gen::BiomeRegistry::fromRawId(
+                    (*chunkBiomes)[static_cast<std::size_t>(localZ) * 16 + localX]).name;
+            const auto& table = spawnTableForBiome(biomeName);
+            if (!table.empty()) {
+                int total = 0;
+                for (const auto& e : table) total += e.second;
+                int pick = total > 1 ? static_cast<int>(random() % total) : 0;
+                for (const auto& e : table) {
+                    pick -= e.second;
+                    if (pick < 0) {
+                        typeId = EntityTypes::idForIdentifier(e.first);
+                        break;
+                    }
+                }
+            }
+        } else {
+            // Legacy callers without biome data keep the old uniform pick.
+            const auto spawnableIds = EntityTypes::typeIdsInSpawnGroup(
+                EntityTypeDefinition::SpawnGroup::OverworldPassive);
+            typeId = spawnableIds.empty()
+                ? static_cast<int>(PassiveAnimalKind::COW)
+                : spawnableIds[random() % spawnableIds.size()];
+        }
+        if (typeId < 0) continue; // biome spawns nothing here
+        PassiveAnimalSpawn spawn{entityId, typeId, worldX + 0.5,
+                                 static_cast<double>(localY), worldZ + 0.5};
+        // Java HorseEntity rolls colour/markings into VARIANT at spawn —
+        // carry it on the spawn packet's variant channel
+        // ("<variantInt>/<saddled>/<armorItemId>").
+        if (const auto* def = EntityTypes::byId(typeId);
+            def && (def->identifier == "minecraft:horse" ||
+                    def->identifier == "minecraft:donkey" ||
+                    def->identifier == "minecraft:mule" ||
+                    def->identifier == "minecraft:llama")) {
+            spawn.variant = std::to_string(HorseEntity::rollVariantInt(random)) +
+                            "/0/0";
+        }
+        spawns.push_back(std::move(spawn));
     }
     return spawns;
 }
@@ -437,6 +594,8 @@ void PassiveAnimalEntity::initGoals() {
     if (id == "minecraft:iron_golem") {
         // Java IronGolemEntity: hunts hostile mobs; otherwise wanders.
         goalSelector_.add(1, std::make_unique<ai::GolemGoal>(*this));
+        // Java IronGolemLookGoal: face the golem's hostile target.
+        goalSelector_.add(7, std::make_unique<ai::IronGolemLookGoal>(*this));
         goalSelector_.add(6, std::make_unique<ai::WanderAroundFarGoal>(*this, 1.0));
         goalSelector_.add(7, std::make_unique<ai::LookAtEntityGoal>(*this, 6.0f));
         goalSelector_.add(8, std::make_unique<ai::LookAroundGoal>(*this));
@@ -446,13 +605,51 @@ void PassiveAnimalEntity::initGoals() {
         // Java VillagerEntity brain: work-seeking outranks wandering —
         // unemployed villagers walk to an unclaimed job site (POI) and
         // claim it. Zombie villagers never had professions.
-        if (id == "minecraft:villager") {
-            goalSelector_.add(2, std::make_unique<ai::AcquireJobSiteGoal>(*this));
-            // Java OpenDoorsTask (priority-0 brain task): villagers swing
-            // wooden doors open while pathing and close them behind.
-            goalSelector_.add(3, std::make_unique<ai::DoorInteractGoal>(*this));
+        goalSelector_.add(2, std::make_unique<ai::AcquireJobSiteGoal>(*this));
+        // Java OpenDoorsTask (priority-0 brain task): villagers swing
+        // wooden doors open while pathing and close them behind.
+        goalSelector_.add(3, std::make_unique<ai::DoorInteractGoal>(*this));
+        // Java villager stroll behaviors: drift back toward the village
+        // when far from a POI, wander near the job site otherwise.
+        goalSelector_.add(4, std::make_unique<ai::GoToVillageGoal>(*this));
+        goalSelector_.add(5, std::make_unique<ai::MoveThroughVillageGoal>(*this));
+        goalSelector_.add(5, std::make_unique<ai::WanderAroundPointOfInterestGoal>(
+            *this, 0.5, 200, 8.0));
+    }
+    // Java NeutralMob family: wolves, polar bears, pandas and dolphins
+    // only fight back while provoked (recently hurt) — HostileMeleeGoal's
+    // provokedOnly flag gates on fleeTime_. They don't run from damage
+    // like prey mobs, so EscapeDangerGoal is skipped for them.
+    if (id == "minecraft:wolf" || id == "minecraft:polar_bear" ||
+        id == "minecraft:panda" || id == "minecraft:dolphin") {
+        const double dmg = id == "minecraft:wolf" ? 4.0
+            : id == "minecraft:polar_bear" ? 5.0
+            : id == "minecraft:panda" ? 6.0 : 3.0;
+        const double speed = id == "minecraft:dolphin" ? 0.4
+            : id == "minecraft:panda" ? 0.22 : 0.3;
+        const double reach = id == "minecraft:panda" ? 2.4 : 1.8;
+        goalSelector_.add(2, std::make_unique<ai::HostileMeleeGoal>(
+            *this, speed, static_cast<float>(dmg), reach, 20,
+            -1, 0, 0, 12.0, true));
+        if (id == "minecraft:dolphin") {
+            // Java DolphinEntity: water goals — enter water when beached,
+            // surface for air, jump/dive while hunting.
+            goalSelector_.add(1, std::make_unique<ai::MoveIntoWaterGoal>(*this));
+            goalSelector_.add(1, std::make_unique<ai::BreatheAirGoal>(*this));
+            goalSelector_.add(3, std::make_unique<ai::DiveJumpingGoal>(*this));
+            goalSelector_.add(4, std::make_unique<ai::DolphinJumpGoal>(*this));
+            goalSelector_.add(1, std::make_unique<ai::SwimGoal>(*this));
         }
-        goalSelector_.add(6, std::make_unique<ai::WanderAroundFarGoal>(*this, 0.6));
+        goalSelector_.add(6, std::make_unique<ai::WanderAroundFarGoal>(*this, 0.8));
+        goalSelector_.add(7, std::make_unique<ai::LookAtEntityGoal>(*this, 6.0f));
+        goalSelector_.add(8, std::make_unique<ai::LookAroundGoal>(*this));
+        return;
+    }
+    // Java SnowGolemEntity: same golem AI as the iron golem — hunts
+    // hostile mobs, otherwise wanders.
+    if (id == "minecraft:snow_golem") {
+        goalSelector_.add(1, std::make_unique<ai::GolemGoal>(*this));
+        goalSelector_.add(6, std::make_unique<ai::WanderAroundFarGoal>(*this, 1.0));
         goalSelector_.add(7, std::make_unique<ai::LookAtEntityGoal>(*this, 6.0f));
         goalSelector_.add(8, std::make_unique<ai::LookAroundGoal>(*this));
         return;
@@ -479,12 +676,36 @@ void PassiveAnimalEntity::initGoals() {
             goalSelector_.add(7, std::make_unique<ai::LookAtEntityGoal>(*this, 8.0f));
             goalSelector_.add(8, std::make_unique<ai::LookAroundGoal>(*this));
         };
-        if (mid == "minecraft:zombie" || mid == "minecraft:drowned" ||
-            mid == "minecraft:zombie_villager") {
+        if (mid == "minecraft:drowned") {
+            // Java DrownedEntity.method_7012: only naturally aggroes
+            // players at night or while they touch water; a drowned
+            // that was hurt still retaliates (RevengeGoal has no such
+            // predicate — the gate is bypassed while provoked).
+            goalSelector_.add(2, std::make_unique<ai::HostileMeleeGoal>(
+                *this, 0.25, 3.0f, 1.9, 20, -1, 0, 0, 20.0, false,
+                [](const ai::AiContext& ctx) {
+                    // Missing hooks degrade to "always night / dry
+                    // player" = unrestricted aggro (pre-gate behavior).
+                    const bool night =
+                        !ctx.isDaytime || !ctx.isDaytime();
+                    const bool wet =
+                        ctx.playerTouchingWater &&
+                        ctx.playerTouchingWater();
+                    return night || wet;
+                }));
+            // Java DrownedEntity.shouldBreakDoors() == false.
+        } else if (mid == "minecraft:zombie" ||
+                   mid == "minecraft:zombie_villager") {
             melee(0.25, 3.0f, 1.9, 20);
+            // Java ZombieEntity BreakDoorGoal: undead smash wooden doors
+            // blocking their path (mobGriefing-gated inside the goal).
+            // Husk inherits this from ZombieEntity too.
+            goalSelector_.add(2, std::make_unique<ai::BreakDoorGoal>(*this));
         } else if (mid == "minecraft:husk") {
-            // Java HuskEntity: hunger effect on hit (30s).
+            // Java HuskEntity: hunger effect on hit (30s); inherits
+            // ZombieEntity's door breaking.
             melee(0.25, 3.0f, 1.9, 20, kHunger, 0, 600);
+            goalSelector_.add(2, std::make_unique<ai::BreakDoorGoal>(*this));
         } else if (mid == "minecraft:skeleton") {
             goalSelector_.add(2, std::make_unique<ai::HostileRangedGoal>(
                 *this, 0.25, 40, -1, 0, 0, 3.0f, 10.0));
@@ -526,18 +747,87 @@ void PassiveAnimalEntity::initGoals() {
                 *this, 0.25, 30, -1, 0, 0, 3.0f, 10.0));
         } else if (mid == "minecraft:ravager") {
             melee(0.3, 10.0f, 2.6, 20, -1, 0, 0, 16.0);
+        } else if (mid == "minecraft:guardian") {
+            // Java GuardianEntity: melee approximation of its laser
+            // attack; spikes/beam rendering aren't modeled yet.
+            melee(0.2, 4.0f, 2.0, 20, -1, 0, 0, 16.0);
         } else {
             // Unknown monster: generic melee fallback.
             melee(0.25, 3.0f, 1.9, 20);
         }
+        // Java MobEntity water travel + undead daylight avoidance.
+        // SwimGoal rides the JUMP control (slimes hop instead; flyers
+        // don't swim) and is inserted after the per-type goals so
+        // MobLeapGoal keeps JUMP on spiders when it is active.
+        static const std::unordered_set<std::string> kNoSwim = {
+            "minecraft:slime", "minecraft:magma_cube", "minecraft:phantom",
+            "minecraft:vex", "minecraft:blaze",
+        };
+        if (kNoSwim.count(mid) == 0)
+            goalSelector_.add(1, std::make_unique<ai::SwimGoal>(*this));
+        // Java ZombieEntity/AbstractSkeletonEntity AvoidSunlightGoal /
+        // EscapeSunlightGoal: the undead steer to shade while exposed —
+        // weight 3 sits below melee (2) so they still fight, above
+        // wander (6). Drowned are exempt like husks (no burn in sun).
+        if (mid == "minecraft:zombie" || mid == "minecraft:husk" ||
+            mid == "minecraft:zombie_villager" ||
+            mid == "minecraft:skeleton" || mid == "minecraft:stray" ||
+            mid == "minecraft:wither_skeleton")
+            goalSelector_.add(3, std::make_unique<ai::AvoidSunlightGoal>(*this));
         lookGoals();
         return;
     }
+    // Java AnimalEntity goals for every remaining passive type: TemptGoal
+    // for breedable stock (food identifiers mirror each mob's breeding
+    // items) and SwimGoal on the JUMP control so mobs don't sink.
+    if (id == "minecraft:cow" || id == "minecraft:sheep" ||
+        id == "minecraft:mooshroom") {
+        goalSelector_.add(3, std::make_unique<ai::TemptGoal>(
+            *this, 1.25,
+            std::unordered_set<std::string>{"minecraft:wheat"}));
+    } else if (id == "minecraft:pig") {
+        goalSelector_.add(3, std::make_unique<ai::TemptGoal>(
+            *this, 1.25,
+            std::unordered_set<std::string>{"minecraft:carrot",
+                "minecraft:potato", "minecraft:beetroot"}));
+    } else if (id == "minecraft:chicken") {
+        // Java ChickenEntity: seeds tempt.
+        goalSelector_.add(3, std::make_unique<ai::TemptGoal>(
+            *this, 1.25,
+            std::unordered_set<std::string>{"minecraft:wheat_seeds"}));
+    } else if (id == "minecraft:rabbit") {
+        // Java RabbitEntity: carrots tempt.
+        goalSelector_.add(3, std::make_unique<ai::TemptGoal>(
+            *this, 1.25,
+            std::unordered_set<std::string>{"minecraft:carrot"}));
+    } else if (id == "minecraft:horse" || id == "minecraft:donkey" ||
+               id == "minecraft:mule" || id == "minecraft:llama" ||
+               id == "minecraft:trader_llama") {
+        // Java AbstractHorseEntity.isBreedingItem.
+        goalSelector_.add(3, std::make_unique<ai::TemptGoal>(
+            *this, 1.25,
+            std::unordered_set<std::string>{"minecraft:wheat",
+                "minecraft:sugar", "minecraft:golden_carrot",
+                "minecraft:apple", "minecraft:golden_apple"}));
+    }
+    // Bats fly — no swim goal; every other passive swims.
+    if (id != "minecraft:bat")
+        goalSelector_.add(1, std::make_unique<ai::SwimGoal>(*this));
     goalSelector_.add(1, std::make_unique<ai::EscapeDangerGoal>(*this, 1.25));
     if (getKind() == PassiveAnimalKind::SHEEP) {
         goalSelector_.add(5, std::make_unique<ai::EatGrassGoal>(*this));
     }
-    goalSelector_.add(6, std::make_unique<ai::WanderAroundFarGoal>(*this, 1.0));
+    // Java SchoolingFishEntity/SwimAroundGoal: fish wander only through
+    // water blocks — they never path onto land.
+    static const std::unordered_set<std::string> kFish = {
+        "minecraft:cod", "minecraft:salmon", "minecraft:pufferfish",
+        "minecraft:tropical_fish", "minecraft:squid",
+    };
+    if (kFish.count(id)) {
+        goalSelector_.add(6, std::make_unique<ai::SwimAroundGoal>(*this, 1.0));
+    } else {
+        goalSelector_.add(6, std::make_unique<ai::WanderAroundFarGoal>(*this, 1.0));
+    }
     goalSelector_.add(7, std::make_unique<ai::LookAtEntityGoal>(*this, 6.0f));
     goalSelector_.add(8, std::make_unique<ai::LookAroundGoal>(*this));
 }
@@ -546,6 +836,10 @@ void PassiveAnimalEntity::tick() {
     tickWithCollision([this](const Math::Box& box) {
         return box.y1 < groundY_ - 1.0e-7;
     });
+}
+
+void PassiveAnimalEntity::tickAi(const ai::AiContext& context) {
+    goalSelector_.tick(context);
 }
 
 void PassiveAnimalEntity::tickWithCollision(const std::function<bool(const Math::Box&)>& collides,
@@ -566,10 +860,11 @@ void PassiveAnimalEntity::tickWithCollision(const std::function<bool(const Math:
     steerX_ = 0.0;
     steerY_ = 0.0;
     steerZ_ = 0.0;
+    swimSteerY_ = 0.0;
     jumpRequested_ = false;
     const double pendingJumpPower = jumpPower_;
     jumpPower_ = -1.0;
-    goalSelector_.tick(context);
+    tickAi(context);
     velocityX_ = steerX_ + velocityX_ * 0.6;
     velocityZ_ = steerZ_ + velocityZ_ * 0.6;
     if (isFlying()) velocityY_ = steerY_ + velocityY_ * 0.6;
@@ -591,17 +886,25 @@ void PassiveAnimalEntity::tickWithCollision(const std::function<bool(const Math:
     const bool swimming = inWater_ && !isFlying();
     if (swimming) {
         // Java water travel: steerY drives vertical motion; gentle sink
-        // when idle so mobs don't hover.
-        velocityY_ = steerY_ * 1.5 + velocityY_ * 0.8 - 0.015;
+        // when idle so mobs don't hover. swimSteerY_ is the SwimGoal
+        // channel (JUMP control) — additive so MOVE goals can steer
+        // horizontally at the same time.
+        velocityY_ = (steerY_ + swimSteerY_) * 1.5 + velocityY_ * 0.8 - 0.015;
         if (std::abs(velocityY_) < 0.02) velocityY_ = -0.02;
     }
 
     // Java Entity.isAffectedByDaylight: undead mobs burn in the sun.
     // The hook already gates on dimension + daytime + sky exposure.
     if (!inWater_ && context.exposedToDaylight) {
+        // Java burnsInDaylight/isInDaylight: zombie family (husk and
+        // drowned are the exceptions — burnsInDaylight() == false),
+        // skeleton family incl. wither skeleton, and phantoms all
+        // ignite in sunlight.
         static const std::unordered_set<std::string> kBurnTypes = {
-            "minecraft:zombie", "minecraft:skeleton", "minecraft:stray",
-            "minecraft:zombie_villager",
+            "minecraft:zombie", "minecraft:zombie_villager",
+            "minecraft:skeleton", "minecraft:stray",
+            "minecraft:wither_skeleton",
+            "minecraft:phantom",
         };
         if (const auto* type = getType();
             type && kBurnTypes.count(type->identifier) != 0 &&
@@ -749,6 +1052,30 @@ float PassiveAnimalEntity::getEmoteSeconds() const {
     const double elapsed = std::chrono::duration<double>(
         std::chrono::steady_clock::now() - emoteStart_).count();
     return elapsed < 2.0 ? static_cast<float>(elapsed) : -1.0f;
+}
+
+void PassiveAnimalEntity::tickAge() {
+    // Java EnderCrystalEntity.field_7034: random 0..99999 phase so
+    // crystals don't all spin in sync, then +1 per entity tick.
+    if (ageTicks_ < 0) ageTicks_ = static_cast<int>(random_() % 100000);
+    ++ageTicks_;
+    lastAgeTick_ = std::chrono::steady_clock::now();
+}
+
+float PassiveAnimalEntity::getAgeTicks() const {
+    if (ageTicks_ < 0) return 0.0f;
+    // Fraction toward the next tick for smooth rendering; clamped so a
+    // paused game (tickAge stops being called) holds the spin still.
+    const double frac = std::chrono::duration<double>(
+        std::chrono::steady_clock::now() - lastAgeTick_).count() / 0.05;
+    return static_cast<float>(ageTicks_ + std::clamp(frac, 0.0, 1.0));
+}
+
+float PassiveAnimalEntity::swellForRender() {
+    // Frame-rate-independent-ish ease toward the last server-reported
+    // fuse progress (position packets arrive once per server tick).
+    swellDisplay_ += (swellProgress_ - swellDisplay_) * 0.35f;
+    return swellDisplay_;
 }
 
 void PassiveAnimalEntity::updateWalkAnimation() {

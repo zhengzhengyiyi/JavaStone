@@ -19,11 +19,15 @@ HostileMeleeGoal::HostileMeleeGoal(PassiveAnimalEntity& mob, double speed,
                                    float damage, double reach,
                                    int attackCooldownTicks, int effectId,
                                    int effectAmplifier,
-                                   int effectDurationTicks, double aggroRange)
+                                   int effectDurationTicks, double aggroRange,
+                                   bool provokedOnly,
+                                   std::function<bool(const AiContext&)>
+                                       targetGate)
     : mob_(mob), speed_(speed), damage_(damage), reach_(reach),
       cooldownTicks_(attackCooldownTicks), effectId_(effectId),
       effectAmplifier_(effectAmplifier),
-      effectDurationTicks_(effectDurationTicks), aggroRange_(aggroRange) {
+      effectDurationTicks_(effectDurationTicks), aggroRange_(aggroRange),
+      provokedOnly_(provokedOnly), targetGate_(std::move(targetGate)) {
     setControls({GoalControl::MOVE});
 }
 
@@ -36,20 +40,27 @@ bool HostileMeleeGoal::canStart() {
     const double dy = player->y - mob_.getY();
     const double dz = player->z - mob_.getZ();
     const double distSq = dx * dx + dy * dy + dz * dz;
+    // Java NeutralMob: unprovoked neutrals never initiate combat.
+    if (provokedOnly_ && mob_.getFleeTime() <= 0) return false;
     // Java MobEntity.targetSelector: hurt mobs aggro instantly even
-    // outside the normal follow range.
+    // outside the normal follow range. RevengeGoal has no day/water
+    // predicate, so provoked mobs bypass targetGate_ (DrownedEntity's
+    // method_7012 only gates natural FollowTargetGoal acquisition).
     if (mob_.getFleeTime() > 0) {
         provoked_ = true;
         return true;
     }
+    if (targetGate_ && !targetGate_(*context_)) return false;
     provoked_ = false;
     return distSq <= aggroRange_ * aggroRange_;
 }
 
 bool HostileMeleeGoal::shouldContinue() {
+    if (provokedOnly_ && mob_.getFleeTime() <= 0) return false;
     if (!context_ || !context_->nearestPlayer) return false;
     const auto player = context_->nearestPlayer();
     if (!player || !playerAttackable(context_)) return false;
+    if (!provoked_ && targetGate_ && !targetGate_(*context_)) return false;
     const double dx = player->x - mob_.getX();
     const double dz = player->z - mob_.getZ();
     // De-aggro leash: Java mobs drop the target past ~targetRange*1.5.

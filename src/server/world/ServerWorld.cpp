@@ -79,6 +79,10 @@ bool ServerWorld::collides(const Math::Box& box) {
     return chunkManager_->collides(box);
 }
 
+bool ServerWorld::collidesIfLoaded(const Math::Box& box) {
+    return chunkManager_->collidesIfLoaded(box);
+}
+
 std::optional<::network::WorldSnapshot> ServerWorld::createSnapshot() const {
     return chunkManager_->createSnapshot();
 }

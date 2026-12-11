@@ -35,6 +35,17 @@ bool FireballEntity::impact(const ai::AiContext& context,
     const float hitDamage =
         (getType() && getType()->identifier == "minecraft:dragon_fireball")
             ? DRAGON_HIT_DAMAGE : HIT_DAMAGE;
+    // Java onEntityHit damages any LivingEntity in range — animals take
+    // the hit too (the dragon routes through its phase brain).
+    if (context.animalInBox && context.damageAnimal) {
+        const Math::Box hitBox(x - 0.5, y - 0.5, z - 0.5,
+                               x + 0.5, y + 0.5, z + 0.5);
+        if (const std::int32_t target =
+                context.animalInBox(hitBox, getId());
+            target >= 0) {
+            context.damageAnimal(target, hitDamage, x, y, z);
+        }
+    }
     if (hurtPlayer && context.hurtPlayer)
         context.hurtPlayer(hitDamage, -1, x, z);
     if (onImpact) onImpact(x, y, z);
@@ -60,8 +71,10 @@ void FireballEntity::tickWithCollision(
     const Math::Box next(nx - halfWidth, ny, nz - halfWidth,
                          nx + halfWidth, ny + height, nz + halfWidth);
 
+    const bool animalHit = context.animalInBox &&
+        context.animalInBox(next, getId()) >= 0;
     if (ageTicks_ >= MAX_AGE_TICKS ||
-        (collides && collides(next)) ||
+        (collides && collides(next)) || animalHit ||
         (context.nearestPlayer && [&] {
             const auto player = context.nearestPlayer();
             if (!player) return false;

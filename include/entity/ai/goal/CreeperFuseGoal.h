@@ -6,11 +6,19 @@ namespace entity {
 class PassiveAnimalEntity;
 }
 
+namespace Math {
+struct Vec3d;
+}
+
 namespace entity::ai {
 
-// Java CreeperEntity.swellGoal + explode: chase the player; inside ~3
-// blocks start a 30-tick fuse (Java fuseTime 30), then explode with
-// power 3 and die. Leaving the blast radius mid-fuse defuses it.
+// Port of Java CreeperIgniteGoal + CreeperEntity fuse logic: the creeper
+// only ignites when the target is within 3 blocks and visible; while the
+// target stays within 7 blocks and in line of sight the fuse counts up
+// 0->30 (Java currentFuseTime += fuseSpeed). If the target escapes the
+// 7-block radius or breaks line of sight the fuse counts back down —
+// a missed target defuses the creeper instead of detonating it. At 30 it
+// explodes with power 3 and dies.
 class CreeperFuseGoal : public Goal {
 public:
     explicit CreeperFuseGoal(PassiveAnimalEntity& mob);
@@ -21,13 +29,16 @@ public:
     void stop() override;
     void tick() override;
 
-    // 0 = calm, otherwise ticks remaining until detonation (render swell).
+    // Java currentFuseTime: 0 = calm, counts up to 30 = detonation.
     int getFuseTime() const { return fuseTime_; }
     bool isIgnited() const { return fuseTime_ > 0; }
 
 private:
+    double distSqTo(const Math::Vec3d& player) const;
+
     PassiveAnimalEntity& mob_;
-    int fuseTime_ = -1;   // -1 = not fused; >=0 counts down to boom
+    int fuseSpeed_ = 0;  // Java FUSE_SPEED tracked data: -1 defuse, 0 idle, 1 burn
+    int fuseTime_ = 0;   // Java currentFuseTime: 0..30
 };
 
 } // namespace entity::ai

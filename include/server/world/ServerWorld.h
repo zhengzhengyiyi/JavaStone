@@ -96,6 +96,9 @@ public:
     void setChunkData(int chunkX, int chunkZ, std::vector<std::uint16_t> blocks,
                       std::vector<std::uint8_t> biomes);
     bool collides(const Math::Box& box);
+    // Collision query that never generates terrain (unloaded chunks are
+    // passable) — for simulation threads that must not stall on worldgen.
+    bool collidesIfLoaded(const Math::Box& box);
     // Server-side block raycast from a position along yaw/pitch, like
     // Java's RaycastContext used by item use (BucketItem). Fluids are
     // skipped unless sourceFluidsOnly, which then hits only still

@@ -12,6 +12,7 @@ void EntityPositionS2CPacket::read(PacketByteBuf& buf) {
     yaw = buf.readFloat();
     pitch = buf.readFloat();
     onGround = buf.readBoolean();
+    swell = buf.readFloat();
 }
 
 void EntityPositionS2CPacket::write(PacketByteBuf& buf) const {
@@ -23,6 +24,7 @@ void EntityPositionS2CPacket::write(PacketByteBuf& buf) const {
     buf.writeFloat(yaw);
     buf.writeFloat(pitch);
     buf.writeBoolean(onGround);
+    buf.writeFloat(swell);
 }
 
 } // namespace network::packet::s2c::play

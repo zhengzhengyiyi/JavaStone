@@ -3,6 +3,7 @@
 #include "entity/ai/goal/Goal.h"
 
 #include <cstdint>
+#include <functional>
 
 namespace entity {
 class PassiveAnimalEntity;
@@ -18,7 +19,10 @@ public:
     HostileMeleeGoal(PassiveAnimalEntity& mob, double speed, float damage,
                      double reach, int attackCooldownTicks,
                      int effectId = -1, int effectAmplifier = 0,
-                     int effectDurationTicks = 0, double aggroRange = 16.0);
+                     int effectDurationTicks = 0, double aggroRange = 16.0,
+                     bool provokedOnly = false,
+                     std::function<bool(const AiContext&)> targetGate =
+                         nullptr);
 
     bool canStart() override;
     bool shouldContinue() override;
@@ -36,6 +40,12 @@ private:
     int effectAmplifier_;
     int effectDurationTicks_;
     double aggroRange_;
+    // Java NeutralMob: only fights back while provoked (recently hurt).
+    bool provokedOnly_ = false;
+    // Optional extra targeting predicate (Java FollowTargetGoal's
+    // targetPredicate) — e.g. DrownedEntity.method_7012: only aggro at
+    // night or while the player touches water.
+    std::function<bool(const AiContext&)> targetGate_;
     int attackCooldown_ = 0;
     bool provoked_ = false;
 };

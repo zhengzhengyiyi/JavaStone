@@ -112,7 +112,12 @@ namespace {
 
 // Seed entries for the block registry — the fixed BlockId table. Runtime
 // entries (asset blockstates, state variants) are appended to registry().
-const std::vector<BlockDefinition> seedDefinitions = {
+// Function-local static: namespace-scope tables can be read before their
+// dynamic initializer runs when another TU's static initializer calls
+// Blocks::stateId() first (e.g. VanillaFeatures' config objects), which
+// would leave the registry permanently missing every seed block.
+const std::vector<BlockDefinition>& seedDefinitions() {
+    static const std::vector<BlockDefinition> defs = {
     {BlockId::AIR, "minecraft:air", false, false, false, false},
     {BlockId::BEDROCK, "minecraft:bedrock", true, false, false, false},
     {BlockId::STONE, "minecraft:stone", true, false, true, false},
@@ -223,7 +228,9 @@ const std::vector<BlockDefinition> seedDefinitions = {
     {BlockId::CHISELED_STONE_BRICKS, "minecraft:chiseled_stone_bricks", true, false, true, false},
     {BlockId::NETHER_BRICK_STAIRS, "minecraft:nether_brick_stairs", false, false, true, false},
     {BlockId::DRAGON_EGG, "minecraft:dragon_egg", true, false, false, false}
-};
+    };
+    return defs;
+}
 
 bool containsName(const std::string& name) {
     return Blocks::registry().contains(name);
@@ -237,7 +244,7 @@ util::Registry<BlockDefinition>& Blocks::registry() {
     static util::Registry<BlockDefinition> reg;
     static std::once_flag once;
     std::call_once(once, [&] {
-        for (const BlockDefinition& def : seedDefinitions)
+        for (const BlockDefinition& def : seedDefinitions())
             reg.registerObject(def.name, def);
     });
     return reg;
@@ -703,6 +710,17 @@ const std::vector<std::array<float, 6>>& Blocks::collisionShapes(std::uint16_t i
             shapes.push_back({0, 0, 0, 1, 0.8125f, 1});
             if (propOf(props, "eye") == "true")
                 shapes.push_back({0.25f, 0.8125f, 0.25f, 0.75f, 1, 0.75f});
+        } else if (shortName == "end_rod") {
+            // Java EndRodBlock: axis Y = 4px column box(6,0,6,10,16,10);
+            // axis X/Z = 16-long 4px bars centred on the other two axes.
+            const float lo = 6.0f / 16.0f, hi = 10.0f / 16.0f;
+            const std::string facing = propOf(props, "facing");
+            if (facing == "east" || facing == "west")
+                shapes.push_back({0.0f, lo, lo, 1.0f, hi, hi});
+            else if (facing == "north" || facing == "south")
+                shapes.push_back({lo, lo, 0.0f, hi, hi, 1.0f});
+            else
+                shapes.push_back({lo, 0.0f, lo, hi, 1.0f, hi});
         } else if (shortName == "grass_path" || shortName == "dirt_path" ||
                    shortName == "farmland") {
             // Java GrassPathBlock/FarmlandBlock.SHAPE = 15/16-tall slab;

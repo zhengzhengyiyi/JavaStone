@@ -215,6 +215,20 @@ void IntegratedServer::tickDroppedItems() {
         bool lingering;
     };
     std::vector<PotionSplash> potionSplashes;
+    // Thrown-item (snowball/egg/experience_bottle) impacts:
+    // {dim, x, y, z, kind, hitAnimalId} — hitAnimalId >= 0 means an
+    // entity was struck (Java HitResult.Type.ENTITY), -1 = block hit.
+    struct ThrownItemHit {
+        ::world::Dimension dimension;
+        double x, y, z;
+        std::string kind;
+        int hitAnimalId;
+    };
+    std::vector<ThrownItemHit> thrownItemHits;
+    // Still-flying thrown items for mid-air entity-hit detection —
+    // Java raycasts entities every tick; we proximity-test post-lock.
+    std::vector<std::pair<std::shared_ptr<entity::ItemEntity>,
+                          ::world::Dimension>> flyingThrownItems;
     bool inventoryChanged = false;
     auto queueItemUpdate = [&](entity::ItemEntity& item, ::world::Dimension dim) {
         // Resend the spawn packet so clients refresh count/position — the
@@ -313,6 +327,29 @@ void IntegratedServer::tickDroppedItems() {
                     it = droppedItems_.erase(it);
                     continue;
                 }
+                queueItemUpdate(item, it->dimension);
+                ++it;
+                continue;
+            }
+
+            // Thrown item (Java ThrownItemEntity: SnowballEntity,
+            // ThrownEggEntity, ThrownExperienceBottleEntity): same
+            // projectile flight as the pearl/potion. Block impact is
+            // recorded here; entity hits are proximity-tested after the
+            // lock (Java raycasts entities each tick).
+            if (item.isThrownItem()) {
+                if (item.tickThrownPearl(
+                        [itemWorld](const Math::Box& box) {
+                            return itemWorld && itemWorld->collides(box);
+                        })) {
+                    thrownItemHits.push_back({it->dimension,
+                        item.getX(), item.getY(), item.getZ(),
+                        item.getThrownItemKind(), -1});
+                    despawnIds.push_back(item.getId());
+                    it = droppedItems_.erase(it);
+                    continue;
+                }
+                flyingThrownItems.push_back({it->item, it->dimension});
                 queueItemUpdate(item, it->dimension);
                 ++it;
                 continue;
@@ -444,6 +481,88 @@ void IntegratedServer::tickDroppedItems() {
     for (const auto& splash : potionSplashes) {
         applyPotionSplash(splash.dimension, splash.x, splash.y, splash.z,
                           splash.potionType, splash.lingering);
+    }
+    // Thrown-item mid-air entity hits (Java projectile raycast
+    // approximation): proximity-test each still-flying item against
+    // animals and the player, then apply the impact and despawn it.
+    for (const auto& ft : flyingThrownItems) {
+        entity::ItemEntity& item = *ft.first;
+        const double ix = item.getX(), iy = item.getY(), iz = item.getZ();
+        int hitAnimalId = -1;
+        bool hitPlayer = false;
+        {
+            std::lock_guard<std::mutex> alock(animalsMutex_);
+            for (const auto& [aid, animal] : animals_) {
+                if (!animal || animal->isDead()) continue;
+                if (animal->getDimension() != ft.second) continue;
+                const double dx = animal->getX() - ix;
+                const double dz = animal->getZ() - iz;
+                const double ay = animal->getY();
+                if (dx * dx + dz * dz > 0.64) continue;
+                if (iy + 0.25 < ay - 0.2 || iy > ay + 1.9) continue;
+                hitAnimalId = aid;
+                break;
+            }
+        }
+        if (hitAnimalId < 0 && ft.second == playerDimension_) {
+            double px = 0.0, py = 0.0, pz = 0.0;
+            {
+                std::lock_guard<std::mutex> plock(playerStateMutex_);
+                px = playerX_; py = playerY_; pz = playerZ_;
+            }
+            const double dx = px - ix, dz = pz - iz;
+            if (dx * dx + dz * dz <= 0.64 &&
+                iy + 0.25 >= py - 0.2 && iy <= py + 1.9)
+                hitPlayer = true;
+        }
+        if (hitAnimalId < 0 && !hitPlayer) continue;
+        thrownItemHits.push_back({ft.second, ix, iy, iz,
+                                  item.getThrownItemKind(), hitAnimalId});
+        // Despawn the projectile (Java remove() on any onCollision).
+        {
+            std::lock_guard<std::mutex> ilock(droppedItemsMutex_);
+            for (auto it = droppedItems_.begin(); it != droppedItems_.end(); ++it) {
+                if (it->item->getId() == item.getId()) {
+                    despawnIds.push_back(item.getId());
+                    droppedItems_.erase(it);
+                    break;
+                }
+            }
+        }
+    }
+    // Apply thrown-item impacts (Java onCollision):
+    //  - experience_bottle: XP orbs on ANY collision.
+    //  - egg: 1/8 chicken spawn on ANY collision.
+    //  - snowball: damage only on ENTITY hits (3 vs blaze, else 0).
+    //  - egg entity hit: damage 0 — no health loss.
+    for (const auto& hit : thrownItemHits) {
+        static thread_local std::mt19937 rng(std::random_device{}());
+        if (hit.kind == "experience_bottle") {
+            std::uniform_int_distribution<int> d5(0, 4);
+            spawnExperienceOrbs(hit.x, hit.y, hit.z,
+                                3 + d5(rng) + d5(rng), hit.dimension);
+            continue;
+        }
+        if (hit.kind == "egg") {
+            std::uniform_int_distribution<int> d8(0, 7);
+            std::uniform_int_distribution<int> d32(0, 31);
+            if (d8(rng) == 0) {
+                const int chickens = d32(rng) == 0 ? 4 : 1;
+                for (int c = 0; c < chickens; ++c)
+                    spawnAnimalByType(hit.dimension, "minecraft:chicken",
+                                      hit.x, hit.y, hit.z);
+            }
+        }
+        if (hit.hitAnimalId < 0) continue; // block hit or player (dmg 0)
+        if (hit.kind != "snowball") continue;
+        std::lock_guard<std::mutex> alock(animalsMutex_);
+        const auto it = animals_.find(hit.hitAnimalId);
+        if (it == animals_.end() || !it->second || it->second->isDead())
+            continue;
+        const auto* type = it->second->getType();
+        const bool isBlaze = type &&
+            type->identifier == "minecraft:blaze";
+        it->second->damage(isBlaze ? 3.0f : 0.0f);
     }
     if (inventoryChanged) sendInventorySync();
     if (itemUpdates.empty() && despawnIds.empty()) return;

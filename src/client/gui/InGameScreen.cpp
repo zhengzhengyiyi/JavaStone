@@ -6,6 +6,7 @@
 #include "enchantment/Enchantment.h"
 #include "entity/EntityType.h"
 #include "entity/BoatEntity.h"
+#include "entity/HorseEntity.h"
 #include "entity/EndCrystalEntity.h"
 #include "entity/ItemFrameEntity.h"
 #include "server/command/LocateCommand.h"
@@ -25,6 +26,7 @@
 #include "client/gui/screen/ingame/CraftingScreen.h"
 #include "client/gui/screen/ingame/FurnaceScreen.h"
 #include "client/gui/screen/ingame/BrewingStandScreen.h"
+#include "client/gui/screen/ingame/HopperScreen.h"
 #include "client/gui/screen/ingame/MerchantScreen.h"
 #include "client/gui/screen/ingame/EnchantScreen.h"
 #include "client/gui/screen/ingame/BookEditScreen.h"
@@ -419,7 +421,8 @@ InGameScreen::InGameScreen(Render::Window& window,
     integratedClient_->getNetworkHandler()->setEntityPositionCallback([chunkLoadQueue](const auto& packet) {
         std::lock_guard<std::mutex> lock(chunkLoadQueue->mutex);
         chunkLoadQueue->entityPositionUpdates.push_back({packet.id, packet.x, packet.y, packet.z,
-                                                         packet.yaw, packet.pitch, packet.onGround});
+                                                         packet.yaw, packet.pitch, packet.onGround,
+                                                         packet.swell});
     });
     integratedClient_->getNetworkHandler()->setEntityVelocityCallback([chunkLoadQueue](const auto& packet) {
         std::lock_guard<std::mutex> lock(chunkLoadQueue->mutex);
@@ -1087,6 +1090,11 @@ void InGameScreen::tick() {
     constexpr int tickChunkRadius = 2;
     for (const auto& animal : passiveAnimals_) {
         if (!animal || animal->isDead()) continue;
+        // Java Entity.ticksExisted: +1 per client tick for every tracked
+        // animal — drives the End crystal's spin phase. Runs before the
+        // distance cull so far animals keep their phase; frozen while a
+        // pausing screen is open because tick() itself is skipped.
+        animal->tickAge();
         const int animalChunkX = static_cast<int>(std::floor(animal->getX() / 16.0));
         const int animalChunkZ = static_cast<int>(std::floor(animal->getZ() / 16.0));
         // Java ticks the ender dragon (a boss) regardless of distance —
@@ -1099,14 +1107,17 @@ void InGameScreen::tick() {
             (std::abs(animalChunkX - playerChunkX) > tickChunkRadius ||
              std::abs(animalChunkZ - playerChunkZ) > tickChunkRadius)) continue;
         const auto netIt = animalNetTargets_.find(animal->getId());
-        // The boat the local player rides is client-predicted like Java's
-        // ridden vehicle — inputs drive tickWithCollision and positions
-        // go out as VehicleMoveC2SPacket, so server tracker easing must
-        // not fight the prediction.
-        auto* riddenBoat =
-            (ridingVehicleId_ >= 0 && animal->getId() == ridingVehicleId_)
-                ? dynamic_cast<entity::BoatEntity*>(animal.get())
-                : nullptr;
+        // The vehicle the local player rides (boat or horse) is
+        // client-predicted like Java's ridden entity — inputs drive
+        // tickWithCollision and positions go out as VehicleMoveC2SPacket,
+        // so server tracker easing must not fight the prediction.
+        entity::BoatEntity* riddenBoat = nullptr;
+        entity::HorseEntity* riddenHorse = nullptr;
+        if (ridingVehicleId_ >= 0 && animal->getId() == ridingVehicleId_) {
+            riddenBoat = dynamic_cast<entity::BoatEntity*>(animal.get());
+            riddenHorse = dynamic_cast<entity::HorseEntity*>(animal.get());
+        }
+        const bool riddenVehicle = riddenBoat || riddenHorse;
         if (riddenBoat) {
             // Client-side the boat has no passenger list — register the
             // local player (id 1) so hasPassengers() unlocks paddle
@@ -1115,6 +1126,16 @@ void InGameScreen::tick() {
             riddenBoat->setInputs(player_.inputLeft(), player_.inputRight(),
                                   player_.inputForward(),
                                   player_.inputBackward());
+        } else if (riddenHorse) {
+            // Java ridden horse: strafe turns, forward/back gait, jump —
+            // same control channel the server reads from PlayerInput.
+            riddenHorse->addPassenger(1);
+            riddenHorse->setRiderInput(
+                (player_.inputRight() ? 1.0f : 0.0f) -
+                    (player_.inputLeft() ? 1.0f : 0.0f),
+                (player_.inputForward() ? 1.0f : 0.0f) -
+                    (player_.inputBackward() ? 1.0f : 0.0f),
+                player_.jumpDown());
         }
         // Server-owned entities (spawn packet seen, or any position update
         // received) are never simulated locally — like Java's remote
@@ -1123,7 +1144,7 @@ void InGameScreen::tick() {
         // as its updates go stale (>300ms), then snaps back on the next
         // update. Only debug-spawned animals the server never confirmed
         // keep local prediction.
-        const bool serverOwned = !riddenBoat &&
+        const bool serverOwned = !riddenVehicle &&
                                  (serverSpawnedAnimalIds_.count(animal->getId()) != 0 ||
                                   netIt != animalNetTargets_.end());
         bool usedNetWalkAnim = false;
@@ -1221,24 +1242,26 @@ void InGameScreen::tick() {
     // Java ClientPlayerEntity.sendMovementPackets: while riding a
     // vehicle the client sends VehicleMoveC2SPacket (vehicle transform)
     // + PlayerInputC2SPacket every tick instead of player movement.
+    entity::PassiveAnimalEntity* riddenVehicle = nullptr;
     entity::BoatEntity* riddenBoat = nullptr;
     if (ridingVehicleId_ >= 0) {
         for (const auto& animal : passiveAnimals_) {
             if (animal && animal->getId() == ridingVehicleId_) {
+                riddenVehicle = animal.get();
                 riddenBoat = dynamic_cast<entity::BoatEntity*>(animal.get());
                 break;
             }
         }
-        if (!riddenBoat) ridingVehicleId_ = -1; // boat despawned/lost
+        if (!riddenVehicle) ridingVehicleId_ = -1; // vehicle lost
     }
-    if (riddenBoat && integratedClient_) {
+    if (riddenVehicle && integratedClient_) {
         auto move = std::make_shared<
             ::network::packet::c2s::play::VehicleMoveC2SPacket>();
-        move->x = riddenBoat->getX();
-        move->y = riddenBoat->getY();
-        move->z = riddenBoat->getZ();
-        move->yaw = riddenBoat->getYaw();
-        move->pitch = riddenBoat->getPitch();
+        move->x = riddenVehicle->getX();
+        move->y = riddenVehicle->getY();
+        move->z = riddenVehicle->getZ();
+        move->yaw = riddenVehicle->getYaw();
+        move->pitch = riddenVehicle->getPitch();
         integratedClient_->getNetworkHandler()->sendPacket(move);
         // Java sends the rider's input state every tick while mounted —
         // the server uses sneaking for dismount.
@@ -1253,25 +1276,34 @@ void InGameScreen::tick() {
         integratedClient_->getNetworkHandler()->sendPacket(input);
         // BoatPaddleStateC2SPacket on change (Java LEFT/RIGHT_PADDLE_MOVING
         // tracked data): both paddles bite while paddling forward/back or
-        // turning; a turn paddles only the side being pulled.
-        const bool fwd = player_.inputForward() || player_.inputBackward();
-        const bool leftPaddle = fwd || player_.inputLeft();
-        const bool rightPaddle = fwd || player_.inputRight();
-        if (leftPaddle != lastBoatPaddleLeft_ ||
-            rightPaddle != lastBoatPaddleRight_) {
-            auto paddle = std::make_shared<
-                ::network::packet::c2s::play::BoatPaddleStateC2SPacket>();
-            paddle->leftPaddling = leftPaddle;
-            paddle->rightPaddling = rightPaddle;
-            integratedClient_->getNetworkHandler()->sendPacket(paddle);
-            lastBoatPaddleLeft_ = leftPaddle;
-            lastBoatPaddleRight_ = rightPaddle;
+        // turning; a turn paddles only the side being pulled. Boats only —
+        // horses read PlayerInputC2SPacket instead.
+        if (riddenBoat) {
+            const bool fwd = player_.inputForward() || player_.inputBackward();
+            const bool leftPaddle = fwd || player_.inputLeft();
+            const bool rightPaddle = fwd || player_.inputRight();
+            if (leftPaddle != lastBoatPaddleLeft_ ||
+                rightPaddle != lastBoatPaddleRight_) {
+                auto paddle = std::make_shared<
+                    ::network::packet::c2s::play::BoatPaddleStateC2SPacket>();
+                paddle->leftPaddling = leftPaddle;
+                paddle->rightPaddling = rightPaddle;
+                integratedClient_->getNetworkHandler()->sendPacket(paddle);
+                lastBoatPaddleLeft_ = leftPaddle;
+                lastBoatPaddleRight_ = rightPaddle;
+            }
         }
         // Java: the rider's position IS the vehicle seat — keep the
         // local player (camera, chunk streaming, vitals) glued to it
         // and drop accumulated walk velocity.
         double seatX = 0.0, seatY = 0.0, seatZ = 0.0;
-        riddenBoat->getSeatPosition(seatX, seatY, seatZ);
+        if (auto* boat = dynamic_cast<entity::BoatEntity*>(riddenVehicle))
+            boat->getSeatPosition(seatX, seatY, seatZ);
+        else if (auto* horse =
+                     dynamic_cast<entity::HorseEntity*>(riddenVehicle))
+            horse->getSeatPosition(seatX, seatY, seatZ);
+        else { seatX = riddenVehicle->getX(); seatY = riddenVehicle->getY();
+               seatZ = riddenVehicle->getZ(); }
         player_.setPosition(seatX, seatY, seatZ);
         player_.resetVelocity();
     } else {
@@ -1660,6 +1692,7 @@ void InGameScreen::applyEntityPositionUpdates() {
         if (dx * dx + dy * dy + dz * dz > 64.0) {
             (*animal)->setPosition(update.x, update.y, update.z, update.yaw, update.pitch);
         }
+        (*animal)->setSwellProgress(update.swell);
     }
     // Drop targets for animals that left the world.
     for (auto it = animalNetTargets_.begin(); it != animalNetTargets_.end();) {
@@ -1937,6 +1970,21 @@ void InGameScreen::applyEntitySpawnUpdates() {
             boat->setRotation(static_cast<float>(update.yaw) * (360.0f / 256.0f),
                               static_cast<float>(update.pitch) * (360.0f / 256.0f));
             animal = std::move(boat);
+        } else if (typeDef &&
+                   (typeDef->identifier == "minecraft:horse" ||
+                    typeDef->identifier == "minecraft:donkey" ||
+                    typeDef->identifier == "minecraft:mule" ||
+                    typeDef->identifier == "minecraft:llama" ||
+                    typeDef->identifier == "minecraft:trader_llama" ||
+                    typeDef->identifier == "minecraft:skeleton_horse" ||
+                    typeDef->identifier == "minecraft:zombie_horse")) {
+            // Java HorseEntity family — rideable; the variant string
+            // carries colour/markings/saddle/armor to the renderer.
+            auto horse = std::make_shared<entity::HorseEntity>(
+                update.kind, update.entityId, update.x, update.y, update.z);
+            horse->setRotation(static_cast<float>(update.yaw) * (360.0f / 256.0f),
+                               static_cast<float>(update.pitch) * (360.0f / 256.0f));
+            animal = std::move(horse);
         } else {
             animal = std::make_shared<entity::PassiveAnimalEntity>(
                 update.kind, update.entityId, update.x, update.y, update.z);
@@ -1948,9 +1996,15 @@ void InGameScreen::applyEntitySpawnUpdates() {
             variantIt != pendingEntityVariants_.end()) {
             animal->setVariant(variantIt->second);
             // Slime/magma_cube variant is the mob size ("1".."4");
-            // setMobSize ignores it for every other type.
-            try { animal->setMobSize(std::stoi(variantIt->second)); }
-            catch (...) {}
+            // setMobSize ignores it for every other type. Guarded to
+            // those types — a horse variant ("3/2/1/0") would otherwise
+            // parse as size 3 and triple the model.
+            if (const auto* vt = animal->getType();
+                vt && (vt->identifier == "minecraft:slime" ||
+                       vt->identifier == "minecraft:magma_cube")) {
+                try { animal->setMobSize(std::stoi(variantIt->second)); }
+                catch (...) {}
+            }
             pendingEntityVariants_.erase(variantIt);
         }
         // Boat wood type drives the hull texture (renderer reads
@@ -1959,6 +2013,8 @@ void InGameScreen::applyEntitySpawnUpdates() {
             if (!animal->getVariant().empty())
                 boat->setBoatType(animal->getVariant());
         }
+        if (auto* horse = dynamic_cast<entity::HorseEntity*>(animal.get()))
+            horse->parseVariantFields();
         passiveAnimals_.push_back(std::move(animal));
     }
     // Once the server's spawn stream is flowing, any locally-predicted animal
@@ -1985,11 +2041,18 @@ void InGameScreen::applyEntityVariantUpdates() {
             });
         if (animal != passiveAnimals_.end()) {
             (*animal)->setVariant(update.variant);
-            try { (*animal)->setMobSize(std::stoi(update.variant)); }
-            catch (...) {}
+            if (const auto* vt = (*animal)->getType();
+                vt && (vt->identifier == "minecraft:slime" ||
+                       vt->identifier == "minecraft:magma_cube")) {
+                try { (*animal)->setMobSize(std::stoi(update.variant)); }
+                catch (...) {}
+            }
             if (auto* boat =
                     dynamic_cast<entity::BoatEntity*>((*animal).get()))
                 boat->setBoatType(update.variant);
+            if (auto* horse =
+                    dynamic_cast<entity::HorseEntity*>((*animal).get()))
+                horse->parseVariantFields();
         } else {
             // Spawn packet hasn't been applied yet — hold the variant so
             // the skin is right from the first rendered frame.
@@ -2691,6 +2754,7 @@ void InGameScreen::openChestScreen(const ChunkLoadQueue::OpenChestUpdate& update
         furnaceScreen_.reset();
         anvilScreen_.reset();
         brewingScreen_.reset();
+        hopperScreen_.reset();
         containerScreen_.reset();
         containerSyncId_ = -1;
         openScreen_(self);
@@ -2778,6 +2842,21 @@ void InGameScreen::openChestScreen(const ChunkLoadQueue::OpenChestUpdate& update
                 [](int, const inventory::ItemStack&) {}, onClose,
                 onSlotClick, onDropStack);
             brewingScreen_ = screen;
+            containerScreen_ = screen;
+            openScreen_(screen);
+            return;
+        }
+        // Java Registry.CONTAINER hopper (id 15): 5 slots in one row.
+        if (update.containerType == 15) {
+            Client::Gui::Screens::InGame::HopperScreen::HopperItems items(5);
+            for (int i = 0; i < 5 && i < static_cast<int>(update.items.size()); ++i)
+                items[static_cast<std::size_t>(i)] = update.items[i];
+            auto screen = std::make_shared<Client::Gui::Screens::InGame::HopperScreen>(
+                update.title.empty() ? "Hopper" : update.title,
+                playerInventory_, std::move(items),
+                [](int, const inventory::ItemStack&) {}, onClose,
+                onSlotClick, onDropStack);
+            hopperScreen_ = screen;
             containerScreen_ = screen;
             openScreen_(screen);
             return;
@@ -2917,6 +2996,44 @@ void InGameScreen::openChestScreen(const ChunkLoadQueue::OpenChestUpdate& update
             Client::Gui::Screens::InGame::AbstractInventoryScreen::SlotClickCallback(),
             onDropStack);
         brewingScreen_ = screen;
+        containerScreen_ = screen;
+        openScreen_(screen);
+        return;
+    }
+
+    // Private protocol hopper (Registry.CONTAINER id 15): 5 container
+    // slots write via SetChestSlot; storage window 5-31 and hotbar
+    // 32-40 map to unified player indices like the furnace.
+    if (update.containerType == 15) {
+        containerSyncId_ = update.syncId;
+        Client::Gui::Screens::InGame::HopperScreen::HopperItems items(5);
+        for (int i = 0; i < 5 && i < static_cast<int>(update.items.size()); ++i)
+            items[static_cast<std::size_t>(i)] = update.items[i];
+        auto onHopperSlotChanged = [this](int slot, const inventory::ItemStack& stack) {
+            if (slot < 5) {
+                auto packet = std::make_shared<
+                    network::packet::c2s::play::SetChestSlotC2SPacket>();
+                packet->slot = slot;
+                packet->stack = stack;
+                if (integratedClient_)
+                    integratedClient_->getNetworkHandler()->sendPacket(packet);
+                return;
+            }
+            const int unified = slot < 32 ? 9 + (slot - 5) : slot - 32;
+            auto packet = std::make_shared<
+                network::packet::c2s::play::SetInventorySlotC2SPacket>();
+            packet->slot = unified;
+            packet->stack = stack;
+            if (integratedClient_)
+                integratedClient_->getNetworkHandler()->sendPacket(packet);
+        };
+        auto screen = std::make_shared<Client::Gui::Screens::InGame::HopperScreen>(
+            update.title.empty() ? "Hopper" : update.title,
+            playerInventory_, std::move(items),
+            onHopperSlotChanged, onClose,
+            Client::Gui::Screens::InGame::AbstractInventoryScreen::SlotClickCallback(),
+            onDropStack);
+        hopperScreen_ = screen;
         containerScreen_ = screen;
         openScreen_(screen);
         return;
@@ -3663,7 +3780,7 @@ void InGameScreen::renderWorld() {
         renderEnv.env.nightVision = nightVisionStrength_;
         renderEnv.dynamicLighting = gameOptions_.dynamicLighting;
         renderEnv.smoothLighting = gameOptions_.smoothLighting;
-        renderEnv.skyTimeEffects = gameOptions_.skyTimeEffects;
+        renderEnv.env.weatherEffects = gameOptions_.skyTimeEffects;
         fx_.updateExplosionParticles(gameRenderer_.get());
         {
             const auto* death = fx_.dragonDeath();

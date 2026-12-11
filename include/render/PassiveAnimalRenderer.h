@@ -5,6 +5,7 @@
 #include <memory>
 #include <string>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 #include "util/math/Box.h"
@@ -73,6 +74,14 @@ private:
     void renderArrow(const entity::PassiveAnimalEntity& arrow,
                      const std::array<float, 16>& viewProjection,
                      double cameraX, double cameraY, double cameraZ);
+    // Java mob equipment (skeleton bow, pillager crossbow): one textured
+    // quad per entity at the right hand, drawn like renderArrow's FX
+    // quads through fxVertices_/dragonVertexBuffer_.
+    void renderHeldWeapons(
+        const std::vector<std::pair<const entity::PassiveAnimalEntity*,
+                                    const char*>>& weapons,
+        const std::array<float, 16>& viewProjection,
+        double cameraX, double cameraY, double cameraZ);
     // Java EntityRenderDispatcher.renderFire: flame billboards around
     // every burning entity, animated strip fire_0.png.
     void renderEntityFire(

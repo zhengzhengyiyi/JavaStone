@@ -73,6 +73,13 @@ public:
     // Java ItemStack.hasGlint / renderGlint: scrolling sparkle overlay for
     // enchanted stacks. Draws over the [x,y,size] item rect.
     static void drawItemGlint(const DrawContext& context, int x, int y, int size);
+    // Java ItemRenderer.renderGuiItemOverlay durability bar: 13x2 strip at
+    // the item's bottom edge, black background with a green->red fill
+    // scaled by remaining durability. No-op for undamaged/non-damageable
+    // stacks. Draws over the [x,y,size] item rect (16px design space).
+    static void drawItemDurabilityBar(const DrawContext& context,
+                                      const inventory::ItemStack& stack,
+                                      int x, int y, int size);
     static bool stackHasGlint(const inventory::ItemStack& stack);
     static std::string itemName(int itemId);
     // Java ItemStack.getTooltip lines: item name, enchant names (gray, red

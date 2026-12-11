@@ -11,7 +11,8 @@ public:
     static std::pair<int, int> getSpacedStartChunk(std::int64_t worldSeed,
                                                    int chunkX, int chunkZ,
                                                    int spacing, int separation,
-                                                   int seedModifier);
+                                                   int seedModifier,
+                                                   bool averagePairs = false);
 };
 
 } // namespace world::structure

@@ -1,7 +1,9 @@
 #include "world/LootTables.h"
 
+#include "enchantment/Enchantment.h"
 #include "inventory/ItemRegistry.h"
 #include "util/text/JsonValue.h"
+#include "world/RecipeManager.h"
 
 #include <fstream>
 #include <random>
@@ -105,10 +107,172 @@ int itemIdForName(const std::string& name) {
     return -1;
 }
 
-void rollEntry(const Texts::JsonValue& entry, std::vector<LootDrop>& out) {
+// Java LootCondition evaluation for the condition types the datapack
+// actually uses. Conditions we cannot observe (block_state_property,
+// entity_properties, location_check, damage_source_properties) evaluate
+// false — matching "no silk touch / no special-state drops" survival
+// behaviour; everything else falls through to false as well.
+bool singleConditionPass(const Texts::JsonValue& cond,
+                         const LootContext& ctx) {
+    if (!cond.isObject() || !cond.contains("condition") ||
+        !cond.at("condition").isString())
+        return true;
+    const std::string type = shortType(cond.at("condition").asString());
+    if (type == "survives_explosion") return !ctx.explosion;
+    if (type == "killed_by_player") return ctx.killedByPlayer;
+    if (type == "random_chance") {
+        const double p = cond.contains("chance") && cond.at("chance").isNumber()
+                             ? cond.at("chance").asNumber()
+                             : 0.0;
+        return std::uniform_real_distribution<double>(0.0, 1.0)(g_rng) < p;
+    }
+    if (type == "random_chance_with_looting") {
+        const double p =
+            (cond.contains("chance") && cond.at("chance").isNumber()
+                 ? cond.at("chance").asNumber()
+                 : 0.0) +
+            ctx.lootingLevel * 0.01;
+        return std::uniform_real_distribution<double>(0.0, 1.0)(g_rng) < p;
+    }
+    if (type == "table_bonus") return ctx.lootingLevel > 0;
+    if (type == "inverted") {
+        // Java InvertedLootCondition wraps a single term.
+        if (cond.contains("term"))
+            return !singleConditionPass(cond.at("term"), ctx);
+        return false;
+    }
+    if (type == "alternative" || type == "all_of") {
+        if (!cond.contains("terms") || !cond.at("terms").isArray())
+            return type == "all_of";
+        if (type == "alternative") {
+            for (const auto& term : cond.at("terms").asArray())
+                if (singleConditionPass(term, ctx)) return true;
+            return false;
+        }
+        for (const auto& term : cond.at("terms").asArray())
+            if (!singleConditionPass(term, ctx)) return false;
+        return true;
+    }
+    if (type == "match_tool") {
+        // Java MatchToolLootCondition: item name + enchantments +
+        // damage/count predicates. We check item and enchantments;
+        // damage/count predicates are ignored (approximation).
+        if (!cond.contains("predicate") || !cond.at("predicate").isObject())
+            return true;
+        const auto& pred = cond.at("predicate");
+        if (pred.contains("item") && pred.at("item").isString()) {
+            const int want = itemIdForName(pred.at("item").asString());
+            if (want < 0 || ctx.tool.item != want) return false;
+        }
+        if (pred.contains("enchantments") &&
+            pred.at("enchantments").isArray()) {
+            for (const auto& ench : pred.at("enchantments").asArray()) {
+                if (!ench.isObject() || !ench.contains("enchantment") ||
+                    !ench.at("enchantment").isString())
+                    continue;
+                const int enchId = enchantment::idForName(
+                    shortType(ench.at("enchantment").asString()));
+                if (enchId < 0) return false;
+                int minLevel = 1;
+                if (ench.contains("levels") && ench.at("levels").isObject() &&
+                    ench.at("levels").contains("min") &&
+                    ench.at("levels").at("min").isNumber())
+                    minLevel =
+                        static_cast<int>(ench.at("levels").at("min").asNumber());
+                if (enchantment::effectiveLevel(ctx.tool, enchId) < minLevel)
+                    return false;
+            }
+        }
+        return true;
+    }
+    // block_state_property / entity_properties / location_check /
+    // damage_source_properties and anything unknown: false.
+    return false;
+}
+
+bool conditionsPass(const Texts::JsonValue& holder,
+                    const LootContext& ctx) {
+    if (!holder.isObject() || !holder.contains("conditions") ||
+        !holder.at("conditions").isArray())
+        return true;
+    for (const auto& cond : holder.at("conditions").asArray())
+        if (!singleConditionPass(cond, ctx)) return false;
+    return true;
+}
+
+// Java LootFunction application for the function types expressible as
+// {itemId, count} drops. NBT/name/lore/enchant/contents functions are
+// skipped — LootDrop cannot carry that data.
+void applyFunctions(const Texts::JsonValue& holder,
+                    int& count, const LootContext& ctx) {
+    if (!holder.isObject() || !holder.contains("functions") ||
+        !holder.at("functions").isArray())
+        return;
+    for (const auto& fn : holder.at("functions").asArray()) {
+        if (!fn.isObject() || !fn.contains("function") ||
+            !fn.at("function").isString())
+            continue;
+        const std::string ftype =
+            shortType(fn.at("function").asString());
+        if ((ftype == "set_count" || ftype == "set_count_uniform") &&
+            fn.contains("count")) {
+            count = rollCount(fn.at("count"), count);
+        } else if (ftype == "limit_count" && fn.contains("limit") &&
+                   fn.at("limit").isNumber()) {
+            count = std::min(count,
+                             static_cast<int>(fn.at("limit").asNumber()));
+        } else if (ftype == "explosion_decay") {
+            // Java ExplosionDecayLootFunction: gated by its own
+            // condition (usually inverted survives_explosion) and scales
+            // the count by the blast power.
+            if (!fn.contains("condition") ||
+                conditionsPass(fn, ctx)) {
+                count = static_cast<int>(
+                    count * std::max(0.0f, 1.0f - 0.5f * ctx.explosionPower));
+            }
+        } else if (ftype == "looting_enchant" || ftype == "apply_bonus") {
+            // Java adds lootingLevel * random(0..2) per bonus level;
+            // callers that already apply looting outside the table leave
+            // ctx.lootingLevel at 0, so this is a no-op for them.
+            if (ctx.lootingLevel > 0) {
+                std::uniform_int_distribution<int> bonus(0, 2);
+                count += ctx.lootingLevel * bonus(g_rng);
+            }
+        }
+        // copy_name/copy_nbt/set_nbt/set_lore/set_name/set_contents/
+        // set_stew_effect/set_damage/enchant_*/exploration_map/
+        // furnace_smelt: need ItemStack fields LootDrop lacks.
+    }
+}
+
+void rollEntry(const Texts::JsonValue& entry, std::vector<LootDrop>& out,
+               const LootContext& ctx) {
     if (!entry.isObject() || !entry.contains("type") || !entry.at("type").isString())
         return;
+    if (!conditionsPass(entry, ctx)) return;
     const std::string type = shortType(entry.at("type").asString());
+
+    // Java GroupEntry: every child generates once.
+    if (type == "group" && entry.contains("children") &&
+        entry.at("children").isArray()) {
+        for (const auto& child : entry.at("children").asArray())
+            rollEntry(child, out, ctx);
+        return;
+    }
+    // Java SequenceEntry: the first child that produces drops wins.
+    if (type == "sequence" && entry.contains("children") &&
+        entry.at("children").isArray()) {
+        for (const auto& child : entry.at("children").asArray()) {
+            const std::size_t before = out.size();
+            rollEntry(child, out, ctx);
+            if (out.size() != before) return;
+        }
+        return;
+    }
+    // Java DynamicEntry: contents/name/instrument depend on the loot
+    // context (shulker contents, written-book title, note-block
+    // instrument) — unrepresentable in {itemId,count} drops.
+    if (type == "dynamic") return;
 
     if (type == "alternatives" && entry.contains("children") &&
         entry.at("children").isArray()) {
@@ -126,17 +290,45 @@ void rollEntry(const Texts::JsonValue& entry, std::vector<LootDrop>& out) {
                             child.at("weight").isNumber()
                         ? child.at("weight").asNumber()
                         : 1.0;
-            if (pick <= 0.0) { rollEntry(child, out); return; }
+            if (pick <= 0.0) { rollEntry(child, out, ctx); return; }
         }
-        if (!children.empty()) rollEntry(children.back(), out);
+        if (!children.empty()) rollEntry(children.back(), out, ctx);
         return;
     }
 
-    if ((type == "loot_table" || type == "tag") && entry.contains("name") &&
+    if (type == "loot_table" && entry.contains("name") &&
         entry.at("name").isString()) {
         std::string name = entry.at("name").asString();
         if (name.rfind("minecraft:", 0) == 0) name = name.substr(10);
-        auto nested = LootTables::roll(name);
+        auto nested = LootTables::roll(name, ctx);
+        out.insert(out.end(), nested.begin(), nested.end());
+        return;
+    }
+
+    // Java TagEntry: expands an item tag into one entry per member
+    // (e.g. creeper -> music_discs). Falls back to a same-named loot
+    // table when the tag has no members.
+    if (type == "tag" && entry.contains("name") &&
+        entry.at("name").isString()) {
+        std::string name = entry.at("name").asString();
+        const auto& members = RecipeManager::itemTagMembers(name);
+        if (!members.empty()) {
+            int count = entry.contains("count")
+                            ? rollCount(entry.at("count"), 1)
+                            : 1;
+            applyFunctions(entry, count, ctx);
+            for (const int memberId : members) {
+                const int maxCount =
+                    inventory::ItemRegistry::byId(memberId)
+                        ? inventory::ItemRegistry::byId(memberId)->maxCount
+                        : 64;
+                const int clamped = std::clamp(count, 0, maxCount);
+                if (clamped > 0) out.push_back({memberId, clamped});
+            }
+            return;
+        }
+        if (name.rfind("minecraft:", 0) == 0) name = name.substr(10);
+        auto nested = LootTables::roll(name, ctx);
         out.insert(out.end(), nested.begin(), nested.end());
         return;
     }
@@ -150,24 +342,15 @@ void rollEntry(const Texts::JsonValue& entry, std::vector<LootDrop>& out) {
                              : 64;
 
     int count = entry.contains("count") ? rollCount(entry.at("count"), 1) : 1;
-    if (entry.contains("functions") && entry.at("functions").isArray()) {
-        for (const auto& fn : entry.at("functions").asArray()) {
-            if (!fn.isObject() || !fn.contains("function") ||
-                !fn.at("function").isString())
-                continue;
-            const std::string ftype =
-                shortType(fn.at("function").asString());
-            if ((ftype == "set_count" || ftype == "set_count_uniform") &&
-                fn.contains("count"))
-                count = rollCount(fn.at("count"), count);
-        }
-    }
+    applyFunctions(entry, count, ctx);
     count = std::clamp(count, 0, maxCount);
     if (count > 0) out.push_back({itemId, count});
 }
 
-void rollEntries(const Texts::JsonValue& pool, std::vector<LootDrop>& out) {
+void rollEntries(const Texts::JsonValue& pool, std::vector<LootDrop>& out,
+                 const LootContext& ctx) {
     if (!pool.contains("entries") || !pool.at("entries").isArray()) return;
+    if (!conditionsPass(pool, ctx)) return;
     const auto& entries = pool.at("entries").asArray();
 
     double totalWeight = 0.0;
@@ -188,7 +371,7 @@ void rollEntries(const Texts::JsonValue& pool, std::vector<LootDrop>& out) {
                             entry.at("weight").isNumber()
                         ? entry.at("weight").asNumber()
                         : 1.0;
-            if (pick <= 0.0) { rollEntry(entry, out); break; }
+            if (pick <= 0.0) { rollEntry(entry, out, ctx); break; }
         }
     }
 }
@@ -200,7 +383,8 @@ void LootTables::initialize(const std::filesystem::path& assetRoot) {
     loadTables();
 }
 
-std::vector<LootDrop> LootTables::roll(const std::string& tableName) {
+std::vector<LootDrop> LootTables::roll(const std::string& tableName,
+                                    const LootContext& ctx) {
     loadTables();
     // Table keys are stored un-namespaced ("chests/..."); NBT LootTable
     // strings carry the "minecraft:" prefix.
@@ -213,20 +397,22 @@ std::vector<LootDrop> LootTables::roll(const std::string& tableName) {
     if (!it->second.contains("pools") || !it->second.at("pools").isArray()) return drops;
     for (const auto& pool : it->second.at("pools").asArray()) {
         if (!pool.isObject()) continue;
-        rollEntries(pool, drops);
+        rollEntries(pool, drops, ctx);
     }
     return drops;
 }
 
-std::vector<LootDrop> LootTables::rollForBlock(const std::string& blockName) {
+std::vector<LootDrop> LootTables::rollForBlock(
+    const std::string& blockName, const LootContext& ctx) {
     // blockName may be "minecraft:stone" or "stone".
     std::string shortName = blockName.substr(blockName.find(':') + 1);
-    return roll("blocks/" + shortName);
+    return roll("blocks/" + shortName, ctx);
 }
 
-std::vector<LootDrop> LootTables::rollForEntity(const std::string& entityName) {
+std::vector<LootDrop> LootTables::rollForEntity(
+    const std::string& entityName, const LootContext& ctx) {
     std::string shortName = entityName.substr(entityName.find(':') + 1);
-    return roll("entities/" + shortName);
+    return roll("entities/" + shortName, ctx);
 }
 
 bool LootTables::hasTable(const std::string& tableName) {

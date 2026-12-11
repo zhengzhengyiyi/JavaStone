@@ -2135,12 +2135,8 @@ void BlockRenderer::render(std::shared_ptr<const network::WorldSnapshot> worldSn
     skyProgram_->use();
     constexpr float pi = 3.14159265358979323846f;
     skyProgram_->setUniform("cameraPitch", cameraPitch * pi / 180.0f);
-    if (renderEnv.skyTimeEffects) {
-        const auto tint = renderEnv.env.skyTint();
-        skyProgram_->setUniform3("skyTint", tint[0], tint[1], tint[2]);
-    } else {
-        skyProgram_->setUniform3("skyTint", 1.0f, 1.0f, 1.0f);
-    }
+    const auto tint = renderEnv.env.skyTint();
+    skyProgram_->setUniform3("skyTint", tint[0], tint[1], tint[2]);
     glBindVertexArray(vertexArray_);
     glDrawArrays(GL_TRIANGLES, 0, 3);
     glBindVertexArray(0);
@@ -2154,8 +2150,7 @@ void BlockRenderer::render(std::shared_ptr<const network::WorldSnapshot> worldSn
     program_->setUniform3("camPosHi", camOffset.hi[0], camOffset.hi[1], camOffset.hi[2]);
     program_->setUniform3("camPosLo", camOffset.lo[0], camOffset.lo[1], camOffset.lo[2]);
     program_->setUniform("useLighting", renderEnv.dynamicLighting ? 1.0f : 0.0f);
-    program_->setUniform("skyAmbient",
-        renderEnv.skyTimeEffects ? renderEnv.env.skyAmbient() : 1.0f);
+    program_->setUniform("skyAmbient", renderEnv.env.skyAmbient());
     glActiveTexture(GL_TEXTURE0);
     // Every chunk batch samples the block atlas — bind it once for the whole
     // frame instead of once per material per chunk.

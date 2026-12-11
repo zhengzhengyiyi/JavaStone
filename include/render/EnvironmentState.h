@@ -17,6 +17,9 @@ struct EnvironmentState {
     // ambient is raised to at least this value, like Java's lightmap
     // boost while NIGHT_VISION is active.
     float nightVision = 0.0f;
+    // "Sky Time & Weather" option: the day/night cycle always renders;
+    // only the rain/thunder contribution is gated by this flag.
+    bool weatherEffects = true;
 
     // 0..1 daylight factor: 1 at noon, ~0 at midnight, 0.5 at dawn/dusk.
     // Mirrors the shape of Java's sky-angle brightness curve.
@@ -35,7 +38,8 @@ struct EnvironmentState {
         else if (dimension == 2) ambient = 0.06f;  // End: near dark
         else {
             ambient = 0.10f + 0.90f * daylight();
-            ambient *= 1.0f - 0.45f * rainLevel - 0.25f * thunderLevel;
+            if (weatherEffects)
+                ambient *= 1.0f - 0.45f * rainLevel - 0.25f * thunderLevel;
         }
         // Night vision raises the ambient floor in every dimension.
         ambient = std::max(ambient, nightVision);
@@ -54,12 +58,14 @@ struct EnvironmentState {
         float r = 0.05f + 0.95f * light;
         float g = 0.07f + 0.93f * light;
         float b = 0.16f + 0.84f * light;
-        // Overcast grey pull + thunder darkening.
-        const float grey = rainLevel * 0.65f;
+        // Overcast grey pull + thunder darkening (weather-gated).
+        const float rain = weatherEffects ? rainLevel : 0.0f;
+        const float thunder = weatherEffects ? thunderLevel : 0.0f;
+        const float grey = rain * 0.65f;
         r = r * (1.0f - grey) + 0.62f * grey;
         g = g * (1.0f - grey) + 0.68f * grey;
         b = b * (1.0f - grey) + 0.75f * grey;
-        const float dim = 1.0f - 0.30f * thunderLevel;
+        const float dim = 1.0f - 0.30f * thunder;
         return {r * dim, g * dim, b * dim};
     }
 };
@@ -69,7 +75,6 @@ struct RenderEnvironment {
     EnvironmentState env;
     bool dynamicLighting = true;  // block/sky light shading (shadows)
     bool smoothLighting = true;   // per-vertex gradients vs flat per-face
-    bool skyTimeEffects = true;   // sky colour + ambient follow time/weather
 };
 
 } // namespace Render

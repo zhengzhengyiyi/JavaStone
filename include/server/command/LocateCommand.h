@@ -14,6 +14,12 @@ class PlayerEntity;
 
 namespace server::command {
 
+struct CommandResult {
+    bool success = false;
+    std::string message;
+    int gameModeId = -1;
+};
+
 struct CommandSource {
     std::int64_t worldSeed = 0;
     int x = 0;
@@ -91,12 +97,68 @@ struct CommandSource {
     // /spawnpoint — moves the world respawn point. Null on the client
     // suggestion path.
     std::function<void(int x, int y, int z)> setSpawnPoint;
-};
-
-struct CommandResult {
-    bool success = false;
-    std::string message;
-    int gameModeId = -1;
+    // /clone <begin> <end> <destination> [replace|masked|filtered <block>]
+    // [force|move|normal] — copies a block region. filterMode: 0=replace
+    // (every source block), 1=masked (non-air source only), 2=filtered
+    // (source state equals filterSpec). overlapMode: 0=normal (overlap
+    // fails), 1=force, 2=move (source cleared to air after copying).
+    // Returns the full command result (success message or error). Null
+    // on the client suggestion path.
+    std::function<CommandResult(int x1, int y1, int z1, int x2, int y2,
+                                int z2, int destX, int destY, int destZ,
+                                int filterMode, const std::string& filterSpec,
+                                int overlapMode)> cloneBlocks;
+    // /spreadplayers <cx> <cz> <spreadDistance> <maxRange> [under
+    // <maxHeight>] <respectTeams> <targets> — scatters matching entities
+    // around a center (Java SpreadPlayersCommand pile relaxation). Returns
+    // the full command result. Null on the client suggestion path.
+    std::function<CommandResult(double centerX, double centerZ,
+                                float spreadDistance, float maxRange,
+                                int maxHeight, bool respectTeams,
+                                const std::string& targets)> spreadPlayers;
+    // /replaceitem block <pos> container.<slot> <item> [count] — writes
+    // into a chest/trapped_chest inventory. Returns the command result.
+    // Null on the client suggestion path.
+    std::function<CommandResult(int x, int y, int z, int slot,
+                                int itemId, int count)> replaceBlockItem;
+    // /weather clear|rain|thunder [duration] — sets the overworld rain /
+    // thunder state (duration schedules an auto-clear server-side).
+    // Null on the client suggestion path.
+    std::function<void(bool raining, bool thundering,
+                        std::int64_t clearAfterTicks)> setWeather;
+    // /defaultgamemode — the game mode new players join with. Null on the
+    // client suggestion path.
+    std::function<void(int gameModeId)> setDefaultGameMode;
+    // /bossbar — forwards one BossBarS2CPacket action to the client.
+    // barId is the command's bar name ("dragon" etc.); the hook owns the
+    // name->uuid registry and resolves it for REMOVE/UPDATE actions.
+    // For ADD, uuid is ignored (the hook assigns one). action/color/style
+    // use the packet's enums. Null on the client suggestion path.
+    std::function<void(int action, const std::string& barId,
+                       const std::string& title, float health, int color,
+                       int style)> sendBossBar;
+    // /advancement grant|revoke|test <id> — returns the command result.
+    // Null on the client suggestion path.
+    std::function<CommandResult(const std::string& action,
+                                const std::string& id)> advancementCommand;
+    // /loot spawn <pos> <table> | give <player> <table> — rolls a loot
+    // table ("chests/simple_dungeon" etc.); give targets the executor.
+    // Null on the client suggestion path.
+    std::function<CommandResult(const std::string& mode,
+                                const std::string& table, double x,
+                                double y, double z)> lootCommand;
+    // /recipe give|take <*|ids...> — unlock state for the recipe book.
+    // Null on the client suggestion path.
+    std::function<CommandResult(const std::string& action,
+                                const std::vector<std::string>& ids)>
+        recipeCommand;
+    // Dedicated-server world commands: /save-all flushes the world save,
+    // /save-off|on toggles the periodic autosave, /setidletimeout stores
+    // the idle-kick minutes (singleplayer: informational only).
+    // Null on the client suggestion path.
+    std::function<CommandResult()> saveAllWorld;
+    std::function<void(bool enabled)> setAutosaveEnabled;
+    std::function<void(int minutes)> setIdleTimeout;
 };
 
 // A registered command, mirroring Java's CommandDispatcher entries.

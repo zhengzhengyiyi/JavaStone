@@ -4,6 +4,7 @@
 #include "entity/EntityType.h"
 #include "util/text/TextPackage.h"
 #include "entity/BoatEntity.h"
+#include "entity/HorseEntity.h"
 #include "entity/EndCrystalEntity.h"
 #include "entity/ItemFrameEntity.h"
 #include "entity/FireballEntity.h"
@@ -111,6 +112,21 @@ void IntegratedServer::savePersistedEntities() {
                 if (const auto* boat =
                         dynamic_cast<const entity::BoatEntity*>(animal.get())) {
                     saved.boatType = boat->getBoatType();
+                }
+                if (const auto* horse =
+                        dynamic_cast<const entity::HorseEntity*>(animal.get())) {
+                    saved.entityVariant = horse->getVariant();
+                }
+                if (const auto* frame = dynamic_cast<
+                        const entity::ItemFrameEntity*>(animal.get())) {
+                    saved.frameFacing = frame->getFacing();
+                    saved.frameRotation = frame->getRotation();
+                    if (frame->hasItem()) {
+                        if (const auto* def = inventory::ItemRegistry::byId(
+                                frame->getHeldItemId()))
+                            saved.frameItem = def->identifier;
+                        saved.frameItemCount = frame->getHeldCount();
+                    }
                 }
                 if (type->identifier == "minecraft:villager") {
                     const auto tit = villagerTrades_.find(id);
@@ -246,9 +262,29 @@ void IntegratedServer::loadPersistedEntities() {
                     boat->setVariant(saved.boatType);
                 }
             }
+            if (auto* horse =
+                    dynamic_cast<entity::HorseEntity*>(animal.get())) {
+                if (!saved.entityVariant.empty()) {
+                    horse->setVariant(saved.entityVariant);
+                    horse->parseVariantFields();
+                }
+            }
             if (auto* frame =
                     dynamic_cast<entity::ItemFrameEntity*>(animal.get())) {
-                frame->setFacingFromAngles(saved.yaw, saved.pitch);
+                if (saved.frameFacing >= 0) {
+                    frame->setFacing(saved.frameFacing);
+                } else {
+                    frame->setFacingFromAngles(saved.yaw, saved.pitch);
+                }
+                if (!saved.frameItem.empty()) {
+                    if (const auto* def = inventory::ItemRegistry::
+                            byIdentifier(saved.frameItem))
+                        frame->setHeldItem(def->id,
+                                           std::max(1, saved.frameItemCount),
+                                           -1);
+                }
+                if (saved.frameRotation > 0)
+                    frame->setRotation(saved.frameRotation);
             }
             animal->setDimension(dimension);
             animal->setPosition(saved.x, saved.y, saved.z, saved.yaw, saved.pitch);
@@ -282,6 +318,11 @@ void IntegratedServer::loadPersistedEntities() {
                     // Boat wood type -> hull texture, same channel as
                     // villager skins (EntityVariantS2CPacket).
                     entityVariants.emplace_back(saved.id, saved.boatType);
+                }
+                if (nearPlayer && !saved.entityVariant.empty()) {
+                    // Horse colour/markings/saddle/armor variant.
+                    entityVariants.emplace_back(saved.id,
+                                                saved.entityVariant);
                 }
             }
             if (nearPlayer) {
@@ -397,7 +438,20 @@ void IntegratedServer::spawnImportedChunkEntities(
             }
             if (auto* frame =
                     dynamic_cast<entity::ItemFrameEntity*>(animal.get())) {
-                frame->setFacingFromAngles(saved.yaw, saved.pitch);
+                if (saved.frameFacing >= 0) {
+                    frame->setFacing(saved.frameFacing);
+                } else {
+                    frame->setFacingFromAngles(saved.yaw, saved.pitch);
+                }
+                if (!saved.frameItem.empty()) {
+                    if (const auto* def = inventory::ItemRegistry::
+                            byIdentifier(saved.frameItem))
+                        frame->setHeldItem(def->id,
+                                           std::max(1, saved.frameItemCount),
+                                           -1);
+                }
+                if (saved.frameRotation > 0)
+                    frame->setRotation(saved.frameRotation);
             }
             animal->setDimension(dimension);
             animal->setPosition(saved.x, saved.y, saved.z, saved.yaw, saved.pitch);
@@ -456,6 +510,9 @@ void IntegratedServer::spawnImportedChunkEntities(
 
 
 void IntegratedServer::saveBasicData() {
+    // /save-all and the autosave thread share this entry point; the
+    // mutex keeps two writers from touching the save files at once.
+    std::lock_guard<std::mutex> saveLock(saveBasicDataMutex_);
     if (!saveHandler_) return;
     bool success = true;
     // Persist dirty chunks for every loaded dimension — each dimension has

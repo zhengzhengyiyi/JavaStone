@@ -35,8 +35,13 @@ CommandResult LocateCommand::execute(const CommandSource& source,
     }
     if (!source.biomeAt) return {false, "Cannot locate structures without a biome source."};
 
+    // Mansions sit on an 80-chunk grid and only spawn in dark forests —
+    // a 100-chunk radius almost never contains one. 512 chunks (~8k
+    // blocks) matches how far vanilla players typically travel to find
+    // rare structures; the ring scan stays cheap because biome lookups
+    // only run on grid-candidate chunks.
     const auto located = world::structure::StructureManager::locateStructure(
-        arguments.front(), source.worldSeed, source.x, source.z, 100, source.biomeAt);
+        arguments.front(), source.worldSeed, source.x, source.z, 512, source.biomeAt);
     if (!located) {
         return {false, "Could not find " + arguments.front() + " within 100 chunks."};
     }

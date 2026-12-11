@@ -82,6 +82,10 @@ void IntegratedServer::respawnPlayer() {
     // Java PlayerManager.respawnPlayer is called with DimensionType.OVERWORLD
     // hardcoded on PERFORM_RESPAWN: death always sends you back to the
     // Overworld spawn, never the Nether (beds can't be placed there anyway).
+    // Dying while mounted leaves playerVehicleId_ set — without this the
+    // respawned player stays "riding" the old vehicle and every
+    // VehicleMove/seat sync yanks them back to it (the rubber-band loop).
+    dismountVehicle();
     double respawnX = saveSpawnX_ + 0.5;
     double respawnY = saveSpawnY_;
     double respawnZ = saveSpawnZ_ + 0.5;

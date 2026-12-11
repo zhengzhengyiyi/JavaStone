@@ -42,7 +42,8 @@ struct PassiveAnimalSpawn {
 
 std::vector<PassiveAnimalSpawn> generatePassiveAnimalSpawns(
     std::int64_t worldSeed, int chunkX, int chunkZ,
-    const std::vector<std::uint16_t>& chunkBlocks);
+    const std::vector<std::uint16_t>& chunkBlocks,
+    const std::vector<std::uint8_t>* chunkBiomes = nullptr);
 
 // Nether monster spawning (Java NetherBiome MONSTER entries: zombie
 // pigman weight 100, ghast weight 50). Scans for netherrack surface
@@ -110,6 +111,7 @@ public:
     void setBurnDamageEnabled(bool enabled) { burnDamageEnabled_ = enabled; }
     bool isOnFire() const { return burnTicks_ > 0; }
     bool isOnGround() const { return onGround_; }
+    double getHeight() const { return height_; }
     // Vehicle subclasses (BoatEntity) run their own collision integration
     // and report ground contact through this.
     void setOnGroundFlag(bool onGround) { onGround_ = onGround; }
@@ -144,6 +146,10 @@ public:
     }
     double getSteerX() const { return steerX_; }
     double getSteerZ() const { return steerZ_; }
+    // Java SwimGoal channel: vertical swim input that survives the
+    // per-tick steer reset and never fights MOVE-control goals.
+    void setSwimSteerY(double y) { swimSteerY_ = y; }
+    bool isInWater() const { return inWater_; }
     void requestJump() { jumpRequested_ = true; }
     int getFleeTime() const { return fleeTime_; }
     void getFleeDirection(double& x, double& z) const { x = fleeDirX_; z = fleeDirZ_; }
@@ -199,6 +205,13 @@ public:
     // channel. getEmoteSeconds() returns elapsed emote time or <0.
     void triggerEmote(const std::string& emote);
     float getEmoteSeconds() const;
+    // Java CreeperEntity fuse progress (0..~1.07) driving the swell
+    // animation. The server stores the authoritative value and ships it
+    // in EntityPositionS2CPacket; the client eases swellDisplay_ toward
+    // it per rendered frame so the inflate doesn't step at tick rate.
+    void setSwellProgress(float progress) { swellProgress_ = progress; }
+    float getSwellProgress() const { return swellProgress_; }
+    float swellForRender();
     // Decrements timed state (hurt flash, flee, eating) without running AI or
     // physics; used when the server drives movement and local prediction is off.
     void tickStatusEffects();
@@ -218,12 +231,18 @@ public:
     // fraction toward the newest sample (1.0 = latest).
     void dragonPosAt(int index, float alpha, double& yaw, double& y) const;
 
-    // Entity age in seconds since spawn — drives ambient animations like
-    // the End crystal's spin (Java EnderCrystalEntity.field_7034).
-    double getAgeSeconds() const {
-        return std::chrono::duration<double>(
-            std::chrono::steady_clock::now() - spawnTime_).count();
-    }
+    // Entity age in ticks — Java EnderCrystalEntity.field_7034: starts
+    // at a random 0..99999 phase and increments once per entity tick.
+    // Tick-driven rather than wall-clock so animations freeze while the
+    // game is paused. getAgeTicks() adds the fraction toward the next
+    // tick for smooth rendering (clamped, so a paused clock holds still).
+    void tickAge();
+    float getAgeTicks() const;
+
+protected:
+    // AI tick hook — HorseEntity swaps in rider controls while mounted.
+    // Default runs the goal selector.
+    virtual void tickAi(const ai::AiContext& context);
 
 private:
     void dropLoot();
@@ -246,6 +265,8 @@ private:
     bool onGround_ = true;
     bool dead_ = false;
     bool lootDropHandled_ = false;
+    float swellProgress_ = 0.0f;   // authoritative fuse progress (server)
+    float swellDisplay_ = 0.0f;    // frame-eased copy for the renderer
 
     ai::GoalSelector goalSelector_;
     std::mt19937 random_;
@@ -253,6 +274,7 @@ private:
     double steerX_ = 0.0;
     double steerY_ = 0.0;
     double steerZ_ = 0.0;
+    double swimSteerY_ = 0.0;
     bool jumpRequested_ = false;
     double jumpPower_ = -1.0;   // -1 = default 0.42 jump
     bool climbing_ = false;
@@ -281,7 +303,8 @@ private:
     float dragonFlap_ = 0.0f;
     bool dragonSitting_ = false;
     std::chrono::steady_clock::time_point dragonLastSample_{};
-    std::chrono::steady_clock::time_point spawnTime_ = std::chrono::steady_clock::now();
+    int ageTicks_ = -1;   // lazy: random phase on first tickAge()
+    std::chrono::steady_clock::time_point lastAgeTick_{};
     std::string variant_;
 };
 

@@ -1,28 +1,27 @@
 #pragma once
 
-#include "world/structure/StructurePiece.h"
-#include "world/structure/StructurePieceType.h"
-#include "util/math/BlockPos.h"
-#include "util/math/Box.h"
-
-#include <vector>
-#include <memory>
-#include <random>
+#include <cstdint>
 
 namespace world::structure {
 
-class StructureManager;
-class IWorld;
+struct StructureContext;
 
 class WoodlandMansionGenerator {
 public:
-    class Piece : public StructurePiece {
-    public:
-        Piece(std::shared_ptr<StructurePieceType> type, int i);
-        Piece(std::shared_ptr<StructurePieceType> type, std::shared_ptr<CompoundTag> tag);
-        bool generate(IWorld* var1, std::mt19937* var2, const Math::BlockBox& var3, const ChunkPos& var4) override;
-        void toNbt(std::shared_ptr<CompoundTag> var1) override;
-    };
+    // Simplified Java WoodlandMansionFeature: a dark-forest mansion
+    // assembled from the woodland_mansion/*.nbt room pieces on an 8-block
+    // grid — 1x1/1x2/2x2 rooms, a tiled flat roof, the entrance piece,
+    // and vindicator/evoker structure spawns (Java's monster rooms).
+    // Java's StructurePiece graph (WoodlandMansionPieces) is not ported;
+    // the pieces are stamped directly like VillageGenerator does.
+    static void generate(StructureContext& context);
+
+    // Java Start.initialize's terrain gate: returns false when the lowest
+    // of the four ±5-block corner surface heights is below y=60 (the
+    // mansion is rejected there). Used by /locate so it only reports
+    // starts that will actually generate.
+    static bool startHeightValid(std::int64_t worldSeed,
+                                 int startWorldX, int startWorldZ);
 };
 
 } // namespace world::structure

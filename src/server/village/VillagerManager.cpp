@@ -242,7 +242,10 @@ bool IntegratedServer::claimJobSite(int entityId, const Math::Vec3d& pos) {
 
 bool IntegratedServer::setDoorOpenState(int x, int y, int z, bool open) {
     if (!serverWorld_) return false;
-    const std::uint16_t id = serverWorld_->getBlock(x, y, z);
+    // Runs on the animal thread with animalsMutex_ held — never trigger
+    // worldgen here (unloaded frontier == not a door).
+    std::uint16_t id = 0;
+    if (!serverWorld_->getBlockIfLoaded(x, y, z, id)) return false;
     const auto& def = block::Blocks::fromRawId(id);
     const std::string& name = def.name;
     // Java DoorInteractGoal.isWoodenDoor: DoorBlock with Material.WOOD —
@@ -252,7 +255,8 @@ bool IntegratedServer::setDoorOpenState(int x, int y, int z, bool open) {
         name == "minecraft:iron_door") return false;
 
     const auto setHalf = [&](int hx, int hy, int hz) {
-        const std::uint16_t hid = serverWorld_->getBlock(hx, hy, hz);
+        std::uint16_t hid = 0;
+        if (!serverWorld_->getBlockIfLoaded(hx, hy, hz, hid)) return;
         if (block::Blocks::fromRawId(hid).name != name) return;
         const std::string key = block::Blocks::stateKeyOf(
             static_cast<block::BlockId>(hid));
@@ -272,7 +276,7 @@ bool IntegratedServer::setDoorOpenState(int x, int y, int z, bool open) {
         props["open"] = open ? "true" : "false";
         const std::uint16_t next = static_cast<std::uint16_t>(
             block::Blocks::stateId(name, props));
-        if (serverWorld_->setBlock(hx, hy, hz, next)) {
+        if (serverWorld_->setBlockIfLoaded(hx, hy, hz, next)) {
             sendBlockUpdate(hx, hy, hz, next, playerDimension_);
         }
     };

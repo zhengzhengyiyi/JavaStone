@@ -68,6 +68,23 @@ void ArrowEntity::tickWithCollision(
         }
     }
 
+    // Java onEntityHit: arrows strike the first LivingEntity they
+    // touch — animals take damage, the dragon routes through its phase
+    // brain (sitting phases negate projectiles like Java).
+    if (context.animalInBox && context.damageAnimal) {
+        // Java ignores the arrow's shooter (ownerId_) on impact.
+        std::int32_t target = context.animalInBox(next, getId());
+        if (target == ownerId_) target = -1;
+        if (target >= 0) {
+            context.damageAnimal(target, damage_, nx, ny, nz);
+            // Java sticks the arrow in the struck entity.
+            stuckTicks_ = 0;
+            setPosition(nx, ny, nz);
+            velX_ = velY_ = velZ_ = 0.0;
+            return;
+        }
+    }
+
     if (ageTicks_ >= MAX_AGE_TICKS ||
         (collides && collides(next))) {
         // Stick into the block (Java sets inGround + pickup delay).

@@ -1411,6 +1411,7 @@ void RedstoneEngine::tickHopper(::world::Dimension d, Pos p) {
     const auto outCs = cb_.containerItems
         ? cb_.containerItems(d, outPos.x, outPos.y, outPos.z)
         : Callbacks::ContainerSlots{};
+    bool changed = false;
 
     // 1) Suck a dropped item from above.
     if (cb_.takeDroppedItem) {
@@ -1419,11 +1420,12 @@ void RedstoneEngine::tickHopper(::world::Dimension d, Pos p) {
         if (!got.isEmpty()) {
             for (int i = 0; i < cs.count; ++i) {
                 auto& s = cs.data[i];
-                if (s.isEmpty()) { s = got; got = inventory::ItemStack(); break; }
+                if (s.isEmpty()) { s = got; got = inventory::ItemStack(); changed = true; break; }
                 if (inventory::itemStackDataEqual(s, got) &&
                     s.count + got.count <= s.getMaxCount()) {
                     s.count += got.count;
                     got = inventory::ItemStack();
+                    changed = true;
                     break;
                 }
             }
@@ -1455,6 +1457,7 @@ void RedstoneEngine::tickHopper(::world::Dimension d, Pos p) {
                 else h.count += 1;
                 if (s.count > 1) s.count -= 1;
                 else s = inventory::ItemStack();
+                changed = true;
                 break; // one stack per transfer
             }
         }
@@ -1477,10 +1480,13 @@ void RedstoneEngine::tickHopper(::world::Dimension d, Pos p) {
             if (placed) {
                 if (h.count > 1) h.count -= 1;
                 else h = inventory::ItemStack();
+                changed = true;
             }
             break; // one stack per transfer
         }
     }
+    if (changed && cb_.containerChanged)
+        cb_.containerChanged(d, p.x, p.y, p.z);
     (void)ds;
 }
 

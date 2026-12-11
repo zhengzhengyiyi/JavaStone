@@ -21,16 +21,19 @@
 #include "world/ChunkDistance.h"
 #include "world/LootTables.h"
 #include "world/RecipeManager.h"
+#include "world/WorldGenProgress.h"
 #include "server/advancement/AdvancementManager.h"
 #include "world/WorldSaveHandler.h"
 #include "world/gen/BiomeRegistry.h"
 #include "world/ChunkSerializer.h"
 
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <future>
 #include <iostream>
 #include <thread>
 #include <utility>
@@ -645,15 +648,34 @@ void MinecraftClient::showTitleScreen(Render::Window& window) {
 					// Deferred: this lambda is owned by SingleplayerScreen; openScreen
 					// would destroy it mid-execution.
 					scheduleScreen([this, &window, level]() {
+						// Java startIntegratedServer: world prep (level.dat read,
+						// chunk load/generate, safe-spawn search) runs while
+						// LevelLoadingScreen renders live chunk progress.
+						auto tracker = std::make_shared<world::WorldGenProgressTracker>();
+						std::shared_future<PreparedWorldJoin> future =
+							std::async(std::launch::async, [this, level, tracker]() {
+								return prepareWorldJoin(0, 0.0, 80.0, 0.0,
+								                        level.name, level.gameMode,
+								                        level.levelId, tracker.get());
+							}).share();
 						auto loadingScreen = std::make_shared<Gui::LevelLoadingScreen>(
-							[this, &window, level]() {
-								showInGameScreen(window, 0, 0.0, 80.0, 0.0,
-                                                     level.name, level.gameMode, level.levelId);
+							[this, &window, future]() {
+								auto prepared = future.get();
+								if (!prepared.snapshot) {
+									showTitleScreen(window);
+									return;
+								}
+								showPreparedWorldScreen(window, std::move(prepared));
 							},
 							Gui::LevelLoadingScreen::Reason::LOAD_WORLD,
 							level.name,
 							level.gameMode,
-							0
+							0,
+							tracker,
+							[future]() {
+								return future.wait_for(std::chrono::seconds(0)) ==
+								       std::future_status::ready;
+							}
 						);
 						openScreen(loadingScreen);
 					});
@@ -693,14 +715,32 @@ void MinecraftClient::showTitleScreen(Render::Window& window) {
 						}
 					}
 					scheduleScreen([this, &window, seedVal, worldName, gameMode]() {
+						// Same async world-entry flow as loading an existing
+						// world: prep on a worker, progress on the screen.
+						auto tracker = std::make_shared<world::WorldGenProgressTracker>();
+						std::shared_future<PreparedWorldJoin> future =
+							std::async(std::launch::async, [this, &window, seedVal, worldName, gameMode, tracker]() {
+								return prepareWorldJoin(seedVal, 0.0, 80.0, 0.0,
+								                        worldName, gameMode, "", tracker.get());
+							}).share();
 						auto loadingScreen = std::make_shared<Gui::LevelLoadingScreen>(
-							[this, &window, seedVal, worldName, gameMode]() {
-								showInGameScreen(window, seedVal, 0.0, 80.0, 0.0, worldName, gameMode);
+							[this, &window, future]() {
+								auto prepared = future.get();
+								if (!prepared.snapshot) {
+									showTitleScreen(window);
+									return;
+								}
+								showPreparedWorldScreen(window, std::move(prepared));
 							},
 							Gui::LevelLoadingScreen::Reason::NEW_WORLD,
 							worldName,
 							gameMode,
-							seedVal
+							seedVal,
+							tracker,
+							[future]() {
+								return future.wait_for(std::chrono::seconds(0)) ==
+								       std::future_status::ready;
+							}
 						);
 						openScreen(loadingScreen);
 					});
@@ -766,18 +806,19 @@ void MinecraftClient::showTitleScreen(Render::Window& window) {
 	openScreen(titleScreen);
 }
 
-void MinecraftClient::showInGameScreen(Render::Window& window,
-                                       std::int64_t worldSeed,
-                                       double spawnX, double spawnY, double spawnZ,
-                                       const std::string& worldName,
-									   const std::string& gameMode,
-									   const std::string& saveId) {
-	// 1. Load persisted chunks and generate only those absent from storage.
-	const std::string saveName = !saveId.empty() ? saveId : worldName.empty() ? "World" : worldName;
-	std::string levelName = worldName.empty() ? saveName : worldName;
-	std::string selectedGameMode = gameMode;
-	const std::filesystem::path worldDir = util::javastoneDir(arguments_.gameDirectory) / "saves" / saveName;
-	auto saveHandler = std::make_shared<world::WorldSaveHandler>(worldDir.string(), nullptr, nullptr);
+PreparedWorldJoin MinecraftClient::prepareWorldJoin(
+        std::int64_t worldSeed, double spawnX, double spawnY, double spawnZ,
+        const std::string& worldName, const std::string& gameMode,
+        const std::string& saveId,
+        world::WorldGenProgressTracker* progress) {
+    PreparedWorldJoin prepared;
+    // Java startIntegratedServer: the world directory comes from the level
+    // id (folder name), the display name from LevelInfo.
+    const std::string saveName = !saveId.empty() ? saveId : worldName.empty() ? "World" : worldName;
+    std::string levelName = worldName.empty() ? saveName : worldName;
+    std::string selectedGameMode = gameMode;
+    prepared.worldDir = util::javastoneDir(arguments_.gameDirectory) / "saves" / saveName;
+	auto saveHandler = std::make_shared<world::WorldSaveHandler>(prepared.worldDir.string(), nullptr, nullptr);
 	world::SavedWorldMetadata savedWorld;
 	const bool hasWorldMetadata = saveHandler->loadWorldMetadata(savedWorld);
 	if (hasWorldMetadata) {
@@ -788,7 +829,33 @@ void MinecraftClient::showInGameScreen(Render::Window& window,
 		spawnY = savedWorld.spawnY;
 		spawnZ = savedWorld.spawnZ;
 	}
-	const std::string playerUuid = world::resolvePlayerUuid(arguments_.username, arguments_.uuid.value_or(""));
+	// Generator settings stored in level.dat (or pending creation values)
+	// drive chunk generation for this world — Java LevelProperties.
+	{
+		const world::SavedWorldMetadata genMeta = saveHandler->worldGenSettings();
+		world::WorldGenSettings genSettings;
+		genSettings.type = genMeta.generatorType;
+		genSettings.structures = genMeta.structures;
+		genSettings.bonusChest = genMeta.bonusChest;
+		genSettings.flat = genMeta.flatOptions;
+		genSettings.buffet = genMeta.buffetOptions;
+		world::setActiveWorldGenSettings(genSettings);
+	}
+	// Report chunk progress to the loading screen for the duration of prep.
+	struct ProgressGuard {
+		~ProgressGuard() {
+			world::setActiveWorldGenProgress(nullptr);
+			world::setActiveWorldGenProgressLogger(nullptr);
+		}
+	} progressGuard;
+	if (progress) world::setActiveWorldGenProgress(progress);
+	// Java WorldGenerationProgressLogger: console progress during spawn
+	// prep, fed at the same call sites as the screen tracker.
+	std::unique_ptr<world::WorldGenerationProgressLogger> progressLogger;
+
+	prepared.saveHandler = saveHandler;
+	prepared.worldSeed = worldSeed;
+	prepared.playerUuid = world::resolvePlayerUuid(arguments_.username, arguments_.uuid.value_or(""));
 	// World spawn comes from level.dat metadata (or the caller's fallback);
 	// the player's entry position comes from their playerdata file.
 	double worldSpawnX = spawnX;
@@ -800,7 +867,7 @@ void MinecraftClient::showInGameScreen(Render::Window& window,
 	float playerYaw = 0.0f;
 	float playerPitch = 0.0f;
 	world::SavedPlayerPosition savedPosition;
-	const bool hasSavedPosition = saveHandler->loadPlayerData(playerUuid, savedPosition);
+	const bool hasSavedPosition = saveHandler->loadPlayerData(prepared.playerUuid, savedPosition);
 	// Java player NBT Dimension tag: the player rejoins in the dimension
 	// they last saved in (0=overworld, -1=nether).
 	const world::Dimension playerDimension = hasSavedPosition
@@ -821,24 +888,34 @@ void MinecraftClient::showInGameScreen(Render::Window& window,
 	::util::Logger::info("Server", std::string("Preparing start region for dimension ") +
 		::world::dimensionName(playerDimension));
 	const auto spawnPrepStart = std::chrono::steady_clock::now();
-    network::WorldSnapshot snapshot;
+    auto snapshot = std::make_shared<network::WorldSnapshot>();
 	const int clientViewDistance = world::ChunkDistance::clampClientViewDistance(gameOptions_.viewDistance);
 	constexpr int initialChunkCount = 2;
 	const int spawnChunkX = static_cast<int>(std::floor(playerX / 16.0));
 	const int spawnChunkZ = static_cast<int>(std::floor(playerZ / 16.0));
-	snapshot.originX = (spawnChunkX - 1) * 16;
-	snapshot.originZ = (spawnChunkZ - 1) * 16;
-	snapshot.minY = 0;
-	snapshot.width = initialChunkCount * 16;
-	snapshot.depth = initialChunkCount * 16;
-	snapshot.height = 256;
-	snapshot.blocks.resize(static_cast<std::size_t>(snapshot.width) * snapshot.depth * snapshot.height);
-	snapshot.biomes.resize(static_cast<std::size_t>(snapshot.width) * snapshot.depth);
-	if (!saveHandler->loadOrGenerateChunks(snapshot, worldSeed, spawnChunkX, spawnChunkZ, 1, false,
+	if (progress) {
+		// Java WorldGenerationProgressTracker: grid centered on the spawn
+		// chunk, radius ~= the view distance the client will request.
+		const int progressRadius =
+			std::max(4, std::min(clientViewDistance, 12));
+		progress->start(spawnChunkX, spawnChunkZ, progressRadius);
+		progressLogger =
+			std::make_unique<world::WorldGenerationProgressLogger>(progressRadius);
+		progressLogger->start(spawnChunkX, spawnChunkZ);
+		world::setActiveWorldGenProgressLogger(progressLogger.get());
+	}
+	snapshot->originX = (spawnChunkX - 1) * 16;
+	snapshot->originZ = (spawnChunkZ - 1) * 16;
+	snapshot->minY = 0;
+	snapshot->width = initialChunkCount * 16;
+	snapshot->depth = initialChunkCount * 16;
+	snapshot->height = 256;
+	snapshot->blocks.resize(static_cast<std::size_t>(snapshot->width) * snapshot->depth * snapshot->height);
+	snapshot->biomes.resize(static_cast<std::size_t>(snapshot->width) * snapshot->depth);
+	if (!saveHandler->loadOrGenerateChunks(*snapshot, worldSeed, spawnChunkX, spawnChunkZ, 1, false,
 										   {}, playerDimension)) {
-		::util::Logger::error("World", "Could not load or save world chunks in " + worldDir.string());
-        showTitleScreen(window);
-        return;
+		::util::Logger::error("World", "Could not load or save world chunks in " + prepared.worldDir.string());
+		return prepared;
     }
 
 	// Java ServerPlayerEntity.method_14245(): a player with no saved
@@ -866,11 +943,16 @@ void MinecraftClient::showInGameScreen(Render::Window& window,
 			playerZ = spawnZ + 0.5;
 		}
 	}
-	::util::Logger::info("Server", "Time elapsed: " +
-		std::to_string(std::chrono::duration_cast<std::chrono::milliseconds>(
-			std::chrono::steady_clock::now() - spawnPrepStart).count()) + " ms");
+	if (progressLogger) {
+		// Java WorldGenerationProgressLogger.stop(): logs the elapsed time.
+		progressLogger->stop();
+	} else {
+		::util::Logger::info("Server", "Time elapsed: " +
+			std::to_string(std::chrono::duration_cast<std::chrono::milliseconds>(
+				std::chrono::steady_clock::now() - spawnPrepStart).count()) + " ms");
+	}
 
-	if (hasWorldMetadata || !std::filesystem::exists(worldDir / "level.dat")) {
+	if (hasWorldMetadata || !std::filesystem::exists(prepared.worldDir / "level.dat")) {
 		saveHandler->saveWorld(worldSeed, selectedGameMode, levelName,
 						   static_cast<int>(std::floor(spawnX)),
 						   static_cast<int>(std::floor(spawnY)),
@@ -879,42 +961,63 @@ void MinecraftClient::showInGameScreen(Render::Window& window,
 		::util::Logger::warn("World", "World seed unavailable in legacy save metadata; preserving existing level.dat");
 	}
 
+	prepared.snapshot = std::move(snapshot);
+	prepared.levelName = levelName;
+	prepared.selectedGameMode = selectedGameMode;
+	prepared.worldSpawnX = worldSpawnX;
+	prepared.worldSpawnY = worldSpawnY;
+	prepared.worldSpawnZ = worldSpawnZ;
+	prepared.playerX = playerX;
+	prepared.playerY = playerY;
+	prepared.playerZ = playerZ;
+	prepared.playerYaw = playerYaw;
+	prepared.playerPitch = playerPitch;
+	if (hasSavedPosition) prepared.savedPosition = std::make_shared<world::SavedPlayerPosition>(savedPosition);
+	prepared.playerDimension = playerDimension;
+	prepared.clientViewDistance = clientViewDistance;
+	prepared.difficulty = savedWorld.difficulty;
+	prepared.hardcore = hasWorldMetadata && savedWorld.hardcore;
+	prepared.hasWorldMetadata = hasWorldMetadata;
+	return prepared;
+}
+
+void MinecraftClient::showPreparedWorldScreen(Render::Window& window, PreparedWorldJoin prepared) {
     // 3. Build the GameRenderer (initialised once per world entry)
     auto gameRenderer = std::make_shared<Render::GameRenderer>();
     gameRenderer->initialize(assetRoot_);
 
 	integratedGameSession_ = std::make_shared<client::IntegratedGameSession>();
-	auto biomeLookup = [worldSeed](int worldX, int worldZ) -> const world::gen::BiomeDefinition& {
+	auto biomeLookup = [worldSeed = prepared.worldSeed](int worldX, int worldZ) -> const world::gen::BiomeDefinition& {
 		const std::vector<std::uint8_t> biome =
 			world::ChunkSerializer::generateBiomeMap(worldSeed, worldX, worldZ, 1, 1);
 		return world::gen::BiomeRegistry::fromRawId(biome.front());
 	};
-	integratedGameSession_->start(worldSeed, biomeLookup, saveHandler, playerUuid,
-		selectedGameMode, levelName,
-		static_cast<int>(std::floor(worldSpawnX)),
-		static_cast<int>(std::floor(worldSpawnY)),
-		static_cast<int>(std::floor(worldSpawnZ)),
-		playerX, playerY, playerZ, playerYaw, playerPitch,
-		hasSavedPosition ? &savedPosition : nullptr,
-		playerDimension, savedWorld.difficulty);
+	integratedGameSession_->start(prepared.worldSeed, biomeLookup, prepared.saveHandler, prepared.playerUuid,
+		prepared.selectedGameMode, prepared.levelName,
+		static_cast<int>(std::floor(prepared.worldSpawnX)),
+		static_cast<int>(std::floor(prepared.worldSpawnY)),
+		static_cast<int>(std::floor(prepared.worldSpawnZ)),
+		prepared.playerX, prepared.playerY, prepared.playerZ, prepared.playerYaw, prepared.playerPitch,
+		prepared.savedPosition.get(),
+		prepared.playerDimension, prepared.difficulty);
 
     // 4. Open the in-game screen
     auto inGameScreen = std::make_shared<Gui::InGameScreen>(
         window,
         std::move(gameRenderer),
 		integratedGameSession_->getClient(),
-        std::make_shared<network::WorldSnapshot>(std::move(snapshot)),
-		saveHandler,
+        prepared.snapshot,
+		prepared.saveHandler,
 		gameOptions_,
-		clientViewDistance,
-        playerX, playerY, playerZ,
-		playerYaw, playerPitch,
-		playerUuid,
-		selectedGameMode, levelName,
-        worldSeed,
-		static_cast<int>(std::floor(worldSpawnX)),
-		static_cast<int>(std::floor(worldSpawnY)),
-		static_cast<int>(std::floor(worldSpawnZ)),
+		prepared.clientViewDistance,
+        prepared.playerX, prepared.playerY, prepared.playerZ,
+		prepared.playerYaw, prepared.playerPitch,
+		prepared.playerUuid,
+		prepared.selectedGameMode, prepared.levelName,
+        prepared.worldSeed,
+		static_cast<int>(std::floor(prepared.worldSpawnX)),
+		static_cast<int>(std::floor(prepared.worldSpawnY)),
+		static_cast<int>(std::floor(prepared.worldSpawnZ)),
 		gameOptions_.mouseSensitivity, gameOptions_.invertYMouse,
 		/* returnToTitle */ [this, &window]() {
             activeInGameScreen_.reset();
@@ -924,14 +1027,32 @@ void MinecraftClient::showInGameScreen(Render::Window& window,
         /* openScreen */    [this](std::shared_ptr<Gui::Screen> screen) {
             openScreen(screen);
         },
-        hasSavedPosition ? &savedPosition : nullptr,
+        prepared.savedPosition.get(),
         // Java GameRenderer.updateWorldIcon writes <level>/icon.png for the
         // world-select thumbnail; multiplayer sessions leave this empty.
-        worldDir / "icon.png",
-        hasWorldMetadata && savedWorld.hardcore
+        prepared.worldDir / "icon.png",
+        prepared.hardcore
     );
     activeInGameScreen_ = inGameScreen;
     openScreen(inGameScreen);
+}
+
+void MinecraftClient::showInGameScreen(Render::Window& window,
+                                       std::int64_t worldSeed,
+                                       double spawnX, double spawnY, double spawnZ,
+                                       const std::string& worldName,
+								   const std::string& gameMode,
+								   const std::string& saveId) {
+	// Synchronous entry (no loading screen): prepare inline, then join.
+	// Callers that want the Java-style progress screen use the async path
+	// in showTitleScreen instead.
+	auto prepared = prepareWorldJoin(worldSeed, spawnX, spawnY, spawnZ,
+	                                 worldName, gameMode, saveId, nullptr);
+	if (!prepared.snapshot) {
+		showTitleScreen(window);
+		return;
+	}
+	showPreparedWorldScreen(window, std::move(prepared));
 }
 
 void MinecraftClient::showMultiplayerInGameScreen(Render::Window& window,

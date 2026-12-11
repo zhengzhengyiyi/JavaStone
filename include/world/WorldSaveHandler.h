@@ -12,6 +12,7 @@
 #include <vector>
 
 #include "world/Dimension.h"
+#include "world/WorldGenSettings.h"
 
 // Forward declarations (placeholder types)
 class DataFixer;
@@ -98,6 +99,18 @@ struct SavedEntity {
     // Boat wood type (identifier == "minecraft:boat"), saved under a
     // "Boat" compound so the hull texture survives a reload.
     std::string boatType;
+    // Item frame state (identifier == "minecraft:item_frame"), saved
+    // under an "ItemFrame" compound: supporting-face direction, held
+    // stack identifier/count and the 45-degree item rotation.
+    int frameFacing = -1;       // Java Direction id, -1 = not a frame
+    std::string frameItem;      // held item identifier ("" = empty)
+    int frameItemCount = 0;
+    int frameRotation = 0;      // 0-7
+    // Horse-family variant ("<variantInt>/<saddled>/<armorItemId>"),
+    // saved under an "EntityVariant" string so colour/markings/saddle/
+    // armor survive a reload — Java splits these across Variant int,
+    // SaddleItem and ArmorItem tags.
+    std::string entityVariant;
     // Villager trading state (identifier == "minecraft:villager"), saved
     // Java-style under a "VillagerData" compound.
     bool villager = false;
@@ -176,6 +189,14 @@ struct SavedWorldMetadata {
     bool allowCommands = false;
     // Java level.dat Difficulty: 0=peaceful 1=easy 2=normal 3=hard.
     int difficulty = 2;
+    // Java LevelProperties generator fields (level.dat generatorName /
+    // generatorVersion / generatorOptions / MapFeatures / bonus chest).
+    WorldGeneratorType generatorType = WorldGeneratorType::Default;
+    int generatorVersion = 1;
+    bool structures = true;   // MapFeatures
+    bool bonusChest = false;
+    FlatWorldOptions flatOptions;
+    BuffetWorldOptions buffetOptions;
 };
 
 std::string resolvePlayerUuid(const std::string& username, const std::string& suppliedUuid = {});
@@ -261,6 +282,13 @@ public:
     // Accessors
     StructureManager* getStructureManager();
     DataFixer* getDataFixer();
+    // World-generation settings (Java LevelProperties generator fields).
+    // setPendingWorldGen is called by world creation before the first
+    // chunk generates; afterwards worldGenSettings() resolves pending ->
+    // level.dat -> defaults, so both new and existing worlds generate
+    // with their stored properties.
+    void setPendingWorldGen(const SavedWorldMetadata& metadata);
+    SavedWorldMetadata worldGenSettings() const;
     // Root save directory (the path passed to the constructor) — used for
     // sibling files like advancements/<uuid>.json.
     const std::string& worldDirectory() const { return worldName_; }
@@ -281,6 +309,10 @@ private:
     StructureManager* structureManager_;
     DataFixer* dataFixer_;
     mutable std::mutex ioMutex_;
+    // Set by setPendingWorldGen for worlds about to be created; cleared
+    // once level.dat exists. Guarded by ioMutex_.
+    bool hasPendingWorldGen_ = false;
+    SavedWorldMetadata pendingWorldGen_;
     mutable std::map<std::tuple<std::string, int, int>,
                      std::pair<std::filesystem::file_time_type, std::vector<std::uint8_t>>> regionCache_;
     static std::vector<std::uint8_t> emptyRegionBytes_;

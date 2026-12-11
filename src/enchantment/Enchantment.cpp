@@ -154,6 +154,12 @@ const Def* defByName(const std::string& name) {
     return nullptr;
 }
 
+int idForName(const std::string& name) {
+    for (int i = 0; i < COUNT; ++i)
+        if (name == kDefs[i].name) return i;
+    return -1;
+}
+
 std::string displayName(int id, int level) {
     static const char* const roman[] = {"", "I", "II", "III", "IV", "V",
                                         "VI", "VII", "VIII", "IX", "X"};

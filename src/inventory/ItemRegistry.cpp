@@ -642,12 +642,18 @@ void registerModelItems(const std::filesystem::path& assetRoot) {
             "crossbow", "fishing_rod", "carrot_on_a_stick",
             "warped_fungus_on_a_stick", "end_crystal", "brush", "spyglass",
             "recovery_compass", "echo_shard"};
+        // Java: shulker boxes (all colours) have max stack size 1;
+        // shulker_shell is a normal stackable item.
+        const bool unstackableItem =
+            unstackable.count(name) ||
+            (name.size() >= 11 &&
+             name.compare(name.size() - 11, 11, "shulker_box") == 0);
         ItemDefinition def;
         def.identifier = identifier;
         def.displayName = displayNameFor(identifier);
         def.block = isBlock ? std::optional<std::string>(identifier) : std::nullopt;
         def.itemTexture = "";
-        def.maxCount = unstackable.count(name) ? 1 : 64;
+        def.maxCount = unstackableItem ? 1 : 64;
         def.creativeTab = guessCreativeTab(name, isBlock);
         ItemRegistry::registerItem(std::move(def));
     }

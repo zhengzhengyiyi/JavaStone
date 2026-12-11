@@ -239,29 +239,41 @@ std::shared_ptr<StructureTemplate> StructureTemplate::load(const std::filesystem
     tpl->sizeX = sz[0]; tpl->sizeY = sz[1]; tpl->sizeZ = sz[2];
 
     // Appends one palette's block ids; `listVal` is a list of compounds
-    // each holding a "Name" string.
+    // each holding a "Name" string. `names` (optional) collects the raw
+    // block id strings parallel to `out`.
     auto parsePalette = [](const NbtValue* listVal,
-                           std::vector<std::uint16_t>& out) {
+                           std::vector<std::uint16_t>& out,
+                           std::vector<std::string>* names = nullptr) {
         if (!listVal || listVal->type != 9) return;
         for (const auto& entry : listVal->list) {
             if (entry.type != 10) continue;
             const NbtValue* nameV = entry.find("Name");
             if (!nameV || nameV->type != 8) continue;
+            if (names) names->push_back(nameV->str);
             out.push_back(paletteBlockId(nameV->str, paletteProperties(entry)));
         }
     };
     if (const NbtValue* p = root.find("palette")) {
         std::vector<std::uint16_t> pal;
-        parsePalette(p, pal);
-        if (!pal.empty()) tpl->palettes.push_back(std::move(pal));
+        std::vector<std::string> names;
+        parsePalette(p, pal, &names);
+        if (!pal.empty()) {
+            tpl->palettes.push_back(std::move(pal));
+            tpl->paletteNames.push_back(std::move(names));
+        }
     }
     if (const NbtValue* ps = root.find("palettes")) {
         tpl->palettes.clear();
+        tpl->paletteNames.clear();
         if (ps->type == 9) {
             for (const auto& inner : ps->list) {
                 std::vector<std::uint16_t> pal;
-                parsePalette(&inner, pal);
-                if (!pal.empty()) tpl->palettes.push_back(std::move(pal));
+                std::vector<std::string> names;
+                parsePalette(&inner, pal, &names);
+                if (!pal.empty()) {
+                    tpl->palettes.push_back(std::move(pal));
+                    tpl->paletteNames.push_back(std::move(names));
+                }
             }
         }
     }
@@ -282,8 +294,21 @@ std::shared_ptr<StructureTemplate> StructureTemplate::load(const std::filesystem
         e.y = static_cast<std::int16_t>(pos[1]);
         e.z = static_cast<std::int16_t>(pos[2]);
         e.state = static_cast<std::uint16_t>(stateV->i32);
+        // Palette name lookup (palette 0) for entries that resolve to
+        // block id 0 — air markers and structure-block metadata.
+        const std::string* palName = nullptr;
+        if (!tpl->paletteNames.empty() &&
+            !tpl->paletteNames[0].empty() &&
+            e.state < tpl->paletteNames[0].size())
+            palName = &tpl->paletteNames[0][e.state];
+        if (palName &&
+            (*palName == "minecraft:air" || *palName == "minecraft:cave_air" ||
+             *palName == "minecraft:void_air"))
+            e.isAir = true;
         // Block-entity data rides along in "nbt" — chests carry their
-        // loot table there ("LootTable": "minecraft:chests/...").
+        // loot table there ("LootTable": "minecraft:chests/...") and
+        // structure blocks carry "mode"/"metadata" for Java's
+        // handleMetadata (only mode == "DATA" is honoured).
         if (const NbtValue* nbt = b.find("nbt");
             nbt && nbt->type == 10) {
             if (const NbtValue* lt = nbt->find("LootTable");
@@ -293,6 +318,11 @@ std::shared_ptr<StructureTemplate> StructureTemplate::load(const std::filesystem
                     table = table.substr(10);
                 e.lootTable = std::move(table);
             }
+            const NbtValue* modeV = nbt->find("mode");
+            const NbtValue* metaV = nbt->find("metadata");
+            if (modeV && modeV->type == 8 && metaV && metaV->type == 8 &&
+                modeV->str == "DATA")
+                e.metadata = metaV->str;
         }
         tpl->entries.push_back(e);
     }
@@ -308,7 +338,9 @@ std::shared_ptr<StructureTemplate> StructureTemplate::load(const std::filesystem
 void StructureTemplate::place(StructureContext& context,
                               int centerWX, int baseY, int centerWZ,
                               int rotation, int paletteIndex,
-                              bool terrainMatch) const {
+                              bool terrainMatch,
+                              const std::function<void(int, int, int, int,
+                                  const std::string&)>& onMetadata) const {
     if (entries.empty() || palettes.empty()) return;
     if (paletteIndex < 0 || paletteIndex >= static_cast<int>(palettes.size()))
         paletteIndex = 0;
@@ -344,6 +376,32 @@ void StructureTemplate::place(StructureContext& context,
     for (const auto& e : entries) {
         if (e.state >= pal.size()) continue;
         std::uint16_t id = pal[e.state];
+
+        const double rx = e.x - cx;
+        const double rz = e.z - cz;
+        double ox = rx, oz = rz;
+        switch (rot) {
+            case 1: ox = -rz; oz = rx; break;
+            case 2: ox = -rx; oz = -rz; break;
+            case 3: ox = rz; oz = -rx; break;
+            default: break;
+        }
+        // Round half UP (floor(x+0.5)), not lround's half-away-from-zero:
+        // odd-sized templates give half-integer offsets, and lround would
+        // skip offset 0 entirely — leaving a 1-block empty cross through
+        // the structure's centre and splitting it into four quadrants.
+        const int wx = centerWX + static_cast<int>(std::floor(ox + 0.5));
+        const int wz = centerWZ + static_cast<int>(std::floor(oz + 0.5));
+        const int wy = terrainMatch ? anchorY + e.y : baseY + e.y;
+
+        // Structure-block DATA markers never write a block (their palette
+        // entry resolves to air) — they only fire onMetadata at their world
+        // position, like Java's handleMetadata under
+        // IGNORE_AIR_AND_STRUCTURE_BLOCKS.
+        if (!e.metadata.empty()) {
+            if (onMetadata) onMetadata(wx, wy, wz, rot, e.metadata);
+            continue;
+        }
         if (id == 0) continue;
 
         // Java rotates BlockStates with the piece: recover the palette
@@ -361,34 +419,113 @@ void StructureTemplate::place(StructureContext& context,
             }
         }
 
-        const double rx = e.x - cx;
-        const double rz = e.z - cz;
-        double ox = rx, oz = rz;
-        switch (rot) {
-            case 1: ox = -rz; oz = rx; break;
-            case 2: ox = -rx; oz = -rz; break;
-            case 3: ox = rz; oz = -rx; break;
-            default: break;
-        }
-        // Round half UP (floor(x+0.5)), not lround's half-away-from-zero:
-        // odd-sized templates give half-integer offsets, and lround would
-        // skip offset 0 entirely — leaving a 1-block empty cross through
-        // the structure's centre and splitting it into four quadrants.
-        const int wx = centerWX + static_cast<int>(std::floor(ox + 0.5));
-        const int wz = centerWZ + static_cast<int>(std::floor(oz + 0.5));
-        int wy;
-        if (terrainMatch) {
-            wy = anchorY + e.y;
-        } else {
-            wy = baseY + e.y;
-        }
-
         const int lx = wx - context.originX;
         const int lz = wz - context.originZ;
         if (lx < minLX || lx > maxLX || lz < minLZ || lz > maxLZ ||
             wy < minLY || wy > maxLY) continue;
         context.blocks[(static_cast<std::size_t>(wy - context.minY) * context.depth + lz) *
                            context.width + lx] = id;
+        if (!e.lootTable.empty()) {
+            ChestLoot::record(context.dimension, wx, wy, wz, e.lootTable);
+        }
+    }
+}
+
+void StructureTemplate::placeAnchored(
+        StructureContext& context,
+        int anchorX, int baseY, int anchorZ,
+        int rotation, int paletteIndex,
+        bool carveAir,
+        const std::function<void(int, int, int, int, const std::string&)>&
+            onMetadata, int mirror) const {
+    if (entries.empty() || palettes.empty()) return;
+    if (paletteIndex < 0 || paletteIndex >= static_cast<int>(palettes.size()))
+        paletteIndex = 0;
+    const auto& pal = palettes[static_cast<std::size_t>(paletteIndex)];
+    const int rot = ((rotation % 4) + 4) % 4;
+    const int mir = ((mirror % 3) + 3) % 3;
+
+    const int minLX = 0, maxLX = context.width - 1;
+    const int minLZ = 0, maxLZ = context.depth - 1;
+    const int minLY = context.minY, maxLY = context.minY + context.height - 1;
+
+    for (const auto& e : entries) {
+        // Java BlockMirror + BlockRotation.rotate on the raw local offset —
+        // mirror first (LEFT_RIGHT negates z, FRONT_BACK negates x), then
+        // rotation about the template ORIGIN (anchor), not the centre.
+        int ox = e.x, oz = e.z;
+        if (mir == 1) oz = -oz;
+        else if (mir == 2) ox = -ox;
+        switch (rot) {
+            case 1: { const int t = ox; ox = -oz; oz = t; break; }
+            case 2: ox = -ox; oz = -oz; break;
+            case 3: { const int t = ox; ox = oz; oz = -t; break; }
+            default: break;
+        }
+        const int wx = anchorX + ox;
+        const int wy = baseY + e.y;
+        const int wz = anchorZ + oz;
+
+        // Structure-block DATA markers never place a block (Java's
+        // IGNORE_STRUCTURE_BLOCKS processor) — they only fire
+        // handleMetadata at their world position.
+        if (!e.metadata.empty()) {
+            if (onMetadata) onMetadata(wx, wy, wz, rot, e.metadata);
+            continue;
+        }
+
+        const bool inBounds =
+            wx - context.originX >= minLX && wx - context.originX <= maxLX &&
+            wz - context.originZ >= minLZ && wz - context.originZ <= maxLZ &&
+            wy >= minLY && wy <= maxLY;
+
+        std::uint16_t id = e.state < pal.size() ? pal[e.state] : 0;
+        if (id == 0) {
+            // Carve real air entries when requested (Java's non-IGNORE_AIR
+            // placement data writes template air over terrain).
+            if (carveAir && e.isAir && inBounds) {
+                context.blocks[
+                    (static_cast<std::size_t>(wy - context.minY) *
+                         context.depth + (wz - context.originZ)) *
+                        context.width + (wx - context.originX)] = 0;
+            }
+            continue;
+        }
+        if (!inBounds) continue;
+
+        // Rotate the palette state's block properties like place() does,
+        // applying the Java mirror flip to facing props first
+        // (LEFT_RIGHT flips north<->south, FRONT_BACK flips east<->west).
+        if (rot != 0 || mir != 0) {
+            const std::string key =
+                block::Blocks::stateKeyOf(static_cast<block::BlockId>(id));
+            if (!key.empty()) {
+                const std::string name =
+                    block::Blocks::getName(static_cast<block::BlockId>(id));
+                block::Properties props = propsFromStateKey(key);
+                if (mir != 0) {
+                    auto it = props.find("facing");
+                    if (it != props.end()) {
+                        if (mir == 1) {
+                            if (it->second == "north") it->second = "south";
+                            else if (it->second == "south") it->second = "north";
+                        } else {
+                            if (it->second == "east") it->second = "west";
+                            else if (it->second == "west") it->second = "east";
+                        }
+                    }
+                }
+                const block::BlockClass* cls = block::blockClassFor(name);
+                if (cls) props = cls->rotate(props, rot);
+                id = static_cast<std::uint16_t>(
+                    block::Blocks::stateId(name, props));
+            }
+        }
+
+        context.blocks[
+            (static_cast<std::size_t>(wy - context.minY) * context.depth +
+             (wz - context.originZ)) * context.width +
+            (wx - context.originX)] = id;
         if (!e.lootTable.empty()) {
             ChestLoot::record(context.dimension, wx, wy, wz, e.lootTable);
         }

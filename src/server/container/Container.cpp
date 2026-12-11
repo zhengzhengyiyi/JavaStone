@@ -101,6 +101,10 @@ void IntegratedServer::handleCloseContainer() {
         std::lock_guard<std::mutex> lock(brewingMutex_);
         openBrewingKey_.reset();
     }
+    {
+        std::lock_guard<std::mutex> lock(redstoneInvMutex_);
+        openHopperKey_.reset();
+    }
 
     // Java CraftingTableContainer.close: grid contents drop into the
     // player inventory (overflow spills as item entities).

@@ -114,6 +114,10 @@ struct ItemUsageContext {
     // carrying the stack's potionType (server-only). Returns true when
     // the projectile was spawned.
     std::function<bool(const inventory::ItemStack& stack)> throwPotion;
+    // ThrowableItem (snowball/egg/experience_bottle): spawns the thrown
+    // item projectile — kind is "snowball", "egg" or
+    // "experience_bottle" (server-only). Returns true on spawn.
+    std::function<bool(const std::string& kind)> throwItemEntity;
     // EndCrystalItem.useOnBlock: validates the entity box, spawns the
     // crystal and triggers the dragon respawn check (server-only).
     // bx/by/bz = the clicked block; false = placement rejected.

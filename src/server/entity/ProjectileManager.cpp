@@ -237,6 +237,63 @@ bool IntegratedServer::throwPotion(const inventory::ItemStack& stack) {
 
 
 
+bool IntegratedServer::throwItemEntity(const std::string& kind) {
+    double px = 0.0, py = 0.0, pz = 0.0;
+    float yaw = 0.0f, pitch = 0.0f;
+    {
+        std::lock_guard<std::mutex> lock(playerStateMutex_);
+        px = playerX_; py = playerY_; pz = playerZ_;
+        yaw = playerYaw_; pitch = playerPitch_;
+    }
+    // Java ThrowableItemEntity.setProperties: same launch math as the
+    // ender pearl — direction * 1.5 + gaussian spread (divergence 1.0).
+    constexpr double kPi = 3.14159265358979323846;
+    const double yawR = static_cast<double>(yaw) * kPi / 180.0;
+    const double pitchR = static_cast<double>(pitch) * kPi / 180.0;
+    double dx = -std::sin(yawR) * std::cos(pitchR);
+    double dy = -std::sin(pitchR);
+    double dz = std::cos(yawR) * std::cos(pitchR);
+    const double len = std::sqrt(dx * dx + dy * dy + dz * dz);
+    if (len <= 0.0) return false;
+    dx /= len; dy /= len; dz /= len;
+    static thread_local std::mt19937 rng(std::random_device{}());
+    std::normal_distribution<double> gauss(0.0, 0.0075);
+    const double speed = 1.5;
+    const double vx = (dx + gauss(rng)) * speed;
+    const double vy = (dy + gauss(rng)) * speed;
+    const double vz = (dz + gauss(rng)) * speed;
+
+    const std::string itemId = kind == "snowball" ? "minecraft:snowball"
+        : kind == "egg" ? "minecraft:egg"
+        : "minecraft:experience_bottle";
+    const auto* def = inventory::ItemRegistry::byIdentifier(itemId);
+    if (!def) return false;
+    std::int32_t entityId;
+    {
+        std::lock_guard<std::mutex> lock(droppedItemsMutex_);
+        entityId = nextDroppedItemId_++;
+    }
+    auto thrown = std::make_shared<entity::ItemEntity>(
+        entityId, def->id, 1, px, py + 1.52, pz);
+    thrown->signalThrownItem(vx, vy, vz, kind);
+    {
+        std::lock_guard<std::mutex> lock(droppedItemsMutex_);
+        droppedItems_.push_back({thrown, playerDimension_});
+    }
+    auto packet = std::make_shared<
+        ::network::packet::s2c::play::DroppedItemSpawnS2CPacket>();
+    packet->entityId = entityId;
+    packet->itemId = def->id;
+    packet->count = 1;
+    packet->x = thrown->getX();
+    packet->y = thrown->getY();
+    packet->z = thrown->getZ();
+    packet->dimension = static_cast<int>(playerDimension_);
+    std::lock_guard<std::mutex> sendLock(networkSendMutex_);
+    if (networkHandler_) networkHandler_->sendPacket(packet);
+    return true;
+}
+
 void IntegratedServer::applyPotionSplash(::world::Dimension dimension,
                                          double x, double y, double z,
                                          const std::string& potionType,

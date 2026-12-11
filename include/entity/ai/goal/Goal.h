@@ -32,11 +32,11 @@ public:
     virtual void stop() {}
     virtual void tick() {}
 
-    void setControls(std::initializer_list<GoalControl> controls);
+    virtual void setControls(std::initializer_list<GoalControl> controls);
     const std::vector<GoalControl>& getControls() const { return controls_; }
 
     // Called by GoalSelector before canStart/shouldContinue/tick.
-    void setContext(const AiContext* context) { context_ = context; }
+    virtual void setContext(const AiContext* context) { context_ = context; }
     const AiContext* getContext() const { return context_; }
 
 protected:
