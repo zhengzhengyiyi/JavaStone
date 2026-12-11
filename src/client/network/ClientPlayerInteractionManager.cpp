@@ -80,9 +80,15 @@ bool itemMayInteractEntity(int itemId) {
         "minecraft:milk_bucket", "minecraft:pufferfish_bucket",
         "minecraft:salmon_bucket", "minecraft:cod_bucket",
         "minecraft:tropical_fish_bucket", "minecraft:powder_snow_bucket",
-        "minecraft:name_tag", "minecraft:shears"
+        "minecraft:name_tag", "minecraft:shears",
+        // Java AbstractHorseEntity.interactMob: saddle + horse armor.
+        "minecraft:saddle"
     };
-    return kEntityUsable.count(def->identifier) != 0;
+    if (kEntityUsable.count(def->identifier) != 0) return true;
+    // *_horse_armor items equip on horses (Java HorseArmorItem).
+    const std::string& id = def->identifier;
+    return id.size() > 12 &&
+           id.compare(id.size() - 12, 12, "_horse_armor") == 0;
 }
 
 // Client-side approximation of Java Block.activate(): blocks whose
@@ -461,8 +467,8 @@ void ClientPlayerInteractionManager::interactBlock(int hand,
 void ClientPlayerInteractionManager::interactEntity(int hand,
                                                   const EntityHitResult& target) {
     if (!sendPacket_) return;
-    ::util::Logger::info("[Boat] client interactEntity id=" +
-        std::to_string(target.entityId) + " hand=" + std::to_string(hand));
+    // ::util::Logger::info("[Boat] client interactEntity id=" +
+    //     std::to_string(target.entityId) + " hand=" + std::to_string(hand));
     syncSelectedSlot();
     auto at = std::make_shared<
         ::network::packet::c2s::play::PlayerInteractEntityC2SPacket>();
@@ -817,14 +823,84 @@ ClientPlayerInteractionManager::raycastBlock(double maxDistance) const {
             hitDef.name == "minecraft:cave_air" ||
             hitDef.name == "minecraft:void_air";
         if (hitId != 0 && !hitDef.fluid && !airFamily) {
-            const float hitX = static_cast<float>(
-                std::clamp(startX + dirX * distance - blockX, 0.0, 1.0));
-            const float hitY = static_cast<float>(
-                std::clamp(startY + dirY * distance - blockY, 0.0, 1.0));
-            const float hitZ = static_cast<float>(
-                std::clamp(startZ + dirZ * distance - blockZ, 0.0, 1.0));
-            return BlockHitResult{Math::BlockPos(blockX, blockY, blockZ),
-                                  enteredSide, hitX, hitY, hitZ};
+            const auto* shapes = &block::Blocks::collisionShapes(hitId);
+            if (!shapes->empty()) {
+                // Java rayTraceBlock: intersect the ray with the block's
+                // voxel shapes; a cell whose shapes are missed does not
+                // register a hit and the DDA continues.
+                double bestT = std::numeric_limits<double>::infinity();
+                Math::Direction bestSide = enteredSide;
+                bool found = false;
+                const double origin[3] = {startX, startY, startZ};
+                const double dir[3] = {dirX, dirY, dirZ};
+                for (const auto& s : *shapes) {
+                    const double bMin[3] = {static_cast<double>(blockX) + s[0],
+                                            static_cast<double>(blockY) + s[1],
+                                            static_cast<double>(blockZ) + s[2]};
+                    const double bMax[3] = {static_cast<double>(blockX) + s[3],
+                                            static_cast<double>(blockY) + s[4],
+                                            static_cast<double>(blockZ) + s[5]};
+                    double tEnter = -std::numeric_limits<double>::infinity();
+                    double tExit = std::numeric_limits<double>::infinity();
+                    int enterAxis = -1;
+                    bool enterLow = false;
+                    bool ok = true;
+                    for (int a = 0; a < 3 && ok; ++a) {
+                        if (std::abs(dir[a]) < 1e-12) {
+                            if (origin[a] < bMin[a] || origin[a] > bMax[a])
+                                ok = false;
+                            continue;
+                        }
+                        double ta = (bMin[a] - origin[a]) / dir[a];
+                        double tb = (bMax[a] - origin[a]) / dir[a];
+                        const bool lowFirst = ta < tb;
+                        if (!lowFirst) std::swap(ta, tb);
+                        if (ta > tEnter) {
+                            tEnter = ta;
+                            enterAxis = a;
+                            enterLow = lowFirst;
+                        }
+                        if (tb < tExit) tExit = tb;
+                        if (tEnter > tExit) ok = false;
+                    }
+                    if (ok && tExit >= 0.0 && tEnter <= tExit &&
+                        tEnter <= maxDistance && tEnter < bestT) {
+                        bestT = std::max(tEnter, 0.0);
+                        // Entry through the low bound hits the negative-axis
+                        // face (west/down/north), matching the DDA's
+                        // enteredSide convention.
+                        if (enterAxis == 0)
+                            bestSide = enterLow ? Math::Direction::WEST
+                                                : Math::Direction::EAST;
+                        else if (enterAxis == 1)
+                            bestSide = enterLow ? Math::Direction::DOWN
+                                                : Math::Direction::UP;
+                        else
+                            bestSide = enterLow ? Math::Direction::NORTH
+                                                : Math::Direction::SOUTH;
+                        found = true;
+                    }
+                }
+                if (found) {
+                    const float hitX = static_cast<float>(std::clamp(
+                        startX + dirX * bestT - blockX, 0.0, 1.0));
+                    const float hitY = static_cast<float>(std::clamp(
+                        startY + dirY * bestT - blockY, 0.0, 1.0));
+                    const float hitZ = static_cast<float>(std::clamp(
+                        startZ + dirZ * bestT - blockZ, 0.0, 1.0));
+                    return BlockHitResult{Math::BlockPos(blockX, blockY, blockZ),
+                                          bestSide, hitX, hitY, hitZ};
+                }
+            } else {
+                const float hitX = static_cast<float>(
+                    std::clamp(startX + dirX * distance - blockX, 0.0, 1.0));
+                const float hitY = static_cast<float>(
+                    std::clamp(startY + dirY * distance - blockY, 0.0, 1.0));
+                const float hitZ = static_cast<float>(
+                    std::clamp(startZ + dirZ * distance - blockZ, 0.0, 1.0));
+                return BlockHitResult{Math::BlockPos(blockX, blockY, blockZ),
+                                      enteredSide, hitX, hitY, hitZ};
+            }
         }
 
         if (nextX <= nextY && nextX <= nextZ) {

@@ -146,7 +146,8 @@ const auto kSpawnerProps = [] {
     std::vector<std::pair<std::string, std::vector<std::string>>> p;
     p.emplace_back("mob",
                    std::vector<std::string>{
-                       "silverfish", "zombie_pigman", "blaze", "enderman"});
+                       "silverfish", "zombie_pigman", "blaze", "enderman",
+                       "zombie", "skeleton", "spider"});
     return p;
 }();
 

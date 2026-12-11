@@ -8,6 +8,8 @@
 #include "item/FlintAndSteelItem.h"
 #include "item/EyeOfEnderItem.h"
 #include "item/EnderPearlItem.h"
+#include "item/BowItem.h"
+#include "item/ThrowableItem.h"
 #include "item/EndCrystalItem.h"
 #include "item/PotionItem.h"
 #include "item/BookItem.h"
@@ -76,6 +78,16 @@ std::unique_ptr<Item> Item::forDefinition(
         return std::make_unique<EyeOfEnderItem>(def.id);
     if (id == "minecraft:ender_pearl")
         return std::make_unique<EnderPearlItem>(def.id);
+    // Java BowItem: draw-and-release arrow firing.
+    if (id == "minecraft:bow")
+        return std::make_unique<BowItem>(def.id);
+    // Java SnowballItem/EggItem/ExperienceBottleItem (ThrownItemEntity).
+    if (id == "minecraft:snowball")
+        return std::make_unique<ThrowableItem>(def.id, "snowball");
+    if (id == "minecraft:egg")
+        return std::make_unique<ThrowableItem>(def.id, "egg");
+    if (id == "minecraft:experience_bottle")
+        return std::make_unique<ThrowableItem>(def.id, "experience_bottle");
     if (id == "minecraft:end_crystal")
         return std::make_unique<EndCrystalItem>(def.id);
     if (id == "minecraft:writable_book")

@@ -2,8 +2,10 @@
 #include "server/IntegratedServerInternal.h"
 #include "server/IntegratedServerInternal.h"
 #include "entity/EntityType.h"
+#include "entity/HorseEntity.h"
 #include "util/text/TextPackage.h"
 #include "entity/EndCrystalEntity.h"
+#include "entity/ItemFrameEntity.h"
 #include "entity/FireballEntity.h"
 #include "entity/ArrowEntity.h"
 #include "entity/ItemEntity.h"
@@ -40,6 +42,7 @@
 #include "network/packet/OpenMerchantS2CPacket.h"
 #include "network/packet/ExperienceBarUpdateS2CPacket.h"
 #include "network/packet/EntityVariantS2CPacket.h"
+#include "network/packet/ItemFrameUpdateS2CPacket.h"
 #include "network/packet/EntityEmoteS2CPacket.h"
 #include "network/packet/StatusEffectsS2CPacket.h"
 #include "network/packet/EntityStatusS2CPacket.h"
@@ -48,6 +51,7 @@
 #include "network/packet/ExplosionS2CPacket.h"
 #include "network/packet/WorldTimeUpdateS2CPacket.h"
 #include "world/ChestLoot.h"
+#include "world/StructureEntitySpawns.h"
 #include "world/LootTables.h"
 #include "world/RecipeManager.h"
 #include "world/structure/StructureBootstrap.h"
@@ -99,6 +103,90 @@ bool IntegratedServer::handleAnimalAttack(int entityId) {
         playerYaw = playerYaw_;
         onGround = playerOnGround_;
         fallDist = fallDistance_;
+    }
+    // Java PlayerEntity.attack -> AbstractDecorationEntity.handleAttack ->
+    // ItemFrameEntity.damage: handleAttack consumes the attack before any
+    // damage math — a FILLED frame pops its held item and survives; an
+    // EMPTY frame breaks and drops the item_frame (method_6936, bl=true).
+    // No knockback, crit, weapon wear or damage packet applies.
+    {
+        entity::ItemFrameEntity* frame = nullptr;
+        double frameX = 0.0, frameY = 0.0, frameZ = 0.0;
+        int poppedItemId = 0;
+        int poppedItemCount = 0;
+        bool frameHasItem = false;
+        {
+            std::lock_guard<std::mutex> lock(animalsMutex_);
+            const auto found = animals_.find(entityId);
+            if (found != animals_.end() && found->second &&
+                !found->second->isDead() &&
+                found->second->getDimension() == playerDimension_) {
+                if (auto* candidate = dynamic_cast<entity::ItemFrameEntity*>(
+                        found->second.get())) {
+                    const Math::Box& box = candidate->getBoundingBox();
+                    const double nx = std::clamp(playerX, box.x1, box.x2);
+                    const double ny = std::clamp(playerY, box.y1, box.y2);
+                    const double nz = std::clamp(playerZ, box.z1, box.z2);
+                    const double ddx = nx - playerX;
+                    const double ddy = ny - playerY;
+                    const double ddz = nz - playerZ;
+                    if (ddx * ddx + ddy * ddy + ddz * ddz < 36.0) {
+                        frame = candidate;
+                        frameX = candidate->getX();
+                        frameY = candidate->getY();
+                        frameZ = candidate->getZ();
+                        frameHasItem = frame->hasItem();
+                        poppedItemId = frame->getHeldItemId();
+                        poppedItemCount = frame->getHeldCount();
+                    }
+                }
+            }
+        }
+        if (frame) {
+            const auto now = std::chrono::steady_clock::now();
+            {
+                std::lock_guard<std::mutex> lock(playerStateMutex_);
+                lastAttackTime_ = now;
+                hasAttacked_ = true;
+            }
+            if (frameHasItem) {
+                {
+                    std::lock_guard<std::mutex> lock(animalsMutex_);
+                    if (const auto it = animals_.find(entityId);
+                        it != animals_.end() && it->second.get() == frame)
+                        frame->clearHeldItem();
+                }
+                // Java tracked-data update: ITEM_STACK cleared.
+                auto update = std::make_shared<
+                    ::network::packet::s2c::play::ItemFrameUpdateS2CPacket>();
+                update->entityId = entityId;
+                update->itemId = 0;
+                update->count = 0;
+                update->mapId = -1;
+                update->rotation = -1;
+                std::lock_guard<std::mutex> sendLock(networkSendMutex_);
+                networkHandler_->sendPacket(update);
+                // method_6936(attacker, false): drop the popped stack at
+                // the frame (itemDropChance = 1.0).
+                dropItemStack(poppedItemId, poppedItemCount,
+                              frameX, frameY + 0.5, frameZ);
+            } else {
+                // Empty frame: Java onBreak drops the item_frame item;
+                // damage(1e9) runs the normal death path (despawn sweep).
+                {
+                    std::lock_guard<std::mutex> lock(animalsMutex_);
+                    if (const auto it = animals_.find(entityId);
+                        it != animals_.end() && it->second.get() == frame)
+                        frame->damage(1.0e9f);
+                }
+                const auto* frameDef = inventory::ItemRegistry::byIdentifier(
+                    "minecraft:item_frame");
+                if (frameDef)
+                    dropItemStack(frameDef->id, 1,
+                                  frameX, frameY + 0.5, frameZ);
+            }
+            return true;
+        }
     }
     const bool sprinting = networkHandler_ && networkHandler_->isSprinting();
     const bool creative = networkHandler_ && networkHandler_->gameModeId() == 1;
@@ -250,6 +338,19 @@ bool IntegratedServer::handleAnimalAttack(int entityId) {
             // Java fire aspect: setOnFireFor(max(1, level*4)) seconds.
             if (fireAspect > 0)
                 animal.setBurnTicks(std::max(20, fireAspect * 4 * 20));
+            // Java DamageEnchantment.onTargetDamaged: bane of arthropods
+            // inflicts Slowness IV for 20+rand(10*level) ticks.
+            if (group == enchantment::MobGroup::kArthropod) {
+                const int bane = enchantment::combatEnchantLevel(
+                    held, enchantment::BANE_OF_ARTHROPODS);
+                if (bane > 0) {
+                    std::mt19937 baneRng(std::random_device{}());
+                    animal.applyMobEffect(
+                        effect::Id::SLOWNESS, 3,
+                        20 + static_cast<int>(baneRng() %
+                                              static_cast<unsigned>(10 * bane)));
+                }
+            }
             // Java itemStack.postHit: weapons lose durability; unbreaking
             // gives a 1/(level+1) chance to skip the loss.
             if (!creative && heldSlot >= 0 &&
@@ -595,6 +696,24 @@ void IntegratedServer::advanceAnimalsToNow() {
                 }
             }
             if (ejectedRider) sendPassengersUpdate(-1, {});
+            // Java BoatEntity: breaking — fall damage or attacks — drops
+            // the corresponding <wood>_boat item. dropLoot() is a stub
+            // for every entity, so handle the boat case here like the
+            // item-frame pops above.
+            {
+                const auto* deadType = animal->second->getType();
+                if (deadType && deadType->identifier == "minecraft:boat") {
+                    const std::string& wood = animal->second->getVariant();
+                    if (const auto* boatDef =
+                            inventory::ItemRegistry::byIdentifier(
+                                "minecraft:" + wood + "_boat")) {
+                        dropItemStack(boatDef->id, 1,
+                                      animal->second->getX(),
+                                      animal->second->getY() + 0.5,
+                                      animal->second->getZ());
+                    }
+                }
+            }
             // Java PoiManager: a dead villager releases its job site so
             // another villager can claim it.
             for (auto site = claimedJobSites_.begin();
@@ -608,15 +727,25 @@ void IntegratedServer::advanceAnimalsToNow() {
         }
     }
     entity::ai::AiContext animalContext;
+    // Simulation reads must never trigger worldgen: this sweep runs with
+    // animalsMutex_ held, and a synchronous chunk generation here stalls
+    // every packet handler (VehicleMove/PlayerInput included) — the
+    // "server freeze" seen when riding into the generation frontier.
+    // Java loads chunks for entity collision, but its loader is
+    // ticket-prioritized; our equivalent rule (already used by the
+    // fluid ticks) is unloaded == air/passable for simulation queries.
     animalContext.collides = [this](const Math::Box& box) {
-        return serverWorld_ && serverWorld_->collides(box);
+        return serverWorld_ && serverWorld_->collidesIfLoaded(box);
     };
     animalContext.getBlockId = [this](int x, int y, int z) -> std::uint16_t {
-        return serverWorld_ ? serverWorld_->getBlock(x, y, z)
-                            : static_cast<std::uint16_t>(block::BlockId::AIR);
+        std::uint16_t id = 0;
+        if (serverWorld_ && serverWorld_->getBlockIfLoaded(x, y, z, id))
+            return id;
+        return static_cast<std::uint16_t>(block::BlockId::AIR);
     };
     animalContext.setBlockId = [this](int x, int y, int z, std::uint16_t blockId) -> bool {
-        if (!serverWorld_ || !serverWorld_->setBlock(x, y, z, blockId)) return false;
+        if (!serverWorld_ ||
+            !serverWorld_->setBlockIfLoaded(x, y, z, blockId)) return false;
         sendBlockUpdate(x, y, z, blockId, playerDimension_);
         return true;
     };
@@ -656,6 +785,48 @@ void IntegratedServer::advanceAnimalsToNow() {
         const auto* def = inventory::ItemRegistry::byId(helmet.item);
         return def && def->identifier.find("carved_pumpkin") != std::string::npos;
     };
+    // Java TemptGoal food check: the nearest player's main/off-hand item
+    // identifiers. Empty strings = empty hands.
+    animalContext.playerHeldItems =
+        [this, playerGameModeId]() -> std::optional<std::array<std::string, 2>> {
+        if (playerGameModeId() == 3) return std::nullopt;
+        const auto identOf = [](const inventory::ItemStack& stack) {
+            if (stack.isEmpty()) return std::string();
+            const auto* def = inventory::ItemRegistry::byId(stack.item);
+            return def ? std::string(def->identifier) : std::string();
+        };
+        std::lock_guard<std::mutex> lock(inventoryMutex_);
+        return std::array<std::string, 2>{
+            identOf(playerInventory_.getMainHandStack()),
+            identOf(playerInventory_.offHand[0])};
+    };
+    // Java ProjectileEntity.onEntityHit -> damageEntity: arrows and
+    // fireballs strike animals (and the dragon, via its phase brain).
+    // Runs inside the animal sweep with animalsMutex_ held.
+    animalContext.animalInBox =
+        [this](const Math::Box& box,
+               std::int32_t excludeId) -> std::int32_t {
+        for (const auto& [id, a] : animals_) {
+            if (id == excludeId || !a || a->isDead()) continue;
+            if (a->getDimension() != playerDimension_) continue;
+            if (a->getBoundingBox().intersects(box)) return id;
+        }
+        return -1;
+    };
+    animalContext.damageAnimal =
+        [this](std::int32_t id, float amount, double hx, double hy,
+               double hz) -> bool {
+        const auto it = animals_.find(id);
+        if (it == animals_.end() || !it->second || it->second->isDead())
+            return false;
+        auto& a = *it->second;
+        const auto* t = a.getType();
+        if (t && t->identifier == "minecraft:ender_dragon")
+            return damageDragonEntity(id, a, amount,
+                server::EnderDragonBrain::DamageKind::kProjectile,
+                hx, hy, hz);
+        return a.damage(amount);
+    };
     // Java Entity.canSee: sample the segment between the eyes for opaque
     // blocks. Runs on the animal thread — serverWorld_ reads only.
     animalContext.hasLineOfSight = [this](const Math::Vec3d& from,
@@ -669,8 +840,10 @@ void IntegratedServer::advanceAnimalsToNow() {
             const int bx = static_cast<int>(std::floor(from.x + dx * t));
             const int by = static_cast<int>(std::floor(from.y + dy * t));
             const int bz = static_cast<int>(std::floor(from.z + dz * t));
-            const auto& def = block::Blocks::fromRawId(
-                serverWorld_->getBlock(bx, by, bz));
+            std::uint16_t blockId = 0;
+            if (!serverWorld_->getBlockIfLoaded(bx, by, bz, blockId))
+                continue;  // unloaded frontier: not a sight blocker
+            const auto& def = block::Blocks::fromRawId(blockId);
             if (def.solid && !def.fluid) {
                 const std::string& n = def.name;
                 if (n.find("glass") == std::string::npos &&
@@ -837,11 +1010,16 @@ void IntegratedServer::advanceAnimalsToNow() {
         const std::int64_t tod = overworldTimeOfDay_ % 24000;
         // Java: daylight roughly timeOfDay in [0,12000) minus dawn edge.
         if (tod < 100 || tod > 12300) return false;
-        // Sky exposure: no opaque block in the column above.
+        // Sky exposure: no opaque block in the column above. Unloaded
+        // frontier chunks count as opaque so undead don't phantom-burn
+        // while their terrain is still streaming in.
         for (int by = static_cast<int>(std::floor(y)) + 2; by < 256; ++by) {
-            const auto& def = block::Blocks::fromRawId(serverWorld_->getBlock(
-                static_cast<int>(std::floor(x)), by,
-                static_cast<int>(std::floor(z))));
+            std::uint16_t blockId = 0;
+            if (!serverWorld_->getBlockIfLoaded(
+                    static_cast<int>(std::floor(x)), by,
+                    static_cast<int>(std::floor(z)), blockId))
+                return false;
+            const auto& def = block::Blocks::fromRawId(blockId);
             if (def.solid && !def.fluid) {
                 const std::string& n = def.name;
                 if (n.find("leaves") == std::string::npos &&
@@ -851,14 +1029,47 @@ void IntegratedServer::advanceAnimalsToNow() {
         }
         return true;
     };
+    // Java World.isDay for DrownedEntity.method_7012: day while the
+    // overworld clock is outside the night window (~12500-23400).
+    animalContext.isDaytime = [this]() -> bool {
+        if (playerDimension_ != ::world::Dimension::Overworld)
+            return false;
+        const std::int64_t tod = overworldTimeOfDay_ % 24000;
+        return tod < 12500 || tod > 23400;
+    };
+    // Java Entity.isTouchingWater for the player: water at feet or waist.
+    animalContext.playerTouchingWater =
+        [this, playerX, playerZ]() -> bool {
+        if (!serverWorld_) return false;
+        double y = 0.0;
+        {
+            std::lock_guard<std::mutex> lock(playerStateMutex_);
+            y = playerY_;
+        }
+        const auto wet = [&](double wy) {
+            std::uint16_t id = 0;
+            if (!serverWorld_->getBlockIfLoaded(
+                    static_cast<int>(std::floor(playerX)),
+                    static_cast<int>(std::floor(wy)),
+                    static_cast<int>(std::floor(playerZ)), id))
+                return false;
+            const auto& name = block::Blocks::fromRawId(id).name;
+            return name.find("water") != std::string::npos ||
+                   name.find("bubble_column") != std::string::npos;
+        };
+        return wet(y) || wet(y + 0.9);
+    };
     animalContext.getSlipperiness = [this](const Math::Box& box) -> float {
         if (!serverWorld_) return 0.6f;
         const double centerX = (box.x1 + box.x2) * 0.5;
         const double centerZ = (box.z1 + box.z2) * 0.5;
         const int blockY = static_cast<int>(std::floor(box.y1)) - 1;
-        return block::Blocks::fromRawId(serverWorld_->getBlock(
-            static_cast<int>(std::floor(centerX)), blockY,
-            static_cast<int>(std::floor(centerZ)))).slipperiness;
+        std::uint16_t blockId = 0;
+        if (!serverWorld_->getBlockIfLoaded(
+                static_cast<int>(std::floor(centerX)), blockY,
+                static_cast<int>(std::floor(centerZ)), blockId))
+            return 0.6f;
+        return block::Blocks::fromRawId(blockId).slipperiness;
     };
     // Java MobEntity.checkDespawn: monsters despawn only while their
     // chunk is entity-ticking — instantly beyond 128 blocks from the
@@ -986,8 +1197,20 @@ void IntegratedServer::animalLoop() {
     int chunkResyncCounter = 0;
     int entityResyncCounter = 0;
     int hostileSpawnCounter = 0;
+    // Java PhantomSpawner.ticksUntilNextSpawn: attempts every
+    // (60 + rand(60)) * 20 ticks = 60-120 s.
+    int phantomSpawnCounter = 0;
+    std::mt19937 phantomRng(std::random_device{}());
+    std::uniform_int_distribution<int> phantomInterval(1200, 3600);
     while (animalThreadRunning_) {
         advanceAnimalsToNow();
+        ++timeSinceRestTicks_;  // Java TIME_SINCE_REST stat
+        if (phantomSpawnCounter <= 0) {
+            phantomSpawnCounter = phantomInterval(phantomRng);
+            trySpawnPhantoms();
+        } else {
+            --phantomSpawnCounter;
+        }
         // Deferred explosions (creeper fuse etc.): explodeAt locks
         // animalsMutex_ itself, so it can only run now that
         // advanceAnimalsToNow has released it.
@@ -1023,6 +1246,8 @@ void IntegratedServer::animalLoop() {
             }
         }
         tickPortalTravel();
+        tickEndGateways();
+        tickStructureEntitySpawns();
         tickUsingItem();
         tickPlayerVitals();
         tickStatusEffects();
@@ -1183,6 +1408,7 @@ void IntegratedServer::broadcastAnimalPositions() {
             packet->yaw = animal->getYaw();
             packet->pitch = animal->getPitch();
             packet->onGround = animal->isOnGround();
+            packet->swell = animal->getSwellProgress();
             packets.push_back(std::move(packet));
         }
     }
@@ -1241,6 +1467,125 @@ void IntegratedServer::broadcastAnimalPositions() {
     }
 }
 
+bool IntegratedServer::tryHorseInteract(int entityId, int hand, int type,
+                                        double playerX, double playerY,
+                                        double playerZ,
+                                        ::world::Dimension playerDim,
+                                        double reachSq, bool& outMount) {
+    outMount = false;
+    // INTERACT_AT (type 2) is a no-op: HorseEntity doesn't override
+    // interactAt, so Java's server ignores it.
+    if (type == 2 || !networkHandler_) return false;
+    entity::HorseEntity* horse = nullptr;
+    {
+        std::lock_guard<std::mutex> lock(animalsMutex_);
+        const auto found = animals_.find(entityId);
+        if (found != animals_.end() && found->second &&
+            !found->second->isDead() &&
+            found->second->getDimension() == playerDim) {
+            auto* candidate =
+                dynamic_cast<entity::HorseEntity*>(found->second.get());
+            if (candidate) {
+                const double dx = candidate->getX() - playerX;
+                const double dy = candidate->getY() - playerY;
+                const double dz = candidate->getZ() - playerZ;
+                if (dx * dx + dy * dy + dz * dz <= reachSq)
+                    horse = candidate;
+            }
+        }
+    }
+    if (!horse) return false;
+    // Resolve the held stack for the interact hand.
+    inventory::ItemStack held;
+    int heldIndex = -1;
+    {
+        std::lock_guard<std::mutex> lock(inventoryMutex_);
+        if (hand == 1) {
+            held = playerInventory_.offHand[0];
+            heldIndex = inventory::PlayerInventory::OFFHAND_INDEX;
+        } else {
+            const int slot = playerInventory_.getSelectedSlot();
+            if (slot >= 0 &&
+                slot < inventory::PlayerInventory::MAIN_SIZE) {
+                held = playerInventory_.main[slot];
+                heldIndex = slot;
+            }
+        }
+    }
+    std::string heldName;
+    if (!held.isEmpty()) {
+        if (const auto* def = inventory::ItemRegistry::byId(held.item))
+            heldName = def->identifier;
+    }
+    const bool creative = networkHandler_->gameModeId() == 1;
+    auto consumeHeld = [&]() {
+        if (creative || heldIndex < 0) return;
+        std::lock_guard<std::mutex> lock(inventoryMutex_);
+        inventory::ItemStack updated = held;
+        --updated.count;
+        if (updated.count <= 0 || updated.item <= 0)
+            updated = inventory::ItemStack{};
+        playerInventory_.setSlotByIndex(heldIndex, updated);
+        sendInventorySync();
+    };
+    auto sendHorseVariant = [&]() {
+        std::string variant;
+        {
+            std::lock_guard<std::mutex> lock(animalsMutex_);
+            variant = horse->getVariant();
+        }
+        auto packet = std::make_shared<
+            ::network::packet::s2c::play::EntityVariantS2CPacket>();
+        packet->entityId = entityId;
+        packet->variant = variant;
+        std::lock_guard<std::mutex> sendLock(networkSendMutex_);
+        networkHandler_->sendPacket(packet);
+    };
+    // Java: saddle only equips while unsaddled; the click is consumed
+    // either way (falls through to mount below when the horse is already
+    // saddled). Llamas/trader llamas can't be saddled in Java
+    // (AbstractDonkeyEntity uses chests instead).
+    const auto* interactType = horse->getType();
+    const bool isLlama = interactType &&
+        (interactType->identifier == "minecraft:llama" ||
+         interactType->identifier == "minecraft:trader_llama");
+    if (heldName == "minecraft:saddle" && !horse->isSaddled() && !isLlama) {
+        {
+            std::lock_guard<std::mutex> lock(animalsMutex_);
+            horse->setSaddled(true);
+        }
+        consumeHeld();
+        sendHorseVariant();
+        return true;
+    }
+    // Java HorseArmorItem.canEquip: only HorseEntity (not donkeys/mules/
+    // llamas) wears armor, one piece at a time.
+    const bool plainHorse = interactType &&
+        interactType->identifier == "minecraft:horse";
+    if (plainHorse && horse->getArmorItemId() == 0 &&
+        heldName.size() >= 12 &&
+        heldName.compare(heldName.size() - 12, 12, "_horse_armor") == 0) {
+        {
+            std::lock_guard<std::mutex> lock(animalsMutex_);
+            horse->setArmorItemId(held.item);
+        }
+        consumeHeld();
+        sendHorseVariant();
+        return true;
+    }
+    // Saddled -> mount (Java startRiding), debounced like boats.
+    if (horse->isSaddled()) {
+        const auto now = std::chrono::steady_clock::now();
+        auto& last = boatInteractCooldown_[entityId];
+        if (last.time_since_epoch().count() == 0 ||
+            now - last >= std::chrono::milliseconds(500)) {
+            last = now;
+            outMount = true;
+        }
+    }
+    return true;
+}
+
 
 
 namespace {
@@ -1293,7 +1638,6 @@ void IntegratedServer::trySpawnOverworldHostiles() {
     const int witchId = idOf("minecraft:witch");
     const int slimeId = idOf("minecraft:slime");
     const int drownedId = idOf("minecraft:drowned");
-    const int phantomId = idOf("minecraft:phantom");
     if (zombieId < 0 || skeletonId < 0 || creeperId < 0 || spiderId < 0)
         return;
 
@@ -1370,10 +1714,15 @@ void IntegratedServer::trySpawnOverworldHostiles() {
 
         // Topmost non-air cell in the column (loaded chunks only —
         // spawn positions this close to the player are always loaded).
+        // Scan the full 256-block height: mountains exceed y=127, and
+        // capping the scan there finds rock *inside* the mountain,
+        // which then reads as "dark" and spawns mobs in daylight.
+        // Leaves are transparent here like in skyExposedAt, so columns
+        // under a canopy resolve to the real ground below.
         int surfaceY = -1;
         bool topWater = false;
         bool blocked = false;
-        for (int y = 127; y >= 4; --y) {
+        for (int y = 255; y >= 4; --y) {
             std::uint16_t id = 0;
             if (!serverWorld_->getBlockIfLoaded(wx, y, wz, id)) {
                 blocked = true;
@@ -1381,9 +1730,9 @@ void IntegratedServer::trySpawnOverworldHostiles() {
             }
             if (id == kAir) continue;
             const std::string& name = block::Blocks::fromRawId(id).name;
+            if (name.find("leaves") != std::string::npos) continue;
             if (name == "minecraft:water") { topWater = true; surfaceY = y; }
-            else if (name != "minecraft:lava" &&
-                     name.find("leaves") == std::string::npos)
+            else if (name != "minecraft:lava")
                 surfaceY = y;
             break;
         }
@@ -1397,8 +1746,13 @@ void IntegratedServer::trySpawnOverworldHostiles() {
 
         if (topWater) {
             // Java drowned spawn in oceans/rivers; anything else on a
-            // water column has no footing.
-            if (drownedId < 0 || !waterBiome || unit(rng) >= 0.65) continue;
+            // water column has no footing. Same light rule as land
+            // mobs: sky-exposed water needs night (ice cover counts as
+            // cover, like Java's reduced light under packed ice).
+            if (drownedId < 0 || !waterBiome || unit(rng) >= 0.65)
+                continue;
+            if (skyExposedAt(*serverWorld_, wx, surfaceY, wz) && !night)
+                continue;
             typeId = drownedId;
             spawnY = static_cast<double>(surfaceY) + 0.5;
         } else {
@@ -1417,6 +1771,25 @@ void IntegratedServer::trySpawnOverworldHostiles() {
                     below != kAir && feet == kAir && head == kAir &&
                     !skyExposedAt(*serverWorld_, wx, feetY, wz);
                 if (!ok) continue;
+            } else {
+                // Surface spawn: feet and head must be passable. With
+                // leaves treated as transparent above, feetY can land
+                // inside a leaf canopy — leaves are fine (Java mobs
+                // spawn under trees), solid blocks are not.
+                std::uint16_t feet = 0, head = 0;
+                if (!serverWorld_->getBlockIfLoaded(wx, feetY, wz, feet) ||
+                    !serverWorld_->getBlockIfLoaded(wx, feetY + 1, wz, head))
+                    continue;
+                const auto& feetDef = block::Blocks::fromRawId(feet);
+                const auto& headDef = block::Blocks::fromRawId(head);
+                const auto passable = [](const block::BlockDefinition& d,
+                                         std::uint16_t id) {
+                    if (id == kAir) return true;
+                    return d.name.find("leaves") != std::string::npos ||
+                           !d.solid;
+                };
+                if (!passable(feetDef, feet) || !passable(headDef, head))
+                    continue;
             }
             // Java SpawnRestriction light check: sky-exposed cells need
             // night; covered cells (caves, overhangs) are dark anytime.
@@ -1433,15 +1806,9 @@ void IntegratedServer::trySpawnOverworldHostiles() {
                 mobSize = 1 + static_cast<int>(unit(rng) * 3.0);
         }
 
-        // Phantom: night-only air spawn above sky-exposed ground, like
-        // Java's PhantomEntity natural spawn. The exposure check keeps
-        // it out of cave attempts (it would spawn inside the mountain).
-        if (!topWater && night && phantomId >= 0 && unit(rng) < 0.06 &&
-            skyExposedAt(*serverWorld_, wx, surfaceY + 1, wz)) {
-            typeId = phantomId;
-            mobSize = 0;  // clear any slime size picked above
-            spawnY = static_cast<double>(surfaceY) + 8.0 + unit(rng) * 16.0;
-        }
+        // Phantom spawning is handled by trySpawnPhantoms() — Java's
+        // separate PhantomSpawner with insomnia/darkness/sky gates,
+        // not the regular monster cycle.
         if (typeId < 0) continue;
 
         // Above the chunk-hash id range (max ~2.07e9) so dynamic spawns
@@ -1477,12 +1844,101 @@ void IntegratedServer::trySpawnOverworldHostiles() {
     }
 }
 
+void IntegratedServer::trySpawnPhantoms() {
+    // Java world/gen/PhantomSpawner.spawn: phantoms only appear for
+    // players who haven't slept in ~3 days, in darkness, with sky
+    // visible above sea level — never during the day.
+    if (playerDimension_ != ::world::Dimension::Overworld || !serverWorld_)
+        return;
+    if (!::server::command::GameRule::getBool("doMobSpawning", true)) return;
+    if (difficulty_.load() == 0) return;  // peaceful: no monster spawns
+
+    const std::int64_t tod =
+        ((overworldTimeOfDay_ % 24000) + 24000) % 24000;
+    // Java ambientDarkness >= 5 — deep night/darkness only.
+    if (tod >= 100 && tod <= 12300) return;
+
+    double px = 0.0, py = 0.0, pz = 0.0;
+    {
+        std::lock_guard<std::mutex> lock(playerStateMutex_);
+        px = playerX_; py = playerY_; pz = playerZ_;
+    }
+    // Java: skip when below sea level or sky not visible at the player.
+    if (py < 63.0) return;
+    if (!skyExposedAt(*serverWorld_,
+                      static_cast<int>(std::floor(px)),
+                      static_cast<int>(std::floor(py)),
+                      static_cast<int>(std::floor(pz))))
+        return;
+
+    std::mt19937 rng(static_cast<std::uint32_t>(
+        std::chrono::steady_clock::now().time_since_epoch().count()) ^
+        static_cast<std::uint32_t>(px * 31.0) ^
+        static_cast<std::uint32_t>(pz * 57.0));
+    std::uniform_real_distribution<double> unit(0.0, 1.0);
+    std::uniform_int_distribution<int> heightDist(0, 14);
+    std::uniform_int_distribution<int> offsetDist(-10, 10);
+
+    // Java insomnia check: j = clamp(TIME_SINCE_REST, 1, MAX);
+    // spawn only when random.nextInt(j) >= 72000 — i.e. the player has
+    // been awake longer than ~3 in-game days (72000 ticks).
+    const std::int64_t j = std::max<std::int64_t>(timeSinceRestTicks_, 1);
+    if (j <= 72000) return;
+    if (unit(rng) * static_cast<double>(j) < 72000.0) return;
+
+    const int phantomId =
+        entity::EntityTypes::registry().getId("minecraft:phantom");
+    if (phantomId < 0) return;
+
+    // Java: spawn 1 + nextInt(globalDifficulty.id + 1) phantoms at
+    // playerPos.up(20 + nextInt(15)).east(-10 + nextInt(21))
+    // .south(-10 + nextInt(21)).
+    const int count = 1 + static_cast<int>(unit(rng) *
+        static_cast<double>(difficulty_.load() + 1));
+    const int spawnY = static_cast<int>(std::floor(py)) + 20 + heightDist(rng);
+    const int spawnX = static_cast<int>(std::floor(px)) + offsetDist(rng);
+    const int spawnZ = static_cast<int>(std::floor(pz)) + offsetDist(rng);
+
+    // Java isClearForSpawn: the target cell must be passable.
+    std::uint16_t cell = 0;
+    if (!serverWorld_->getBlockIfLoaded(spawnX, spawnY, spawnZ, cell))
+        return;
+    const auto& cellDef = block::Blocks::fromRawId(cell);
+    if (cellDef.solid && !cellDef.fluid) return;
+
+    std::uniform_int_distribution<int> yawDist(0, 360);
+    for (int i = 0; i < count; ++i) {
+        int entityId = 2100000000;
+        std::shared_ptr<entity::PassiveAnimalEntity> animal;
+        {
+            std::lock_guard<std::mutex> lock(animalsMutex_);
+            while (animals_.find(entityId) != animals_.end()) ++entityId;
+            animal = ::entity::EntityTypes::createEntity(
+                phantomId, entityId,
+                spawnX + 0.5, spawnY + 0.5, spawnZ + 0.5);
+            if (!animal) break;
+            animal->setDimension(::world::Dimension::Overworld);
+            animal->setPosition(spawnX + 0.5, spawnY + 0.5, spawnZ + 0.5,
+                                static_cast<float>(yawDist(rng)), 0.0f);
+            animals_.emplace(entityId, std::move(animal));
+            auto packet = std::make_shared<EntitySpawnS2CPacket>();
+            packet->id = entityId;
+            packet->entityData = phantomId;
+            packet->x = spawnX + 0.5; packet->y = spawnY + 0.5;
+            packet->z = spawnZ + 0.5;
+            packet->dimension = 0;
+            pendingEntitySpawnPackets_.push_back(std::move(packet));
+        }
+    }
+}
+
 void IntegratedServer::spawnAnimalByType(::world::Dimension dimension,
                                          const std::string& identifier,
                                          double x, double y, double z) {
     const int typeId = ::entity::EntityTypes::idForIdentifier(identifier);
     if (typeId < 0) return;
     int id = 2000000000;
+    std::string horseVariant;
     {
         std::lock_guard<std::mutex> lock(animalsMutex_);
         while (animals_.count(id)) ++id;
@@ -1490,6 +1946,20 @@ void IntegratedServer::spawnAnimalByType(::world::Dimension dimension,
             typeId, id, x, y, z);
         animal->setDimension(dimension);
         animal->setPosition(x, y, z, 0.0f, 0.0f);
+        // Java HorseEntity rolls colour/markings into VARIANT — /summon
+        // and spawn eggs land here, so roll when unset and ship it on
+        // the variant channel like the chunk-spawn path does.
+        if (auto* horse =
+                dynamic_cast<::entity::HorseEntity*>(animal.get())) {
+            if (horse->getVariant().empty()) {
+                horse->setVariant(
+                    std::to_string(::entity::HorseEntity::rollVariantInt(
+                                       horse->getRandom())) +
+                    "/0/0");
+                horse->parseVariantFields();
+                horseVariant = horse->getVariant();
+            }
+        }
         animals_.emplace(id, std::move(animal));
     }
     if (!networkHandler_) return;
@@ -1501,6 +1971,90 @@ void IntegratedServer::spawnAnimalByType(::world::Dimension dimension,
     packet->dimension = static_cast<int>(dimension);
     std::lock_guard<std::mutex> sendLock(networkSendMutex_);
     networkHandler_->sendPacket(packet);
+    if (!horseVariant.empty()) {
+        auto variant = std::make_shared<
+            ::network::packet::s2c::play::EntityVariantS2CPacket>();
+        variant->entityId = id;
+        variant->variant = horseVariant;
+        networkHandler_->sendPacket(variant);
+    }
+}
+
+void IntegratedServer::tickStructureEntitySpawns() {
+    const auto pending = ::world::drainStructureEntitySpawns();
+    for (const auto& spawn : pending) spawnStructureEntity(spawn);
+}
+
+void IntegratedServer::spawnStructureEntity(
+        const ::world::PendingEntitySpawn& spawn) {
+    const int typeId = ::entity::EntityTypes::idForIdentifier(spawn.type);
+    if (typeId < 0) return;
+    // Client ItemFrameEntity.setFacingFromAngles decodes the Java spawn
+    // packet's yaw/pitch bytes: horizontal facings are yaw = index*90
+    // (byte-scaled x256/360), vertical facings pitch = +-90.
+    int yawByte = 0;
+    int pitchByte = 0;
+    switch (spawn.facing) {
+        case 0: pitchByte = 64; break;    // down  (+90 deg)
+        case 1: pitchByte = -64; break;   // up    (-90 deg)
+        case 2: yawByte = 128; break;     // north (180 deg)
+        case 3: yawByte = 0; break;       // south (0 deg)
+        case 4: yawByte = 64; break;      // west  (90 deg)
+        case 5: yawByte = 192; break;     // east  (270 deg)
+        default: break;
+    }
+    int entityId = 2100000000; // 2.2e9 overflows int32 — stay under 2^31-1
+    {
+        std::lock_guard<std::mutex> lock(animalsMutex_);
+        while (animals_.count(entityId)) ++entityId;
+        auto animal = ::entity::EntityTypes::createEntity(
+            typeId, entityId, spawn.x, spawn.y, spawn.z);
+        animal->setDimension(
+            static_cast<::world::Dimension>(spawn.dimension));
+        animal->setPosition(spawn.x, spawn.y, spawn.z, 0.0f, 0.0f);
+        if (auto* frame =
+                dynamic_cast<entity::ItemFrameEntity*>(animal.get())) {
+            // setFacing recomputes the entity position from the
+            // attachment cell (marker pos) like Java's ctor.
+            frame->setFacing(spawn.facing);
+            if (!spawn.item.empty()) {
+                if (const auto* def =
+                        inventory::ItemRegistry::byIdentifier(spawn.item))
+                    frame->setHeldItem(def->id, 1, -1);
+            }
+        }
+        animals_.emplace(entityId, std::move(animal));
+    }
+    if (!networkHandler_) return;
+    auto packet = std::make_shared<
+        ::network::packet::s2c::play::EntitySpawnS2CPacket>();
+    packet->id = entityId;
+    packet->x = spawn.x;
+    packet->y = spawn.y;
+    packet->z = spawn.z;
+    packet->entityData = typeId;
+    packet->dimension = spawn.dimension;
+    packet->yaw = yawByte;
+    packet->pitch = pitchByte;
+    {
+        std::lock_guard<std::mutex> sendLock(networkSendMutex_);
+        networkHandler_->sendPacket(packet);
+        // Java sends the frame's ITEM_STACK/ROTATION tracked data with
+        // the spawn; our equivalent is the frame update packet.
+        if (!spawn.item.empty()) {
+            if (const auto* def =
+                    inventory::ItemRegistry::byIdentifier(spawn.item)) {
+                auto update = std::make_shared<
+                    ::network::packet::s2c::play::ItemFrameUpdateS2CPacket>();
+                update->entityId = entityId;
+                update->itemId = def->id;
+                update->count = 1;
+                update->mapId = -1;
+                update->rotation = 0;
+                networkHandler_->sendPacket(update);
+            }
+        }
+    }
 }
 
 } // namespace server

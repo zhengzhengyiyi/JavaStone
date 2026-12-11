@@ -81,7 +81,17 @@ public:
     bool isThrownPotion() const { return thrownPotion_; }
     const std::string& getPotionType() const { return potionType_; }
     bool isLingeringPotion() const { return lingeringPotion_; }
-    bool isThrownProjectile() const { return thrownPearl_ || thrownPotion_; }
+    // Thrown item (Java ThrownItemEntity subclasses: SnowballEntity,
+    // ThrownEggEntity, ThrownExperienceBottleEntity): same projectile
+    // flight; `kind` selects the impact behaviour — "snowball",
+    // "egg" or "experience_bottle".
+    void signalThrownItem(double vx, double vy, double vz,
+                          const std::string& kind);
+    bool isThrownItem() const { return thrownItem_; }
+    const std::string& getThrownItemKind() const { return thrownItemKind_; }
+    bool isThrownProjectile() const {
+        return thrownPearl_ || thrownPotion_ || thrownItem_;
+    }
 
     // Java ItemEntity: 5 HP, damaged by fire/lava; water applies
     // buoyancy + heavy drag instead of normal gravity.
@@ -132,6 +142,8 @@ private:
     bool eyeDropsItem_ = false;
     bool thrownPearl_ = false;
     bool thrownPotion_ = false;
+    bool thrownItem_ = false;
+    std::string thrownItemKind_;
     bool lingeringPotion_ = false;
     bool inWater_ = false;
     std::string potionType_;

@@ -2,7 +2,9 @@
 
 #include "entity/EntityType.h"
 #include "entity/EndCrystalEntity.h"
+#include "entity/HorseEntity.h"
 #include "entity/PassiveAnimalEntity.h"
+#include "inventory/ItemRegistry.h"
 #include "render/DragonModel.h"
 #include "render/EntityModel.h"
 #include "render/ShaderProgram.h"
@@ -16,9 +18,11 @@
 #include <GL/glew.h>
 #endif
 
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <limits>
+#include <map>
 #include <string>
 #include <vector>
 
@@ -230,6 +234,79 @@ void emitCrystalPart(std::vector<float>& vertices, const Mat4& m,
                     -1.0f, 0.0f, 0.0f, 0.0f);
 }
 
+namespace {
+
+// Java AbstractHorseEntity family — these ids share the horse/llama
+// builtin models and carry "<variantInt>/<saddled>/<armorItemId>" in
+// their variant string (see HorseEntity).
+bool isHorseFamily(const std::string& id) {
+    return id == "minecraft:horse" || id == "minecraft:donkey" ||
+           id == "minecraft:mule" || id == "minecraft:llama" ||
+           id == "minecraft:trader_llama" ||
+           id == "minecraft:skeleton_horse" ||
+           id == "minecraft:zombie_horse";
+}
+
+// Java HorseEntity.initTextureInfo + LlamaEntityRenderer: colour and
+// markings select layered 64x64 skins; armor appends the
+// horse_armor_<type>.png overlay (HorseArmorFeatureRenderer).
+std::string horseTextureSpec(const std::string& id,
+                             const entity::HorseEntity* horse) {
+    const int variantInt = horse ? horse->getVariantInt() : 0;
+    const int armorItemId = horse ? horse->getArmorItemId() : 0;
+    if (id == "minecraft:llama" || id == "minecraft:trader_llama") {
+        static const char* colors[] = {"white", "creamy", "brown", "gray"};
+        const char* color = id == "minecraft:trader_llama"
+            ? "brown" : colors[variantInt & 3];
+        std::string spec =
+            "minecraft/textures/entity/llama/" + std::string(color) + ".png";
+        if (id == "minecraft:trader_llama") {
+            spec = "composite:" + spec +
+                   "|minecraft/textures/entity/llama/decor/trader_llama.png";
+        }
+        return spec;
+    }
+    if (id == "minecraft:donkey")
+        return "minecraft/textures/entity/horse/donkey.png";
+    if (id == "minecraft:mule")
+        return "minecraft/textures/entity/horse/mule.png";
+    if (id == "minecraft:skeleton_horse")
+        return "minecraft/textures/entity/horse/horse_skeleton.png";
+    if (id == "minecraft:zombie_horse")
+        return "minecraft/textures/entity/horse/horse_zombie.png";
+    // minecraft:horse — Java HORSE_TEX / HORSE_MARKING_TEX tables.
+    static const char* colors[] = {"white", "creamy", "chestnut", "brown",
+                                   "black", "gray", "darkbrown"};
+    static const char* markings[] = {"", "white", "whitefield", "whitedots",
+                                     "blackdots"};
+    const int color = (variantInt & 0xFF) % 7;
+    const int marking = ((variantInt & 0xFF00) >> 8) % 5;
+    std::string spec =
+        "composite:minecraft/textures/entity/horse/horse_" +
+        std::string(colors[color]) + ".png";
+    if (marking > 0) {
+        spec += "|minecraft/textures/entity/horse/horse_markings_" +
+                std::string(markings[marking]) + ".png";
+    }
+    if (armorItemId != 0) {
+        if (const auto* def = inventory::ItemRegistry::byId(armorItemId)) {
+            std::string name = def->identifier;
+            const auto colon = name.find(':');
+            if (colon != std::string::npos) name = name.substr(colon + 1);
+            if (name.size() > 13 &&
+                name.compare(name.size() - 13, 13, "_horse_armor") == 0) {
+                name.resize(name.size() - 13);
+                if (name == "golden") name = "gold";
+                spec += "|minecraft/textures/entity/horse/armor/horse_armor_" +
+                        name + ".png";
+            }
+        }
+    }
+    return spec;
+}
+
+} // namespace
+
 void setVertexAttribs() {
     // Vertex layout: position(3) + uv(2) + legPhase(1) + legPivot(3) = 9 floats.
     constexpr GLsizei vertexStride = 9 * sizeof(float);
@@ -248,8 +325,9 @@ void setVertexAttribs() {
 
 void setInstanceAttribs() {
     // Instance layout: position(3) + hurtFlash(1) + yaw(1) + walkPhase(1)
-    // + walkSwing(1) + emoteSeconds(1) + scale(1) = 9 floats.
-    constexpr GLsizei instanceStride = 9 * sizeof(float);
+    // + walkSwing(1) + emoteSeconds(1) + scale(1) + swell(3) = 12 floats.
+    // swell = (xzScale, yScale, whiteFlash) — Java creeper fuse swell.
+    constexpr GLsizei instanceStride = 12 * sizeof(float);
     glEnableVertexAttribArray(2);
     glVertexAttribPointer(2, 3, GL_FLOAT, GL_FALSE, instanceStride, nullptr);
     glVertexAttribDivisor(2, 1);
@@ -277,6 +355,11 @@ void setInstanceAttribs() {
     glVertexAttribPointer(10, 1, GL_FLOAT, GL_FALSE, instanceStride,
                           reinterpret_cast<const void*>(8 * sizeof(float)));
     glVertexAttribDivisor(10, 1);
+    // Java CreeperEntityRenderer.scale: anisotropic swell + white flash.
+    glEnableVertexAttribArray(11);
+    glVertexAttribPointer(11, 3, GL_FLOAT, GL_FALSE, instanceStride,
+                          reinterpret_cast<const void*>(9 * sizeof(float)));
+    glVertexAttribDivisor(11, 1);
 }
 
 } // namespace
@@ -302,9 +385,11 @@ layout (location = 7) in float instanceWalkPhase;
 layout (location = 8) in float instanceWalkSwing;
 layout (location = 9) in float instanceEmote;
 layout (location = 10) in float instanceScale;
+layout (location = 11) in vec3 instanceSwell;
 uniform mat4 viewProjection;
 out vec2 uv;
 out float hurtFlash;
+out float swellFlash;
 void main() {
     vec3 p = position;
     if (legPhase >= 90.0) {
@@ -332,20 +417,27 @@ void main() {
     vec3 rotated = vec3(p.x * cy - p.z * sy,
                         p.y,
                         p.x * sy + p.z * cy) * instanceScale;
+    // Java CreeperEntityRenderer.scale: x/z and y swell differently.
+    rotated.xz *= instanceSwell.x;
+    rotated.y *= instanceSwell.y;
     gl_Position = viewProjection * vec4(rotated + instancePosition, 1.0);
     uv = textureCoordinate;
     hurtFlash = instanceHurt;
+    swellFlash = instanceSwell.z;
 }
 )glsl";
     constexpr const char* fragmentShader = R"glsl(#version 330 core
 in vec2 uv;
 in float hurtFlash;
+in float swellFlash;
 uniform sampler2D animalTexture;
 out vec4 fragmentColor;
 void main() {
     vec4 texel = texture(animalTexture, uv);
     if (texel.a < 0.1) discard;
     texel.rgb = mix(texel.rgb, vec3(1.0, 0.0, 0.0), 0.3 * hurtFlash);
+    // Java CreeperEntityRenderer.getOverlayColor: translucent white strobe.
+    texel.rgb = mix(texel.rgb, vec3(1.0), swellFlash);
     fragmentColor = texel;
 }
 )glsl";
@@ -414,6 +506,10 @@ void PassiveAnimalRenderer::render(const std::array<float, 16>& viewProjection,
     std::vector<const entity::PassiveAnimalEntity*> fireballs;
     std::vector<const entity::PassiveAnimalEntity*> arrows;
     std::vector<const entity::PassiveAnimalEntity*> burning;
+    // Java mob equipment: skeleton/stray always hold a bow, pillagers a
+    // crossbow — rendered as a textured quad at the right hand.
+    std::vector<std::pair<const entity::PassiveAnimalEntity*, const char*>>
+        heldWeapons;
     for (const auto& animal : animals) {
         const auto* type = animal ? animal->getType() : nullptr;
         if (!type) continue;
@@ -427,6 +523,15 @@ void PassiveAnimalRenderer::render(const std::array<float, 16>& viewProjection,
             fireballs.push_back(animal.get());
         } else if (type->identifier == "minecraft:arrow") {
             arrows.push_back(animal.get());
+        } else if (!animal->isDead() &&
+                   (type->identifier == "minecraft:skeleton" ||
+                    type->identifier == "minecraft:stray")) {
+            heldWeapons.push_back(
+                {animal.get(), "minecraft/textures/item/bow.png"});
+        } else if (!animal->isDead() &&
+                   type->identifier == "minecraft:pillager") {
+            heldWeapons.push_back({animal.get(),
+                "minecraft/textures/item/crossbow_standby.png"});
         }
     }
     for (const auto& animal : animals) {
@@ -471,6 +576,17 @@ void PassiveAnimalRenderer::render(const std::array<float, 16>& viewProjection,
             }
             model = EntityModels::forModelIdWithTexture(modelId, spec);
         }
+        // Java MooshroomEntity renders CowEntityModel with the
+        // brown_mooshroom skin; WanderingTraderEntity reuses the
+        // villager model layout with its own 64x64 skin.
+        if (model && type->identifier == "minecraft:mooshroom") {
+            model = EntityModels::forModelIdWithTexture(
+                modelId, "minecraft/textures/entity/cow/brown_mooshroom.png");
+        }
+        if (model && type->identifier == "minecraft:wandering_trader") {
+            model = EntityModels::forModelIdWithTexture(
+                modelId, "minecraft/textures/entity/wandering_trader.png");
+        }
         // Java BoatEntityRenderer: SKIN[boatType.ordinal()] — the wood
         // variant picks textures/entity/boat/<type>.png.
         if (model && type->identifier == "minecraft:boat" &&
@@ -478,6 +594,17 @@ void PassiveAnimalRenderer::render(const std::array<float, 16>& viewProjection,
             model = EntityModels::forModelIdWithTexture(
                 modelId, "minecraft/textures/entity/boat/" +
                              animal->getVariant() + ".png");
+        }
+        // Horse family (Java HorseEntityRenderer/HorseArmorFeatureRenderer):
+        // the variant int picks colour+marking layers and the armor item
+        // appends the horse_armor overlay — all alpha-composited by the
+        // "composite:" texture convention.
+        const entity::HorseEntity* horse = nullptr;
+        std::string horseSpec;
+        if (model && isHorseFamily(type->identifier)) {
+            horse = dynamic_cast<const entity::HorseEntity*>(animal.get());
+            horseSpec = horseTextureSpec(type->identifier, horse);
+            model = EntityModels::forModelIdWithTexture(modelId, horseSpec);
         }
         if (!model) continue;
 
@@ -532,13 +659,61 @@ void PassiveAnimalRenderer::render(const std::array<float, 16>& viewProjection,
         instances.push_back(animal->getEmoteSeconds());
         // Java SlimeEntity/MagmaCubeEntity scale the whole model by size.
         instances.push_back(static_cast<float>(animal->getMobSize()));
+        // Java CreeperEntityRenderer.scale + getOverlayColor: fuse progress
+        // p (~0..1.07) -> pulsing anisotropic inflate and a white strobe.
+        float swellXZ = 1.0f, swellY = 1.0f, swellFlash = 0.0f;
+        if (type->identifier == "minecraft:creeper") {
+            const float p = animal->swellForRender();
+            if (p > 0.001f) {
+                const float pulse =
+                    1.0f + std::sin(p * 100.0f) * p * 0.01f;
+                float g = std::clamp(p, 0.0f, 1.0f);
+                g *= g;
+                g *= g;
+                swellXZ = (1.0f + g * 0.4f) * pulse;
+                swellY = (1.0f + g * 0.1f) / pulse;
+                swellFlash = ((static_cast<int>(p * 10.0f) % 2) == 0)
+                    ? 0.0f
+                    : std::clamp(p * 0.2f, 0.0f, 1.0f);
+            }
+        }
+        instances.push_back(swellXZ);
+        instances.push_back(swellY);
+        instances.push_back(swellFlash);
+        // Java HorseEntityModel field_3304/field_3301: the saddle shell
+        // renders iff isSaddled, the reins iff saddled && ridden — extra
+        // instanced draws sharing this entity's transform.
+        if (horse && horse->isSaddled() && !horseSpec.empty() &&
+            type->identifier != "minecraft:llama" &&
+            type->identifier != "minecraft:trader_llama") {
+            const auto instBegin = instances.end() - 12;
+            if (const EntityModel* saddleModel =
+                    EntityModels::forModelIdWithTexture("horse_saddle",
+                                                        horseSpec)) {
+                auto& saddleInstances =
+                    batchFor(*saddleModel).instances;
+                saddleInstances.insert(saddleInstances.end(),
+                                       instBegin, instances.end());
+                if (horse->hasPassengers()) {
+                    if (const EntityModel* reinsModel =
+                            EntityModels::forModelIdWithTexture(
+                                "horse_reins", horseSpec)) {
+                        auto& reinsInstances =
+                            batchFor(*reinsModel).instances;
+                        reinsInstances.insert(reinsInstances.end(),
+                                              instBegin, instances.end());
+                    }
+                }
+            }
+        }
     }
     bool hasVertices = false;
     for (const auto& [model, batch] : batches_) {
         (void)model;
         hasVertices = hasVertices || !batch.instances.empty();
     }
-    if (!hasVertices && dragons.empty() && crystals.empty()) return;
+    if (!hasVertices && dragons.empty() && crystals.empty() &&
+        heldWeapons.empty()) return;
     program_->use();
     program_->setUniformMatrix4("viewProjection", viewProjection.data());
     program_->setUniform("animalTexture", 0);
@@ -563,7 +738,7 @@ void PassiveAnimalRenderer::render(const std::array<float, 16>& viewProjection,
             setVertexAttribs();
             glDrawArraysInstanced(GL_TRIANGLES, 0,
                 static_cast<GLsizei>(mesh.vertices.size() / 9),
-                static_cast<GLsizei>(batch.instances.size() / 9));
+                static_cast<GLsizei>(batch.instances.size() / 12));
         }
     }
     for (const auto* dragon : dragons) {
@@ -608,6 +783,8 @@ void PassiveAnimalRenderer::render(const std::array<float, 16>& viewProjection,
     }
     renderEntityFire(burning, viewProjection, cameraX, cameraY, cameraZ,
                      cameraYaw);
+    renderHeldWeapons(heldWeapons, viewProjection, cameraX, cameraY,
+                      cameraZ);
     glDisable(GL_BLEND);
     glBindVertexArray(0);
     ShaderProgram::stopUsing();
@@ -635,7 +812,7 @@ void PassiveAnimalRenderer::renderDragon(
         dragonVertices_.data(), GL_STREAM_DRAW);
     setVertexAttribs();
 
-    const float instance[9] = {
+    const float instance[12] = {
         static_cast<float>(dragon.getX() - cameraX),
         static_cast<float>(dragon.getY() - cameraY),
         static_cast<float>(dragon.getZ() - cameraZ),
@@ -645,6 +822,7 @@ void PassiveAnimalRenderer::renderDragon(
         dragon.getWalkSwing(),
         -1.0f,  // emote: none
         static_cast<float>(dragon.getMobSize()),
+        1.0f, 1.0f, 0.0f,  // swell: identity (non-creeper)
     };
     glBindBuffer(GL_ARRAY_BUFFER, instanceBuffer_);
     glBufferData(GL_ARRAY_BUFFER, sizeof(instance), instance, GL_STREAM_DRAW);
@@ -692,9 +870,10 @@ void PassiveAnimalRenderer::renderCrystal(
     double cameraX, double cameraY, double cameraZ) {
     crystalVertices_.clear();
     // Java EnderCrystalEntityRenderer/EndCrystalEntityModel: i is the
-    // entity age in ticks, j the bounce factor; the model spins the
-    // glass around Y while bobbing, with two nested 60-degree facets.
-    const float ageTicks = static_cast<float>(crystal.getAgeSeconds() * 20.0);
+    // entity age in ticks (field_7034, tick-driven so it freezes on
+    // pause), j the bounce factor; the model spins the glass around Y
+    // while bobbing, with two nested 60-degree facets.
+    const float ageTicks = crystal.getAgeTicks();
     const float bounce = std::sin(ageTicks * 0.2f) * 0.5f + 0.5f;
     const float j = bounce * bounce + bounce;
     const float spinDeg = ageTicks * 3.0f;
@@ -706,12 +885,17 @@ void PassiveAnimalRenderer::renderCrystal(
     // Outer glScalef(2) + translatef(0,-0.5,0) -> -1 block base offset.
     const Mat4 base = matTranslate(0.0f, -1.0f, 0.0f);
     const Mat4 facet = matRotateAxis(facetRad, kAxisX, 0.0f, kAxisZ);
-    const Mat4 spin = matMultiply(base, matMultiply(matRotateY(spinRad),
-        matMultiply(matTranslate(0.0f, bobY, 0.0f), facet)));
-    const Mat4 glassInner = matMultiply(spin,
-        matMultiply(matScale(0.875f), facet));
-    const Mat4 cubeFrame = matMultiply(glassInner,
-        matMultiply(matScale(0.875f), facet));
+    const Mat4 spinY = matRotateY(spinRad);
+    // Java model order: base -> Ry(spin) -> T(bob) -> facet -> glass ->
+    // S(.875) -> facet -> Ry(spin) -> glass -> S(.875) -> facet ->
+    // Ry(spin) -> cube. Each inner shell re-applies the spin rotation.
+    const Mat4 outerGlass = matMultiply(base,
+        matMultiply(spinY,
+            matMultiply(matTranslate(0.0f, bobY, 0.0f), facet)));
+    const Mat4 innerGlass = matMultiply(outerGlass,
+        matMultiply(matScale(0.875f), matMultiply(facet, spinY)));
+    const Mat4 cubeFrame = matMultiply(innerGlass,
+        matMultiply(matScale(0.875f), matMultiply(facet, spinY)));
 
     // end_crystal.png is 128x64.
     constexpr float texScaleX = 1.0f / 128.0f;
@@ -723,10 +907,10 @@ void PassiveAnimalRenderer::renderCrystal(
     emitCrystalPart(crystalVertices_, cubeFrame,
                     -4.0f, -4.0f, -4.0f, 4.0f, 4.0f, 4.0f,
                     32.0f, 0.0f, 8.0f, 8.0f, 8.0f, texScaleX, texScaleY);
-    emitCrystalPart(crystalVertices_, glassInner,
+    emitCrystalPart(crystalVertices_, innerGlass,
                     -4.0f, -4.0f, -4.0f, 4.0f, 4.0f, 4.0f,
                     0.0f, 0.0f, 8.0f, 8.0f, 8.0f, texScaleX, texScaleY);
-    emitCrystalPart(crystalVertices_, spin,
+    emitCrystalPart(crystalVertices_, outerGlass,
                     -4.0f, -4.0f, -4.0f, 4.0f, 4.0f, 4.0f,
                     0.0f, 0.0f, 8.0f, 8.0f, 8.0f, texScaleX, texScaleY);
     // Base plate only when Java's SHOW_BOTTOM is set (spike crystals sit
@@ -752,7 +936,7 @@ void PassiveAnimalRenderer::renderCrystal(
         crystalVertices_.data(), GL_STREAM_DRAW);
     setVertexAttribs();
 
-    const float instance[9] = {
+    const float instance[12] = {
         static_cast<float>(crystal.getX() - cameraX),
         static_cast<float>(crystal.getY() - cameraY),
         static_cast<float>(crystal.getZ() - cameraZ),
@@ -762,6 +946,7 @@ void PassiveAnimalRenderer::renderCrystal(
         crystal.getWalkSwing(),
         -1.0f,  // emote: none
         static_cast<float>(crystal.getMobSize()),
+        1.0f, 1.0f, 0.0f,  // swell: identity (non-creeper)
     };
     glBindBuffer(GL_ARRAY_BUFFER, instanceBuffer_);
     glBufferData(GL_ARRAY_BUFFER, sizeof(instance), instance, GL_STREAM_DRAW);
@@ -882,7 +1067,7 @@ void PassiveAnimalRenderer::renderCrystalBeam(
         static_cast<GLsizeiptr>(fxVertices_.size() * sizeof(float)),
         fxVertices_.data(), GL_STREAM_DRAW);
     setVertexAttribs();
-    const float instance[9] = {0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, -1.0f, 1.0f};
+    const float instance[12] = {0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, -1.0f, 1.0f, 1.0f, 1.0f, 0.0f};
     glBindBuffer(GL_ARRAY_BUFFER, instanceBuffer_);
     glBufferData(GL_ARRAY_BUFFER, sizeof(instance), instance, GL_STREAM_DRAW);
     setInstanceAttribs();
@@ -941,7 +1126,7 @@ void PassiveAnimalRenderer::renderFireball(
         static_cast<GLsizeiptr>(fxVertices_.size() * sizeof(float)),
         fxVertices_.data(), GL_STREAM_DRAW);
     setVertexAttribs();
-    const float instance[9] = {0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, -1.0f, 1.0f};
+    const float instance[12] = {0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, -1.0f, 1.0f, 1.0f, 1.0f, 0.0f};
     glBindBuffer(GL_ARRAY_BUFFER, instanceBuffer_);
     glBufferData(GL_ARRAY_BUFFER, sizeof(instance), instance, GL_STREAM_DRAW);
     setInstanceAttribs();
@@ -1006,7 +1191,7 @@ void PassiveAnimalRenderer::renderArrow(
         static_cast<GLsizeiptr>(fxVertices_.size() * sizeof(float)),
         fxVertices_.data(), GL_STREAM_DRAW);
     setVertexAttribs();
-    const float instance[9] = {0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, -1.0f, 1.0f};
+    const float instance[12] = {0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, -1.0f, 1.0f, 1.0f, 1.0f, 0.0f};
     glBindBuffer(GL_ARRAY_BUFFER, instanceBuffer_);
     glBufferData(GL_ARRAY_BUFFER, sizeof(instance), instance, GL_STREAM_DRAW);
     setInstanceAttribs();
@@ -1014,6 +1199,72 @@ void PassiveAnimalRenderer::renderArrow(
     textures_->bindTexture(arrowTexture);
     glDrawArraysInstanced(GL_TRIANGLES, 0,
         static_cast<GLsizei>(fxVertices_.size() / 9), 1);
+    glDepthMask(GL_TRUE);
+    (void)viewProjection;
+}
+
+// Java mob equipment: skeletons/strays hold a bow, pillagers a
+// crossbow. The entity models have no held-item layer, so each weapon
+// is a textured quad pinned to the right hand — same FX-quad path as
+// renderArrow (world-space verts, identity instance).
+void PassiveAnimalRenderer::renderHeldWeapons(
+    const std::vector<std::pair<const entity::PassiveAnimalEntity*,
+                                const char*>>& weapons,
+    const std::array<float, 16>& viewProjection,
+    double cameraX, double cameraY, double cameraZ) {
+    if (weapons.empty()) return;
+    // Group quads by texture so each item sprite binds once.
+    std::map<std::string, std::vector<float>> byTexture;
+    for (const auto& [mob, texture] : weapons) {
+        if (!mob || mob->isDead()) continue;
+        const double yaw = mob->getYaw() * (M_PI / 180.0);
+        const double sy = std::sin(yaw), cy = std::cos(yaw);
+        // Facing = (-sin yaw, 0, cos yaw) (renderArrow convention);
+        // entity-right = forward x up = (-cos yaw, 0, -sin yaw).
+        const double rx = -cy, rz = -sy;
+        const double fx = -sy, fz = cy;
+        // Right hand: ~0.30 out, chest height, slightly ahead of the
+        // body plane so the sprite clears the torso.
+        const double hx = mob->getX() + rx * 0.30 + fx * 0.12;
+        const double hy = mob->getY() + 1.02;
+        const double hz = mob->getZ() + rz * 0.30 + fz * 0.12;
+        constexpr double half = 0.28;
+        const double p[4][3] = {
+            {hx - rx * half, hy + half, hz - rz * half},
+            {hx + rx * half, hy + half, hz + rz * half},
+            {hx + rx * half, hy - half, hz + rz * half},
+            {hx - rx * half, hy - half, hz - rz * half},
+        };
+        const float uvs[4][2] = {
+            {0.0f, 0.0f}, {1.0f, 0.0f}, {1.0f, 1.0f}, {0.0f, 1.0f}};
+        emitQuadRegion(byTexture[texture], p, uvs, cameraX, cameraY,
+                       cameraZ);
+    }
+    if (byTexture.empty()) return;
+
+    glBindBuffer(GL_ARRAY_BUFFER, dragonVertexBuffer_);
+    glBindVertexArray(vertexArray_);
+    setVertexAttribs();
+    const float instance[12] = {0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f,
+                                0.0f, -1.0f, 1.0f, 1.0f, 1.0f, 0.0f};
+    glBindBuffer(GL_ARRAY_BUFFER, instanceBuffer_);
+    glBufferData(GL_ARRAY_BUFFER, sizeof(instance), instance, GL_STREAM_DRAW);
+    setInstanceAttribs();
+    glDepthMask(GL_FALSE);
+    for (const auto& [texture, vertices] : byTexture) {
+        if (vertices.empty()) continue;
+        if (!textures_->getTexture(texture)) {
+            textures_->loadTexture(texture);
+            if (!textures_->getTexture(texture)) continue;
+        }
+        glBindBuffer(GL_ARRAY_BUFFER, dragonVertexBuffer_);
+        glBufferData(GL_ARRAY_BUFFER,
+            static_cast<GLsizeiptr>(vertices.size() * sizeof(float)),
+            vertices.data(), GL_STREAM_DRAW);
+        textures_->bindTexture(texture);
+        glDrawArraysInstanced(GL_TRIANGLES, 0,
+            static_cast<GLsizei>(vertices.size() / 9), 1);
+    }
     glDepthMask(GL_TRUE);
     (void)viewProjection;
 }
@@ -1141,8 +1392,9 @@ void PassiveAnimalRenderer::renderEntityFire(
             static_cast<GLsizeiptr>(verts.size() * sizeof(float)),
             verts.data(), GL_STREAM_DRAW);
         setVertexAttribs();
-        const float instance[9] = {0.0f, 0.0f, 0.0f, 0.0f,
-                                   0.0f, 0.0f, 0.0f, -1.0f, 1.0f};
+        const float instance[12] = {0.0f, 0.0f, 0.0f, 0.0f,
+                                   0.0f, 0.0f, 0.0f, -1.0f, 1.0f,
+                                   1.0f, 1.0f, 0.0f};
         glBindBuffer(GL_ARRAY_BUFFER, instanceBuffer_);
         glBufferData(GL_ARRAY_BUFFER, sizeof(instance), instance,
                      GL_STREAM_DRAW);

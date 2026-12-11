@@ -65,6 +65,11 @@ public:
     };
     // The 10 EndSpikeFeature pillars for a world seed (SpikeCache order).
     static std::vector<EndSpikeInfo> endSpikes(std::int64_t worldSeed);
+    // True when an End-city start chunk at (chunkX, chunkZ) passes the
+    // same gates generation applies: outside the main island, END_CITY
+    // biome (f8757 >= 0) and generation height >= 60. Used by /locate.
+    static bool endCityStartChunkValid(std::int64_t worldSeed,
+                                       int chunkX, int chunkZ);
     static std::vector<std::uint8_t> generateEndBiomeMap(std::int64_t worldSeed,
                                                        int originX, int originZ,
                                                        int width, int depth);

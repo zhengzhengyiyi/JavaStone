@@ -1,6 +1,7 @@
 #include "server/IntegratedServer.h"
 #include "server/IntegratedServerInternal.h"
 #include "entity/EntityType.h"
+#include "entity/HorseEntity.h"
 #include "util/text/TextPackage.h"
 #include "entity/EndCrystalEntity.h"
 #include "entity/FireballEntity.h"
@@ -44,6 +45,7 @@
 #include "network/packet/ExplosionS2CPacket.h"
 #include "network/packet/WorldTimeUpdateS2CPacket.h"
 #include "world/ChestLoot.h"
+#include "world/StructureEntitySpawns.h"
 #include "world/LootTables.h"
 #include "world/RecipeManager.h"
 #include "world/structure/StructureBootstrap.h"
@@ -88,43 +90,54 @@ IntegratedServer::IntegratedServer() {
 
 IntegratedServer::~IntegratedServer() {
     const auto teardownStart = std::chrono::steady_clock::now();
+    ::util::Logger::info("Server", "teardown: stopping animal thread");
     animalThreadRunning_ = false;
     if (animalThread_.joinable()) animalThread_.join();
+    ::util::Logger::info("Server", "teardown: animal thread stopped");
     const auto animalJoinMs = std::chrono::duration_cast<
         std::chrono::milliseconds>(
             std::chrono::steady_clock::now() - teardownStart).count();
-    overworldChunkManager_.reset();
-    netherChunkManager_.reset();
-    endChunkManager_.reset();
-    const auto managersMs = std::chrono::duration_cast<
-        std::chrono::milliseconds>(
-            std::chrono::steady_clock::now() - teardownStart).count() -
-        animalJoinMs;
-    overworldWorld_.reset();
-    netherWorld_.reset();
-    endWorld_.reset();
-    serverWorld_ = nullptr;
-    chunkManager_ = nullptr;
+    // Stop the autosave thread and flush saves BEFORE destroying the
+    // chunk managers/worlds — an in-flight saveBasicData() dereferences
+    // ServerWorld->ChunkManager, and resetting them first was a
+    // use-after-free SIGSEGV on quit (autosave fired mid-teardown).
     {
         std::lock_guard<std::mutex> lock(autosaveMutex_);
         autosaveRunning_ = false;
     }
     autosaveCondition_.notify_all();
+    ::util::Logger::info("Server", "teardown: stopping autosave thread");
     if (autosaveThread_.joinable()) autosaveThread_.join();
+    ::util::Logger::info("Server", "teardown: autosave thread stopped");
     const auto autosaveMs = std::chrono::duration_cast<
         std::chrono::milliseconds>(
             std::chrono::steady_clock::now() - teardownStart).count() -
-        animalJoinMs - managersMs;
+        animalJoinMs;
+    ::util::Logger::info("Server", "teardown: saving world data");
     saveBasicData();
     const auto saveMs = std::chrono::duration_cast<
         std::chrono::milliseconds>(
             std::chrono::steady_clock::now() - teardownStart).count() -
-        animalJoinMs - managersMs - autosaveMs;
+        animalJoinMs - autosaveMs;
     ::util::Logger::info("Server",
         "teardown: animalJoin=" + std::to_string(animalJoinMs) +
-        "ms chunkManagers=" + std::to_string(managersMs) +
         "ms autosave=" + std::to_string(autosaveMs) +
         "ms save=" + std::to_string(saveMs) + "ms");
+    overworldChunkManager_.reset();
+    netherChunkManager_.reset();
+    ::util::Logger::info("Server", "teardown: resetting end chunk manager");
+    endChunkManager_.reset();
+    ::util::Logger::info("Server", "teardown: end chunk manager stopped");
+    const auto managersMs = std::chrono::duration_cast<
+        std::chrono::milliseconds>(
+            std::chrono::steady_clock::now() - teardownStart).count() -
+        animalJoinMs - autosaveMs - saveMs;
+    overworldWorld_.reset();
+    netherWorld_.reset();
+    endWorld_.reset();
+    serverWorld_ = nullptr;
+    chunkManager_ = nullptr;
+    ::util::Logger::info("Server", "teardown: done");
 }
 
 
@@ -151,7 +164,13 @@ void IntegratedServer::initialize(std::int64_t worldSeed,
         brewingStands_.clear();
         openBrewingKey_.reset();
     }
+    {
+        std::lock_guard<std::mutex> lock(redstoneInvMutex_);
+        redstoneInvs_.clear();
+        openHopperKey_.reset();
+    }
     ::world::ChestLoot::clear();
+    ::world::clearStructureEntitySpawns();
     // Java loads the recipe datapack inside reloadDataPacks during world
     // load — do the same here so the first craft never pays the parse cost.
     ::world::RecipeManager::preload();
@@ -206,7 +225,7 @@ void IntegratedServer::configureChunkManager(world::ServerWorld* world,
         if (::server::command::GameRule::getBool("doMobSpawning", true)) {
             if (dimension == ::world::Dimension::Overworld) {
                 mobSpawns = entity::generatePassiveAnimalSpawns(
-                    worldSeed_, chunkX, chunkZ, chunkBlocks);
+                    worldSeed_, chunkX, chunkZ, chunkBlocks, &chunkBiomes);
                 // Overworld monsters are NOT baked into chunk generation:
                 // Java spawns them via SpawnHelper around players with a
                 // light-level check, so they only appear at night or in
@@ -247,6 +266,19 @@ void IntegratedServer::configureChunkManager(world::ServerWorld* world,
                         spawn.typeId, spawn.entityId, spawn.x, spawn.y, spawn.z);
                     animal->setDimension(dimension);
                     if (spawn.mobSize > 0) animal->setMobSize(spawn.mobSize);
+                    // Horse-family variant ("<vint>/<saddled>/<armor>")
+                    // is sent to the client on spawn.variant — keep the
+                    // server copy in sync so save/load round-trips it.
+                    if (!spawn.variant.empty()) {
+                        if (auto* horse =
+                                dynamic_cast<::entity::HorseEntity*>(
+                                    animal.get())) {
+                            horse->setVariant(spawn.variant);
+                            horse->parseVariantFields();
+                        } else {
+                            animal->setVariant(spawn.variant);
+                        }
+                    }
                     animals_.emplace(spawn.entityId, std::move(animal));
                     const auto* type = entity::EntityTypes::byId(spawn.typeId);
                     newVillager = type &&
@@ -608,7 +640,7 @@ void IntegratedServer::configureAutosave(std::shared_ptr<::world::WorldSaveHandl
             return !autosaveRunning_;
         })) {
             lock.unlock();
-            saveBasicData();
+            if (autosaveEnabled_.load()) saveBasicData();
             lock.lock();
         }
     });
@@ -674,9 +706,10 @@ void IntegratedServer::configureHandlerCallbacks() {
     networkHandler_->setEntityAttackCallback([this](int entityId) {
         return handleAnimalAttack(entityId);
     });
-    networkHandler_->setEntityInteractCallback([this](int entityId) {
-        handleEntityInteract(entityId);
-    });
+    networkHandler_->setEntityInteractCallback(
+        [this](int entityId, int hand, int type) {
+            handleEntityInteract(entityId, hand, type);
+        });
     networkHandler_->setMerchantTradeCallback([this](int entityId, int offerIndex) {
         handleMerchantTrade(entityId, offerIndex);
     });

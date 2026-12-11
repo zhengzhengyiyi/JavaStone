@@ -251,8 +251,8 @@ bool PlayerAdvancements::grantCriterion(
         if (!wasDone) applyRewards(advancement, addExperience, unlockRecipe);
         updateDisplay(advancement);
     }
-    ::util::Logger::info("Adv", "granted " + advancement.id + "/" +
-        criterion + (nowDone ? " (done)" : ""));
+    // ::util::Logger::info("Adv", "granted " + advancement.id + "/" +
+    //     criterion + (nowDone ? " (done)" : ""));
     return true;
 }
 
@@ -267,6 +267,23 @@ void PlayerAdvancements::applyRewards(
     // Loot-table rewards are parsed but not applied: Java's
     // LootTableAdvancementRewards spawns loot in the world — out of scope
     // for the private protocol's current loot pipeline.
+}
+
+void PlayerAdvancements::revoke(const AdvancementDef& advancement) {
+    Progress& p = progressFor(advancement);
+    bool changed = false;
+    for (auto& [name, state] : p.criteria) {
+        if (state.first) {
+            state = {false, 0};
+            changed = true;
+        }
+    }
+    if (!changed && !p.done) return;
+    p.done = false;
+    p.anyObtained = false;
+    progressUpdates_.insert(advancement.id);
+    visibilityUpdates_.insert(advancement.id);
+    dirty_ = true;
 }
 
 void PlayerAdvancements::trigger(

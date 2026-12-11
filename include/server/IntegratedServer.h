@@ -36,7 +36,8 @@
 #include <unordered_map>
 #include <vector>
 
-namespace world { class WorldSaveHandler; struct SavedPlayerPosition; }
+namespace world { class WorldSaveHandler; struct SavedPlayerPosition;
+                 struct PendingEntitySpawn; }
 namespace server {
 
 /**
@@ -220,6 +221,22 @@ private:
     // RECIPE_UNLOCKED only fires on first unlock. Guarded by
     // advancementsMutex_.
     std::unordered_set<std::string> unlockedAdvancementRecipes_;
+    // /defaultgamemode state (Java ServerProperties.level gamemode for
+    // new players). -1 = unset, falls back to the world's save mode.
+    int defaultGameModeId_ = -1;
+    // /weather duration bookkeeping: worldAgeTicks_ value at which the
+    // current weather auto-clears; -1 = indefinite.
+    std::int64_t weatherClearTick_ = -1;
+    // /bossbar registry: command bar name -> stable uuid + display state.
+    struct CommandBossBar {
+        std::int64_t uuid = 0;
+        std::string title;
+        float health = 1.0f;
+        int color = 0;
+        int style = 0;
+    };
+    std::unordered_map<std::string, CommandBossBar> commandBossBars_;
+    std::int64_t nextCommandBossBarUuid_ = 0xB055000000000000LL;
 
     static int nextLevelExperience(int level);
     void sendInventorySync();
@@ -265,6 +282,9 @@ private:
     // Pushes the current worldAge/timeOfDay to the client (shared by the
     // per-tick clock and /time commands).
     void sendWorldTimeUpdate();
+    // Sends one GameStateChangeS2CPacket (reason/value pair) — shared by
+    // /weather and the scheduled weather auto-clear.
+    void sendGameStateEvent(std::uint8_t reason, float value);
     // /setblock + /fill world writes. `spec` is "name[prop=val,...]";
     // mode is 0=replace 1=destroy 2=keep (air cells only). Returns false /
     // -1 when the name is invalid, the area exceeds Java's 32768-block fill
@@ -273,6 +293,60 @@ private:
                             int mode);
     int fillBlocksForCommand(int x1, int y1, int z1, int x2, int y2, int z2,
                              const std::string& spec, int mode);
+    // /clone — copies the block region to the destination min corner.
+    // filterMode 0=replace 1=masked 2=filtered (filterSpec = block spec);
+    // overlapMode 0=normal 1=force 2=move (clears copied source blocks).
+    // Port of Java CloneCommand: 32768-block limit, both regions must be
+    // loaded, source state is snapshotted before writing so overlaps are
+    // safe. Block entities are not copied (chest contents don't travel).
+    server::command::CommandResult cloneBlocksForCommand(
+        int x1, int y1, int z1, int x2, int y2, int z2,
+        int destX, int destY, int destZ,
+        int filterMode, const std::string& filterSpec, int overlapMode);
+    // /spreadplayers — Java SpreadPlayersCommand: relaxes entity "piles"
+    // inside the maxRange box around (centerX, centerZ) until each pile
+    // sits at least spreadDistance from its neighbours, then teleports
+    // the matched entities onto the surface. maxHeight is the "under"
+    // variant's ceiling (256 for the normal form). Returns piles moved,
+    // entities moved and the mean nearest-pile distance, or an error.
+    server::command::CommandResult spreadPlayersForCommand(
+        double centerX, double centerZ, float spreadDistance,
+        float maxRange, int maxHeight, bool respectTeams,
+        const std::string& targets);
+    // /replaceitem block — writes into a chest/trapped_chest container
+    // slot (container.0-26). Returns the command result.
+    server::command::CommandResult replaceBlockItemForCommand(
+        int x, int y, int z, int slot, int itemId, int count);
+    // /weather — sends GameStateChangeS2CPacket rain/thunder events;
+    // clearAfterTicks > 0 schedules an auto-clear in tickWorldTime.
+    void setWeatherForCommand(bool raining, bool thundering,
+                              std::int64_t clearAfterTicks);
+    // /defaultgamemode — stored for the next world join; singleplayer
+    // keeps one player so it is informational state only.
+    void setDefaultGameModeForCommand(int gameModeId);
+    // /bossbar — owns the name->uuid registry and forwards
+    // BossBarS2CPacket actions to the client.
+    void sendBossBarForCommand(int action, const std::string& barId,
+                               const std::string& title, float health,
+                               int color, int style);
+    // /advancement grant|revoke|test <id|*> — returns the result.
+    server::command::CommandResult advancementForCommand(
+        const std::string& action, const std::string& id);
+    // /loot spawn <pos> <table> | give <player> <table> — rolls
+    // LootTables and drops the stacks / inserts into the inventory.
+    server::command::CommandResult lootForCommand(
+        const std::string& mode, const std::string& table, double x,
+        double y, double z);
+    // /recipe give|take <ids...> — updates unlockedAdvancementRecipes_.
+    server::command::CommandResult recipeForCommand(
+        const std::string& action, const std::vector<std::string>& ids);
+    // /save-all — flushes saveBasicData() on demand (mutex-guarded so it
+    // can run alongside the autosave thread).
+    server::command::CommandResult saveAllWorldForCommand();
+    // /save-off|on — toggles the periodic autosave.
+    void setAutosaveEnabledForCommand(bool enabled);
+    // /setidletimeout — stored for future multi-client idle kicks.
+    void setIdleTimeoutForCommand(int minutes);
     void dropEntityLoot(const std::string& entityName, double x, double y,
                         double z, int lootingLevel = 0);
     // Java World.createExplosion: destroys blocks in the blast radius
@@ -289,6 +363,11 @@ private:
     // (caves/shade), never baked into chunk generation — which is why
     // they used to appear in daylight.
     void trySpawnOverworldHostiles();
+    // Java world/gen/PhantomSpawner.java: phantom spawns are gated by
+    // ambient darkness, sky visibility above sea level, an insomnia
+    // check (TIME_SINCE_REST >= ~3 days), and a 60-120 s cadence —
+    // far stricter than the regular monster cycle.
+    void trySpawnPhantoms();
     bool tryPickupDroppedItem(entity::ItemEntity& item);
     // Dimension system (Java ServerWorld per dimension + portal travel):
     // each dimension owns a ServerWorld + ServerChunkManager; the player
@@ -309,6 +388,34 @@ private:
     void tickPortalTravel();
     void beginPortalTravel();
     void travelThroughPortal();
+    // Java EndGatewayBlockEntity: per-gateway teleport state (Age,
+    // teleportCooldown, ExitPortal, ExactTeleport). Keyed by block pos.
+    struct EndGatewayState {
+        std::int64_t age = 0;
+        int teleportCooldown = 0;
+        bool hasExit = false;
+        int exitX = 0, exitY = 0, exitZ = 0;
+        bool exactTeleport = false;
+    };
+    std::map<std::tuple<int, int, int>, EndGatewayState> endGateways_;
+    void registerEndGateway(int x, int y, int z);
+    void tickEndGateways();
+    // Java structure handleMetadata entity spawns (end-city elytra item
+    // frames, sentry shulkers): chunk gen records them, this drains the
+    // queue once per animalLoop tick.
+    void tickStructureEntitySpawns();
+    void spawnStructureEntity(const ::world::PendingEntitySpawn& spawn);
+    void endGatewayTryTeleport(EndGatewayState& state,
+                               int gx, int gy, int gz);
+    void endGatewayCreatePortal(EndGatewayState& state,
+                                int gx, int gy, int gz);
+    void endGatewayPlaceFeature(int x, int y, int z,
+                                int exitX, int exitY, int exitZ,
+                                bool exactTeleport);
+    std::tuple<int, int, int> endGatewayFindExitPortalPos(
+        world::ServerWorld& world, int x, int y, int z,
+        int searchRadius, bool allowBedrock);
+    void endGatewayTeleportPlayer(double x, double y, double z);
     // End portal crossing: Overworld <-> End via the stronghold portal and
     // the End's exit portal (creates the 3x3 end_portal + bedrock ring).
     void travelEndPortal();
@@ -361,6 +468,10 @@ private:
         std::array<inventory::ItemStack, 27> items{};
     };
     void openChest(::world::Dimension dimension, int x, int y, int z);
+    // Hopper container (Java HopperBlockEntity + HopperContainer): 5
+    // slots stored in redstoneInvs_ so RedstoneEngine::tickHopper shares
+    // the same storage. Contents are session-only like anvils.
+    void openHopper(::world::Dimension dimension, int x, int y, int z);
     void handleSetChestSlot(int slot, const inventory::ItemStack& stack);
     // Crafting-table container: a single 3x3 grid + result slot, like Java's
     // CraftingTableContainer. Grid contents return to the player on close.
@@ -381,6 +492,8 @@ private:
     std::mutex chestMutex_;
     std::map<std::tuple<int, int, int, int>, ChestData> chests_;
     std::optional<std::tuple<int, int, int, int>> openChestKey_;
+    // Open hopper GUI session (slots live in redstoneInvs_).
+    std::optional<std::tuple<int, int, int, int>> openHopperKey_;
     // Crafting session state (single player: one open crafting table at a
     // time). craftingResult_ mirrors world::RecipeManager::matchCrafting.
     std::mutex craftingMutex_;
@@ -502,7 +615,7 @@ private:
     // Villager trading (Java VillagerEntity + MerchantContainer): per-entity
     // trade state keyed by animal id, guarded by animalsMutex_. Profession is
     // assigned heuristically at first trade/spawn — there's no POI system.
-    void handleEntityInteract(int entityId);
+    void handleEntityInteract(int entityId, int hand, int type);
     // BoatItem.use -> spawn a BoatEntity at the raycast hit (Java
     // BoatEntity + BoatItem). boatType is the wood name ("oak" ...).
     bool spawnBoatEntity(const std::string& boatType, double x, double y,
@@ -612,6 +725,10 @@ private:
     // Splash/LingeringPotionItem.use: spawns the thrown potion
     // projectile carrying the stack's potionType (NBT "Potion").
     bool throwPotion(const inventory::ItemStack& stack);
+    // SnowballItem/EggItem/ExperienceBottleItem.use: spawns the thrown
+    // item projectile (Java ThrownItemEntity). kind is "snowball",
+    // "egg" or "experience_bottle".
+    bool throwItemEntity(const std::string& kind);
     // ThrownPotionEntity.onHit: apply the potion's effects to the
     // player (own dimension) and animals within the splash radius.
     void applyPotionSplash(::world::Dimension dimension, double x,
@@ -764,6 +881,9 @@ private:
     // exhaustionLevel_/foodStarvationTimer_/hunger positions are only
     // touched inside tickPlayerVitals on the animal thread.
     std::atomic<int> difficulty_{2};
+    // Java Stats.TIME_SINCE_REST: ticks since the player last slept,
+    // reset by trySleepBed. PhantomSpawner requires ~3 days awake.
+    std::int64_t timeSinceRestTicks_ = 0;
     float exhaustionLevel_ = 0.0f;
     int foodStarvationTimer_ = 0;
     int peacefulTickCounter_ = 0;
@@ -850,6 +970,17 @@ private:
     // accepted VehicleMove position for the too-fast sanity check.
     void boardVehicle(int entityId);
     void dismountVehicle();
+    // Java AbstractHorseEntity.interactMob / HorseEntity.interactMob:
+    // held saddle equips (HorseBaseEntity inventory slot 0 -> SADDLED
+    // tracked data), a horse-armor item equips slot 1 (plain horses
+    // only — Java HorseArmorItem.canEquip), and a right-click on a
+    // saddled horse requests boarding via outMount (debounced like
+    // boats). Returns false when the target isn't a horse in reach so
+    // the caller can fall through to boat/villager handling.
+    bool tryHorseInteract(int entityId, int hand, int type,
+                          double playerX, double playerY, double playerZ,
+                          ::world::Dimension playerDim, double reachSq,
+                          bool& outMount);
     void sendPassengersUpdate(std::int32_t vehicleId,
                               const std::vector<std::int32_t>& passengerIds);
     std::int32_t playerVehicleId_ = -1;
@@ -968,6 +1099,14 @@ private:
     int saveSpawnY_ = 64;
     int saveSpawnZ_ = 0;
     std::mutex autosaveMutex_;
+    // Serializes saveBasicData() between the autosave thread and
+    // /save-all so two writers never touch the save files at once.
+    std::mutex saveBasicDataMutex_;
+    // /save-off toggles this; the autosave thread skips saves while off.
+    std::atomic<bool> autosaveEnabled_{true};
+    // /setidletimeout minutes (0 = never kick); informational until
+    // multi-client idle tracking lands.
+    int idleTimeoutMinutes_ = 0;
     // Guards lazy per-dimension world creation — ensureWorld runs on both
     // the server tick thread (portal travel) and the client thread
     // (portal-ignition pre-warm via the in-memory bridge).

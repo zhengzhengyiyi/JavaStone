@@ -21,7 +21,8 @@ int floorDiv(int value, int divisor) {
 }
 
 bool isTreasureBiome(const std::string& name) {
-    return name == "beach" || name == "snowy_beach" || name == "stone_shore";
+    // Java: BURIED_TREASURE is only on BeachBiome and SnowyBeachBiome.
+    return name == "beach" || name == "snowy_beach";
 }
 
 void setBlock(StructureContext& context, int x, int y, int z, std::uint16_t id) {

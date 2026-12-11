@@ -120,6 +120,11 @@ public:
     bool setBlockRaw(int x, int y, int z, std::uint16_t blockId);
 
     bool collides(const Math::Box& box);
+    // Read-only collision query that never generates terrain: chunks not
+    // in memory count as passable. Used by the animal-tick AiContext so
+    // the simulation sweep can never stall on worldgen while holding
+    // animalsMutex_ (the fluid ticks already follow this rule).
+    bool collidesIfLoaded(const Math::Box& box);
 
     std::optional<::network::WorldSnapshot> createSnapshot() const;
     std::vector<DirtyChunkSnapshot> createDirtySnapshots() const;
@@ -144,6 +149,9 @@ private:
     const ChunkData* findChunkLocked(int chunkX, int chunkZ) const;
     // Generates terrain without holding chunksMutex_.
     ChunkData makeChunkData(int chunkX, int chunkZ) const;
+    // Collision scan shared by collides/collidesIfLoaded; caller must
+    // hold chunksMutex_.
+    bool collidesLocked(const Math::Box& box);
     // Ensures the chunk exists, loading saved data or generating outside
     // the lock on a miss.
     void ensureChunk(int chunkX, int chunkZ);

@@ -398,9 +398,20 @@ void IntegratedServer::explodeAt(double x, double y, double z, float power) {
         dbgExposure = exposure;
         dbgAd = ad;
         if (eyeDist > 1.0e-4 && ad > 0.0) {
-            velX = static_cast<float>(ex / eyeDist * ad);
-            velY = static_cast<float>(ey / eyeDist * ad);
-            velZ = static_cast<float>(ez / eyeDist * ad);
+            // Java ProtectionEnchantment.transformExplosionKnockback:
+            // LivingEntity knockback strength drops by floor(ad*i*0.15)
+            // for blast_protection level i (players always qualify).
+            double kb = ad;
+            {
+                std::lock_guard<std::mutex> invLock(inventoryMutex_);
+                const int blast = enchantment::equipmentLevel(
+                    playerInventory_, enchantment::BLAST_PROTECTION);
+                if (blast > 0)
+                    kb -= std::floor(ad * blast * 0.15);
+            }
+            velX = static_cast<float>(ex / eyeDist * kb);
+            velY = static_cast<float>(ey / eyeDist * kb);
+            velZ = static_cast<float>(ez / eyeDist * kb);
         }
         if (saveGameMode_ != "creative" && saveGameMode_ != "spectator" && ad > 0.0) {
             const int damage = static_cast<int>(

@@ -94,6 +94,10 @@ struct Callbacks {
                        double, double, double)> spawnAnimal;
     // Detonate an explosion (primed TNT).
     std::function<void(::world::Dimension, double, double, double, float)> explodeAt;
+    // Fired when a hopper (or other redstoneInvs_ container) actually
+    // moved an item, so the server can push live slot updates to an
+    // open GUI. Args are the container block's position.
+    std::function<void(::world::Dimension, int, int, int)> containerChanged;
 };
 
 // Scheduled block-tick kinds the engine queues per position.

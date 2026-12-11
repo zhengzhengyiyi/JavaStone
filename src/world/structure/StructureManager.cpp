@@ -13,8 +13,10 @@
 #include "world/structure/PillagerOutpostGenerator.h"
 #include "world/structure/MineshaftGenerator.h"
 #include "world/structure/StrongholdGenerator.h"
+#include "world/structure/WoodlandMansionGenerator.h"
 #include "world/structure/NetherFortressGenerator.h"
 #include "world/structure/StructureFeature.h"
+#include "world/ChunkSerializer.h"
 #include "world/gen/ChunkRandom.h"
 #include "nbt/NbtIo.h"
 
@@ -47,6 +49,7 @@ void StructureManager::generateStructures(StructureContext& context) {
     PillagerOutpostGenerator::generate(context);
     MineshaftGenerator::generate(context);
     StrongholdGenerator::generate(context);
+    WoodlandMansionGenerator::generate(context);
 }
 
 std::shared_ptr<Structure> StructureManager::getStructureOrBlank(const std::string& id) {
@@ -131,7 +134,7 @@ bool hasValidBiome(const std::string& name, const std::string& biome) {
     }
     if (name == "swamp_hut") return biome == "swamp" || biome == "swamp_hills";
     if (name == "buried_treasure") {
-        return biome == "beach" || biome == "snowy_beach" || biome == "stone_shore";
+        return biome == "beach" || biome == "snowy_beach";
     }
     if (name == "mineshaft") return true;
     if (name == "pillager_outpost") {
@@ -158,11 +161,13 @@ bool hasValidBiome(const std::string& name, const std::string& biome) {
         return biome == "dark_forest" || biome == "dark_forest_hills";
     }
     if (name == "shipwreck") {
+        // Java: ocean biomes + beach/snowy_beach (beached variant). No
+        // stone_shore — StoneShoreBiome has no SHIPWRECK feature.
         return biome == "ocean" || biome == "deep_ocean" || biome == "cold_ocean" ||
                biome == "deep_cold_ocean" || biome == "warm_ocean" || biome == "deep_warm_ocean" ||
                biome == "lukewarm_ocean" || biome == "deep_lukewarm_ocean" ||
                biome == "frozen_ocean" || biome == "deep_frozen_ocean" ||
-               biome == "beach" || biome == "snowy_beach" || biome == "stone_shore";
+               biome == "beach" || biome == "snowy_beach";
     }
     if (name == "village") {
         return biome == "plains" || biome == "sunflower_plains" || biome == "desert" ||
@@ -193,9 +198,15 @@ std::pair<int, int> startFor(const std::string& name, std::int64_t seed, int chu
     if (name == "ocean_ruin") return StructureFeature::getSpacedStartChunk(seed, chunkX, chunkZ, 20, 8, 14357921);
     if (name == "igloo") return StructureFeature::getSpacedStartChunk(seed, chunkX, chunkZ, 32, 8, 14357618);
     if (name == "monument") return StructureFeature::getSpacedStartChunk(seed, chunkX, chunkZ, 32, 5, 10387313);
-    if (name == "end_city") return StructureFeature::getSpacedStartChunk(seed, chunkX, chunkZ, 20, 11, 10387313);
-    if (name == "mansion") return StructureFeature::getSpacedStartChunk(seed, chunkX, chunkZ, 80, 20, 10387319);
-    if (name == "shipwreck") return StructureFeature::getSpacedStartChunk(seed, chunkX, chunkZ, 16, 4, 165745295);
+    if (name == "end_city")
+        return StructureFeature::getSpacedStartChunk(seed, chunkX, chunkZ,
+                                                     20, 11, 10387313,
+                                                     /*averagePairs*/ true);
+    if (name == "mansion")
+        return StructureFeature::getSpacedStartChunk(seed, chunkX, chunkZ,
+                                                     80, 20, 10387319,
+                                                     /*averagePairs*/ true);
+    if (name == "shipwreck") return StructureFeature::getSpacedStartChunk(seed, chunkX, chunkZ, 16, 8, 165745295);
     if (name == "village") return StructureFeature::getSpacedStartChunk(seed, chunkX, chunkZ, 32, 8, 10387312);
     const int modifier = name == "desert_pyramid" ? 14357617 :
                          name == "jungle_pyramid" ? 14357619 : 14357620;
@@ -223,11 +234,8 @@ bool passesStartChance(const std::string& name, std::int64_t seed, int chunkX, i
         random.setStructureSeed(seed, chunkX, chunkZ, 14357921);
         return random.nextFloat() < 0.02f;
     }
-    if (name == "shipwreck") {
-        gen::ChunkRandom random;
-        random.setStructureSeed(seed, chunkX, chunkZ, 165745295);
-        return random.nextFloat() < 0.02f;
-    }
+    // Shipwreck has no start-chance roll in Java (AbstractTempleFeature
+    // only checks the grid position + biome) — fall through to `return true`.
     if (name == "igloo") {
         gen::ChunkRandom random;
         random.setStructureSeed(seed, chunkX, chunkZ, 14357618);
@@ -262,7 +270,20 @@ std::optional<LocatedStructure> StructureManager::locateStructure(const std::str
                 if (startX != chunkX || startZ != chunkZ ||
                     !passesStartChance(name, worldSeed, chunkX, chunkZ)) continue;
                 // Sample the same column generation checks (startWorld + 8).
-                if (!hasValidBiome(name, biomeAt(chunkX * 16 + 8, chunkZ * 16 + 8).name)) continue;
+                if (name == "end_city") {
+                    // End cities gate on the End biome field + terrain
+                    // height, not the overworld biome lookup — ask the
+                    // generator itself so /locate never reports starts
+                    // that generation would reject.
+                    if (!world::ChunkSerializer::endCityStartChunkValid(
+                            worldSeed, chunkX, chunkZ)) continue;
+                } else if (!hasValidBiome(name, biomeAt(chunkX * 16 + 8, chunkZ * 16 + 8).name)) continue;
+                // Mansions additionally reject starts whose corner terrain
+                // dips below y=60 during generation — mirror that here so
+                // /locate never reports a mansion that won't spawn.
+                if (name == "mansion" &&
+                    !WoodlandMansionGenerator::startHeightValid(
+                        worldSeed, chunkX * 16, chunkZ * 16)) continue;
 
                 const std::int64_t distanceSquared =
                     static_cast<std::int64_t>(offsetX) * offsetX + static_cast<std::int64_t>(offsetZ) * offsetZ;

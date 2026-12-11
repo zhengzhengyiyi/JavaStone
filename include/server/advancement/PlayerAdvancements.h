@@ -111,6 +111,11 @@ public:
     void onTabPacket(bool openedTab, const std::string& tabId,
                      ::server::network::ServerPlayNetworkHandler& handler);
 
+    // Java revokeCriterion batch: clears every criterion of the
+    // advancement (and its done flag) so /advancement revoke works.
+    // Rewards are NOT rolled back (Java doesn't either).
+    void revoke(const AdvancementDef& advancement);
+
     // Test/inspection helpers.
     bool isDone(const std::string& advancementId) const;
     float progressFraction(const std::string& advancementId) const;

@@ -374,7 +374,10 @@ void ServerPlayNetworkHandler::onPlayerInteractEntity(
                packet.type == InteractionType::INTERACT_AT) {
         // Java ServerPlayNetworkHandler.onPlayerInteractEntity INTERACT:
         // right-click use (villager trade, etc.).
-        if (entityInteractCallback_) entityInteractCallback_(packet.entityId);
+        if (entityInteractCallback_)
+            entityInteractCallback_(packet.entityId,
+                                    static_cast<int>(packet.hand),
+                                    static_cast<int>(packet.type));
         return;
     } else {
         return;

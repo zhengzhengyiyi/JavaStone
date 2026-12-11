@@ -106,6 +106,10 @@ void IntegratedServer::openBrewing(::world::Dimension dimension, int x,
         std::lock_guard<std::mutex> lock(anvilMutex_);
         openAnvilKey_.reset();
     }
+    {
+        std::lock_guard<std::mutex> lock(redstoneInvMutex_);
+        openHopperKey_.reset();
+    }
 
     auto packet = std::make_shared<OpenChestS2CPacket>();
     packet->blockX = x;

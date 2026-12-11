@@ -2,6 +2,7 @@
 
 #include "entity/BoatEntity.h"
 #include "entity/EndCrystalEntity.h"
+#include "entity/HorseEntity.h"
 #include "entity/ItemFrameEntity.h"
 
 #include <cctype>
@@ -44,6 +45,36 @@ util::Registry<EntityTypeDefinition>& EntityTypes::registry() {
         reg.registerObject("minecraft:pig",   {"minecraft:pig",   PassiveAnimalKind::PIG,   "Pig",
                                                Category::Animal, Group::OverworldPassive,
                                                0.9f, 0.9f, 10.0f});
+        // Java AbstractHorseEntity family — rideable with a saddle.
+        // Java dims/health: horse/donkey/mule/skeleton/zombie horse
+        // 1.4x1.5-1.6, llama/trader_llama 0.9x1.87; health is randomized
+        // 15-30 per entity (avg ~22 used here). Horse and donkey spawn
+        // naturally in the same biomes as Java's plains spawn entries;
+        // the rest only arrive via spawn eggs, /summon or breeding.
+        auto horseType = [&](const char* id, const char* name, float w,
+                             float h, float hp, Group group) {
+            EntityTypeDefinition def;
+            def.identifier = id;
+            def.kind = PassiveAnimalKind::PIG;
+            def.displayName = name;
+            def.category = Category::Animal;
+            def.spawnGroup = group;
+            def.width = w; def.height = h; def.maxHealth = hp;
+            reg.registerObject(id, std::move(def));
+        };
+        horseType("minecraft:horse", "Horse", 1.4f, 1.6f, 22.5f,
+                  Group::OverworldPassive);
+        horseType("minecraft:donkey", "Donkey", 1.4f, 1.5f, 22.5f,
+                  Group::OverworldPassive);
+        horseType("minecraft:mule", "Mule", 1.4f, 1.5f, 22.5f, Group::None);
+        horseType("minecraft:llama", "Llama", 0.9f, 1.87f, 22.5f,
+                  Group::None);
+        horseType("minecraft:trader_llama", "Trader Llama", 0.9f, 1.87f,
+                  22.5f, Group::None);
+        horseType("minecraft:skeleton_horse", "Skeleton Horse", 1.4f, 1.6f,
+                  22.5f, Group::None);
+        horseType("minecraft:zombie_horse", "Zombie Horse", 1.4f, 1.6f,
+                  22.5f, Group::None);
         // Java EntityType.ITEM — non-living dropped item entity.
         reg.registerObject("minecraft:item",  {"minecraft:item",  PassiveAnimalKind::COW,   "Item",
                                                Category::Item});
@@ -213,6 +244,56 @@ util::Registry<EntityTypeDefinition>& EntityTypes::registry() {
             {"minecraft:boat", PassiveAnimalKind::PIG, "Boat",
              Category::Decoration, Group::None,
              1.375f, 0.5625f, 40.0f, false, false, "boat"});
+        // Java passive/neutral mobs added in later versions — dims/health
+        // mirror EntityType.Builder. JSON models live in
+        // assets/minecraft/entities/<id>.json (tools/gen_mob_models.py).
+        auto passive = [&](const char* id, const char* name, float w,
+                           float h, float hp, Group group = Group::None,
+                           bool flying = false, const char* model = "") {
+            EntityTypeDefinition def;
+            def.identifier = id;
+            def.kind = PassiveAnimalKind::PIG;
+            def.displayName = name;
+            def.category = Category::Animal;
+            def.spawnGroup = group;
+            def.width = w; def.height = h; def.maxHealth = hp;
+            def.flying = flying; def.model = model;
+            reg.registerObject(id, std::move(def));
+        };
+        passive("minecraft:wolf", "Wolf", 0.6f, 0.85f, 8.0f,
+                Group::OverworldPassive);
+        passive("minecraft:polar_bear", "Polar Bear", 1.4f, 1.4f, 30.0f,
+                Group::OverworldPassive);
+        passive("minecraft:panda", "Panda", 1.3f, 1.25f, 16.0f);
+        passive("minecraft:rabbit", "Rabbit", 0.4f, 0.5f, 3.0f,
+                Group::OverworldPassive);
+        passive("minecraft:chicken", "Chicken", 0.4f, 0.7f, 4.0f,
+                Group::OverworldPassive);
+        passive("minecraft:bat", "Bat", 0.5f, 0.9f, 6.0f, Group::None, true);
+        passive("minecraft:snow_golem", "Snow Golem", 0.7f, 1.9f, 4.0f);
+        passive("minecraft:cod", "Cod", 0.5f, 0.3f, 3.0f);
+        passive("minecraft:salmon", "Salmon", 0.7f, 0.4f, 3.0f);
+        passive("minecraft:pufferfish", "Pufferfish", 0.7f, 0.7f, 3.0f);
+        passive("minecraft:tropical_fish", "Tropical Fish", 0.5f, 0.4f, 3.0f);
+        passive("minecraft:squid", "Squid", 0.95f, 0.95f, 10.0f);
+        passive("minecraft:dolphin", "Dolphin", 0.9f, 0.6f, 10.0f);
+        passive("minecraft:turtle", "Turtle", 1.2f, 0.4f, 12.0f);
+        passive("minecraft:mooshroom", "Mooshroom", 0.9f, 1.4f, 10.0f,
+                Group::OverworldPassive, false, "minecraft:cow");
+        passive("minecraft:wandering_trader", "Wandering Trader",
+                0.6f, 1.95f, 20.0f, Group::None, false, "minecraft:villager");
+        // Java GUARDIAN — ocean monument guardian; SpawnGroup::None
+        // (monuments aren't generated yet), hostile melee approximation.
+        {
+            EntityTypeDefinition def;
+            def.identifier = "minecraft:guardian";
+            def.kind = PassiveAnimalKind::PIG;
+            def.displayName = "Guardian";
+            def.category = Category::Monster;
+            def.spawnGroup = Group::None;
+            def.width = 0.85f; def.height = 0.85f; def.maxHealth = 30.0f;
+            reg.registerObject("minecraft:guardian", std::move(def));
+        }
     });
     return reg;
 }
@@ -291,6 +372,13 @@ std::shared_ptr<PassiveAnimalEntity> EntityTypes::createEntity(
     }
     if (idName == "minecraft:item_frame") {
         return std::make_shared<ItemFrameEntity>(typeId, id, x, y, z);
+    }
+    if (idName == "minecraft:horse" || idName == "minecraft:donkey" ||
+        idName == "minecraft:mule" || idName == "minecraft:llama" ||
+        idName == "minecraft:trader_llama" ||
+        idName == "minecraft:skeleton_horse" ||
+        idName == "minecraft:zombie_horse") {
+        return std::make_shared<HorseEntity>(typeId, id, x, y, z);
     }
     return std::make_shared<PassiveAnimalEntity>(typeId, id, x, y, z);
 }

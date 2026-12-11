@@ -89,37 +89,45 @@ void IntegratedServer::openChest(::world::Dimension dimension, int x, int y,
         ChestData& data = chests_[key];
         if (data.lootTable.empty())
             data.lootTable = ::world::ChestLoot::lookup(dimInt, x, y, z);
-        // Java ChestBlockEntity.unpackLoot: roll the recorded loot table
-        // once, on first open, then keep the result.
+        // Java ChestBlockEntity.unpackLoot -> LootTable.supplyInventory:
+        // roll once on first open, scatter each drop into a RANDOM free
+        // slot (getFreeSlots collects empties, Collections.shuffle, then
+        // setInvStack pops from the tail) — stacks are never merged and
+        // never packed from slot 0 upward.
         if (!data.lootTable.empty() && !data.lootRolled) {
             data.lootRolled = true;
+            std::vector<int> freeSlots;
+            for (int i = 0; i < static_cast<int>(data.items.size()); ++i)
+                if (data.items[static_cast<std::size_t>(i)].isEmpty())
+                    freeSlots.push_back(i);
+            std::shuffle(freeSlots.begin(), freeSlots.end(),
+                         std::mt19937{
+                             static_cast<std::uint32_t>(
+                                 std::chrono::steady_clock::now()
+                                     .time_since_epoch().count())});
             for (const ::world::LootDrop& drop :
                  ::world::LootTables::roll(data.lootTable)) {
                 if (drop.itemId <= 0 || drop.count <= 0) continue;
-                bool placed = false;
-                for (auto& slot : data.items) {
-                    if (!slot.isEmpty() && slot.item == drop.itemId &&
-                        slot.count + drop.count <= slot.getMaxCount()) {
-                        slot.count += drop.count;
-                        placed = true;
-                        break;
-                    }
+                if (freeSlots.empty()) {
+                    // Java: "Tried to over-fill a container" — leftover
+                    // stacks are dropped, not merged.
+                    break;
                 }
-                if (placed) continue;
-                for (auto& slot : data.items) {
-                    if (slot.isEmpty()) {
-                        slot.item = drop.itemId;
-                        slot.count = std::min(drop.count, slot.getMaxCount());
-                        placed = true;
-                        break;
-                    }
-                }
-                // Overflow past 27 stacks is dropped (Java spills to world).
-                (void)placed;
+                auto& slot =
+                    data.items[static_cast<std::size_t>(freeSlots.back())];
+                freeSlots.pop_back();
+                slot.item = drop.itemId;
+                slot.count = std::min(
+                    drop.count,
+                    inventory::itemMaxStackCount(drop.itemId));
             }
         }
         snapshot = data.items;
         openChestKey_ = key;
+    }
+    {
+        std::lock_guard<std::mutex> lock(redstoneInvMutex_);
+        openHopperKey_.reset();
     }
 
     auto packet = std::make_shared<OpenChestS2CPacket>();
@@ -250,6 +258,18 @@ void IntegratedServer::handleSetChestSlot(int slot,
             return;
         }
     }
+    // Hopper open: slots 0-4 write into redstoneInvs_ — the same storage
+    // RedstoneEngine::tickHopper transfers through.
+    {
+        std::lock_guard<std::mutex> lock(redstoneInvMutex_);
+        if (openHopperKey_) {
+            auto it = redstoneInvs_.find(*openHopperKey_);
+            if (it == redstoneInvs_.end()) return;
+            if (slot < 0 || slot > 4) return;
+            it->second[static_cast<std::size_t>(slot)] = stack;
+            return;
+        }
+    }
     std::lock_guard<std::mutex> lock(chestMutex_);
     if (!openChestKey_) return;
     auto it = chests_.find(*openChestKey_);
@@ -343,6 +363,62 @@ void IntegratedServer::loadPersistedChests() {
             }
         }
     }
+}
+
+
+
+server::command::CommandResult IntegratedServer::replaceBlockItemForCommand(
+    int x, int y, int z, int slot, int itemId, int count) {
+    // Java ReplaceItemCommand.executeBlock: the target block entity must
+    // be an Inventory. Ours only covers chest/trapped_chest (27 slots,
+    // container.0-26); furnaces/anvils/etc. report failure like Java's
+    // BLOCK_FAILED for non-inventory blocks.
+    ::world::Dimension dim;
+    {
+        std::lock_guard<std::mutex> lock(playerStateMutex_);
+        dim = playerDimension_;
+    }
+    world::ServerWorld* world = worldFor(dim);
+    if (!world) return {false, "Cannot replace items in blocks"};
+    std::uint16_t blockState = 0;
+    if (!world->getBlockIfLoaded(x, y, z, blockState)) {
+        return {false, "Cannot replace items in blocks"};
+    }
+    const std::string& blockName =
+        block::Blocks::fromRawId(blockState).name;
+    if (blockName != "minecraft:chest" &&
+        blockName != "minecraft:trapped_chest") {
+        return {false, "That position is not a chest"};
+    }
+
+    const auto key = std::make_tuple(static_cast<int>(dim), x, y, z);
+    inventory::ItemStack stack(itemId, count);
+    bool syncOpen = false;
+    {
+        std::lock_guard<std::mutex> lock(chestMutex_);
+        ChestData& data = chests_[key];
+        if (data.lootTable.empty()) {
+            data.lootTable = ::world::ChestLoot::lookup(
+                static_cast<int>(dim), x, y, z);
+        }
+        data.items[static_cast<std::size_t>(slot)] = stack;
+        syncOpen = openChestKey_ && *openChestKey_ == key;
+    }
+    if (syncOpen) {
+        // The chest GUI is live: push the slot like a normal container
+        // update (chest window syncId is 1).
+        auto packet =
+            std::make_shared<ContainerSlotUpdateS2CPacket>();
+        packet->syncId = 1;
+        packet->slot = slot;
+        packet->stack = stack;
+        std::lock_guard<std::mutex> sendLock(networkSendMutex_);
+        if (networkHandler_) networkHandler_->sendPacket(packet);
+    }
+    const auto* def = inventory::ItemRegistry::byId(itemId);
+    return {true, "Replaced a slot at " + std::to_string(x) + ", " +
+                      std::to_string(y) + ", " + std::to_string(z) +
+                      " with " + (def ? def->displayName : "?")};
 }
 
 } // namespace server

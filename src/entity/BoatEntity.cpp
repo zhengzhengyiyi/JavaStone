@@ -125,29 +125,37 @@ void BoatEntity::tickWithCollision(
         nextZ = getZ();
         setVelocity(getVelocityX(), getVelocityY(), 0.0);
     }
-    double nextY = getY() + getVelocityY();
+    // Impact speed BEFORE the collision response zeroes velocityY — the
+    // fall tracker below needs the pre-bounce descent rate.
+    const double descentSpeed = getVelocityY();
+    double nextY = getY() + descentSpeed;
     bool landed = false;
     if (collides(boundsAt(nextX, nextY, nextZ))) {
-        landed = getVelocityY() < 0.0;
+        landed = descentSpeed < 0.0;
         nextY = getY();
         setVelocity(getVelocityX(), 0.0, getVelocityZ());
     }
     setPosition(nextX, nextY, nextZ);
 
-    // Java fall(): >3 blocks of fall onto land breaks the boat.
-    if (getVelocityY() < -0.5 && !inWater_)
-        fallDistance_ += -getVelocityY();
-    else if (landed || inWater_)
+    // Java BoatEntity fall handling: fallDistance accumulates descent
+    // while airborne and a landing beyond the 3-block safe distance
+    // breaks the boat. The previous version read getVelocityY() AFTER
+    // the collision response had already zeroed it, so `landed` always
+    // won the else-if and reset fallDistance_ before the break check —
+    // boats could never break from falls.
+    if (inWater_) {
         fallDistance_ = 0.0;
-    if (landed && fallDistance_ > 0.5) {
-        fallDistance_ = 0.0;
-        damage(1000.0f);
-        return;
+    } else if (!landed && descentSpeed < 0.0) {
+        fallDistance_ += -descentSpeed;
     }
     setOnGroundFlag(landed || collides(boundsAt(getX(), getY() - 0.05, getZ())));
-    if (!inWater_ && !isOnGround()) {
-        // Airborne: keep accumulating fall speed for the break check.
-        if (getVelocityY() < 0.0) fallDistance_ += -getVelocityY();
+    if (landed) {
+        if (fallDistance_ > 3.0) {
+            fallDistance_ = 0.0;
+            damage(1000.0f);
+            return;
+        }
+        fallDistance_ = 0.0;
     }
 }
 

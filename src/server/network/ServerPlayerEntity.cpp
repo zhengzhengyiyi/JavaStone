@@ -237,13 +237,153 @@ void IntegratedServer::tickUsingItem() {
 
 
 void IntegratedServer::stopUsingItem() {
+    int usedItem = 0;
+    int usedSlot = -1;
+    int ticksLeft = 0;
     {
         std::lock_guard<std::mutex> lock(playerStateMutex_);
+        usedItem = usingItemId_;
+        usedSlot = usingItemSlot_;
+        ticksLeft = usingItemTicksLeft_;
         usingItemId_ = 0;
         usingItemSlot_ = -1;
         usingItemTicksLeft_ = 0;
     }
     sendEffectsUpdate();
+
+    // Java BowItem.onStoppedUsing: releasing the use button fires the
+    // arrow — pull progress comes from the held-tick count.
+    const auto* bowDef =
+        inventory::ItemRegistry::byIdentifier("minecraft:bow");
+    if (!bowDef || usedItem != bowDef->id || ticksLeft <= 0) return;
+    constexpr int kBowMaxUse = 72000;
+    const int useTicks = kBowMaxUse - ticksLeft;
+    // Java BowItem.getPullProgress: f = t/20; f = (f*f + 2f)/3, cap 1.
+    float power = static_cast<float>(useTicks) / 20.0f;
+    power = (power * power + power * 2.0f) / 3.0f;
+    if (power > 1.0f) power = 1.0f;
+    if (power < 0.1f) return; // Java: too weak, no arrow spent
+
+    double px = 0.0, py = 0.0, pz = 0.0;
+    float yaw = 0.0f, pitch = 0.0f;
+    bool creative = false;
+    {
+        std::lock_guard<std::mutex> lock(playerStateMutex_);
+        px = playerX_; py = playerY_; pz = playerZ_;
+        yaw = playerYaw_; pitch = playerPitch_;
+        creative = networkHandler_ && networkHandler_->gameModeId() == 1;
+    }
+
+    // Java getArrowType: first arrow/spectral/tipped stack in the
+    // inventory (main then off-hand); creative needs none.
+    int arrowMainSlot = -1;
+    bool arrowInOffHand = false;
+    int ammoItemId = 0;
+    std::string ammoPotionType;
+    {
+        std::lock_guard<std::mutex> ilock(inventoryMutex_);
+        auto isAmmo = [](int item) {
+            const auto* def = inventory::ItemRegistry::byId(item);
+            return def && (def->identifier == "minecraft:arrow" ||
+                def->identifier == "minecraft:spectral_arrow" ||
+                def->identifier == "minecraft:tipped_arrow");
+        };
+        for (int i = 0; i < inventory::PlayerInventory::MAIN_SIZE; ++i) {
+            const auto& s = playerInventory_.main[i];
+            if (!s.isEmpty() && isAmmo(s.item)) {
+                arrowMainSlot = i;
+                ammoItemId = s.item;
+                ammoPotionType = s.potionType;
+                break;
+            }
+        }
+        if (arrowMainSlot < 0) {
+            const auto& s =
+                playerInventory_.offHand[inventory::PlayerInventory::OFFHAND_SIZE - 1];
+            if (!s.isEmpty() && isAmmo(s.item)) {
+                arrowInOffHand = true;
+                ammoItemId = s.item;
+                ammoPotionType = s.potionType;
+            }
+        }
+        if (!creative && (arrowMainSlot >= 0 || arrowInOffHand)) {
+            if (arrowMainSlot >= 0) {
+                auto& s = playerInventory_.main[arrowMainSlot];
+                if (s.count > 1) --s.count; else s = inventory::ItemStack();
+            } else {
+                auto& s = playerInventory_
+                    .offHand[inventory::PlayerInventory::OFFHAND_SIZE - 1];
+                if (s.count > 1) --s.count; else s = inventory::ItemStack();
+            }
+        }
+        // Java stack.damage(1): the bow takes 1 durability per shot
+        // (survival only — creative stacks don't degrade).
+        if (!creative && usedSlot >= 0) {
+            inventory::ItemStack held =
+                playerInventory_.getSlotByIndex(usedSlot);
+            if (!held.isEmpty() && held.item == bowDef->id) {
+                const int maxD = inventory::itemMaxDamage(held.item);
+                if (maxD > 0) {
+                    ++held.damage;
+                    if (held.damage >= maxD) held = inventory::ItemStack();
+                    playerInventory_.setSlotByIndex(usedSlot, held);
+                }
+            }
+        }
+    }
+    sendInventorySync();
+
+    // Java ArrowItem.createArrow + setProperties(shooter, pitch, yaw,
+    // 0, power*3, 1.0): launch direction * speed + gaussian spread.
+    constexpr double kPi = 3.14159265358979323846;
+    const double yawR = static_cast<double>(yaw) * kPi / 180.0;
+    const double pitchR = static_cast<double>(pitch) * kPi / 180.0;
+    double dx = -std::sin(yawR) * std::cos(pitchR);
+    double dy = -std::sin(pitchR);
+    double dz = std::cos(yawR) * std::cos(pitchR);
+    const double len = std::sqrt(dx * dx + dy * dy + dz * dz);
+    if (len <= 0.0) return;
+    dx /= len; dy /= len; dz /= len;
+    static thread_local std::mt19937 rng(std::random_device{}());
+    std::normal_distribution<double> gauss(0.0, 0.0075);
+    const double speed = static_cast<double>(power) * 3.0;
+    const double vx = (dx + gauss(rng)) * speed;
+    const double vy = (dy + gauss(rng)) * speed;
+    const double vz = (dz + gauss(rng)) * speed;
+
+    PendingProjectile shot;
+    shot.typeId = ::entity::EntityTypes::idForIdentifier("minecraft:arrow");
+    if (shot.typeId < 0) return;
+    shot.x = px; shot.y = py + 1.52; shot.z = pz;
+    shot.vx = vx; shot.vy = vy; shot.vz = vz;
+    // Java arrow damage 2.0; a fully-drawn shot is critical (~1.5x).
+    shot.damage = power >= 1.0f ? 3.0f : 2.0f;
+    // Java SpectralArrowItem/TippedArrowItem: spectral arrows inflict
+    // Glowing for 10s; tipped arrows carry their potion's first effect.
+    {
+        const auto* ammoDef = inventory::ItemRegistry::byId(ammoItemId);
+        if (ammoDef) {
+            if (ammoDef->identifier == "minecraft:spectral_arrow") {
+                shot.effectId = static_cast<int>(effect::Id::GLOWING);
+                shot.effectAmplifier = 0;
+                shot.effectDurationTicks = 200;
+            } else if (ammoDef->identifier == "minecraft:tipped_arrow" &&
+                       !ammoPotionType.empty()) {
+                const auto& grants = item::potionEffectsFor(ammoPotionType);
+                if (!grants.empty()) {
+                    shot.effectId = static_cast<int>(grants.front().id);
+                    shot.effectAmplifier = grants.front().amplifier;
+                    shot.effectDurationTicks = grants.front().durationTicks;
+                }
+            }
+        }
+    }
+    shot.dimension = playerDimension_;
+    shot.ownerId = -1;
+    {
+        std::lock_guard<std::mutex> alock(animalsMutex_);
+        pendingProjectiles_.push_back(shot);
+    }
 }
 
 
@@ -279,8 +419,11 @@ void IntegratedServer::trySleepBed(int x, int y, int z) {
         }
         return;
     }
-    // Java wakeUp: the clock jumps to the next 06:00 (timeOfDay 0).
+    // Java wakeUp: the clock jumps to the next 06:00 (timeOfDay 0) and
+    // TIME_SINCE_REST resets — phantoms stop stalking a well-rested
+    // player (PhantomSpawner's insomnia check).
     overworldTimeOfDay_ = 0;
+    timeSinceRestTicks_ = 0;
     // Java ServerPlayerEntity.trySleep -> SLEPT_IN_BED.trigger.
     fireAdvancements("slept_in_bed", advancementContext());
 }

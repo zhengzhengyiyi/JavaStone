@@ -64,7 +64,10 @@ public:
     // Java ServerPlayNetworkHandler -> player.attack(entity): the server
     // computes cooldown progress, damage, crits and knockback itself.
     using EntityAttackCallback = std::function<bool(int)>;
-    using EntityInteractCallback = std::function<void(int)>;
+    // (entityId, hand, type) — hand is the Java Hand ordinal
+    // (0=main, 1=off); type is PlayerInteractEntityC2SPacket's
+    // InteractionType ordinal (0=INTERACT, 1=ATTACK, 2=INTERACT_AT).
+    using EntityInteractCallback = std::function<void(int, int, int)>;
     using MerchantTradeCallback = std::function<void(int, int)>;
     using SetEnchantingSlotCallback = std::function<void(int, const inventory::ItemStack&)>;
     using EnchantItemCallback = std::function<void(int)>;
@@ -122,6 +125,7 @@ public:
     // Outgoing: send messages to client
     void sendChatMessage(const std::string& message);
     void setPlayerName(std::string playerName);
+    const std::string& playerName() const { return playerName_; }
     void setGameModeId(int gameModeId);
     int gameModeId() const { return gameModeId_; }
     // ClientCommandC2SPacket START/STOP_SPRINTING state — read by

@@ -7,6 +7,7 @@
 #include <cstdint>
 #include <functional>
 #include <optional>
+#include <string>
 
 namespace entity::ai {
 
@@ -49,6 +50,11 @@ struct AiContext {
     // check and the player.canSee(mob) raycast. Both empty = pumpkin never
     // worn / always visible (graceful degradation).
     std::function<bool()> playerWearingPumpkin;
+    // playerHeldItems: {main-hand, off-hand} item identifiers of the
+    // nearest player ("" = empty hand), for TemptGoal food checks.
+    // Empty optional = no targetable player (spectator).
+    std::function<std::optional<std::array<std::string, 2>>()>
+        playerHeldItems;
     std::function<bool(const Math::Vec3d&, const Math::Vec3d&)>
         hasLineOfSight;
     // Iron-golem hooks (Java IronGolemEntity.attackMob): nearestHostile
@@ -107,6 +113,21 @@ struct AiContext {
     // it's daytime, and no opaque block sits above (Java
     // Entity.isAffectedByDaylight). Drives zombie/skeleton burning.
     std::function<bool(double, double, double)> exposedToDaylight;
+    // Java World.isDay / Entity.isTouchingWater for DrownedEntity's
+    // method_7012 target predicate: drowned only aggro players at night
+    // or while the player is touching water. Both empty = always day /
+    // never wet (drowned would never aggro — impls must provide them).
+    std::function<bool()> isDaytime;
+    std::function<bool()> playerTouchingWater;
+    // Projectile entity hits (Java ProjectileEntity.onEntityHit ->
+    // damageEntity): animalInBox returns the id of a living animal in
+    // the shooter's dimension whose bounding box intersects `box`
+    // (-1 = none, excludeId skipped); damageAnimal deals `amount`
+    // damage to that animal from the impact point — dragon hits route
+    // through the phase brain like melee. Empty = no mob hits.
+    std::function<std::int32_t(const Math::Box&, std::int32_t)> animalInBox;
+    std::function<bool(std::int32_t, float, double, double, double)>
+        damageAnimal;
 };
 
 } // namespace entity::ai

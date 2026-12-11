@@ -629,6 +629,10 @@ const EntityModel* EntityModels::builtin(std::string_view modelId) {
     static const EntityModel magmaCube = magmaCubeModel();
     static const EntityModel witch = witchModel();
     static const EntityModel phantom = phantomModel();
+    static const EntityModel horse = horseModel();
+    static const EntityModel horseSaddle = horseSaddleModel();
+    static const EntityModel horseReins = horseReinsModel();
+    static const EntityModel llama = llamaModel();
     if (modelId == "minecraft:cow")   return &cow;
     if (modelId == "minecraft:sheep") return &sheep;
     if (modelId == "minecraft:pig")   return &pig;
@@ -652,6 +656,18 @@ const EntityModel* EntityModels::builtin(std::string_view modelId) {
     if (modelId == "minecraft:magma_cube") return &magmaCube;
     if (modelId == "minecraft:witch") return &witch;
     if (modelId == "minecraft:phantom") return &phantom;
+    // Java renders donkey/mule/skeleton/zombie horses with
+    // HorseEntityModel too — only the texture differs (handled by the
+    // renderer's per-variant spec).
+    if (modelId == "minecraft:horse" || modelId == "minecraft:donkey" ||
+        modelId == "minecraft:mule" || modelId == "minecraft:skeleton_horse" ||
+        modelId == "minecraft:zombie_horse") return &horse;
+    if (modelId == "minecraft:llama" ||
+        modelId == "minecraft:trader_llama") return &llama;
+    // Geometry-only overlays — the renderer pushes extra instances of
+    // these when the horse is saddled / ridden.
+    if (modelId == "horse_saddle") return &horseSaddle;
+    if (modelId == "horse_reins") return &horseReins;
     return nullptr;
 }
 
@@ -741,6 +757,180 @@ EntityModel EntityModels::ironGolemModel() {
         0.0f, .28125f, .8125f, 0.0f);
     add(m, -.46875, 0.0, -.125, -.09375, 1.0, .1875, 60, 0, 6, 16, 5, 0,
         static_cast<float>(M_PI), -.28125f, .8125f, 0.0f);
+    finish(m);
+    return m;
+}
+
+// ---------------------------------------------------------------------------
+// Horse family — geometry ported from Java's HorseEntityModel (1.14.4).
+// Java part space is pixels with +Y down and the LivingEntityRenderer
+// offset folded in; conversion is our = (-jx/16, -jy/16 + 1.5, -jz/16),
+// verified against the iron-golem port. Parts parented to the neck share
+// its rest pose (pitch +0.5236 rad -> rotX +30 about the neck pivot);
+// the tail pitches about its own pivot the same way. Reins' own pitch
+// (-0.5236) exactly cancels the neck's, so they stay axis-aligned.
+//
+// Visibility groups (Java field_3304 / field_3301):
+//   body model  : body, neck+head assembly, legs, tail
+//   saddle model: blanket shell + withers/seat trims (isSaddled)
+//   reins model : two straps (isSaddled && hasPassengers)
+// ---------------------------------------------------------------------------
+namespace {
+constexpr float kNeckPivotX = 0.0f, kNeckPivotY = 1.25f, kNeckPivotZ = 0.75f;
+constexpr float kNeckRotX = 30.0f;   // Java pitch 0.5235988 rad
+constexpr float kTailPivotX = 0.0f, kTailPivotY = 1.125f, kTailPivotZ = -0.4375f;
+}
+
+EntityModel EntityModels::horseModel() {
+    EntityModel m;
+    m.id = "minecraft:horse";
+    // Placeholder — PassiveAnimalRenderer swaps slot 0 for the
+    // colour/marking/armor composite per entity.
+    m.textures = {"minecraft/textures/entity/horse/horse_white.png"};
+    m.textureWidth = 64;
+    m.textureHeight = 64;
+    m.boundsRadius = 1.1f;
+    // Body (field_3305, textureOffset 0,32).
+    add(m, -0.3125, 0.6875, -0.625, 0.3125, 1.3125, 0.75,
+        0, 32, 10, 10, 22);
+    // Neck (field_3307, 0,35) + head assembly — all share the neck
+    // pivot/rotation in Java.
+    add(m, -0.121875, 0.875, 0.4375, 0.128125, 1.625, 0.875,
+        0, 35, 4, 12, 7, 0, -1.0f, kNeckPivotX, kNeckPivotY, kNeckPivotZ,
+        kNeckRotX, 0.0f, 0.0f);
+    // Head (0,13).
+    add(m, -0.1875, 1.625, 0.4375, 0.1875, 1.9375, 0.875,
+        0, 13, 6, 5, 7, 0, -1.0f, kNeckPivotX, kNeckPivotY, kNeckPivotZ,
+        kNeckRotX, 0.0f, 0.0f);
+    // Face strip (56,36) — Java's long 2x16x2 cuboid.
+    add(m, -0.0625, 0.9375, 0.312, 0.0625, 1.9375, 0.437,
+        56, 36, 2, 16, 2, 0, -1.0f, kNeckPivotX, kNeckPivotY, kNeckPivotZ,
+        kNeckRotX, 0.0f, 0.0f);
+    // Jaw (0,25).
+    add(m, -0.125, 1.625, 0.875, 0.125, 1.9375, 1.1875,
+        0, 25, 4, 5, 5, 0, -1.0f, kNeckPivotX, kNeckPivotY, kNeckPivotZ,
+        kNeckRotX, 0.0f, 0.0f);
+    // Ears (19,16) — Java method_2789 pair.
+    add(m, -0.159375, 1.875, 0.4375, -0.034375, 2.0625, 0.5,
+        19, 16, 2, 3, 1, 0, -1.0f, kNeckPivotX, kNeckPivotY, kNeckPivotZ,
+        kNeckRotX, 0.0f, 0.0f);
+    add(m, 0.034375, 1.875, 0.4375, 0.159375, 2.0625, 0.5,
+        19, 16, 2, 3, 1, 0, -1.0f, kNeckPivotX, kNeckPivotY, kNeckPivotZ,
+        kNeckRotX, 0.0f, 0.0f);
+    // Legs (48,21) — Java pivots are the hips: front pair at java z=-12
+    // (our +Z), back pair at java z=+7. Diagonal trot pairs via
+    // legPhaseFor on the hip position.
+    struct Leg { float x0, z0, x1, z1, px, pz; };
+    const Leg legs[4] = {
+        // front-right (java pivot +4,-12) -> our x -, z +
+        {-0.3125f, 0.61875f, -0.0625f, 0.86875f, -0.25f, 0.75f},
+        // front-left (java pivot -4,-12)
+        {0.0625f, 0.61875f, 0.3125f, 0.86875f, 0.25f, 0.75f},
+        // back-right (java pivot +4,+7) -> our x -, z -
+        {-0.3125f, -0.625f, -0.0625f, -0.375f, -0.25f, -0.4375f},
+        // back-left (java pivot -4,+7)
+        {0.0625f, -0.625f, 0.3125f, -0.375f, 0.25f, -0.4375f},
+    };
+    for (const auto& leg : legs) {
+        add(m, leg.x0, 0.0, leg.z0, leg.x1, 0.688, leg.z1,
+            48, 21, 4, 11, 4, 0,
+            legPhaseFor(leg.px, leg.pz),
+            leg.px, 0.625f, leg.pz);
+    }
+    // Tail (42,36) — child of the body, own pitch +0.5236.
+    add(m, -0.09375, 0.25, -0.6875, 0.09375, 1.125, -0.4375,
+        42, 36, 3, 14, 4, 0, -1.0f,
+        kTailPivotX, kTailPivotY, kTailPivotZ, kNeckRotX, 0.0f, 0.0f);
+    finish(m);
+    return m;
+}
+
+EntityModel EntityModels::horseSaddleModel() {
+    EntityModel m;
+    m.id = "horse_saddle";
+    m.textures = {"minecraft/textures/entity/horse/horse_white.png"};
+    m.textureWidth = 64;
+    m.textureHeight = 64;
+    m.boundsRadius = 1.1f;
+    // Java field_3304 — visible iff isSaddled().
+    // Blanket/saddle shell (26,0), child of the body — inflated ~0.5px
+    // like Java's extra-size cuboid so it clears the body surface.
+    add(m, -0.34375, 0.74375, -0.34375, 0.34375, 1.31875, 0.28125,
+        26, 0, 10, 9, 9);
+    // Withers trims (29,5) pair — neck children.
+    add(m, -0.1875, 1.6875, 1.0, -0.125, 1.8125, 1.125,
+        29, 5, 1, 2, 2, 0, -1.0f, kNeckPivotX, kNeckPivotY, kNeckPivotZ,
+        kNeckRotX, 0.0f, 0.0f);
+    add(m, 0.125, 1.6875, 1.0, 0.1875, 1.8125, 1.125,
+        29, 5, 1, 2, 2, 0, -1.0f, kNeckPivotX, kNeckPivotY, kNeckPivotZ,
+        kNeckRotX, 0.0f, 0.0f);
+    // Seat trims (1,1) and (19,0) — neck children.
+    add(m, -0.1875, 1.625, 0.49375, 0.1875, 1.9375, 0.86875,
+        1, 1, 6, 5, 6, 0, -1.0f, kNeckPivotX, kNeckPivotY, kNeckPivotZ,
+        kNeckRotX, 0.0f, 0.0f);
+    add(m, -0.125, 1.625, 0.875, 0.125, 1.9375, 1.0,
+        19, 0, 4, 5, 2, 0, -1.0f, kNeckPivotX, kNeckPivotY, kNeckPivotZ,
+        kNeckRotX, 0.0f, 0.0f);
+    finish(m);
+    return m;
+}
+
+EntityModel EntityModels::horseReinsModel() {
+    EntityModel m;
+    m.id = "horse_reins";
+    m.textures = {"minecraft/textures/entity/horse/horse_white.png"};
+    m.textureWidth = 64;
+    m.textureHeight = 64;
+    m.boundsRadius = 1.1f;
+    // Java field_3301 — visible iff isSaddled() && hasPassengers(). The
+    // straps' own pitch (-0.5236) cancels the neck's, leaving them
+    // axis-aligned; Java's sizeX=0 makes them zero-width ribbons, so we
+    // give them a thin slab and let the ±X faces carry the UV strips.
+    add(m, -0.2, 1.4375, 0.25, -0.1875, 1.625, 1.25,
+        32, 2, 0, 3, 16);
+    add(m, 0.1875, 1.4375, 0.25, 0.2, 1.625, 1.25,
+        32, 2, 0, 3, 16);
+    finish(m);
+    return m;
+}
+
+// Llama — Java LlamaEntityModel port (texture 128x64). Chest packs are
+// omitted: our HorseEntity has no chest flag yet.
+EntityModel EntityModels::llamaModel() {
+    EntityModel m;
+    m.id = "minecraft:llama";
+    m.textures = {"minecraft/textures/entity/llama/white.png"};
+    m.textureWidth = 128;
+    m.textureHeight = 64;
+    m.boundsRadius = 1.0f;
+    // Head group (all share pivot (0,7,-6) -> abs offset applied):
+    // skull (0,0), neck ruff (0,14), ears (17,0).
+    add(m, -0.125, 1.6875, 0.4375, 0.125, 1.9375, 1.0,
+        0, 0, 4, 4, 9);
+    add(m, -0.25, 0.9375, 0.0, 0.25, 2.0625, 0.75,
+        0, 14, 8, 18, 6);
+    add(m, 0.0625, 2.0625, 0.5, 0.25, 2.25, 0.625,
+        17, 0, 3, 3, 2);
+    add(m, -0.25, 2.0625, 0.5, -0.0625, 2.25, 0.625,
+        17, 0, 3, 3, 2);
+    // Torso (29,0).
+    add(m, -0.375, 0.6875, -0.3125, 0.375, 1.8125, 0.3125,
+        29, 0, 12, 18, 10);
+    // Legs (29,29) — 4x14x4 px, diagonal trot pairs. Java +X maps to our
+    // -X, so sx>0 (java right) lands on our negative-x side.
+    for (double sx : {-1.0, 1.0}) {
+        for (double sz : {0.3125, -0.375}) {
+            const double px = -sx * 0.21875, pz = sz;
+            const double x0 = (sx > 0 ? -0.34375 : 0.09375);
+            const double x1 = (sx > 0 ? -0.09375 : 0.34375);
+            const double z0 = (sz > 0 ? 0.1875 : -0.5);
+            const double z1 = (sz > 0 ? 0.4375 : -0.25);
+            add(m, x0, 0.0, z0, x1, 0.875, z1,
+                29, 29, 4, 14, 4, 0,
+                legPhaseFor(px, pz),
+                static_cast<float>(px), 0.875f, static_cast<float>(pz));
+        }
+    }
     finish(m);
     return m;
 }

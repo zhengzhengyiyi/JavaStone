@@ -10,6 +10,11 @@
 #include "world/gen/BiomeRegistry.h"
 #include "world/structure/StructureManager.h"
 #include "world/structure/NetherFortressGenerator.h"
+#include "world/structure/TemplateFeature.h"
+#include "world/structure/StructureTemplate.h"
+#include "world/ChestLoot.h"
+#include "world/StructureEntitySpawns.h"
+#include "util/Logger.h"
 
 #include <algorithm>
 #include <array>
@@ -2187,7 +2192,9 @@ static double endMethod8757(const SimplexNoise2D& noise, int i, int j) {
     for (int o = -12; o <= 12; ++o) {
         for (int p = -12; p <= 12; ++p) {
             const long q = k + o, r = l + p;
-            if (q * q + r * r > 4096L) continue;
+            // Java: skip cells INSIDE the 64-chunk main-island radius —
+            // only outer cells whose noise dips below -0.9 contribute.
+            if (q * q + r * r <= 4096L) continue;
             if (!(noise.sample(static_cast<double>(q), static_cast<double>(r)) < -0.9)) continue;
             const float g = std::fmod(
                 (std::fabs(static_cast<float>(q)) * 3439.0f +
@@ -2319,6 +2326,322 @@ int endSurfaceYImpl(std::int64_t seed, int wx, int wz) {
     }
     return 0;
 }
+
+// ============================================================
+// End cities (Java EndCityGenerator + EndCityFeature)
+//
+// Stateless per-chunk port: every chunk re-derives the same spaced
+// start chunks (20/11 grid, salt 10387313), validates the island
+// height, rebuilds the identical piece graph with a per-start RNG and
+// stamps each template — StructureTemplate::placeAnchored clips to the
+// volume, so multi-chunk cities assemble across chunk borders.
+// ============================================================
+namespace {
+
+struct EndCityPiece {
+    int x = 0, y = 0, z = 0;
+    int rot = 0;    // 0..3 (NONE, CW90, CW180, CCW90)
+    bool carve = true; // Java ignoreAir -> write template air
+};
+
+using EndCityMetaFn =
+    std::function<void(int, int, int, int, const std::string&)>;
+
+void endCityStampPiece(world::structure::StructureContext& ctx,
+                       const EndCityPiece& p, const char* tpl,
+                       const EndCityMetaFn& meta) {
+    auto t = world::structure::TemplateFeature::loadTemplate(
+        std::string("end_city/") + tpl + ".nbt");
+    if (!t) return;
+    t->placeAnchored(ctx, p.x, p.y, p.z, p.rot, 0, p.carve, meta);
+}
+
+// Java createPiece: the new anchor is last.pos + rotate(relPos,
+// lastPiece.rotation); the template's own rotation is tplRot.
+EndCityPiece endCityCreatePiece(world::structure::StructureContext& ctx,
+                                const EndCityPiece& last,
+                                int rx, int ry, int rz, int tplRot,
+                                bool carve, const char* tpl,
+                                const EndCityMetaFn& meta) {
+    int ox = rx, oz = rz;
+    switch (((last.rot % 4) + 4) % 4) {
+        case 1: { const int t = -oz; oz = ox; ox = t; break; }
+        case 2: ox = -ox; oz = -oz; break;
+        case 3: { const int t = oz; oz = -ox; ox = t; break; }
+        default: break;
+    }
+    EndCityPiece p{last.x + ox, last.y + ry, last.z + oz, tplRot, carve};
+    endCityStampPiece(ctx, p, tpl, meta);
+    return p;
+}
+
+struct EndCityGen {
+    world::structure::StructureContext& ctx;
+    ::Random& rng;
+    bool shipGenerated = false; // Java BRIDGE_PIECE.shipGenerated
+    const EndCityMetaFn& meta;
+
+    void building(const EndCityPiece& root, int depth,
+                  int rx, int ry, int rz);
+    void smallTower(const EndCityPiece& root, int depth);
+    void bridge(const EndCityPiece& root, int depth);
+    void fatTower(const EndCityPiece& root, int depth);
+};
+
+void EndCityGen::building(const EndCityPiece& root, int depth,
+                          int rx, int ry, int rz) {
+    // Java BUILDING part: base_floor then a random upper-storey
+    // variant; `rx/ry/rz` is the attach offset (null -> 0,0,0 unused
+    // callers pass real offsets only from BRIDGE_PIECE).
+    if (depth > 8) return;
+    const int rot = root.rot;
+    auto piece = endCityCreatePiece(ctx, root, rx, ry, rz, rot, true,
+                                    "base_floor", meta);
+    const int i = rng.nextInt(3);
+    if (i == 0) {
+        endCityCreatePiece(ctx, piece, -1, 4, -1, rot, true,
+                           "base_roof", meta);
+    } else if (i == 1) {
+        piece = endCityCreatePiece(ctx, piece, -1, 0, -1, rot, false,
+                                   "second_floor_2", meta);
+        piece = endCityCreatePiece(ctx, piece, -1, 8, -1, rot, false,
+                                   "second_roof", meta);
+        smallTower(piece, depth + 1);
+    } else if (i == 2) {
+        piece = endCityCreatePiece(ctx, piece, -1, 0, -1, rot, false,
+                                   "second_floor_2", meta);
+        piece = endCityCreatePiece(ctx, piece, -1, 4, -1, rot, false,
+                                   "third_floor_2", meta);
+        piece = endCityCreatePiece(ctx, piece, -1, 8, -1, rot, true,
+                                   "third_roof", meta);
+        smallTower(piece, depth + 1);
+    }
+}
+
+void EndCityGen::smallTower(const EndCityPiece& root, int depth) {
+    // Java SMALL_TOWER part. createPart gates every part type at
+    // depth > 8 — not just BUILDING.
+    if (depth > 8) return;
+    const int rot = root.rot;
+    auto piece = endCityCreatePiece(ctx, root, 3 + rng.nextInt(2), -3,
+                                    3 + rng.nextInt(2), rot, true,
+                                    "tower_base", meta);
+    piece = endCityCreatePiece(ctx, piece, 0, 7, 0, rot, true,
+                               "tower_piece", meta);
+    EndCityPiece mid = piece;
+    bool hasMid = rng.nextInt(3) == 0;
+    const int i = 1 + rng.nextInt(3);
+    for (int j = 0; j < i; ++j) {
+        piece = endCityCreatePiece(ctx, piece, 0, 4, 0, rot, true,
+                                   "tower_piece", meta);
+        if (j >= i - 1 || !rng.nextBoolean()) continue;
+        mid = piece;
+        hasMid = true;
+    }
+    if (hasMid) {
+        // SMALL_TOWER_BRIDGE_ATTACHMENTS (rot, offset).
+        static const int kAttach[4][4] = {
+            {0, 1, -1, 0}, {1, 6, -1, 1}, {3, 0, -1, 5}, {2, 5, -1, 6}};
+        for (const auto& a : kAttach) {
+            if (!rng.nextBoolean()) continue;
+            const int arot = (rot + a[0]) % 4;
+            auto piece3 = endCityCreatePiece(ctx, mid, a[1], a[2], a[3],
+                                             arot, true, "bridge_end", meta);
+            bridge(piece3, depth + 1);
+        }
+        endCityCreatePiece(ctx, piece, -1, 4, -1, rot, true,
+                           "tower_top", meta);
+    } else if (depth == 7) {
+        endCityCreatePiece(ctx, piece, -1, 4, -1, rot, true,
+                           "tower_top", meta);
+    } else {
+        fatTower(piece, depth + 1);
+    }
+}
+
+void EndCityGen::bridge(const EndCityPiece& root, int depth) {
+    // Java BRIDGE_PIECE part (createPart depth gate).
+    if (depth > 8) return;
+    const int rot = root.rot;
+    const int i = rng.nextInt(4) + 1;
+    auto piece = endCityCreatePiece(ctx, root, 0, 0, -4, rot, true,
+                                    "bridge_piece", meta);
+    int j = 0;
+    for (int k = 0; k < i; ++k) {
+        if (rng.nextBoolean()) {
+            piece = endCityCreatePiece(ctx, piece, 0, j, -4, rot, true,
+                                       "bridge_piece", meta);
+            j = 0;
+            continue;
+        }
+        if (rng.nextBoolean())
+            piece = endCityCreatePiece(ctx, piece, 0, j, -4, rot, true,
+                                       "bridge_steep_stairs", meta);
+        else
+            piece = endCityCreatePiece(ctx, piece, 0, j, -8, rot, true,
+                                       "bridge_gentle_stairs", meta);
+        j = 4;
+    }
+    // Java: ship only when !shipGenerated && nextInt(10-depth)==0 —
+    // the nextInt is skipped entirely once a ship exists (short-circuit).
+    if (!shipGenerated && rng.nextInt(10 - depth) == 0) {
+        endCityCreatePiece(ctx, piece, -8 + rng.nextInt(8), j,
+                           -70 + rng.nextInt(10), rot, true, "ship", meta);
+        shipGenerated = true;
+    } else {
+        building(piece, depth + 1, -3, j + 1, -11);
+    }
+    endCityCreatePiece(ctx, piece, 4, j, 0, (rot + 2) % 4, true,
+                       "bridge_end", meta);
+}
+
+void EndCityGen::fatTower(const EndCityPiece& root, int depth) {
+    // Java FAT_TOWER part (createPart depth gate).
+    if (depth > 8) return;
+    const int rot = root.rot;
+    auto piece = endCityCreatePiece(ctx, root, -3, 4, -3, rot, true,
+                                    "fat_tower_base", meta);
+    piece = endCityCreatePiece(ctx, piece, 0, 4, 0, rot, true,
+                               "fat_tower_middle", meta);
+    static const int kAttach[4][4] = {
+        {0, 4, -1, 0}, {1, 12, -1, 4}, {3, 0, -1, 8}, {2, 8, -1, 12}};
+    for (int i = 0; i < 2 && rng.nextInt(3) != 0; ++i) {
+        piece = endCityCreatePiece(ctx, piece, 0, 8, 0, rot, true,
+                                   "fat_tower_middle", meta);
+        for (const auto& a : kAttach) {
+            if (!rng.nextBoolean()) continue;
+            const int arot = (rot + a[0]) % 4;
+            auto piece2 = endCityCreatePiece(ctx, piece, a[1], a[2], a[3],
+                                             arot, true, "bridge_end", meta);
+            bridge(piece2, depth + 1);
+        }
+    }
+    endCityCreatePiece(ctx, piece, -2, 8, -2, rot, true,
+                       "fat_tower_top", meta);
+}
+
+// Java shouldStartAt biome gate: THE_END main island excluded
+// (chunk dist^2 <= 4096), END_HIGHLANDS (f > 40) and END_MIDLANDS
+// (f >= 0) pass — END_BARRENS and SMALL_END_ISLANDS reject.
+bool endCityBiomeOk(const SimplexNoise2D& biomeNoise, int cx, int cz) {
+    if (static_cast<long>(cx) * cx + static_cast<long>(cz) * cz <= 4096L)
+        return false;
+    return endMethod8757(biomeNoise, cx * 2 + 1, cz * 2 + 1) >= 0.0;
+}
+
+// Java getGenerationHeight: rotation from
+// new Random(chunkX + chunkZ*10387313) — the sum is 32-bit int
+// arithmetic in Java (wraps), then widened to long. Returns the
+// min-of-4 heightmap sample; caller applies the >= 60 gate.
+int endCityGenerationHeight(std::int64_t seed, int chunkX, int chunkZ) {
+    const std::int32_t seed32 = static_cast<std::int32_t>(
+        static_cast<std::int64_t>(chunkX) +
+        static_cast<std::int64_t>(chunkZ) * 10387313);
+    Random hrng(static_cast<std::int64_t>(seed32));
+    const int rotIdx = hrng.nextInt(4);
+    int i5 = 5, j5 = 5;
+    if (rotIdx == 1) i5 = -5;
+    else if (rotIdx == 2) { i5 = -5; j5 = -5; }
+    else if (rotIdx == 3) j5 = -5;
+    const int kx = chunkX * 16 + 7;
+    const int kz = chunkZ * 16 + 7;
+    return std::min(std::min(
+        endSurfaceYImpl(seed, kx, kz),
+        endSurfaceYImpl(seed, kx, kz + j5)),
+        std::min(
+            endSurfaceYImpl(seed, kx + i5, kz),
+            endSurfaceYImpl(seed, kx + i5, kz + j5)));
+}
+
+void generateEndCities(std::int64_t seed, int originX, int originZ,
+                       int W, int D, int minY, int H,
+                       std::vector<std::uint16_t>& blocks,
+                       const SimplexNoise2D& biomeNoise) {
+    static const std::vector<int> kEmptyMaps;
+    static gen::BiomeDefinition kEndBiome{};
+    world::structure::StructureContext ctx{
+        blocks, kEmptyMaps, kEmptyMaps, originX, originZ, W, D, minY, H,
+        seed, 2,
+        [](int, int) -> const gen::BiomeDefinition& { return kEndBiome; }
+    };
+    // Java EndCityGenerator.handleMetadata: "Chest" marks the block
+    // BELOW the structure block — it gets the end-city treasure loot
+    // table. "Elytra" spawns an ItemFrameEntity holding an elytra at the
+    // marker cell, facing rotation.rotate(SOUTH). "Sentry" spawns a
+    // shulker — also recorded (the server drains both once per tick).
+    const EndCityMetaFn meta = [](int wx, int wy, int wz, int rot,
+                                  const std::string& m) {
+        if (m.rfind("Chest", 0) == 0) {
+            world::ChestLoot::record(2, wx, wy - 1, wz,
+                                     "chests/end_city_treasure");
+        } else if (m.rfind("Elytra", 0) == 0) {
+            // Java: this.rotation.rotate(Direction.SOUTH) — piece rot
+            // {0=NONE,1=CW90,2=CW180,3=CCW90} maps SOUTH to
+            // {south,west,north,east} = Direction ids {3,4,2,5}.
+            static const int kFacing[4] = {3, 4, 2, 5};
+            world::recordStructureEntitySpawn(
+                {2, static_cast<double>(wx), static_cast<double>(wy),
+                 static_cast<double>(wz), "minecraft:item_frame",
+                 kFacing[((rot % 4) + 4) % 4], "minecraft:elytra"});
+        } else if (m.rfind("Sentry", 0) == 0) {
+            world::recordStructureEntitySpawn(
+                {2, static_cast<double>(wx), static_cast<double>(wy),
+                 static_cast<double>(wz), "minecraft:shulker", 1, ""});
+        }
+    };
+
+    world::structure::TemplateFeature::forEachStart(
+        ctx, /*spacing*/ 20, /*separation*/ 11, /*seedModifier*/ 10387313,
+        /*scanChunks*/ 8,
+        // Java shouldStartAt -> biome.hasStructure(END_CITY): only
+        // END_HIGHLANDS (f > 40) and END_MIDLANDS (f >= 0) carry the
+        // feature. THE_END (main island, chunk dist^2 <= 4096),
+        // END_BARRENS (-20 <= f < 0) and SMALL_END_ISLANDS (f < -20)
+        // reject it — this is also what keeps cities off the main isle.
+        [&](int wx, int wz) {
+            return endCityBiomeOk(biomeNoise, wx >> 4, wz >> 4);
+        },
+        [&](int startWorldX, int startWorldZ) {
+            const int chunkX = startWorldX / 16;
+            const int chunkZ = startWorldZ / 16;
+            const int h = endCityGenerationHeight(seed, chunkX, chunkZ);
+            if (h < 60) return;
+
+            // Per-start RNG for the piece graph (Java Start.random).
+            ::Random rng = world::structure::TemplateFeature::structureRandom(
+                seed, startWorldX, startWorldZ, 0xEC17);
+            const int cityRot = rng.nextInt(4);
+
+            EndCityGen gen{ctx, rng, false, meta};
+            // Java addPieces.
+            // Java: new BlockPos(x*16+8, i, z*16+8) — the template
+            // anchor sits at the chunk centre.
+            const EndCityPiece base{startWorldX + 8, h,
+                                    startWorldZ + 8, cityRot, true};
+            endCityStampPiece(ctx, base, "base_floor", meta);
+            auto p = endCityCreatePiece(ctx, base, -1, 0, -1, cityRot,
+                                        false, "second_floor_1", meta);
+            p = endCityCreatePiece(ctx, p, -1, 4, -1, cityRot, false,
+                                   "third_floor_1", meta);
+            p = endCityCreatePiece(ctx, p, -1, 8, -1, cityRot, true,
+                                   "third_roof", meta);
+            gen.smallTower(p, 1);
+            // fn re-runs for every chunk the city overlaps; log once,
+            // from the start chunk's own volume.
+            if (chunkX == (ctx.originX >> 4) && chunkZ == (ctx.originZ >> 4))
+                ::util::Logger::info("World",
+                    "End city generated at chunk " +
+                    std::to_string(chunkX) + "," + std::to_string(chunkZ) +
+                    " (blocks " + std::to_string(startWorldX) + "," +
+                    std::to_string(startWorldZ) + ", surface y=" +
+                    std::to_string(h) + ")");
+        },
+        // Java EndCityFeature.getStart averages two nextInt draws per
+        // axis for the in-region offset (triangular, not uniform).
+        /*averagePairs*/ true);
+}
+
+} // namespace
 
 std::vector<std::uint16_t> ChunkSerializer::generateEndBlockVolume(
         std::int64_t seed,
@@ -2553,6 +2876,13 @@ std::vector<std::uint16_t> ChunkSerializer::generateEndBlockVolume(
     // SurfaceChunkGenerator.buildBedrock skips both windows — the End has
     // no bedrock floor or ceiling, only void.
 
+    // ---- EndCityFeature pass (Java StructureFeature.END_CITY) ----
+    // Runs after terrain, spikes and island discs so the height check
+    // sees the final surface. Pieces clip to this chunk's volume;
+    // neighbouring chunks stamp the rest of each city.
+    generateEndCities(seed, originX, originZ, W, D, minY, H, blocks,
+                      biomeNoise);
+
     return blocks;
 }
 
@@ -2717,6 +3047,15 @@ std::vector<ChunkSerializer::EndSpikeInfo> ChunkSerializer::endSpikes(
     for (const auto& s : endSpikeList(seed))
         out.push_back({s.centerX, s.centerZ, s.radius, s.height, s.guarded});
     return out;
+}
+
+bool ChunkSerializer::endCityStartChunkValid(std::int64_t seed,
+                                             int chunkX, int chunkZ) {
+    Random biomeRng(seed);
+    for (int i = 0; i < 17292; ++i) biomeRng.next(1);
+    SimplexNoise2D biomeNoise(biomeRng);
+    return endCityBiomeOk(biomeNoise, chunkX, chunkZ) &&
+           endCityGenerationHeight(seed, chunkX, chunkZ) >= 60;
 }
 
 } // namespace world

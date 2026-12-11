@@ -238,6 +238,23 @@ bool ChunkManager::collides(const Math::Box& box) {
     // Hold the chunk lock for the whole box instead of once per block; animal
     // AI issues many of these queries per tick.
     std::lock_guard<std::mutex> lock(chunksMutex_);
+    return collidesLocked(box);
+}
+
+bool ChunkManager::collidesIfLoaded(const Math::Box& box) {
+    // Never generates: chunks not in memory are passable, matching the
+    // fluid-tick rule that simulation reads must not trigger worldgen.
+    std::lock_guard<std::mutex> lock(chunksMutex_);
+    return collidesLocked(box);
+}
+
+bool ChunkManager::collidesLocked(const Math::Box& box) {
+    const int minX = static_cast<int>(std::floor(box.x1 + 1.0e-7));
+    const int minY = static_cast<int>(std::floor(box.y1 + 1.0e-7));
+    const int minZ = static_cast<int>(std::floor(box.z1 + 1.0e-7));
+    const int maxX = static_cast<int>(std::floor(box.x2 - 1.0e-7));
+    const int maxY = static_cast<int>(std::floor(box.y2 - 1.0e-7));
+    const int maxZ = static_cast<int>(std::floor(box.z2 - 1.0e-7));
     for (int y = minY; y <= maxY; ++y) {
         if (y < 0 || y >= 256) continue;
         for (int z = minZ; z <= maxZ; ++z) {

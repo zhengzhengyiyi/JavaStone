@@ -1,5 +1,7 @@
 #pragma once
 
+#include "inventory/ItemStack.h"
+
 #include <cstdint>
 #include <filesystem>
 #include <string>
@@ -17,6 +19,23 @@ struct LootDrop {
     int count = 1;
 };
 
+// Java LootContext subset: the facts loot conditions/functions may
+// inspect. Callers that know more (explosion power, the breaking tool,
+// the killing player) should fill it in; defaults model an ordinary
+// player break/kill.
+struct LootContext {
+    bool explosion = false;
+    float explosionPower = 0.0f;
+    // Singleplayer deaths are ~always player-caused, so this defaults
+    // true; chest/block rolls simply never see killed_by_player tables.
+    bool killedByPlayer = true;
+    int lootingLevel = 0;
+    // The tool used to break the block / kill the entity. Empty = bare
+    // hands — match_tool enchant predicates then evaluate false, which
+    // matches Java behaviour for unenchanted hands.
+    inventory::ItemStack tool;
+};
+
 class LootTables {
 public:
     // Points the loader at the assets root (same root ItemRegistry uses).
@@ -24,10 +43,13 @@ public:
     // Roll a table like Java's LootTable.generate: returns item drops.
     // tableName is the path under loot_tables/ without extension,
     // e.g. "blocks/stone" or "entities/cow".
-    static std::vector<LootDrop> roll(const std::string& tableName);
+    static std::vector<LootDrop> roll(const std::string& tableName,
+                                      const LootContext& ctx = {});
     // Convenience: roll "blocks/<blockName>" for a block state name.
-    static std::vector<LootDrop> rollForBlock(const std::string& blockName);
-    static std::vector<LootDrop> rollForEntity(const std::string& entityName);
+    static std::vector<LootDrop> rollForBlock(const std::string& blockName,
+                                              const LootContext& ctx = {});
+    static std::vector<LootDrop> rollForEntity(const std::string& entityName,
+                                               const LootContext& ctx = {});
     // True when a JSON table exists (empty tables still count — they mean
     // "drops nothing", like Java's glass loot table).
     static bool hasTable(const std::string& tableName);

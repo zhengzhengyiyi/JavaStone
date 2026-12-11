@@ -45,6 +45,7 @@
 #include "network/packet/CraftingCursorS2CPacket.h"
 #include "network/packet/ExplosionS2CPacket.h"
 #include "network/packet/WorldTimeUpdateS2CPacket.h"
+#include "network/packet/GameStateChangeS2CPacket.h"
 #include "world/ChestLoot.h"
 #include "world/LootTables.h"
 #include "world/RecipeManager.h"
@@ -102,6 +103,25 @@ void IntegratedServer::tickWorldTime() {
     ++worldAgeTicks_;
     overworldTimeOfDay_ = (overworldTimeOfDay_.load() + 1) % 24000;
     sendWorldTimeUpdate();
+    // /weather <mode> <duration>: Java schedules the weather to revert
+    // to clear when the timer expires.
+    if (weatherClearTick_ >= 0 &&
+        worldAgeTicks_.load() >= weatherClearTick_) {
+        weatherClearTick_ = -1;
+        sendGameStateEvent(2, 0.0f);   // stop raining
+        sendGameStateEvent(7, 0.0f);   // rain level -> 0
+        sendGameStateEvent(8, 0.0f);   // thunder level -> 0
+    }
+}
+
+void IntegratedServer::sendGameStateEvent(std::uint8_t reason, float value) {
+    if (!networkHandler_) return;
+    auto packet =
+        std::make_shared<::network::packet::s2c::play::GameStateChangeS2CPacket>();
+    packet->reason = reason;
+    packet->value = value;
+    std::lock_guard<std::mutex> sendLock(networkSendMutex_);
+    networkHandler_->sendPacket(packet);
 }
 
 
@@ -296,6 +316,26 @@ void IntegratedServer::initRedstoneEngine() {
         auto it = redstoneInvs_.find(key);
         if (it != redstoneInvs_.end())
             return {it->second.data(), static_cast<int>(it->second.size())};
+        // Lazily create block-entity storage for redstone containers
+        // with no dedicated map (Java HopperBlockEntity = 5 slots,
+        // DispenserBlockEntity/DropperBlockEntity = 9).
+        if (auto* w = worldFor(d)) {
+            std::uint16_t blockId = 0;
+            if (w->getBlockIfLoaded(x, y, z, blockId)) {
+                const std::string& name =
+                    block::Blocks::fromRawId(blockId).name;
+                const int slots =
+                    name == "minecraft:hopper" ? 5 :
+                    (name == "minecraft:dispenser" ||
+                     name == "minecraft:dropper") ? 9 : 0;
+                if (slots > 0) {
+                    auto& vec = redstoneInvs_[key];
+                    vec.assign(static_cast<std::size_t>(slots),
+                               inventory::ItemStack{});
+                    return {vec.data(), slots};
+                }
+            }
+        }
         return {};
     };
     cb.moveContainerData = [this](::world::Dimension d,
@@ -441,6 +481,28 @@ void IntegratedServer::initRedstoneEngine() {
             if (playerDimension_ != d) return;
         }
         explodeAt(x, y, z, power);
+    };
+    cb.containerChanged = [this](::world::Dimension d, int x, int y, int z) {
+        // Push live slot updates while the hopper's GUI is open (Java
+        // HopperContainer sends window-property/slot updates on change).
+        const auto key = std::make_tuple(static_cast<int>(d), x, y, z);
+        std::vector<inventory::ItemStack> snapshot;
+        {
+            std::lock_guard<std::mutex> lock(redstoneInvMutex_);
+            if (!openHopperKey_ || *openHopperKey_ != key) return;
+            auto it = redstoneInvs_.find(key);
+            if (it == redstoneInvs_.end()) return;
+            snapshot = it->second;
+        }
+        for (int i = 0; i < static_cast<int>(snapshot.size()); ++i) {
+            auto packet =
+                std::make_shared<ContainerSlotUpdateS2CPacket>();
+            packet->syncId = 1;
+            packet->slot = i; // hopper window slots 0-4 == container slots
+            packet->stack = snapshot[static_cast<std::size_t>(i)];
+            std::lock_guard<std::mutex> sendLock(networkSendMutex_);
+            if (networkHandler_) networkHandler_->sendPacket(packet);
+        }
     };
     redstone_ = std::make_unique<server::redstone::RedstoneEngine>(
         std::move(cb));
@@ -810,6 +872,320 @@ void IntegratedServer::tickPressurePlates() {
                     }
                 }
             }
+}
+
+// ============================================================
+// End gateway teleporting (Java EndGatewayBlockEntity)
+// ============================================================
+
+void IntegratedServer::registerEndGateway(int x, int y, int z) {
+    endGateways_[{x, y, z}];
+}
+
+void IntegratedServer::tickEndGateways() {
+    // Java EndGatewayBlockEntity.tick runs per block entity in loaded
+    // chunks. Gateways are rare, so we keep a registry of known blocks
+    // (dragon-fight ring gateways register eagerly; decorator/worldgen
+    // gateways are discovered lazily by scanning around the player).
+    if (playerDimension_ != ::world::Dimension::End) return;
+    world::ServerWorld* end = ensureWorld(::world::Dimension::End);
+    if (!end) return;
+
+    double px = 0.0, py = 0.0, pz = 0.0;
+    {
+        std::lock_guard<std::mutex> lock(playerStateMutex_);
+        px = playerX_; py = playerY_; pz = playerZ_;
+    }
+    const std::uint16_t gatewayId = static_cast<std::uint16_t>(
+        block::Blocks::fromName("minecraft:end_gateway").id);
+
+    // Lazily discover gateway blocks in the player's 3x3x3 neighborhood
+    // (the block space a 0.6x1.8 player box can overlap).
+    const int bx0 = static_cast<int>(std::floor(px)) - 1;
+    const int bx1 = static_cast<int>(std::floor(px)) + 1;
+    const int by0 = static_cast<int>(std::floor(py)) - 1;
+    const int by1 = static_cast<int>(std::floor(py)) + 2;
+    const int bz0 = static_cast<int>(std::floor(pz)) - 1;
+    const int bz1 = static_cast<int>(std::floor(pz)) + 1;
+    for (int gx = bx0; gx <= bx1; ++gx)
+        for (int gy = by0; gy <= by1; ++gy)
+            for (int gz = bz0; gz <= bz1; ++gz) {
+                std::uint16_t id = 0;
+                if (!end->getBlockIfLoaded(gx, gy, gz, id)) continue;
+                if (id != gatewayId) continue;
+                // Java: entity bbox intersects the block's unit box.
+                if (px + 0.3 <= gx || px - 0.3 >= gx + 1.0 ||
+                    pz + 0.3 <= gz || pz - 0.3 >= gz + 1.0 ||
+                    py + 1.8 <= gy || py >= gy + 1.0) continue;
+                endGateways_[{gx, gy, gz}];
+            }
+
+    // Age/cooldown every registered gateway; teleport only the one(s)
+    // whose block space contains the player (Java: non-spectating
+    // entities intersecting new Box(pos), first match teleports).
+    for (auto& [key, state] : endGateways_) {
+        const auto& [gx, gy, gz] = key;
+        ++state.age;
+        if (state.teleportCooldown > 0) {
+            --state.teleportCooldown;
+            continue;
+        }
+        const bool contains =
+            px + 0.3 > gx && px - 0.3 < gx + 1.0 &&
+            pz + 0.3 > gz && pz - 0.3 < gz + 1.0 &&
+            py + 1.8 > gy && py < gy + 1.0;
+        if (!contains) {
+            // Java: age % 2400 == 0 re-arms the 40-tick cooldown (the
+            // gateway beam cycle) even with nobody inside.
+            if (state.age % 2400 == 0) state.teleportCooldown = 40;
+            continue;
+        }
+        endGatewayTryTeleport(state, gx, gy, gz);
+    }
+}
+
+void IntegratedServer::endGatewayTryTeleport(
+        EndGatewayState& state, int gx, int gy, int gz) {
+    world::ServerWorld* end = ensureWorld(::world::Dimension::End);
+    if (!end) return;
+    // Java tryTeleportingEntity: cooldown guard (already 0 here), set
+    // 100 then startTeleportCooldown overwrites with 40 — net 40.
+    state.teleportCooldown = 100;
+    if (!state.hasExit)
+        endGatewayCreatePortal(state, gx, gy, gz);
+    if (state.hasExit) {
+        int tx, ty, tz;
+        if (state.exactTeleport) {
+            tx = state.exitX; ty = state.exitY; tz = state.exitZ;
+        } else {
+            const auto [bx, by, bz] = endGatewayFindExitPortalPos(
+                *end, state.exitX, state.exitY, state.exitZ, 5, false);
+            tx = bx; ty = by + 1; tz = bz; // findBestPortalExitPos .up()
+        }
+        endGatewayTeleportPlayer(tx + 0.5, ty + 0.5, tz + 0.5);
+    }
+    state.teleportCooldown = 40;
+}
+
+void IntegratedServer::endGatewayTeleportPlayer(
+        double x, double y, double z) {
+    float yaw = 0.0f, pitch = 0.0f;
+    {
+        std::lock_guard<std::mutex> lock(playerStateMutex_);
+        playerX_ = x; playerY_ = y; playerZ_ = z;
+        playerOnGround_ = false;
+        yaw = playerYaw_; pitch = playerPitch_;
+    }
+    {
+        std::lock_guard<std::mutex> sendLock(networkSendMutex_);
+        if (networkHandler_) {
+            auto packet = std::make_shared<
+                ::network::packet::s2c::play::PlayerPositionLookS2CPacket>();
+            packet->x = x; packet->y = y; packet->z = z;
+            packet->yaw = yaw; packet->pitch = pitch;
+            packet->teleportId = armTeleportConfirm();
+            networkHandler_->sendPacket(packet);
+        }
+    }
+}
+
+namespace {
+
+// Java EndGatewayBlockEntity.createPortal helpers, ported against
+// ServerWorld::getBlock (loads chunks like Java's getChunk).
+
+bool endGatewayChunkHasContent(world::ServerWorld& world,
+                               double cx, double cz) {
+    // Java WorldChunk.getHighestNonEmptySectionYOffset() > 0 — any
+    // non-air block in the chunk. Sample columns/rows sparsely; island
+    // discs and city structures are tens of blocks wide so step-4
+    // sampling cannot miss them.
+    const int ccx = static_cast<int>(std::floor(cx / 16.0));
+    const int ccz = static_cast<int>(std::floor(cz / 16.0));
+    const int x0 = ccx * 16, z0 = ccz * 16;
+    for (int x = x0; x < x0 + 16; x += 4)
+        for (int z = z0; z < z0 + 16; z += 4)
+            for (int y = 8; y <= 120; y += 4) {
+                std::uint16_t id = world.getBlock(x, y, z);
+                if (id != 0 &&
+                    static_cast<block::BlockId>(id) != block::BlockId::BEDROCK)
+                    return true;
+            }
+    return false;
+}
+
+} // namespace
+
+void IntegratedServer::endGatewayCreatePortal(
+        EndGatewayState& state, int gx, int gy, int gz) {
+    world::ServerWorld* end = ensureWorld(::world::Dimension::End);
+    if (!end) return;
+    // Java: direction = normalize(pos.x, 0, pos.z) — radially outward
+    // from the world origin (ring gateways sit at r=96).
+    double len = std::sqrt(static_cast<double>(gx) * gx +
+                           static_cast<double>(gz) * gz);
+    if (len < 1.0e-4) return;
+    const double dx = gx / len, dz = gz / len;
+    double tx = dx * 1024.0, tz = dz * 1024.0;
+
+    // Skip backwards past non-empty chunks, then forwards past empty
+    // ones (bounded at 16 steps each, like Java).
+    int i = 16;
+    while (endGatewayChunkHasContent(*end, tx, tz) && i-- > 0) {
+        tx -= dx * 16.0; tz -= dz * 16.0;
+    }
+    i = 16;
+    while (!endGatewayChunkHasContent(*end, tx, tz) && i-- > 0) {
+        tx += dx * 16.0; tz += dz * 16.0;
+    }
+
+    const int ccx = static_cast<int>(std::floor(tx / 16.0));
+    const int ccz = static_cast<int>(std::floor(tz / 16.0));
+    const int x0 = ccx * 16, z0 = ccz * 16;
+
+    // Java findPortalPosition: scan the chunk top-down for END_STONE
+    // with two air blocks above, keeping the spot closest to the world
+    // origin (x^2+z^2).
+    int bestX = 0, bestY = 0, bestZ = 0;
+    long bestD = std::numeric_limits<long>::max();
+    bool found = false;
+    const std::uint16_t endStoneId = static_cast<std::uint16_t>(
+        block::BlockId::END_STONE);
+    for (int x = x0; x < x0 + 16; ++x)
+        for (int z = z0; z < z0 + 16; ++z) {
+            for (int y = 100; y >= 30; --y) {
+                if (end->getBlock(x, y, z) != endStoneId) continue;
+                if (end->getBlock(x, y + 1, z) != 0 ||
+                    end->getBlock(x, y + 2, z) != 0) continue;
+                const long d = static_cast<long>(x) * x +
+                               static_cast<long>(z) * z;
+                if (d < bestD) {
+                    bestD = d; bestX = x; bestY = y; bestZ = z;
+                    found = true;
+                }
+                break; // topmost match per column
+            }
+        }
+
+    int portalX, portalY, portalZ;
+    if (found) {
+        portalX = bestX; portalY = bestY; portalZ = bestZ;
+    } else {
+        // Java fallback: chunk centre at y=75 plus an END_ISLAND feature.
+        portalX = static_cast<int>(std::floor(tx + 0.5));
+        portalY = 75;
+        portalZ = static_cast<int>(std::floor(tz + 0.5));
+        static thread_local std::mt19937 islandRng(std::random_device{}());
+        std::uniform_int_distribution<int> dice(0, 2);
+        float fr = static_cast<float>(dice(islandRng) + 4);
+        int layer = 0;
+        std::vector<std::array<int, 4>> islandBlocks;
+        while (fr > 0.5f) {
+            const int lo = static_cast<int>(std::floor(-fr));
+            const int hi = static_cast<int>(std::ceil(fr));
+            const float lim = (fr + 1.0f) * (fr + 1.0f);
+            for (int j = lo; j <= hi; ++j)
+                for (int k = lo; k <= hi; ++k)
+                    if (static_cast<float>(j * j + k * k) <= lim)
+                        islandBlocks.push_back(
+                            {portalX + j, portalY + layer,
+                             portalZ + k, 0});
+            fr -= static_cast<float>(dice(islandRng)) + 0.5f;
+            --layer;
+        }
+        std::vector<std::array<int, 3>> islandUpdates;
+        for (const auto& b : islandBlocks) {
+            if (end->setBlock(b[0], b[1], b[2], endStoneId))
+                islandUpdates.push_back({b[0], b[1], b[2]});
+        }
+        for (const auto& u : islandUpdates)
+            sendBlockUpdate(u[0], u[1], u[2], endStoneId,
+                            ::world::Dimension::End);
+    }
+
+    // exitPortalPos = findExitPortalPos(world, pos, 16, true).up(10)
+    const auto [ex, ey, ez] = endGatewayFindExitPortalPos(
+        *end, portalX, portalY, portalZ, 16, true);
+    const int exitX = ex, exitY = ey + 10, exitZ = ez;
+
+    state.hasExit = true;
+    state.exitX = exitX; state.exitY = exitY; state.exitZ = exitZ;
+    state.exactTeleport = false;
+    // Java createPortal(exitPortalPos): END_GATEWAY feature whose exit
+    // portal points back at THIS gateway (exact=false).
+    endGatewayPlaceFeature(exitX, exitY, exitZ, gx, gy, gz, false);
+}
+
+std::tuple<int, int, int> IntegratedServer::endGatewayFindExitPortalPos(
+        world::ServerWorld& world, int x, int y, int z,
+        int searchRadius, bool allowBedrock) {
+    // Java findExitPortalPos: for each column in the square radius find
+    // the topmost solid (non-bedrock unless allowed) scanning down from
+    // y=255, keeping only results higher than the running best — the
+    // result is the highest surface point in the radius.
+    int bestX = x, bestY = y, bestZ = z;
+    bool have = false;
+    int bestYSoFar = 0;
+    const std::uint16_t bedrockId = static_cast<std::uint16_t>(
+        block::BlockId::BEDROCK);
+    for (int dx = -searchRadius; dx <= searchRadius; ++dx)
+        for (int dz = -searchRadius; dz <= searchRadius; ++dz) {
+            if (dx == 0 && dz == 0 && !allowBedrock) continue;
+            const int cx = x + dx, cz = z + dz;
+            for (int cy = 255; cy > (have ? bestYSoFar : 0); --cy) {
+                const std::uint16_t id = world.getBlock(cx, cy, cz);
+                if (id == 0) continue;
+                const auto& def = block::Blocks::fromRawId(id);
+                if (def.fluid) continue;
+                if (!allowBedrock && id == bedrockId) continue;
+                bestX = cx; bestY = cy; bestZ = cz;
+                bestYSoFar = cy;
+                have = true;
+                break;
+            }
+        }
+    return {bestX, bestY, bestZ};
+}
+
+void IntegratedServer::endGatewayPlaceFeature(
+        int x, int y, int z, int exitX, int exitY, int exitZ,
+        bool exactTeleport) {
+    // Java EndGatewayFeature.generate: 3x5x3 box, centre END_GATEWAY,
+    // y==cy plane AIR, |dy|==2 centre column BEDROCK, plan corners and
+    // |dy|==2 edges AIR, remaining edge cells BEDROCK.
+    world::ServerWorld* end = ensureWorld(::world::Dimension::End);
+    if (!end) return;
+    const std::uint16_t gatewayId = static_cast<std::uint16_t>(
+        block::Blocks::fromName("minecraft:end_gateway").id);
+    const std::uint16_t bedrockId = static_cast<std::uint16_t>(
+        block::BlockId::BEDROCK);
+    const std::uint16_t airId = static_cast<std::uint16_t>(block::BlockId::AIR);
+    std::vector<std::array<int, 3>> updates;
+    auto place = [&](int bx, int by, int bz, std::uint16_t id) {
+        if (end->getBlock(bx, by, bz) == id) return;
+        if (!end->setBlock(bx, by, bz, id)) return;
+        updates.push_back({bx, by, bz});
+    };
+    for (int by = y - 2; by <= y + 2; ++by)
+        for (int bz = z - 1; bz <= z + 1; ++bz)
+            for (int bx = x - 1; bx <= x + 1; ++bx) {
+                const bool xc = bx == x, yc = by == y, zc = bz == z;
+                const bool dy2 = std::abs(by - y) == 2;
+                if (xc && yc && zc) place(bx, by, bz, gatewayId);
+                else if (yc) place(bx, by, bz, airId);
+                else if (dy2 && xc && zc) place(bx, by, bz, bedrockId);
+                else if ((!xc && !zc) || dy2) place(bx, by, bz, airId);
+                else place(bx, by, bz, bedrockId);
+            }
+    for (const auto& u : updates)
+        sendBlockUpdate(u[0], u[1], u[2], end->getBlock(u[0], u[1], u[2]),
+                        ::world::Dimension::End);
+    // Java setExitPortalPos(exitPos, isExact) on the new gateway's block
+    // entity — ours lives in endGateways_.
+    auto& st = endGateways_[{x, y, z}];
+    st.hasExit = true;
+    st.exitX = exitX; st.exitY = exitY; st.exitZ = exitZ;
+    st.exactTeleport = exactTeleport;
 }
 
 } // namespace server

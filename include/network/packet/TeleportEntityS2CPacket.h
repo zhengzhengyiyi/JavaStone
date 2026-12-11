@@ -20,6 +20,9 @@ public:
     float yaw = 0;
     float pitch = 0;
     bool onGround = false;
+    // Java CreeperEntity swell progress (0..~1.07): nonzero only while a
+    // creeper's fuse is burning; drives the client inflate/flash animation.
+    float swell = 0.0f;
 
     int getId() const override { return 0x7C; }
     void read(PacketByteBuf& buf) override;

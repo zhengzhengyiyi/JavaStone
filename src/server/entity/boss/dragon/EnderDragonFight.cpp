@@ -507,6 +507,9 @@ void IntegratedServer::generateEndGateway() {
     for (const auto& u : updates)
         sendBlockUpdate(u[0], u[1], u[2], end->getBlock(u[0], u[1], u[2]),
                         ::world::Dimension::End);
+    // Java EndGatewayFeature with createConfig() (empty exit pos): the
+    // ring gateway creates its outer-island portal on first use.
+    registerEndGateway(gx, gy, gz);
 }
 
 

@@ -4,6 +4,7 @@
 #include "network/Packets.h"
 #include "world/ChunkSerializer.h"
 #include "world/ChunkDistance.h"
+#include "world/WorldGenProgress.h"
 
 #include <algorithm>
 #include <array>
@@ -103,6 +104,70 @@ private:
     }
     std::vector<std::uint8_t> bytes_;
 };
+
+// Java FlatChunkGeneratorConfig.toDynamic(NbtOps) — the generatorOptions
+// compound stored in level.dat for flat worlds.
+void writeFlatGeneratorOptions(NbtWriter& writer, const FlatWorldOptions& flat) {
+    writer.tag(10, "generatorOptions");
+    writer.tag(9, "layers");
+    writer.byte(10);
+    writer.intValue(static_cast<std::int32_t>(flat.layers.size()));
+    for (const FlatLayer& layer : flat.layers) {
+        writer.byte(3);
+        writer.string("height");
+        writer.intValue(layer.height);
+        writer.byte(8);
+        writer.string("block");
+        writer.string(layer.block);
+        writer.byte(0);
+    }
+    writer.tag(8, "biome");
+    writer.string(flat.biome);
+    if (!flat.structures.empty()) {
+        writer.tag(10, "structures");
+        for (const auto& entry : flat.structures) {
+            writer.tag(10, entry.first);
+            for (const auto& kv : entry.second) {
+                writer.tag(8, kv.first);
+                writer.string(kv.second);
+            }
+            writer.endCompound();
+        }
+        writer.endCompound();
+    }
+    writer.endCompound();
+}
+
+// Java CustomizeBuffetLevelScreen.getGeneratorTag — biome_source +
+// chunk_generator compounds under generatorOptions.
+void writeBuffetGeneratorOptions(NbtWriter& writer, const BuffetWorldOptions& buffet) {
+    writer.tag(10, "generatorOptions");
+    writer.tag(10, "biome_source");
+    writer.tag(8, "type");
+    writer.string("minecraft:" + buffet.biomeSourceType);
+    writer.tag(10, "options");
+    writer.tag(9, "biomes");
+    writer.byte(8);
+    writer.intValue(static_cast<std::int32_t>(buffet.biomes.size()));
+    for (const std::string& biome : buffet.biomes) writer.string(biome);
+    if (buffet.biomeSourceType == "checkerboard") {
+        writer.tag(3, "size");
+        writer.intValue(buffet.biomeSize);
+    }
+    writer.endCompound();
+    writer.endCompound();
+    writer.tag(10, "chunk_generator");
+    writer.tag(8, "type");
+    writer.string("minecraft:" + buffet.generatorType);
+    writer.tag(10, "options");
+    writer.tag(8, "default_block");
+    writer.string(buffet.defaultBlock);
+    writer.tag(8, "default_fluid");
+    writer.string(buffet.defaultFluid);
+    writer.endCompound();
+    writer.endCompound();
+    writer.endCompound();
+}
 
 std::vector<std::uint8_t> gzipCompress(const std::vector<std::uint8_t>& input) {
     z_stream stream{};
@@ -279,6 +344,8 @@ public:
                         if (!readString(field)) return false;
                         if (childType == 8 && field == "id") {
                             if (!readString(entity.identifier)) return false;
+                        } else if (childType == 8 && field == "EntityVariant") {
+                            if (!readString(entity.entityVariant)) return false;
                         } else if (childType == 3 && field == "EntityId") {
                             if (!readInt(entity.id)) return false;
                         } else if (childType == 5 && field == "Health") {
@@ -364,6 +431,42 @@ public:
                                 }
                             }
                             if (bType != 0) return false;
+                        } else if (childType == 10 && field == "ItemFrame") {
+                            std::uint8_t fType = 0;
+                            while (readByte(fType) && fType != 0) {
+                                std::string fField;
+                                if (!readString(fField)) return false;
+                                if (fType == 3 && fField == "Facing") {
+                                    if (!readInt(entity.frameFacing)) return false;
+                                } else if (fType == 3 &&
+                                           fField == "ItemRotation") {
+                                    if (!readInt(entity.frameRotation))
+                                        return false;
+                                } else if (fType == 10 && fField == "Item") {
+                                    std::uint8_t itemType = 0;
+                                    while (readByte(itemType) &&
+                                           itemType != 0) {
+                                        std::string itemField;
+                                        if (!readString(itemField))
+                                            return false;
+                                        if (itemType == 8 &&
+                                            itemField == "item") {
+                                            if (!readString(entity.frameItem))
+                                                return false;
+                                        } else if (itemType == 3 &&
+                                                   itemField == "Count") {
+                                            if (!readInt(entity.frameItemCount))
+                                                return false;
+                                        } else if (!skipPayload(itemType)) {
+                                            return false;
+                                        }
+                                    }
+                                    if (itemType != 0) return false;
+                                } else if (!skipPayload(fType)) {
+                                    return false;
+                                }
+                            }
+                            if (fType != 0) return false;
                         } else if (!skipPayload(childType)) {
                             return false;
                         }
@@ -886,11 +989,169 @@ private:
                 std::uint8_t value = 0;
                 if (!readByte(value)) return false;
                 metadata.difficulty = std::clamp<int>(value, 0, 3);
+            } else if (type == 8 && name == "generatorName") {
+                std::string genName;
+                if (!readString(genName)) return false;
+                // Java LevelProperties: getTypeFromName(storedName) on `name`;
+                // unknown -> DEFAULT. Also accept stored names so worlds
+                // written with e.g. "normal" resolve like vanilla's read.
+                metadata.generatorType = generatorTypeFromName(genName);
+                if (metadata.generatorType == WorldGeneratorType::Default) {
+                    metadata.generatorType = generatorTypeFromStoredName(genName);
+                }
+            } else if (type == 3 && name == "generatorVersion") {
+                if (!readInt(metadata.generatorVersion)) return false;
+            } else if (type == 1 && name == "MapFeatures") {
+                std::uint8_t value = 0;
+                if (!readByte(value)) return false;
+                metadata.structures = value != 0;
+            } else if (type == 10 && name == "generatorOptions") {
+                if (!readGeneratorOptions(metadata)) return false;
             } else if (!skipPayload(type)) {
                 return false;
             }
         }
+        // Java LevelGeneratorType.getTypeForVersion: DEFAULT with version 0
+        // is the pre-1.13 "default_1_1" generator.
+        if (metadata.generatorType == WorldGeneratorType::Default &&
+            metadata.generatorVersion == 0) {
+            metadata.generatorType = WorldGeneratorType::Default11;
+        }
         return hasSeed;
+    }
+
+    // Java FlatChunkGeneratorConfig NBT: {layers:[{height,block}...],
+    // biome, structures:{name:{key:value}}} plus buffet's
+    // {biome_source,chunk_generator} compounds.
+    bool readGeneratorOptions(SavedWorldMetadata& metadata) {
+        std::uint8_t type = 0;
+        while (readByte(type) && type != 0) {
+            std::string name;
+            if (!readString(name)) return false;
+            if (type == 9 && name == "layers") {
+                if (!readFlatLayers(metadata.flatOptions.layers)) return false;
+            } else if (type == 8 && name == "biome") {
+                if (!readString(metadata.flatOptions.biome)) return false;
+            } else if (type == 10 && name == "structures") {
+                if (!readCompoundStringMapMap(metadata.flatOptions.structures)) return false;
+            } else if (type == 10 && name == "biome_source") {
+                if (!readBuffetSection(metadata.buffetOptions, true)) return false;
+            } else if (type == 10 && name == "chunk_generator") {
+                if (!readBuffetSection(metadata.buffetOptions, false)) return false;
+            } else if (!skipPayload(type)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    bool readFlatLayers(std::vector<FlatLayer>& out) {
+        std::uint8_t elementType = 0;
+        std::int32_t length = 0;
+        if (!readByte(elementType) || !readInt(length) ||
+            elementType != 10 || length < 0 || length > 4096) return false;
+        out.clear();
+        for (int i = 0; i < length; ++i) {
+            FlatLayer layer;
+            std::uint8_t type = 0;
+            while (readByte(type) && type != 0) {
+                std::string field;
+                if (!readString(field)) return false;
+                if (type == 3 && field == "height") {
+                    if (!readInt(layer.height)) return false;
+                } else if (type == 8 && field == "block") {
+                    if (!readString(layer.block)) return false;
+                } else if (!skipPayload(type)) {
+                    return false;
+                }
+            }
+            if (type != 0) return false;
+            out.push_back(layer);
+        }
+        return true;
+    }
+
+    bool readCompoundStringMap(std::map<std::string, std::string>& out) {
+        std::uint8_t type = 0;
+        while (readByte(type) && type != 0) {
+            std::string key;
+            if (!readString(key)) return false;
+            if (type == 8) {
+                std::string value;
+                if (!readString(value)) return false;
+                out[key] = value;
+            } else if (!skipPayload(type)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    bool readCompoundStringMapMap(
+            std::map<std::string, std::map<std::string, std::string>>& out) {
+        std::uint8_t type = 0;
+        while (readByte(type) && type != 0) {
+            std::string key;
+            if (!readString(key)) return false;
+            if (type == 10) {
+                std::map<std::string, std::string> inner;
+                if (!readCompoundStringMap(inner)) return false;
+                out[key] = std::move(inner);
+            } else if (!skipPayload(type)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    // Buffet generatorOptions sections share the shape
+    // {type:string, options:{...}}; isBiomeSource selects which fields apply.
+    bool readBuffetSection(BuffetWorldOptions& options, bool isBiomeSource) {
+        std::uint8_t type = 0;
+        while (readByte(type) && type != 0) {
+            std::string field;
+            if (!readString(field)) return false;
+            if (type == 8 && field == "type") {
+                std::string value;
+                if (!readString(value)) return false;
+                if (isBiomeSource) options.biomeSourceType = value;
+                else options.generatorType = value;
+            } else if (type == 10 && field == "options") {
+                if (!readBuffetOptions(options, isBiomeSource)) return false;
+            } else if (!skipPayload(type)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    bool readBuffetOptions(BuffetWorldOptions& options, bool isBiomeSource) {
+        std::uint8_t type = 0;
+        while (readByte(type) && type != 0) {
+            std::string field;
+            if (!readString(field)) return false;
+            if (type == 9 && field == "biomes" && isBiomeSource) {
+                std::uint8_t elementType = 0;
+                std::int32_t length = 0;
+                if (!readByte(elementType) || !readInt(length) ||
+                    elementType != 8 || length < 0 || length > 4096) return false;
+                options.biomes.clear();
+                for (int i = 0; i < length; ++i) {
+                    std::string biome;
+                    if (!readString(biome)) return false;
+                    options.biomes.push_back(biome);
+                }
+            } else if (type == 3 && field == "size" && isBiomeSource) {
+                if (!readInt(options.biomeSize)) return false;
+            } else if (type == 8 && field == "default_block") {
+                if (!readString(options.defaultBlock)) return false;
+            } else if (type == 8 && field == "default_fluid") {
+                if (!readString(options.defaultFluid)) return false;
+            } else if (!skipPayload(type)) {
+                return false;
+            }
+        }
+        return true;
     }
 
     bool readByte(std::uint8_t& value) {
@@ -1460,6 +1721,17 @@ bool WorldSaveHandler::saveWorld(std::int64_t worldSeed, const std::string& game
         SavedWorldMetadata existing;
         difficulty = loadWorldMetadata(existing) ? existing.difficulty : 2;
     }
+    // World-generation settings: pending creation values win for the first
+    // save; afterwards keep whatever level.dat already stores so autosaves
+    // don't reset the generator.
+    SavedWorldMetadata genSettings;
+    if (hasPendingWorldGen_) {
+        genSettings = pendingWorldGen_;
+        hasPendingWorldGen_ = false;
+    } else {
+        SavedWorldMetadata existing;
+        if (loadWorldMetadata(existing)) genSettings = existing;
+    }
     NbtWriter writer;
     writer.tag(10, "");
     writer.tag(10, "Data");
@@ -1476,13 +1748,20 @@ bool WorldSaveHandler::saveWorld(std::int64_t worldSeed, const std::string& game
     writer.tag(4, "RandomSeed");
     writer.longValue(worldSeed);
     writer.tag(8, "generatorName");
-    writer.string("default");
+    writer.string(generatorTypeStoredName(genSettings.generatorType));
     writer.tag(3, "generatorVersion");
-    writer.intValue(1);
+    writer.intValue(generatorTypeInfo(genSettings.generatorType).version);
+    // Java writes generatorOptions only when non-empty (flat/buffet).
+    if (genSettings.generatorType == WorldGeneratorType::Flat &&
+        !genSettings.flatOptions.layers.empty()) {
+        writeFlatGeneratorOptions(writer, genSettings.flatOptions);
+    } else if (genSettings.generatorType == WorldGeneratorType::Buffet) {
+        writeBuffetGeneratorOptions(writer, genSettings.buffetOptions);
+    }
     writer.tag(3, "GameType");
     writer.intValue(gameMode == "creative" ? 1 : gameMode == "adventure" ? 2 : gameMode == "spectator" ? 3 : 0);
     writer.tag(1, "MapFeatures");
-    writer.byte(1);
+    writer.byte(genSettings.structures ? 1 : 0);
     writer.tag(3, "SpawnX");
     writer.intValue(spawnX);
     writer.tag(3, "SpawnY");
@@ -1720,6 +1999,30 @@ std::vector<std::uint8_t> writeEntityChunkNbt(int chunkX, int chunkZ,
             nbt.tag(8, "Type");
             nbt.string(e.boatType);
             nbt.endCompound();
+        }
+        if (e.frameFacing >= 0) {
+            // ItemFrameEntity: Facing (Direction id), Item compound
+            // (held stack) and ItemRotation (0-7) — Java's own tag
+            // names so the shape stays recognisable.
+            nbt.tag(10, "ItemFrame");
+            nbt.tag(3, "Facing");
+            nbt.intValue(e.frameFacing);
+            if (!e.frameItem.empty()) {
+                nbt.tag(10, "Item");
+                nbt.tag(8, "item");
+                nbt.string(e.frameItem);
+                nbt.tag(3, "Count");
+                nbt.intValue(e.frameItemCount);
+                nbt.endCompound();
+            }
+            nbt.tag(3, "ItemRotation");
+            nbt.intValue(e.frameRotation);
+            nbt.endCompound();
+        }
+        if (!e.entityVariant.empty()) {
+            // HorseEntity's packed variant string — see SavedEntity.
+            nbt.tag(8, "EntityVariant");
+            nbt.string(e.entityVariant);
         }
         if (e.item) {
             nbt.tag(10, "Item");
@@ -2194,6 +2497,15 @@ bool WorldSaveHandler::loadOrGenerateChunks(network::WorldSnapshot& snapshot, st
             const int distanceZ = chunkZ - centerChunkZ;
             if (circular && !ChunkDistance::isWithinCircularViewDistance(distanceX, distanceZ, radius)) continue;
 
+            // Java WorldGenerationProgressListener: the loading screen's
+            // chunk map tracks each chunk from generation start to FULL.
+            if (auto* progress = activeWorldGenProgress()) {
+                progress->setChunkStatus(chunkX, chunkZ, WorldGenStatus::Noise);
+            }
+            if (auto* logger = activeWorldGenProgressLogger()) {
+                logger->setChunkStatus(chunkX, chunkZ, WorldGenStatus::Noise);
+            }
+
             const std::size_t snapshotChunkIndex = static_cast<std::size_t>(offsetX / 16) +
                 static_cast<std::size_t>(offsetZ / 16) * (snapshot.width / 16);
             std::vector<std::uint16_t> chunkBlocks;
@@ -2255,6 +2567,12 @@ bool WorldSaveHandler::loadOrGenerateChunks(network::WorldSnapshot& snapshot, st
                 }
             }
             snapshot.loadedChunks[snapshotChunkIndex] = 1;
+            if (auto* progress = activeWorldGenProgress()) {
+                progress->setChunkStatus(chunkX, chunkZ, WorldGenStatus::Full);
+            }
+            if (auto* logger = activeWorldGenProgressLogger()) {
+                logger->setChunkStatus(chunkX, chunkZ, WorldGenStatus::Full);
+            }
             if (onChunkLoaded) {
                 onChunkLoaded(chunkX, chunkZ, std::move(chunkBlocks), std::move(chunkBiomes));
             }
@@ -2375,6 +2693,20 @@ bool WorldSaveHandler::loadWorldMetadata(SavedWorldMetadata& metadata) const {
         if (readWorldMetadataFile(path, metadata)) return true;
     }
     return false;
+}
+
+void WorldSaveHandler::setPendingWorldGen(const SavedWorldMetadata& metadata) {
+    std::lock_guard<std::mutex> lock(ioMutex_);
+    pendingWorldGen_ = metadata;
+    hasPendingWorldGen_ = true;
+}
+
+SavedWorldMetadata WorldSaveHandler::worldGenSettings() const {
+    std::lock_guard<std::mutex> lock(ioMutex_);
+    if (hasPendingWorldGen_) return pendingWorldGen_;
+    SavedWorldMetadata metadata;
+    loadWorldMetadata(metadata);
+    return metadata;
 }
 
 bool WorldSaveHandler::readWorldMetadataFile(const std::filesystem::path& levelDatPath,

@@ -112,6 +112,8 @@ struct Def {
 
 const Def& def(int id);
 const Def* defByName(const std::string& name);
+// Registry id for a name ("silk_touch" -> id), -1 when unknown.
+int idForName(const std::string& name);
 std::string displayName(int id, int level); // "Sharpness V" style
 
 // Item classification (Java Item/ArmorItem/ToolItem/SwordItem checks by
