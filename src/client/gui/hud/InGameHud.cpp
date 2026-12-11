@@ -456,6 +456,8 @@ void InGameHud::renderHotbar(const DrawContext& context, int screenWidth, int sc
             } else if (!icon.sprite.empty() && context.image) {
                 context.image(icon.sprite, slotX, slotY - 8, 48, 48,
                               0, 0, 16, 16, 16, 16, 0xffffffffu);
+            } else if (context.builtinItem) {
+                context.builtinItem(stack.item, slotX, slotY - 8, 48);
             }
             }
 

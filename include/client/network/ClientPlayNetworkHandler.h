@@ -44,6 +44,8 @@
 #include "network/packet/EntityStatusS2CPacket.h"
 #include "network/packet/StatisticsS2CPacket.h"
 #include "network/packet/ExplosionS2CPacket.h"
+#include "network/packet/s2c/play/ParticleS2CPacket.h"
+#include "network/packet/s2c/play/WorldEventS2CPacket.h"
 #include "network/packet/UnloadChunkS2CPacket.h"
 #include "network/packet/RequestCommandCompletionsC2SPacket.h"
 #include "network/packet/EntityDamageS2CPacket.h"
@@ -214,6 +216,9 @@ public:
         std::function<void(const ::network::packet::s2c::play::ContainerPropertyUpdateS2CPacket&)> callback);
     // Explosion knockback for the local player (added to velocity, like Java).
     void setExplosionCallback(std::function<void(const ::network::packet::s2c::play::ExplosionS2CPacket&)> callback);
+    // Java ParticleS2CPacket (0x23) and WorldEventS2CPacket (0x22).
+    void setParticleCallback(std::function<void(const ::network::packet::s2c::play::ParticleS2CPacket&)> callback);
+    void setWorldEventCallback(std::function<void(const ::network::packet::s2c::play::WorldEventS2CPacket&)> callback);
     // Server-side chunk unload; the client drops the terrain for that chunk.
     void setUnloadChunkCallback(std::function<void(const ::network::packet::s2c::play::UnloadChunkS2CPacket&)> callback);
     // Player list entries: names + skin texture URLs keyed by profile UUID.
@@ -284,6 +289,8 @@ private:
     std::function<void(int)> containerCloseCallback_;
     std::function<void(const ::network::packet::s2c::play::ContainerPropertyUpdateS2CPacket&)> containerPropertyUpdateCallback_;
     std::function<void(const ::network::packet::s2c::play::ExplosionS2CPacket&)> explosionCallback_;
+    std::function<void(const ::network::packet::s2c::play::ParticleS2CPacket&)> particleCallback_;
+    std::function<void(const ::network::packet::s2c::play::WorldEventS2CPacket&)> worldEventCallback_;
     std::function<void(const ::network::packet::s2c::play::UnloadChunkS2CPacket&)> unloadChunkCallback_;
     std::function<void(const ::network::packet::s2c::play::PlayerListS2CPacket&)> playerListCallback_;
     std::function<void(const ::network::packet::s2c::play::EntityEquipmentS2CPacket&)> equipmentCallback_;

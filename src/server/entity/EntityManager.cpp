@@ -868,7 +868,14 @@ void IntegratedServer::advanceAnimalsToNow() {
                 pendingAttackerY_ = it->second->getY();
                 pendingAttackerZ_ = it->second->getZ();
             }
-            healthDamage = damagePlayerLocked(amount);
+            // Java LivingEntity.method_6061: a shield raised >= 5 ticks
+            // blocks frontal hits — no damage, no knockback, shield wears.
+            if (isBlockingPlayerHitLocked(attackerX, attackerZ)) {
+                damageBlockingShieldLocked(amount);
+                healthDamage = 0.0f;
+            } else {
+                healthDamage = damagePlayerLocked(amount);
+            }
         }
         syncVitalsIfChanged();
         // Java LivingEntity.damage: a landed hit applies 0.4 takeKnockback
@@ -1104,11 +1111,12 @@ void IntegratedServer::advanceAnimalsToNow() {
             const bool isFireball = type &&
                 (type->identifier == "minecraft:small_fireball" ||
                  type->identifier == "minecraft:dragon_fireball");
-            // Arrows are projectiles too — they must keep flying even
-            // when they leave the entity-tick radius mid-flight, and
-            // must never random-despawn (Java arrows persist).
+            // Arrows/tridents are projectiles too — they must keep flying
+            // even when they leave the entity-tick radius mid-flight, and
+            // must never random-despawn (Java projectiles persist).
             const bool isArrow = type &&
-                type->identifier == "minecraft:arrow";
+                (type->identifier == "minecraft:arrow" ||
+                 type->identifier == "minecraft:trident");
             // The dragon always ticks while the player is in the End —
             // it orbits the origin far from the (100,0) arrival point.
             if (!isDragon && !isFireball && !isArrow &&
@@ -1126,7 +1134,8 @@ void IntegratedServer::advanceAnimalsToNow() {
                 type->identifier != "minecraft:ender_crystal" &&
                 type->identifier != "minecraft:small_fireball" &&
                 type->identifier != "minecraft:dragon_fireball" &&
-                type->identifier != "minecraft:arrow") {
+                type->identifier != "minecraft:arrow" &&
+                type->identifier != "minecraft:trident") {
                 const double mdx = animal->getX() - playerX;
                 const double mdz = animal->getZ() - playerZ;
                 const double md2 = mdx * mdx + mdz * mdz;
@@ -1154,7 +1163,9 @@ void IntegratedServer::advanceAnimalsToNow() {
         while (animals_.find(fireballId) != animals_.end()) ++fireballId;
         std::shared_ptr<entity::PassiveAnimalEntity> projectile;
         if (shot.typeId == entity::EntityTypes::idForIdentifier(
-                "minecraft:arrow")) {
+                "minecraft:arrow") ||
+            shot.typeId == entity::EntityTypes::idForIdentifier(
+                "minecraft:trident")) {
             auto arrow = std::make_shared<entity::ArrowEntity>(
                 shot.typeId, fireballId, shot.x, shot.y, shot.z);
             arrow->launch(shot.vx, shot.vy, shot.vz);

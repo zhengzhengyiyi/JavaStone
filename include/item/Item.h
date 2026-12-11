@@ -76,6 +76,9 @@ struct ItemUsageContext {
     // Java LivingEntity.isFallFlying for the using player — FireworkItem.use
     // only succeeds while gliding (elytra). Server-maintained flag.
     bool fallFlying = false;
+    // Current overworld rain (server weather state) — TridentItem.use
+    // lets riptide tridents start only in water or rain.
+    bool weatherRaining = false;
 
     int blockX = 0;
     int blockY = 0;

@@ -302,6 +302,33 @@ Math::Vec3d EnderDragonBrain::headPos(
                       dragon.getZ() + fwd.z * 6.0);
 }
 
+std::array<EnderDragonBrain::PartAnchor, 8>
+EnderDragonBrain::partAnchors(
+    const entity::PassiveAnimalEntity& dragon) const {
+    // Java tickMovement places the parts from the yaw/history ring:
+    // head/neck ~6/5.5 ahead, wings +-4.5 to the sides at +2, tails
+    // trailing the flight path. The history ring isn't tracked
+    // server-side, so tails approximate straight behind; blast damage
+    // only needs each anchor within a block or two.
+    const Math::Vec3d fwd = forwardVec(dragon);
+    const double yaw = dragon.getYaw() * (kPi / 180.0);
+    // Horizontal perpendicular to forwardVec (same convention as the
+    // wing offsets in Java tickMovement).
+    const Math::Vec3d side(std::cos(yaw), 0.0, std::sin(yaw));
+    const double x = dragon.getX(), y = dragon.getY(), z = dragon.getZ();
+    const Math::Vec3d head = headPos(dragon);
+    return {{
+        {head, true},                                            // head
+        {{x + fwd.x * 5.0, y + 3.0, z + fwd.z * 5.0}, false},     // neck
+        {{x, y + 1.5, z}, false},                                // body
+        {{x - fwd.x * 5.0, y + 1.0, z - fwd.z * 5.0}, false},     // tail1
+        {{x - fwd.x * 9.0, y + 0.5, z - fwd.z * 9.0}, false},     // tail2
+        {{x - fwd.x * 13.0, y + 0.0, z - fwd.z * 13.0}, false},   // tail3
+        {{x + side.x * 4.5, y + 2.0, z + side.z * 4.5}, false},   // wingRight
+        {{x - side.x * 4.5, y + 2.0, z - side.z * 4.5}, false},   // wingLeft
+    }};
+}
+
 // ---------------------------------------------------------------------
 // Phase management
 // ---------------------------------------------------------------------
@@ -1157,7 +1184,7 @@ void EnderDragonBrain::applyDamage(entity::PassiveAnimalEntity& dragon,
 bool EnderDragonBrain::damage(entity::PassiveAnimalEntity& dragon,
                               float amount, DamageKind kind,
                               double hitX, double hitY, double hitZ,
-                              const DragonFightHooks& hooks) {
+                              const DragonFightHooks& hooks, HitPart part) {
     float f = amount;
     const bool sitting = phaseSitting();
 
@@ -1168,17 +1195,22 @@ bool EnderDragonBrain::damage(entity::PassiveAnimalEntity& dragon,
         return false;
     }
 
-    // Part approximation: Java's head takes full damage, every other
-    // part takes f/4 + min(f,1). With one hitbox we guess "head" when
-    // the damage source is near the approximated head position.
-    const Math::Vec3d head = headPos(dragon);
-    const double bodyX = dragon.getX();
-    const double bodyY = dragon.getY() + 2.5;
-    const double bodyZ = dragon.getZ();
-    const double dHead = dist2(hitX, hitY, hitZ, head.x, head.y, head.z);
-    const double dBody = dist2(hitX, hitY, hitZ, bodyX, bodyY, bodyZ);
-    if (dHead > dBody + 4.0) {
+    // Part rule (Java damagePart): the head takes full damage, every
+    // other part takes f/4 + min(f,1). Callers that know the part
+    // (explosions iterate partAnchors) pass it; otherwise guess "head"
+    // when the damage source is near the approximated head position.
+    if (part == HitPart::kBody) {
         f = f / 4.0f + std::min(f, 1.0f);
+    } else if (part == HitPart::kGuess) {
+        const Math::Vec3d head = headPos(dragon);
+        const double bodyX = dragon.getX();
+        const double bodyY = dragon.getY() + 2.5;
+        const double bodyZ = dragon.getZ();
+        const double dHead = dist2(hitX, hitY, hitZ, head.x, head.y, head.z);
+        const double dBody = dist2(hitX, hitY, hitZ, bodyX, bodyY, bodyZ);
+        if (dHead > dBody + 4.0) {
+            f = f / 4.0f + std::min(f, 1.0f);
+        }
     }
     if (f < 0.01f) return false;
 

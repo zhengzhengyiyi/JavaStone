@@ -15,6 +15,8 @@
 #include "network/packet/PlayerActionC2SPacket.h"
 #include "network/packet/StatisticsS2CPacket.h"
 #include "network/packet/OpenEnchantingTableS2CPacket.h"
+#include "network/packet/s2c/play/ParticleS2CPacket.h"
+#include "network/packet/s2c/play/WorldEventS2CPacket.h"
 #include "render/GameRenderer.h"
 #include "render/WorldRenderer.h"
 #include "inventory/PlayerInventory.h"
@@ -145,6 +147,8 @@ private:
             double x = 0.0;
             double y = 0.0;
             double z = 0.0;
+            // Java LivingEntity.addVelocity (riptide) vs setVelocityClient.
+            bool additive = false;
         };
         struct EntityHeadYawUpdate {
             int entityId = 0;
@@ -349,6 +353,9 @@ private:
         // stat::handler() on the UI thread.
         std::deque<network::packet::s2c::play::StatisticsS2CPacket::Entry> statUpdates;
         std::deque<ExplosionUpdate> explosionUpdates;
+        // Java ParticleS2CPacket / WorldEventS2CPacket awaiting ClientFx.
+        std::deque<network::packet::s2c::play::ParticleS2CPacket> particleUpdates;
+        std::deque<network::packet::s2c::play::WorldEventS2CPacket> worldEventUpdates;
         std::deque<EntitySpawnUpdate> entitySpawnUpdates;
         // Spawns received for a dimension the client hasn't switched to
         // yet (same race as heldChunks): promoted once dimension_ matches.
@@ -436,6 +443,8 @@ private:
     void applyEntityStatusUpdates();
     void applyStatUpdates();
     void applyExplosionUpdates();
+    void applyParticleUpdates();
+    void applyWorldEventUpdates();
     void applyEntitySpawnUpdates();
     void applyEntityDespawnUpdates();
     void applyEntityVariantUpdates();

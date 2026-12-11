@@ -17,6 +17,8 @@
 #include "network/PacketByteBuf.h"
 #include "network/packet/ChunkDataS2CPacket.h"
 #include "network/packet/BlockUpdateS2CPacket.h"
+#include "network/packet/s2c/play/ParticleS2CPacket.h"
+#include "network/packet/s2c/play/WorldEventS2CPacket.h"
 #include "network/packet/EntityDamageS2CPacket.h"
 #include "network/packet/EntityDespawnS2CPacket.h"
 #include "network/packet/ContainerSlotUpdateS2CPacket.h"
@@ -93,6 +95,59 @@ void IntegratedServer::sendBlockUpdate(int x, int y, int z, std::uint16_t blockS
     networkHandler_->sendPacket(packet);
 }
 
+void IntegratedServer::sendWorldEvent(int eventId, int x, int y, int z,
+                                      int data, ::world::Dimension dimension) {
+    // WorldEventS2CPacket has no dimension field; drop events for worlds
+    // the player isn't in (same effect as Java's per-dimension worlds).
+    {
+        std::lock_guard<std::mutex> lock(playerStateMutex_);
+        if (playerDimension_ != dimension) return;
+    }
+    if (!networkHandler_) return;
+    auto packet =
+        std::make_shared<::network::packet::s2c::play::WorldEventS2CPacket>();
+    packet->eventId = eventId;
+    packet->x = x;
+    packet->y = y;
+    packet->z = z;
+    packet->data = data;
+    packet->global = false;
+    std::lock_guard<std::mutex> sendLock(networkSendMutex_);
+    networkHandler_->sendPacket(packet);
+}
+
+void IntegratedServer::sendParticleEffect(
+    int particleType, bool longDistance,
+    double x, double y, double z,
+    float offsetX, float offsetY, float offsetZ,
+    float speed, int count,
+    std::int32_t blockStateId,
+    float dustR, float dustG, float dustB, float dustScale,
+    std::int32_t itemId, std::int32_t itemCount) {
+    if (!networkHandler_) return;
+    auto packet =
+        std::make_shared<::network::packet::s2c::play::ParticleS2CPacket>();
+    packet->particleType = particleType;
+    packet->longDistance = longDistance;
+    packet->x = static_cast<float>(x);
+    packet->y = static_cast<float>(y);
+    packet->z = static_cast<float>(z);
+    packet->offsetX = offsetX;
+    packet->offsetY = offsetY;
+    packet->offsetZ = offsetZ;
+    packet->speed = speed;
+    packet->count = count;
+    packet->params.blockStateId = blockStateId;
+    packet->params.dustR = dustR;
+    packet->params.dustG = dustG;
+    packet->params.dustB = dustB;
+    packet->params.dustScale = dustScale;
+    packet->params.itemId = itemId;
+    packet->params.itemCount = itemCount;
+    std::lock_guard<std::mutex> sendLock(networkSendMutex_);
+    networkHandler_->sendPacket(packet);
+}
+
 
 
 
@@ -108,6 +163,8 @@ void IntegratedServer::tickWorldTime() {
     if (weatherClearTick_ >= 0 &&
         worldAgeTicks_.load() >= weatherClearTick_) {
         weatherClearTick_ = -1;
+        weatherRaining_ = false;
+        weatherThundering_ = false;
         sendGameStateEvent(2, 0.0f);   // stop raining
         sendGameStateEvent(7, 0.0f);   // rain level -> 0
         sendGameStateEvent(8, 0.0f);   // thunder level -> 0
@@ -457,6 +514,9 @@ void IntegratedServer::initRedstoneEngine() {
         if (id == 0) return;
         dropBlockLoot(id, x + 0.5, y + 0.5, z + 0.5);
         w->setBlock(x, y, z, 0);
+        // Java WorldEventS2CPacket 2001 for non-player breaks too
+        // (pistons, fluids, grass decay).
+        sendWorldEvent(2001, x, y, z, static_cast<int>(id), d);
     };
     cb.igniteFire = [this](::world::Dimension d, int x, int y, int z) {
         world::ServerWorld* w = worldFor(d);

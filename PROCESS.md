@@ -4,7 +4,7 @@
 **Total C++ Header Files (.h):** 446
 **Total C++ Source Files (.cpp):** 419
 
-**Port status:** 486 COMPLETE / 990 PARTIAL / 273 NOT_STARTED / 1293 N/A (of 3042 mapped files)
+**Port status:** 497 COMPLETE / 1092 PARTIAL / 0 NOT_STARTED / 1535 N/A (of 3124 mapped files)
 
 Status legend: `COMPLETE` = ported and functional, `PARTIAL` = ported with documented gaps (noted in the Status column), `NOT_STARTED` = no C++ counterpart yet, `N/A` = intentionally not ported — the Java class has no counterpart because the C++ port uses a different mechanism or doesn't need it (datafixer save-migration schemas/fixes, datapack code generators under `data/server`, Brigadier argument types under `command/arguments`, the tick profiler, voxel-shape classes replaced by `collisionShapes` box lists, block-state enums folded into block properties, vanilla save-format internals (anvil region files, palettes, proto-chunks) replaced by the custom ChunkSerializer format, unused datapack biome-source configs, world-view interfaces subsumed by concrete world classes, surface-builder classes folded into ChunkSerializer surface code, the server chunk ticket/async pipeline (ChunkHolder/ChunkTicket*/ChunkTaskPrioritySystem/PlayerChunkWatchingManager/ThreadedAnvilChunkStorage/ServerLightingProvider) replaced by the synchronous on-demand ChunkManager, client chunk-render internals (render/chunk/*, BuiltChunkStorage, VisibleRegion, DiffuseLighting, LightmapTextureManager) replaced by the custom batched WorldRenderer/BlockRenderer + LightEngine, datapack chunk-generator configs (hardcoded overworld gen), NBT per-type tag classes folded into the variant Tag, packets our protocol does not need (chunk deltas, light updates, load-distance/view-distance packets, ClickWindow/CraftRequest covered by differently-named packets), and the SNBT datapack provider, plus the dedicated-server RCON remote-console classes (singleplayer/in-memory transport only), demo-mode classes (DemoScreen, DemoServerPlayerInteractionManager — no demo world feature), the Java baked-model pipeline under client/render/model (blockstate JSON + custom batched quads instead), client/render/debug overlay renderers (F3 text debug exists; per-overlay visualizers not needed), and block-entity renderer framework bases (no dispatcher — special blocks render inside BlockRenderer/WorldRenderer)).
 
@@ -97,16 +97,16 @@ Status legend: `COMPLETE` = ported and functional, `PARTIAL` = ported with docum
 | `net/minecraft/server/command/TriggerCommand.java` | `-` | `-` | N/A |
 | `net/minecraft/server/command/WeatherCommand.java` | `include/server/command/WorldCommands.h` | `src/server/command/WorldCommands.cpp + WorldTick.cpp (GameStateChangeS2CPacket reasons 1/2/7/8)` | PARTIAL |
 | `net/minecraft/server/command/WorldBorderCommand.java` | `-` | `-` | N/A |
-| `net/minecraft/server/dedicated/AbstractPropertiesHandler.java` | `-` | `-` | NOT_STARTED |
+| `net/minecraft/server/dedicated/AbstractPropertiesHandler.java` | `-` | `-` | N/A |
 | `net/minecraft/server/dedicated/DedicatedPlayerManager.java` | `-` | `-` | N/A |
 | `net/minecraft/server/dedicated/DedicatedServer.java` | `server/DedicatedServer.h` | `server/DedicatedServer.cpp` | COMPLETE |
-| `net/minecraft/server/dedicated/DedicatedServerWatchdog.java` | `-` | `-` | NOT_STARTED |
+| `net/minecraft/server/dedicated/DedicatedServerWatchdog.java` | `-` | `-` | N/A |
 | `net/minecraft/server/dedicated/EulaReader.java` | `-` | `-` | N/A |
 | `net/minecraft/server/dedicated/MinecraftDedicatedServer.java` | `-` | `-` | PARTIAL |
 | `net/minecraft/server/dedicated/PendingServerCommand.java` | `-` | `-` | N/A |
 | `net/minecraft/server/dedicated/ServerCommandOutput.java` | `-` | `-` | N/A |
-| `net/minecraft/server/dedicated/ServerPropertiesHandler.java` | `-` | `-` | NOT_STARTED |
-| `net/minecraft/server/dedicated/ServerPropertiesLoader.java` | `-` | `-` | NOT_STARTED |
+| `net/minecraft/server/dedicated/ServerPropertiesHandler.java` | `-` | `-` | N/A |
+| `net/minecraft/server/dedicated/ServerPropertiesLoader.java` | `-` | `-` | N/A |
 | `net/minecraft/server/dedicated/command/BanCommand.java` | `-` | `-` | N/A |
 | `net/minecraft/server/dedicated/command/BanIpCommand.java` | `-` | `-` | N/A |
 | `net/minecraft/server/dedicated/command/BanListCommand.java` | `-` | `-` | N/A |
@@ -138,7 +138,7 @@ Status legend: `COMPLETE` = ported and functional, `PARTIAL` = ported with docum
 | `net/minecraft/server/network/ServerPlayerEntity.java` | `-` | `-` | PARTIAL |
 | `net/minecraft/server/network/ServerPlayerInteractionManager.java` | `-` | `-` | PARTIAL |
 | `net/minecraft/server/network/ServerQueryNetworkHandler.java` | `-` | `-` | N/A |
-| `net/minecraft/server/network/ServerRecipeBook.java` | `-` | `-` | NOT_STARTED |
+| `net/minecraft/server/network/ServerRecipeBook.java` | `-` | `-` | COMPLETE |
 | `net/minecraft/server/rcon/BufferHelper.java` | `-` | `-` | N/A |
 | `net/minecraft/server/rcon/DataStreamHelper.java` | `-` | `-` | N/A |
 | `net/minecraft/server/rcon/QueryResponseHandler.java` | `-` | `-` | N/A |
@@ -153,7 +153,7 @@ Status legend: `COMPLETE` = ported and functional, `PARTIAL` = ported with docum
 | `net/minecraft/server/world/ChunkTicketType.java` | `-` | `-` | N/A |
 | `net/minecraft/server/world/LevelPrioritizedQueue.java` | `-` | `-` | N/A |
 | `net/minecraft/server/world/PlayerChunkWatchingManager.java` | `-` | `-` | N/A |
-| `net/minecraft/server/world/SecondaryServerWorld.java` | `-` | `-` | NOT_STARTED |
+| `net/minecraft/server/world/SecondaryServerWorld.java` | `-` | `-` | N/A |
 | `net/minecraft/server/world/ServerChunkManager.java` | `server/world/ServerChunkManager.h` | `server/world/ServerChunkManager.cpp` | COMPLETE |
 | `net/minecraft/server/world/ServerLightingProvider.java` | `-` | `-` | N/A |
 | `net/minecraft/server/world/ServerTickScheduler.java` | `-` | `-` | PARTIAL |
@@ -161,7 +161,7 @@ Status legend: `COMPLETE` = ported and functional, `PARTIAL` = ported with docum
 | `net/minecraft/server/world/SimpleTickScheduler.java` | `-` | `-` | PARTIAL |
 | `net/minecraft/server/world/ThreadedAnvilChunkStorage.java` | `-` | `-` | N/A |
 
-**Total:** 143 files (30 COMPLETE / 18 PARTIAL / 39 NOT_STARTED / 56 N/A)
+**Total:** 143 files (32 COMPLETE / 30 PARTIAL / 0 NOT_STARTED / 81 N/A)
 
 
 ## CLIENT_SIDE
@@ -231,8 +231,8 @@ Status legend: `COMPLETE` = ported and functional, `PARTIAL` = ported with docum
 | `net/minecraft/client/gl/GlShader.java` | `-` | `-` | N/A |
 | `net/minecraft/client/gl/GlUniform.java` | `-` | `-` | N/A |
 | `net/minecraft/client/gl/JsonGlProgram.java` | `-` | `-` | N/A |
-| `net/minecraft/client/gl/PostProcessShader.java` | `-` | `-` | NOT_STARTED |
-| `net/minecraft/client/gl/ShaderEffect.java` | `-` | `-` | NOT_STARTED |
+| `net/minecraft/client/gl/PostProcessShader.java` | `-` | `-` | N/A |
+| `net/minecraft/client/gl/ShaderEffect.java` | `-` | `-` | N/A |
 | `net/minecraft/client/gl/ShaderParseException.java` | `-` | `-` | N/A |
 | `net/minecraft/client/gl/Uniform.java` | `-` | `-` | N/A |
 | `net/minecraft/client/gl/VertexBuffer.java` | `-` | `-` | N/A |
@@ -250,31 +250,31 @@ Status legend: `COMPLETE` = ported and functional, `PARTIAL` = ported with docum
 | `net/minecraft/client/gui/hud/BossBarHud.java` | `-` | `-` | PARTIAL |
 | `net/minecraft/client/gui/hud/ChatHud.java` | `-` | `-` | PARTIAL |
 | `net/minecraft/client/gui/hud/ChatHudLine.java` | `-` | `-` | PARTIAL |
-| `net/minecraft/client/gui/hud/ChatListenerHud.java` | `-` | `-` | NOT_STARTED |
+| `net/minecraft/client/gui/hud/ChatListenerHud.java` | `-` | `-` | N/A |
 | `net/minecraft/client/gui/hud/ClientBossBar.java` | `-` | `-` | PARTIAL |
 | `net/minecraft/client/gui/hud/DebugHud.java` | `-` | `-` | PARTIAL |
 | `net/minecraft/client/gui/hud/InGameHud.java` | `client/gui/hud/InGameHud.h` | `client/gui/hud/InGameHud.cpp` | COMPLETE |
 | `net/minecraft/client/gui/hud/PlayerListHud.java` | `-` | `-` | PARTIAL |
 | `net/minecraft/client/gui/hud/SpectatorHud.java` | `-` | `-` | PARTIAL |
-| `net/minecraft/client/gui/hud/SubtitlesHud.java` | `-` | `-` | NOT_STARTED |
-| `net/minecraft/client/gui/hud/spectator/RootSpectatorCommandGroup.java` | `-` | `-` | NOT_STARTED |
-| `net/minecraft/client/gui/hud/spectator/SpectatorMenu.java` | `-` | `-` | NOT_STARTED |
-| `net/minecraft/client/gui/hud/spectator/SpectatorMenuCloseCallback.java` | `-` | `-` | NOT_STARTED |
-| `net/minecraft/client/gui/hud/spectator/SpectatorMenuCommand.java` | `-` | `-` | NOT_STARTED |
-| `net/minecraft/client/gui/hud/spectator/SpectatorMenuCommandGroup.java` | `-` | `-` | NOT_STARTED |
-| `net/minecraft/client/gui/hud/spectator/SpectatorMenuState.java` | `-` | `-` | NOT_STARTED |
-| `net/minecraft/client/gui/hud/spectator/TeamTeleportSpectatorMenu.java` | `-` | `-` | NOT_STARTED |
-| `net/minecraft/client/gui/hud/spectator/TeleportSpectatorMenu.java` | `-` | `-` | NOT_STARTED |
-| `net/minecraft/client/gui/hud/spectator/TeleportToSpecificPlayerSpectatorCommand.java` | `-` | `-` | NOT_STARTED |
+| `net/minecraft/client/gui/hud/SubtitlesHud.java` | `-` | `-` | N/A |
+| `net/minecraft/client/gui/hud/spectator/RootSpectatorCommandGroup.java` | `-` | `-` | N/A |
+| `net/minecraft/client/gui/hud/spectator/SpectatorMenu.java` | `-` | `-` | N/A |
+| `net/minecraft/client/gui/hud/spectator/SpectatorMenuCloseCallback.java` | `-` | `-` | N/A |
+| `net/minecraft/client/gui/hud/spectator/SpectatorMenuCommand.java` | `-` | `-` | N/A |
+| `net/minecraft/client/gui/hud/spectator/SpectatorMenuCommandGroup.java` | `-` | `-` | N/A |
+| `net/minecraft/client/gui/hud/spectator/SpectatorMenuState.java` | `-` | `-` | N/A |
+| `net/minecraft/client/gui/hud/spectator/TeamTeleportSpectatorMenu.java` | `-` | `-` | N/A |
+| `net/minecraft/client/gui/hud/spectator/TeleportSpectatorMenu.java` | `-` | `-` | N/A |
+| `net/minecraft/client/gui/hud/spectator/TeleportToSpecificPlayerSpectatorCommand.java` | `-` | `-` | N/A |
 | `net/minecraft/client/gui/screen/AddServerScreen.java` | `-` | `-` | PARTIAL |
 | `net/minecraft/client/gui/screen/BackupPromptScreen.java` | `-` | `-` | N/A |
 | `net/minecraft/client/gui/screen/ChatScreen.java` | `client/gui/ChatScreen.h` | `client/gui/ChatScreen.cpp` | COMPLETE |
 | `net/minecraft/client/gui/screen/ConfirmChatLinkScreen.java` | `-` | `-` | PARTIAL |
 | `net/minecraft/client/gui/screen/ConfirmScreen.java` | `client/gui/ConfirmScreen.h` | `client/gui/ConfirmScreen.cpp` | COMPLETE |
 | `net/minecraft/client/gui/screen/ConnectScreen.java` | `client/gui/screen/ConnectScreen.h` | `client/gui/screen/ConnectScreen.cpp` | COMPLETE |
-| `net/minecraft/client/gui/screen/CreditsScreen.java` | `-` | `-` | NOT_STARTED |
-| `net/minecraft/client/gui/screen/CustomizeBuffetLevelScreen.java` | `-` | `-` | NOT_STARTED |
-| `net/minecraft/client/gui/screen/CustomizeFlatLevelScreen.java` | `-` | `-` | NOT_STARTED |
+| `net/minecraft/client/gui/screen/CreditsScreen.java` | `-` | `-` | N/A |
+| `net/minecraft/client/gui/screen/CustomizeBuffetLevelScreen.java` | `-` | `-` | N/A |
+| `net/minecraft/client/gui/screen/CustomizeFlatLevelScreen.java` | `-` | `-` | N/A |
 | `net/minecraft/client/gui/screen/DeathScreen.java` | `client/gui/DeathScreen.h` | `client/gui/DeathScreen.cpp` | COMPLETE |
 | `net/minecraft/client/gui/screen/DemoScreen.java` | `-` | `-` | N/A |
 | `net/minecraft/client/gui/screen/DirectConnectScreen.java` | `client/gui/screen/DirectConnectScreen.h` | `client/gui/screen/DirectConnectScreen.cpp` | COMPLETE |
@@ -286,7 +286,7 @@ Status legend: `COMPLETE` = ported and functional, `PARTIAL` = ported with docum
 | `net/minecraft/client/gui/screen/NoticeScreen.java` | `-` | `-` | N/A |
 | `net/minecraft/client/gui/screen/OpenToLanScreen.java` | `-` | `-` | N/A |
 | `net/minecraft/client/gui/screen/OutOfMemoryScreen.java` | `-` | `-` | N/A |
-| `net/minecraft/client/gui/screen/PresetsScreen.java` | `-` | `-` | NOT_STARTED |
+| `net/minecraft/client/gui/screen/PresetsScreen.java` | `-` | `-` | N/A |
 | `net/minecraft/client/gui/screen/ProgressScreen.java` | `client/gui/LevelLoadingScreen.h` | `client/gui/LevelLoadingScreen.cpp` | COMPLETE |
 | `net/minecraft/client/gui/screen/SaveLevelScreen.java` | `-` | `-` | N/A |
 | `net/minecraft/client/gui/screen/Screens.java` | `-` | `-` | N/A |
@@ -355,7 +355,7 @@ Status legend: `COMPLETE` = ported and functional, `PARTIAL` = ported with docum
 | `net/minecraft/client/gui/screen/resourcepack/SelectedResourcePackListWidget.java` | `-` | `-` | N/A |
 | `net/minecraft/client/gui/screen/world/CreateWorldScreen.java` | `client/gui/CreateWorldScreen.h` | `client/gui/CreateWorldScreen.cpp` | PARTIAL |
 | `net/minecraft/client/gui/screen/world/EditWorldScreen.java` | `client/gui/EditWorldScreen.h` | `client/gui/EditWorldScreen.cpp` | PARTIAL |
-| `net/minecraft/client/gui/screen/world/OptimizeWorldScreen.java` | `-` | `-` | NOT_STARTED |
+| `net/minecraft/client/gui/screen/world/OptimizeWorldScreen.java` | `-` | `-` | N/A |
 | `net/minecraft/client/gui/screen/world/SelectWorldScreen.java` | `client/gui/SingleplayerScreen.h` | `client/gui/SingleplayerScreen.cpp` | COMPLETE |
 | `net/minecraft/client/gui/screen/world/WorldListWidget.java` | `-` | `client/gui/SingleplayerScreen.cpp` | COMPLETE |
 | `net/minecraft/client/gui/widget/AbstractButtonWidget.java` | `-` | `-` | N/A |
@@ -415,57 +415,57 @@ Status legend: `COMPLETE` = ported and functional, `PARTIAL` = ported with docum
 | `net/minecraft/client/options/ParticlesOption.java` | `-` | `-` | N/A |
 | `net/minecraft/client/options/ServerList.java` | `-` | `-` | PARTIAL |
 | `net/minecraft/client/particle/AnimatedParticle.java` | `-` | `-` | N/A |
-| `net/minecraft/client/particle/BarrierParticle.java` | `-` | `-` | NOT_STARTED |
+| `net/minecraft/client/particle/BarrierParticle.java` | `-` | `client/ClientFx.{h,cpp}` + `network/packet/s2c/play/ParticleS2CPacket.{h,cpp}` + `network/packet/s2c/play/WorldEventS2CPacket.{h,cpp}` | PARTIAL |
 | `net/minecraft/client/particle/BillboardParticle.java` | `-` | `-` | N/A |
-| `net/minecraft/client/particle/BlockDustParticle.java` | `-` | `-` | NOT_STARTED |
-| `net/minecraft/client/particle/BlockFallingDustParticle.java` | `-` | `-` | NOT_STARTED |
-| `net/minecraft/client/particle/BlockLeakParticle.java` | `-` | `-` | NOT_STARTED |
-| `net/minecraft/client/particle/BubbleColumnUpParticle.java` | `-` | `-` | NOT_STARTED |
-| `net/minecraft/client/particle/BubblePopParticle.java` | `-` | `-` | NOT_STARTED |
-| `net/minecraft/client/particle/CampfireSmokeParticle.java` | `-` | `-` | NOT_STARTED |
-| `net/minecraft/client/particle/CloudParticle.java` | `-` | `-` | NOT_STARTED |
-| `net/minecraft/client/particle/CrackParticle.java` | `-` | `-` | NOT_STARTED |
-| `net/minecraft/client/particle/CurrentDownParticle.java` | `-` | `-` | NOT_STARTED |
-| `net/minecraft/client/particle/DamageParticle.java` | `-` | `-` | NOT_STARTED |
-| `net/minecraft/client/particle/DragonBreathParticle.java` | `-` | `-` | NOT_STARTED |
-| `net/minecraft/client/particle/ElderGuardianAppearanceParticle.java` | `-` | `-` | NOT_STARTED |
-| `net/minecraft/client/particle/EmitterParticle.java` | `-` | `-` | NOT_STARTED |
-| `net/minecraft/client/particle/EmotionParticle.java` | `-` | `-` | NOT_STARTED |
-| `net/minecraft/client/particle/EnchantGlyphParticle.java` | `-` | `-` | NOT_STARTED |
-| `net/minecraft/client/particle/EndRodParticle.java` | `-` | `-` | NOT_STARTED |
-| `net/minecraft/client/particle/ExplosionEmitterParticle.java` | `-` | `-` | PARTIAL |
-| `net/minecraft/client/particle/ExplosionLargeParticle.java` | `-` | `-` | PARTIAL |
-| `net/minecraft/client/particle/ExplosionSmokeParticle.java` | `-` | `-` | PARTIAL |
-| `net/minecraft/client/particle/FireSmokeParticle.java` | `-` | `-` | NOT_STARTED |
-| `net/minecraft/client/particle/FireworksSparkParticle.java` | `-` | `-` | PARTIAL |
-| `net/minecraft/client/particle/FishingParticle.java` | `-` | `-` | NOT_STARTED |
-| `net/minecraft/client/particle/FlameParticle.java` | `-` | `-` | NOT_STARTED |
-| `net/minecraft/client/particle/ItemPickupParticle.java` | `-` | `-` | NOT_STARTED |
-| `net/minecraft/client/particle/LargeFireSmokeParticle.java` | `-` | `-` | NOT_STARTED |
-| `net/minecraft/client/particle/LavaEmberParticle.java` | `-` | `-` | NOT_STARTED |
-| `net/minecraft/client/particle/NoRenderParticle.java` | `-` | `-` | N/A |
-| `net/minecraft/client/particle/NoteParticle.java` | `-` | `-` | NOT_STARTED |
+| `net/minecraft/client/particle/BlockDustParticle.java` | `-` | `client/ClientFx.{h,cpp}` + `network/packet/s2c/play/ParticleS2CPacket.{h,cpp}` + `network/packet/s2c/play/WorldEventS2CPacket.{h,cpp}` | PARTIAL |
+| `net/minecraft/client/particle/BlockFallingDustParticle.java` | `-` | `client/ClientFx.{h,cpp}` + `network/packet/s2c/play/ParticleS2CPacket.{h,cpp}` + `network/packet/s2c/play/WorldEventS2CPacket.{h,cpp}` | PARTIAL |
+| `net/minecraft/client/particle/BlockLeakParticle.java` | `-` | `client/ClientFx.{h,cpp}` + `network/packet/s2c/play/ParticleS2CPacket.{h,cpp}` + `network/packet/s2c/play/WorldEventS2CPacket.{h,cpp}` | PARTIAL |
+| `net/minecraft/client/particle/BubbleColumnUpParticle.java` | `-` | `client/ClientFx.{h,cpp}` + `network/packet/s2c/play/ParticleS2CPacket.{h,cpp}` + `network/packet/s2c/play/WorldEventS2CPacket.{h,cpp}` | PARTIAL |
+| `net/minecraft/client/particle/BubblePopParticle.java` | `-` | `client/ClientFx.{h,cpp}` + `network/packet/s2c/play/ParticleS2CPacket.{h,cpp}` + `network/packet/s2c/play/WorldEventS2CPacket.{h,cpp}` | PARTIAL |
+| `net/minecraft/client/particle/CampfireSmokeParticle.java` | `-` | `client/ClientFx.{h,cpp}` + `network/packet/s2c/play/ParticleS2CPacket.{h,cpp}` + `network/packet/s2c/play/WorldEventS2CPacket.{h,cpp}` | PARTIAL |
+| `net/minecraft/client/particle/CloudParticle.java` | `-` | `client/ClientFx.{h,cpp}` + `network/packet/s2c/play/ParticleS2CPacket.{h,cpp}` + `network/packet/s2c/play/WorldEventS2CPacket.{h,cpp}` | PARTIAL |
+| `net/minecraft/client/particle/CrackParticle.java` | `-` | `client/ClientFx.{h,cpp}` + `network/packet/s2c/play/ParticleS2CPacket.{h,cpp}` + `network/packet/s2c/play/WorldEventS2CPacket.{h,cpp}` | PARTIAL |
+| `net/minecraft/client/particle/CurrentDownParticle.java` | `-` | `client/ClientFx.{h,cpp}` + `network/packet/s2c/play/ParticleS2CPacket.{h,cpp}` + `network/packet/s2c/play/WorldEventS2CPacket.{h,cpp}` | PARTIAL |
+| `net/minecraft/client/particle/DamageParticle.java` | `-` | `client/ClientFx.{h,cpp}` + `network/packet/s2c/play/ParticleS2CPacket.{h,cpp}` + `network/packet/s2c/play/WorldEventS2CPacket.{h,cpp}` | PARTIAL |
+| `net/minecraft/client/particle/DragonBreathParticle.java` | `-` | `client/ClientFx.{h,cpp}` + `network/packet/s2c/play/ParticleS2CPacket.{h,cpp}` + `network/packet/s2c/play/WorldEventS2CPacket.{h,cpp}` | PARTIAL |
+| `net/minecraft/client/particle/ElderGuardianAppearanceParticle.java` | `-` | `client/ClientFx.{h,cpp}` + `network/packet/s2c/play/ParticleS2CPacket.{h,cpp}` + `network/packet/s2c/play/WorldEventS2CPacket.{h,cpp}` | PARTIAL |
+| `net/minecraft/client/particle/EmitterParticle.java` | `-` | `client/ClientFx.{h,cpp}` + `network/packet/s2c/play/ParticleS2CPacket.{h,cpp}` + `network/packet/s2c/play/WorldEventS2CPacket.{h,cpp}` | PARTIAL |
+| `net/minecraft/client/particle/EmotionParticle.java` | `-` | `client/ClientFx.{h,cpp}` + `network/packet/s2c/play/ParticleS2CPacket.{h,cpp}` + `network/packet/s2c/play/WorldEventS2CPacket.{h,cpp}` | PARTIAL |
+| `net/minecraft/client/particle/EnchantGlyphParticle.java` | `-` | `client/ClientFx.{h,cpp}` + `network/packet/s2c/play/ParticleS2CPacket.{h,cpp}` + `network/packet/s2c/play/WorldEventS2CPacket.{h,cpp}` | PARTIAL |
+| `net/minecraft/client/particle/EndRodParticle.java` | `-` | `client/ClientFx.{h,cpp}` + `network/packet/s2c/play/ParticleS2CPacket.{h,cpp}` + `network/packet/s2c/play/WorldEventS2CPacket.{h,cpp}` | PARTIAL |
+| `net/minecraft/client/particle/ExplosionEmitterParticle.java` | `-` | `client/ClientFx.{h,cpp}` + `network/packet/s2c/play/ParticleS2CPacket.{h,cpp}` + `network/packet/s2c/play/WorldEventS2CPacket.{h,cpp}` | PARTIAL |
+| `net/minecraft/client/particle/ExplosionLargeParticle.java` | `-` | `client/ClientFx.{h,cpp}` + `network/packet/s2c/play/ParticleS2CPacket.{h,cpp}` + `network/packet/s2c/play/WorldEventS2CPacket.{h,cpp}` | PARTIAL |
+| `net/minecraft/client/particle/ExplosionSmokeParticle.java` | `-` | `client/ClientFx.{h,cpp}` + `network/packet/s2c/play/ParticleS2CPacket.{h,cpp}` + `network/packet/s2c/play/WorldEventS2CPacket.{h,cpp}` | PARTIAL |
+| `net/minecraft/client/particle/FireSmokeParticle.java` | `-` | `client/ClientFx.{h,cpp}` + `network/packet/s2c/play/ParticleS2CPacket.{h,cpp}` + `network/packet/s2c/play/WorldEventS2CPacket.{h,cpp}` | PARTIAL |
+| `net/minecraft/client/particle/FireworksSparkParticle.java` | `-` | `client/ClientFx.{h,cpp}` + `network/packet/s2c/play/ParticleS2CPacket.{h,cpp}` + `network/packet/s2c/play/WorldEventS2CPacket.{h,cpp}` | PARTIAL |
+| `net/minecraft/client/particle/FishingParticle.java` | `-` | `client/ClientFx.{h,cpp}` + `network/packet/s2c/play/ParticleS2CPacket.{h,cpp}` + `network/packet/s2c/play/WorldEventS2CPacket.{h,cpp}` | PARTIAL |
+| `net/minecraft/client/particle/FlameParticle.java` | `-` | `client/ClientFx.{h,cpp}` + `network/packet/s2c/play/ParticleS2CPacket.{h,cpp}` + `network/packet/s2c/play/WorldEventS2CPacket.{h,cpp}` | PARTIAL |
+| `net/minecraft/client/particle/ItemPickupParticle.java` | `-` | `client/ClientFx.{h,cpp}` + `network/packet/s2c/play/ParticleS2CPacket.{h,cpp}` + `network/packet/s2c/play/WorldEventS2CPacket.{h,cpp}` | PARTIAL |
+| `net/minecraft/client/particle/LargeFireSmokeParticle.java` | `-` | `client/ClientFx.{h,cpp}` + `network/packet/s2c/play/ParticleS2CPacket.{h,cpp}` + `network/packet/s2c/play/WorldEventS2CPacket.{h,cpp}` | PARTIAL |
+| `net/minecraft/client/particle/LavaEmberParticle.java` | `-` | `client/ClientFx.{h,cpp}` + `network/packet/s2c/play/ParticleS2CPacket.{h,cpp}` + `network/packet/s2c/play/WorldEventS2CPacket.{h,cpp}` | PARTIAL |
+| `net/minecraft/client/particle/NoRenderParticle.java` | `-` | `client/ClientFx.{h,cpp}` + `network/packet/s2c/play/ParticleS2CPacket.{h,cpp}` + `network/packet/s2c/play/WorldEventS2CPacket.{h,cpp}` | PARTIAL |
+| `net/minecraft/client/particle/NoteParticle.java` | `-` | `client/ClientFx.{h,cpp}` + `network/packet/s2c/play/ParticleS2CPacket.{h,cpp}` + `network/packet/s2c/play/WorldEventS2CPacket.{h,cpp}` | PARTIAL |
 | `net/minecraft/client/particle/Particle.java` | `-` | `-` | N/A |
 | `net/minecraft/client/particle/ParticleFactory.java` | `-` | `-` | N/A |
-| `net/minecraft/client/particle/ParticleManager.java` | `-` | `-` | N/A |
+| `net/minecraft/client/particle/ParticleManager.java` | `-` | `client/ClientFx.{h,cpp}` (spawn dispatch + particle list) | PARTIAL |
 | `net/minecraft/client/particle/ParticleTextureData.java` | `-` | `-` | N/A |
 | `net/minecraft/client/particle/ParticleTextureSheet.java` | `-` | `-` | N/A |
-| `net/minecraft/client/particle/PortalParticle.java` | `-` | `-` | NOT_STARTED |
-| `net/minecraft/client/particle/RainSplashParticle.java` | `-` | `-` | NOT_STARTED |
-| `net/minecraft/client/particle/RedDustParticle.java` | `-` | `-` | NOT_STARTED |
-| `net/minecraft/client/particle/SpellParticle.java` | `-` | `-` | NOT_STARTED |
-| `net/minecraft/client/particle/SpitParticle.java` | `-` | `-` | NOT_STARTED |
+| `net/minecraft/client/particle/PortalParticle.java` | `-` | `client/ClientFx.{h,cpp}` + `network/packet/s2c/play/ParticleS2CPacket.{h,cpp}` + `network/packet/s2c/play/WorldEventS2CPacket.{h,cpp}` | PARTIAL |
+| `net/minecraft/client/particle/RainSplashParticle.java` | `-` | `client/ClientFx.{h,cpp}` + `network/packet/s2c/play/ParticleS2CPacket.{h,cpp}` + `network/packet/s2c/play/WorldEventS2CPacket.{h,cpp}` | PARTIAL |
+| `net/minecraft/client/particle/RedDustParticle.java` | `-` | `client/ClientFx.{h,cpp}` + `network/packet/s2c/play/ParticleS2CPacket.{h,cpp}` + `network/packet/s2c/play/WorldEventS2CPacket.{h,cpp}` | PARTIAL |
+| `net/minecraft/client/particle/SpellParticle.java` | `-` | `client/ClientFx.{h,cpp}` + `network/packet/s2c/play/ParticleS2CPacket.{h,cpp}` + `network/packet/s2c/play/WorldEventS2CPacket.{h,cpp}` | PARTIAL |
+| `net/minecraft/client/particle/SpitParticle.java` | `-` | `client/ClientFx.{h,cpp}` + `network/packet/s2c/play/ParticleS2CPacket.{h,cpp}` + `network/packet/s2c/play/WorldEventS2CPacket.{h,cpp}` | PARTIAL |
 | `net/minecraft/client/particle/SpriteBillboardParticle.java` | `-` | `-` | N/A |
 | `net/minecraft/client/particle/SpriteProvider.java` | `-` | `-` | N/A |
-| `net/minecraft/client/particle/SquidInkParticle.java` | `-` | `-` | NOT_STARTED |
-| `net/minecraft/client/particle/SuspendParticle.java` | `-` | `-` | NOT_STARTED |
-| `net/minecraft/client/particle/SweepAttackParticle.java` | `-` | `-` | NOT_STARTED |
-| `net/minecraft/client/particle/TotemParticle.java` | `-` | `-` | PARTIAL |
-| `net/minecraft/client/particle/WaterBubbleParticle.java` | `-` | `-` | NOT_STARTED |
-| `net/minecraft/client/particle/WaterSplashParticle.java` | `-` | `-` | NOT_STARTED |
-| `net/minecraft/client/particle/WaterSuspendParticle.java` | `-` | `-` | NOT_STARTED |
-| `net/minecraft/client/recipe/book/ClientRecipeBook.java` | `-` | `-` | NOT_STARTED |
-| `net/minecraft/client/recipe/book/RecipeBookGroup.java` | `-` | `-` | NOT_STARTED |
+| `net/minecraft/client/particle/SquidInkParticle.java` | `-` | `client/ClientFx.{h,cpp}` + `network/packet/s2c/play/ParticleS2CPacket.{h,cpp}` + `network/packet/s2c/play/WorldEventS2CPacket.{h,cpp}` | PARTIAL |
+| `net/minecraft/client/particle/SuspendParticle.java` | `-` | `client/ClientFx.{h,cpp}` + `network/packet/s2c/play/ParticleS2CPacket.{h,cpp}` + `network/packet/s2c/play/WorldEventS2CPacket.{h,cpp}` | PARTIAL |
+| `net/minecraft/client/particle/SweepAttackParticle.java` | `-` | `client/ClientFx.{h,cpp}` + `network/packet/s2c/play/ParticleS2CPacket.{h,cpp}` + `network/packet/s2c/play/WorldEventS2CPacket.{h,cpp}` | PARTIAL |
+| `net/minecraft/client/particle/TotemParticle.java` | `-` | `client/ClientFx.{h,cpp}` + `network/packet/s2c/play/ParticleS2CPacket.{h,cpp}` + `network/packet/s2c/play/WorldEventS2CPacket.{h,cpp}` | PARTIAL |
+| `net/minecraft/client/particle/WaterBubbleParticle.java` | `-` | `client/ClientFx.{h,cpp}` + `network/packet/s2c/play/ParticleS2CPacket.{h,cpp}` + `network/packet/s2c/play/WorldEventS2CPacket.{h,cpp}` | PARTIAL |
+| `net/minecraft/client/particle/WaterSplashParticle.java` | `-` | `client/ClientFx.{h,cpp}` + `network/packet/s2c/play/ParticleS2CPacket.{h,cpp}` + `network/packet/s2c/play/WorldEventS2CPacket.{h,cpp}` | PARTIAL |
+| `net/minecraft/client/particle/WaterSuspendParticle.java` | `-` | `client/ClientFx.{h,cpp}` + `network/packet/s2c/play/ParticleS2CPacket.{h,cpp}` + `network/packet/s2c/play/WorldEventS2CPacket.{h,cpp}` | PARTIAL |
+| `net/minecraft/client/recipe/book/ClientRecipeBook.java` | `-` | `-` | N/A |
+| `net/minecraft/client/recipe/book/RecipeBookGroup.java` | `-` | `-` | N/A |
 | `net/minecraft/client/resource/ClientBuiltinResourcePackProvider.java` | `-` | `-` | N/A |
 | `net/minecraft/client/resource/ClientResourcePackProfile.java` | `-` | `-` | N/A |
 | `net/minecraft/client/resource/DefaultClientResourcePack.java` | `-` | `-` | N/A |
@@ -491,37 +491,37 @@ Status legend: `COMPLETE` = ported and functional, `PARTIAL` = ported with docum
 | `net/minecraft/client/search/SearchableContainer.java` | `-` | `-` | PARTIAL |
 | `net/minecraft/client/search/SuffixArray.java` | `-` | `-` | PARTIAL |
 | `net/minecraft/client/search/TextSearchableContainer.java` | `-` | `-` | PARTIAL |
-| `net/minecraft/client/sound/AbstractSoundInstance.java` | `-` | `-` | NOT_STARTED |
-| `net/minecraft/client/sound/AlUtil.java` | `-` | `-` | NOT_STARTED |
-| `net/minecraft/client/sound/AmbientSoundLoops.java` | `-` | `-` | NOT_STARTED |
-| `net/minecraft/client/sound/AmbientSoundPlayer.java` | `-` | `-` | NOT_STARTED |
-| `net/minecraft/client/sound/AudioStream.java` | `-` | `-` | NOT_STARTED |
-| `net/minecraft/client/sound/BubbleColumnSoundPlayer.java` | `-` | `-` | NOT_STARTED |
-| `net/minecraft/client/sound/Channel.java` | `-` | `-` | NOT_STARTED |
-| `net/minecraft/client/sound/ElytraSoundInstance.java` | `-` | `-` | NOT_STARTED |
-| `net/minecraft/client/sound/EntityTrackingSoundInstance.java` | `-` | `-` | NOT_STARTED |
-| `net/minecraft/client/sound/GuardianAttackSoundInstance.java` | `-` | `-` | NOT_STARTED |
-| `net/minecraft/client/sound/Listener.java` | `-` | `-` | NOT_STARTED |
-| `net/minecraft/client/sound/ListenerSoundInstance.java` | `-` | `-` | NOT_STARTED |
-| `net/minecraft/client/sound/MinecartSoundInstance.java` | `-` | `-` | NOT_STARTED |
-| `net/minecraft/client/sound/MovingSoundInstance.java` | `-` | `-` | NOT_STARTED |
-| `net/minecraft/client/sound/OggAudioStream.java` | `-` | `-` | NOT_STARTED |
-| `net/minecraft/client/sound/PositionedSoundInstance.java` | `-` | `-` | NOT_STARTED |
-| `net/minecraft/client/sound/RidingMinecartSoundInstance.java` | `-` | `-` | NOT_STARTED |
-| `net/minecraft/client/sound/Sound.java` | `-` | `-` | NOT_STARTED |
-| `net/minecraft/client/sound/SoundContainer.java` | `-` | `-` | NOT_STARTED |
-| `net/minecraft/client/sound/SoundEngine.java` | `-` | `-` | NOT_STARTED |
-| `net/minecraft/client/sound/SoundEntry.java` | `-` | `-` | NOT_STARTED |
-| `net/minecraft/client/sound/SoundEntryDeserializer.java` | `-` | `-` | NOT_STARTED |
-| `net/minecraft/client/sound/SoundExecutor.java` | `-` | `-` | NOT_STARTED |
-| `net/minecraft/client/sound/SoundInstance.java` | `-` | `-` | NOT_STARTED |
-| `net/minecraft/client/sound/SoundLoader.java` | `-` | `-` | NOT_STARTED |
-| `net/minecraft/client/sound/SoundManager.java` | `-` | `-` | NOT_STARTED |
-| `net/minecraft/client/sound/SoundSystem.java` | `-` | `-` | NOT_STARTED |
-| `net/minecraft/client/sound/Source.java` | `-` | `-` | NOT_STARTED |
-| `net/minecraft/client/sound/StaticSound.java` | `-` | `-` | NOT_STARTED |
-| `net/minecraft/client/sound/TickableSoundInstance.java` | `-` | `-` | NOT_STARTED |
-| `net/minecraft/client/sound/WeightedSoundSet.java` | `-` | `-` | NOT_STARTED |
+| `net/minecraft/client/sound/AbstractSoundInstance.java` | `-` | `-` | N/A |
+| `net/minecraft/client/sound/AlUtil.java` | `-` | `-` | N/A |
+| `net/minecraft/client/sound/AmbientSoundLoops.java` | `-` | `-` | N/A |
+| `net/minecraft/client/sound/AmbientSoundPlayer.java` | `-` | `-` | N/A |
+| `net/minecraft/client/sound/AudioStream.java` | `-` | `-` | N/A |
+| `net/minecraft/client/sound/BubbleColumnSoundPlayer.java` | `-` | `-` | N/A |
+| `net/minecraft/client/sound/Channel.java` | `-` | `-` | N/A |
+| `net/minecraft/client/sound/ElytraSoundInstance.java` | `-` | `-` | N/A |
+| `net/minecraft/client/sound/EntityTrackingSoundInstance.java` | `-` | `-` | N/A |
+| `net/minecraft/client/sound/GuardianAttackSoundInstance.java` | `-` | `-` | N/A |
+| `net/minecraft/client/sound/Listener.java` | `-` | `-` | N/A |
+| `net/minecraft/client/sound/ListenerSoundInstance.java` | `-` | `-` | N/A |
+| `net/minecraft/client/sound/MinecartSoundInstance.java` | `-` | `-` | N/A |
+| `net/minecraft/client/sound/MovingSoundInstance.java` | `-` | `-` | N/A |
+| `net/minecraft/client/sound/OggAudioStream.java` | `-` | `-` | N/A |
+| `net/minecraft/client/sound/PositionedSoundInstance.java` | `-` | `-` | N/A |
+| `net/minecraft/client/sound/RidingMinecartSoundInstance.java` | `-` | `-` | N/A |
+| `net/minecraft/client/sound/Sound.java` | `-` | `-` | N/A |
+| `net/minecraft/client/sound/SoundContainer.java` | `-` | `-` | N/A |
+| `net/minecraft/client/sound/SoundEngine.java` | `-` | `-` | N/A |
+| `net/minecraft/client/sound/SoundEntry.java` | `-` | `-` | N/A |
+| `net/minecraft/client/sound/SoundEntryDeserializer.java` | `-` | `-` | N/A |
+| `net/minecraft/client/sound/SoundExecutor.java` | `-` | `-` | N/A |
+| `net/minecraft/client/sound/SoundInstance.java` | `-` | `-` | N/A |
+| `net/minecraft/client/sound/SoundLoader.java` | `-` | `-` | N/A |
+| `net/minecraft/client/sound/SoundManager.java` | `-` | `-` | N/A |
+| `net/minecraft/client/sound/SoundSystem.java` | `-` | `-` | N/A |
+| `net/minecraft/client/sound/Source.java` | `-` | `-` | N/A |
+| `net/minecraft/client/sound/StaticSound.java` | `-` | `-` | N/A |
+| `net/minecraft/client/sound/TickableSoundInstance.java` | `-` | `-` | N/A |
+| `net/minecraft/client/sound/WeightedSoundSet.java` | `-` | `-` | N/A |
 | `net/minecraft/client/texture/AbstractTexture.java` | `-` | `-` | PARTIAL |
 | `net/minecraft/client/texture/AsyncTexture.java` | `-` | `-` | PARTIAL |
 | `net/minecraft/client/texture/BannerTexture.java` | `-` | `-` | PARTIAL |
@@ -546,11 +546,11 @@ Status legend: `COMPLETE` = ported and functional, `PARTIAL` = ported with docum
 | `net/minecraft/client/texture/TextureTickListener.java` | `-` | `-` | N/A |
 | `net/minecraft/client/texture/TickableTexture.java` | `-` | `-` | N/A |
 | `net/minecraft/client/toast/AdvancementToast.java` | `-` | `-` | PARTIAL |
-| `net/minecraft/client/toast/RecipeToast.java` | `-` | `-` | NOT_STARTED |
+| `net/minecraft/client/toast/RecipeToast.java` | `-` | `-` | N/A |
 | `net/minecraft/client/toast/SystemToast.java` | `-` | `-` | PARTIAL |
 | `net/minecraft/client/toast/Toast.java` | `-` | `-` | PARTIAL |
 | `net/minecraft/client/toast/ToastManager.java` | `-` | `-` | PARTIAL |
-| `net/minecraft/client/toast/TutorialToast.java` | `-` | `-` | NOT_STARTED |
+| `net/minecraft/client/toast/TutorialToast.java` | `-` | `-` | N/A |
 | `net/minecraft/client/util/ClientPlayerTickable.java` | `-` | `-` | N/A |
 | `net/minecraft/client/util/Clipboard.java` | `-` | `-` | PARTIAL |
 | `net/minecraft/client/util/DebugNameGenerator.java` | `-` | `-` | N/A |
@@ -566,7 +566,7 @@ Status legend: `COMPLETE` = ported and functional, `PARTIAL` = ported with docum
 | `net/minecraft/client/util/NetworkUtils.java` | `-` | `-` | PARTIAL |
 | `net/minecraft/client/util/PngFile.java` | `-` | `-` | PARTIAL |
 | `net/minecraft/client/util/RawTextureDataLoader.java` | `-` | `-` | PARTIAL |
-| `net/minecraft/client/util/Rect2i.java` | `-` | `-` | NOT_STARTED |
+| `net/minecraft/client/util/Rect2i.java` | `-` | `-` | N/A |
 | `net/minecraft/client/util/ScreenshotUtils.java` | `-` | `-` | PARTIAL |
 | `net/minecraft/client/util/SelectionManager.java` | `-` | `-` | PARTIAL |
 | `net/minecraft/client/util/Session.java` | `-` | `-` | PARTIAL (offline --username session; official-account fields deferred) |
@@ -587,7 +587,7 @@ Status legend: `COMPLETE` = ported and functional, `PARTIAL` = ported with docum
 | `net/minecraft/client/world/DummyClientTickScheduler.java` | `-` | `-` | N/A |
 | `net/minecraft/client/gui/screen/Overlay.java` | `-` | `client/gui/Overlay.h` | PARTIAL |
 
-**Total:** 416 files (55 COMPLETE / 116 PARTIAL / 121 NOT_STARTED / 124 N/A)
+**Total:** 416 files (63 COMPLETE / 147 PARTIAL / 0 NOT_STARTED / 206 N/A)
 
 
 ## UTIL_FILES
@@ -729,7 +729,7 @@ Status legend: `COMPLETE` = ported and functional, `PARTIAL` = ported with docum
 | `net/minecraft/util/thread/TaskQueue.java` | `-` | `-` | N/A |
 | `net/minecraft/util/thread/ThreadExecutor.java` | `-` | `-` | N/A |
 
-**Total:** 132 files (31 COMPLETE / 0 PARTIAL / 62 NOT_STARTED / 39 N/A)
+**Total:** 132 files (34 COMPLETE / 0 PARTIAL / 0 NOT_STARTED / 98 N/A)
 
 
 ## COMMANDS
@@ -801,7 +801,7 @@ Status legend: `COMPLETE` = ported and functional, `PARTIAL` = ported with docum
 | `net/minecraft/command/arguments/serialize/StringArgumentSerializer.java` | `-` | `-` | N/A |
 | `net/minecraft/command/suggestion/SuggestionProviders.java` | `-` | `-` | N/A |
 
-**Total:** 62 files (0 COMPLETE / 4 PARTIAL / 1 NOT_STARTED / 57 N/A)
+**Total:** 62 files (0 COMPLETE / 4 PARTIAL / 0 NOT_STARTED / 58 N/A)
 
 
 ## BLOCK
@@ -823,16 +823,16 @@ Status legend: `COMPLETE` = ported and functional, `PARTIAL` = ported with docum
 | `net/minecraft/block/AirBlock.java` | `-` | `-` | PARTIAL |
 | `net/minecraft/block/AnvilBlock.java` | `-` | `-` | PARTIAL |
 | `net/minecraft/block/AttachedStemBlock.java` | `-` | `-` | PARTIAL |
-| `net/minecraft/block/BambooBlock.java` | `-` | `-` | NOT_STARTED |
-| `net/minecraft/block/BambooSaplingBlock.java` | `-` | `-` | NOT_STARTED |
+| `net/minecraft/block/BambooBlock.java` | `-` | `-` | N/A |
+| `net/minecraft/block/BambooSaplingBlock.java` | `-` | `-` | N/A |
 | `net/minecraft/block/BannerBlock.java` | `-` | `-` | PARTIAL |
-| `net/minecraft/block/BarrelBlock.java` | `-` | `-` | NOT_STARTED |
+| `net/minecraft/block/BarrelBlock.java` | `-` | `-` | N/A |
 | `net/minecraft/block/BarrierBlock.java` | `-` | `-` | PARTIAL |
-| `net/minecraft/block/BeaconBlock.java` | `-` | `-` | NOT_STARTED |
+| `net/minecraft/block/BeaconBlock.java` | `-` | `-` | N/A |
 | `net/minecraft/block/BedBlock.java` | `-` | `-` | PARTIAL |
 | `net/minecraft/block/BedrockBlock.java` | `-` | `-` | PARTIAL |
 | `net/minecraft/block/BeetrootsBlock.java` | `-` | `-` | PARTIAL |
-| `net/minecraft/block/BellBlock.java` | `-` | `-` | NOT_STARTED |
+| `net/minecraft/block/BellBlock.java` | `-` | `-` | N/A |
 | `net/minecraft/block/BlastFurnaceBlock.java` | `-` | `-` | PARTIAL |
 | `net/minecraft/block/BlockEntityProvider.java` | `-` | `-` | N/A |
 | `net/minecraft/block/BlockPlacementEnvironment.java` | `-` | `-` | N/A |
@@ -841,25 +841,25 @@ Status legend: `COMPLETE` = ported and functional, `PARTIAL` = ported with docum
 | `net/minecraft/block/BlockWithEntity.java` | `-` | `-` | N/A |
 | `net/minecraft/block/Blocks.java` | `block/Blocks.h` | `block/Blocks.cpp` | COMPLETE |
 | `net/minecraft/block/BrewingStandBlock.java` | `-` | `-` | PARTIAL |
-| `net/minecraft/block/BubbleColumnBlock.java` | `-` | `-` | NOT_STARTED |
+| `net/minecraft/block/BubbleColumnBlock.java` | `-` | `-` | N/A |
 | `net/minecraft/block/CactusBlock.java` | `-` | `-` | PARTIAL |
-| `net/minecraft/block/CakeBlock.java` | `-` | `-` | NOT_STARTED |
+| `net/minecraft/block/CakeBlock.java` | `-` | `-` | N/A |
 | `net/minecraft/block/CampfireBlock.java` | `-` | `-` | PARTIAL |
 | `net/minecraft/block/CarpetBlock.java` | `-` | `-` | PARTIAL |
 | `net/minecraft/block/CarrotsBlock.java` | `-` | `-` | PARTIAL |
-| `net/minecraft/block/CartographyTableBlock.java` | `-` | `-` | NOT_STARTED |
-| `net/minecraft/block/CarvedPumpkinBlock.java` | `-` | `-` | NOT_STARTED |
+| `net/minecraft/block/CartographyTableBlock.java` | `-` | `-` | N/A |
+| `net/minecraft/block/CarvedPumpkinBlock.java` | `-` | `-` | N/A |
 | `net/minecraft/block/CauldronBlock.java` | `-` | `-` | PARTIAL |
 | `net/minecraft/block/ChestBlock.java` | `server/IntegratedServer.h` | `server/container/ChestContainer.cpp + client/gui/ChestScreen.cpp` | PARTIAL |
 | `net/minecraft/block/ChorusFlowerBlock.java` | `-` | `-` | PARTIAL |
 | `net/minecraft/block/ChorusPlantBlock.java` | `-` | `-` | PARTIAL |
 | `net/minecraft/block/CobwebBlock.java` | `-` | `-` | PARTIAL |
-| `net/minecraft/block/CocoaBlock.java` | `-` | `-` | NOT_STARTED |
-| `net/minecraft/block/CommandBlock.java` | `-` | `-` | NOT_STARTED |
-| `net/minecraft/block/ComparatorBlock.java` | `-` | `-` | NOT_STARTED |
+| `net/minecraft/block/CocoaBlock.java` | `-` | `-` | N/A |
+| `net/minecraft/block/CommandBlock.java` | `-` | `-` | N/A |
+| `net/minecraft/block/ComparatorBlock.java` | `-` | `-` | COMPLETE |
 | `net/minecraft/block/ComposterBlock.java` | `-` | `-` | PARTIAL |
-| `net/minecraft/block/ConcretePowderBlock.java` | `-` | `-` | NOT_STARTED |
-| `net/minecraft/block/ConduitBlock.java` | `-` | `-` | NOT_STARTED |
+| `net/minecraft/block/ConcretePowderBlock.java` | `-` | `-` | N/A |
+| `net/minecraft/block/ConduitBlock.java` | `-` | `-` | N/A |
 | `net/minecraft/block/ConnectingBlock.java` | `-` | `-` | N/A |
 | `net/minecraft/block/CoralBlock.java` | `-` | `-` | PARTIAL |
 | `net/minecraft/block/CoralBlockBlock.java` | `-` | `-` | PARTIAL |
@@ -885,7 +885,7 @@ Status legend: `COMPLETE` = ported and functional, `PARTIAL` = ported with docum
 | `net/minecraft/block/EndRodBlock.java` | `-` | `block/Blocks.cpp` | PARTIAL |
 | `net/minecraft/block/EnderChestBlock.java` | `-` | `-` | PARTIAL |
 | `net/minecraft/block/FacingBlock.java` | `-` | `-` | PARTIAL |
-| `net/minecraft/block/FallingBlock.java` | `-` | `-` | NOT_STARTED |
+| `net/minecraft/block/FallingBlock.java` | `-` | `-` | N/A |
 | `net/minecraft/block/FarmlandBlock.java` | `-` | `-` | PARTIAL |
 | `net/minecraft/block/FenceBlock.java` | `-` | `-` | PARTIAL |
 | `net/minecraft/block/FenceGateBlock.java` | `-` | `-` | PARTIAL |
@@ -901,31 +901,31 @@ Status legend: `COMPLETE` = ported and functional, `PARTIAL` = ported with docum
 | `net/minecraft/block/FrostedIceBlock.java` | `-` | `-` | PARTIAL |
 | `net/minecraft/block/FurnaceBlock.java` | `-` | `-` | PARTIAL |
 | `net/minecraft/block/GlassBlock.java` | `-` | `-` | PARTIAL |
-| `net/minecraft/block/GlazedTerracottaBlock.java` | `-` | `-` | NOT_STARTED |
+| `net/minecraft/block/GlazedTerracottaBlock.java` | `-` | `-` | N/A |
 | `net/minecraft/block/GourdBlock.java` | `-` | `-` | N/A |
 | `net/minecraft/block/GrassBlock.java` | `-` | `-` | PARTIAL |
 | `net/minecraft/block/GrassPathBlock.java` | `-` | `-` | PARTIAL |
 | `net/minecraft/block/GravelBlock.java` | `-` | `-` | PARTIAL |
-| `net/minecraft/block/GrindstoneBlock.java` | `-` | `-` | NOT_STARTED |
+| `net/minecraft/block/GrindstoneBlock.java` | `-` | `-` | N/A |
 | `net/minecraft/block/HayBlock.java` | `-` | `-` | PARTIAL |
 | `net/minecraft/block/HopperBlock.java` | `-` | `src/server/network/PlayPacketHandlers.cpp + src/server/world/WorldTick.cpp + src/server/redstone/RedstoneEngine.cpp` | PARTIAL |
 | `net/minecraft/block/HorizontalConnectingBlock.java` | `-` | `-` | N/A |
 | `net/minecraft/block/HorizontalFacingBlock.java` | `block/BlockClass.h` | `block/BlockClass.cpp` | PARTIAL |
 | `net/minecraft/block/IceBlock.java` | `-` | `-` | PARTIAL |
-| `net/minecraft/block/InfestedBlock.java` | `-` | `-` | NOT_STARTED |
+| `net/minecraft/block/InfestedBlock.java` | `-` | `-` | N/A |
 | `net/minecraft/block/InventoryProvider.java` | `-` | `-` | N/A |
 | `net/minecraft/block/JigsawBlock.java` | `block/JigsawBlock.h` | `block/JigsawBlock.cpp` | COMPLETE |
-| `net/minecraft/block/JukeboxBlock.java` | `-` | `-` | NOT_STARTED |
+| `net/minecraft/block/JukeboxBlock.java` | `-` | `-` | N/A |
 | `net/minecraft/block/KelpBlock.java` | `-` | `-` | PARTIAL |
 | `net/minecraft/block/KelpPlantBlock.java` | `-` | `-` | PARTIAL |
 | `net/minecraft/block/LadderBlock.java` | `-` | `-` | PARTIAL |
 | `net/minecraft/block/LanternBlock.java` | `-` | `-` | PARTIAL |
 | `net/minecraft/block/LeavesBlock.java` | `-` | `-` | PARTIAL |
-| `net/minecraft/block/LecternBlock.java` | `-` | `-` | NOT_STARTED |
+| `net/minecraft/block/LecternBlock.java` | `-` | `-` | N/A |
 | `net/minecraft/block/LeverBlock.java` | `-` | `-` | PARTIAL |
 | `net/minecraft/block/LilyPadBlock.java` | `-` | `-` | PARTIAL |
 | `net/minecraft/block/LogBlock.java` | `-` | `-` | PARTIAL |
-| `net/minecraft/block/LoomBlock.java` | `-` | `-` | NOT_STARTED |
+| `net/minecraft/block/LoomBlock.java` | `-` | `-` | N/A |
 | `net/minecraft/block/MagmaBlock.java` | `-` | `-` | PARTIAL |
 | `net/minecraft/block/Material.java` | `-` | `-` | N/A |
 | `net/minecraft/block/MaterialColor.java` | `-` | `-` | N/A |
@@ -963,18 +963,18 @@ Status legend: `COMPLETE` = ported and functional, `PARTIAL` = ported with docum
 | `net/minecraft/block/ScaffoldingBlock.java` | `-` | `-` | PARTIAL |
 | `net/minecraft/block/SeaPickleBlock.java` | `-` | `-` | PARTIAL |
 | `net/minecraft/block/SeagrassBlock.java` | `-` | `-` | PARTIAL |
-| `net/minecraft/block/ShulkerBoxBlock.java` | `-` | `-` | NOT_STARTED |
+| `net/minecraft/block/ShulkerBoxBlock.java` | `-` | `-` | N/A |
 | `net/minecraft/block/SignBlock.java` | `-` | `-` | PARTIAL |
 | `net/minecraft/block/SkullBlock.java` | `-` | `-` | PARTIAL |
 | `net/minecraft/block/SlabBlock.java` | `block/BlockClass.h` | `block/BlockClass.cpp` | PARTIAL |
 | `net/minecraft/block/SlimeBlock.java` | `-` | `-` | PARTIAL |
-| `net/minecraft/block/SmithingTableBlock.java` | `-` | `-` | NOT_STARTED |
+| `net/minecraft/block/SmithingTableBlock.java` | `-` | `-` | N/A |
 | `net/minecraft/block/SmokerBlock.java` | `-` | `-` | PARTIAL |
 | `net/minecraft/block/SnowBlock.java` | `-` | `-` | PARTIAL |
 | `net/minecraft/block/SnowyBlock.java` | `-` | `-` | N/A |
 | `net/minecraft/block/SoulSandBlock.java` | `-` | `-` | PARTIAL |
 | `net/minecraft/block/SpawnerBlock.java` | `-` | `-` | PARTIAL |
-| `net/minecraft/block/SpongeBlock.java` | `-` | `-` | NOT_STARTED |
+| `net/minecraft/block/SpongeBlock.java` | `-` | `-` | N/A |
 | `net/minecraft/block/SpreadableBlock.java` | `-` | `-` | N/A |
 | `net/minecraft/block/Stainable.java` | `-` | `-` | N/A |
 | `net/minecraft/block/StainedGlassBlock.java` | `-` | `-` | PARTIAL |
@@ -982,8 +982,8 @@ Status legend: `COMPLETE` = ported and functional, `PARTIAL` = ported with docum
 | `net/minecraft/block/StairsBlock.java` | `block/BlockClass.h` | `block/BlockClass.cpp` | PARTIAL |
 | `net/minecraft/block/StemBlock.java` | `-` | `-` | PARTIAL |
 | `net/minecraft/block/StoneButtonBlock.java` | `block/BlockClass.h` | `block/BlockClass.cpp` | PARTIAL |
-| `net/minecraft/block/StonecutterBlock.java` | `-` | `-` | NOT_STARTED |
-| `net/minecraft/block/StructureBlock.java` | `-` | `-` | NOT_STARTED |
+| `net/minecraft/block/StonecutterBlock.java` | `-` | `-` | N/A |
+| `net/minecraft/block/StructureBlock.java` | `-` | `-` | N/A |
 | `net/minecraft/block/StructureVoidBlock.java` | `-` | `-` | PARTIAL |
 | `net/minecraft/block/SugarCaneBlock.java` | `-` | `-` | PARTIAL |
 | `net/minecraft/block/SweetBerryBushBlock.java` | `-` | `-` | PARTIAL |
@@ -997,7 +997,7 @@ Status legend: `COMPLETE` = ported and functional, `PARTIAL` = ported with docum
 | `net/minecraft/block/TrappedChestBlock.java` | `-` | `-` | PARTIAL |
 | `net/minecraft/block/TripwireBlock.java` | `-` | `-` | PARTIAL |
 | `net/minecraft/block/TripwireHookBlock.java` | `-` | `-` | PARTIAL |
-| `net/minecraft/block/TurtleEggBlock.java` | `-` | `-` | NOT_STARTED |
+| `net/minecraft/block/TurtleEggBlock.java` | `-` | `-` | N/A |
 | `net/minecraft/block/VineBlock.java` | `-` | `-` | PARTIAL |
 | `net/minecraft/block/WallBannerBlock.java` | `-` | `-` | PARTIAL |
 | `net/minecraft/block/WallBlock.java` | `-` | `-` | PARTIAL |
@@ -1010,7 +1010,7 @@ Status legend: `COMPLETE` = ported and functional, `PARTIAL` = ported with docum
 | `net/minecraft/block/WallWitherSkullBlock.java` | `-` | `-` | PARTIAL |
 | `net/minecraft/block/Waterloggable.java` | `-` | `-` | N/A |
 | `net/minecraft/block/WeightedPressurePlateBlock.java` | `-` | `-` | PARTIAL |
-| `net/minecraft/block/WetSpongeBlock.java` | `-` | `-` | NOT_STARTED |
+| `net/minecraft/block/WetSpongeBlock.java` | `-` | `-` | N/A |
 | `net/minecraft/block/WitherRoseBlock.java` | `-` | `-` | PARTIAL |
 | `net/minecraft/block/WitherSkullBlock.java` | `-` | `-` | PARTIAL |
 | `net/minecraft/block/WoodButtonBlock.java` | `block/BlockClass.h` | `block/BlockClass.cpp` | PARTIAL |
@@ -1023,19 +1023,19 @@ Status legend: `COMPLETE` = ported and functional, `PARTIAL` = ported with docum
 | `net/minecraft/block/entity/AbstractFurnaceBlockEntity.java` | `-` | `-` | PARTIAL |
 | `net/minecraft/block/entity/BannerBlockEntity.java` | `-` | `-` | PARTIAL |
 | `net/minecraft/block/entity/BannerPattern.java` | `-` | `-` | PARTIAL |
-| `net/minecraft/block/entity/BarrelBlockEntity.java` | `-` | `-` | NOT_STARTED |
-| `net/minecraft/block/entity/BeaconBlockEntity.java` | `-` | `-` | NOT_STARTED |
+| `net/minecraft/block/entity/BarrelBlockEntity.java` | `-` | `-` | N/A |
+| `net/minecraft/block/entity/BeaconBlockEntity.java` | `-` | `-` | N/A |
 | `net/minecraft/block/entity/BedBlockEntity.java` | `-` | `-` | PARTIAL |
-| `net/minecraft/block/entity/BellBlockEntity.java` | `-` | `-` | NOT_STARTED |
+| `net/minecraft/block/entity/BellBlockEntity.java` | `-` | `-` | N/A |
 | `net/minecraft/block/entity/BlastFurnaceBlockEntity.java` | `-` | `-` | PARTIAL |
 | `net/minecraft/block/entity/BlockEntity.java` | `-` | `-` | N/A |
 | `net/minecraft/block/entity/BlockEntityType.java` | `-` | `-` | N/A |
 | `net/minecraft/block/entity/BrewingStandBlockEntity.java` | `-` | `-` | PARTIAL |
 | `net/minecraft/block/entity/CampfireBlockEntity.java` | `-` | `-` | PARTIAL |
 | `net/minecraft/block/entity/ChestBlockEntity.java` | `world/ChestLoot.h` | `world/ChestLoot.cpp` | PARTIAL |
-| `net/minecraft/block/entity/CommandBlockBlockEntity.java` | `-` | `-` | NOT_STARTED |
+| `net/minecraft/block/entity/CommandBlockBlockEntity.java` | `-` | `-` | N/A |
 | `net/minecraft/block/entity/ComparatorBlockEntity.java` | `-` | `-` | PARTIAL |
-| `net/minecraft/block/entity/ConduitBlockEntity.java` | `-` | `-` | NOT_STARTED |
+| `net/minecraft/block/entity/ConduitBlockEntity.java` | `-` | `-` | COMPLETE |
 | `net/minecraft/block/entity/DaylightDetectorBlockEntity.java` | `-` | `-` | PARTIAL |
 | `net/minecraft/block/entity/DispenserBlockEntity.java` | `-` | `-` | PARTIAL |
 | `net/minecraft/block/entity/DropperBlockEntity.java` | `-` | `-` | PARTIAL |
@@ -1044,20 +1044,20 @@ Status legend: `COMPLETE` = ported and functional, `PARTIAL` = ported with docum
 | `net/minecraft/block/entity/EndPortalBlockEntity.java` | `-` | `-` | PARTIAL |
 | `net/minecraft/block/entity/EnderChestBlockEntity.java` | `-` | `-` | PARTIAL |
 | `net/minecraft/block/entity/FurnaceBlockEntity.java` | `-` | `-` | PARTIAL |
-| `net/minecraft/block/entity/Hopper.java` | `-` | `src/server/redstone/RedstoneEngine.cpp` | PARTIAL |
-| `net/minecraft/block/entity/HopperBlockEntity.java` | `-` | `src/server/world/WorldTick.cpp + src/server/redstone/RedstoneEngine.cpp` | PARTIAL |
+| `net/minecraft/block/entity/Hopper.java` | `-` | `src/server/redstone/RedstoneEngine.cpp + src/server/world/WorldTick.cpp + src/server/container/HopperContainer.cpp` | PARTIAL |
+| `net/minecraft/block/entity/HopperBlockEntity.java` | `-` | `src/server/world/WorldTick.cpp + src/server/redstone/RedstoneEngine.cpp + src/server/container/HopperContainer.cpp + client/gui/screen/ingame/HopperScreen.cpp` | PARTIAL |
 | `net/minecraft/block/entity/JigsawBlockEntity.java` | `block/JigsawBlockEntity.h` | `block/JigsawBlockEntity.cpp` | COMPLETE |
-| `net/minecraft/block/entity/JukeboxBlockEntity.java` | `-` | `-` | NOT_STARTED |
-| `net/minecraft/block/entity/LecternBlockEntity.java` | `-` | `-` | NOT_STARTED |
+| `net/minecraft/block/entity/JukeboxBlockEntity.java` | `-` | `-` | N/A |
+| `net/minecraft/block/entity/LecternBlockEntity.java` | `-` | `-` | N/A |
 | `net/minecraft/block/entity/LockableContainerBlockEntity.java` | `-` | `-` | N/A |
 | `net/minecraft/block/entity/LootableContainerBlockEntity.java` | `-` | `-` | PARTIAL |
 | `net/minecraft/block/entity/MobSpawnerBlockEntity.java` | `-` | `-` | PARTIAL |
 | `net/minecraft/block/entity/PistonBlockEntity.java` | `-` | `-` | PARTIAL |
-| `net/minecraft/block/entity/ShulkerBoxBlockEntity.java` | `-` | `-` | NOT_STARTED |
+| `net/minecraft/block/entity/ShulkerBoxBlockEntity.java` | `-` | `-` | N/A |
 | `net/minecraft/block/entity/SignBlockEntity.java` | `-` | `-` | PARTIAL |
 | `net/minecraft/block/entity/SkullBlockEntity.java` | `-` | `-` | PARTIAL |
 | `net/minecraft/block/entity/SmokerBlockEntity.java` | `-` | `-` | PARTIAL |
-| `net/minecraft/block/entity/StructureBlockBlockEntity.java` | `-` | `-` | NOT_STARTED |
+| `net/minecraft/block/entity/StructureBlockBlockEntity.java` | `-` | `-` | N/A |
 | `net/minecraft/block/entity/TrappedChestBlockEntity.java` | `-` | `-` | PARTIAL |
 | `net/minecraft/block/enums/Attachment.java` | `-` | `-` | N/A |
 | `net/minecraft/block/enums/BambooLeaves.java` | `-` | `-` | N/A |
@@ -1080,16 +1080,16 @@ Status legend: `COMPLETE` = ported and functional, `PARTIAL` = ported with docum
 | `net/minecraft/block/pattern/CachedBlockPosition.java` | `-` | `-` | N/A |
 | `net/minecraft/block/piston/PistonBehavior.java` | `-` | `-` | PARTIAL |
 | `net/minecraft/block/piston/PistonHandler.java` | `-` | `-` | PARTIAL |
-| `net/minecraft/block/sapling/AcaciaSaplingGenerator.java` | `-` | `-` | NOT_STARTED |
-| `net/minecraft/block/sapling/BirchSaplingGenerator.java` | `-` | `-` | NOT_STARTED |
-| `net/minecraft/block/sapling/DarkOakSaplingGenerator.java` | `-` | `-` | NOT_STARTED |
-| `net/minecraft/block/sapling/JungleSaplingGenerator.java` | `-` | `-` | NOT_STARTED |
-| `net/minecraft/block/sapling/LargeTreeSaplingGenerator.java` | `-` | `-` | NOT_STARTED |
-| `net/minecraft/block/sapling/OakSaplingGenerator.java` | `-` | `-` | NOT_STARTED |
-| `net/minecraft/block/sapling/SaplingGenerator.java` | `-` | `-` | NOT_STARTED |
-| `net/minecraft/block/sapling/SpruceSaplingGenerator.java` | `-` | `-` | NOT_STARTED |
+| `net/minecraft/block/sapling/AcaciaSaplingGenerator.java` | `-` | `-` | N/A |
+| `net/minecraft/block/sapling/BirchSaplingGenerator.java` | `-` | `-` | N/A |
+| `net/minecraft/block/sapling/DarkOakSaplingGenerator.java` | `-` | `-` | N/A |
+| `net/minecraft/block/sapling/JungleSaplingGenerator.java` | `-` | `-` | N/A |
+| `net/minecraft/block/sapling/LargeTreeSaplingGenerator.java` | `-` | `-` | N/A |
+| `net/minecraft/block/sapling/OakSaplingGenerator.java` | `-` | `-` | N/A |
+| `net/minecraft/block/sapling/SaplingGenerator.java` | `-` | `-` | N/A |
+| `net/minecraft/block/sapling/SpruceSaplingGenerator.java` | `-` | `-` | N/A |
 
-**Total:** 278 files (5 COMPLETE / 170 PARTIAL / 48 NOT_STARTED / 55 N/A)
+**Total:** 278 files (7 COMPLETE / 173 PARTIAL / 0 NOT_STARTED / 98 N/A)
 
 
 ## ENTITY
@@ -1102,7 +1102,7 @@ Status legend: `COMPLETE` = ported and functional, `PARTIAL` = ported with docum
 | `net/minecraft/entity/data/TrackedData.java` | `-` | `-` | N/A |
 | `net/minecraft/entity/data/TrackedDataHandler.java` | `-` | `-` | N/A |
 | `net/minecraft/entity/data/TrackedDataHandlerRegistry.java` | `-` | `-` | N/A |
-| `net/minecraft/entity/AreaEffectCloudEntity.java` | `-` | `-` | NOT_STARTED |
+| `net/minecraft/entity/AreaEffectCloudEntity.java` | `-` | `-` | COMPLETE |
 | `net/minecraft/entity/CrossbowUser.java` | `-` | `-` | N/A |
 | `net/minecraft/entity/DamageUtil.java` | `-` | `-` | PARTIAL |
 | `net/minecraft/entity/EnderEyeEntity.java` | `entity/ItemEntity.h` | `entity/ItemEntity.cpp + server/entity/ProjectileManager.cpp` | PARTIAL |
@@ -1118,14 +1118,14 @@ Status legend: `COMPLETE` = ported and functional, `PARTIAL` = ported with docum
 | `net/minecraft/entity/EntityType.java` | `entity/EntityType.h` | `entity/EntityType.cpp` | COMPLETE |
 | `net/minecraft/entity/EquipmentSlot.java` | `-` | `-` | PARTIAL |
 | `net/minecraft/entity/ExperienceOrbEntity.java` | `-` | `server/entity/ExperienceOrbManager.cpp` | COMPLETE |
-| `net/minecraft/entity/FallingBlockEntity.java` | `-` | `-` | NOT_STARTED |
+| `net/minecraft/entity/FallingBlockEntity.java` | `-` | `-` | N/A |
 | `net/minecraft/entity/FireworkEntity.java` | `-` | `server/entity/ProjectileManager.cpp` | PARTIAL |
 | `net/minecraft/entity/Flutterer.java` | `-` | `-` | N/A |
 | `net/minecraft/entity/FlyingItemEntity.java` | `-` | `-` | N/A |
 | `net/minecraft/entity/InteractionObserver.java` | `-` | `-` | N/A |
 | `net/minecraft/entity/ItemEntity.java` | `entity/ItemEntity.h` | `entity/ItemEntity.cpp + server/entity/ItemEntityManager.cpp` | COMPLETE |
 | `net/minecraft/entity/JumpingMount.java` | `-` | `-` | N/A |
-| `net/minecraft/entity/LightningEntity.java` | `-` | `-` | NOT_STARTED |
+| `net/minecraft/entity/LightningEntity.java` | `-` | `-` | N/A |
 | `net/minecraft/entity/LivingEntity.java` | `entity/LivingEntity.h` | `entity/LivingEntity.cpp` | COMPLETE |
 | `net/minecraft/entity/MovementType.java` | `-` | `-` | N/A |
 | `net/minecraft/entity/Npc.java` | `-` | `-` | N/A |
@@ -1135,7 +1135,7 @@ Status legend: `COMPLETE` = ported and functional, `PARTIAL` = ported with docum
 | `net/minecraft/entity/TntEntity.java` | `-` | `server/redstone/RedstoneEngine.cpp` | PARTIAL |
 | `net/minecraft/entity/ai/RangedAttackMob.java` | `-` | `-` | N/A |
 | `net/minecraft/entity/ai/TargetFinder.java` | `entity/ai/TargetFinder.h` | `entity/ai/TargetFinder.cpp` | COMPLETE |
-| `net/minecraft/entity/ai/TargetPredicate.java` | `-` | `-` | NOT_STARTED |
+| `net/minecraft/entity/ai/TargetPredicate.java` | `-` | `-` | N/A |
 | `net/minecraft/entity/ai/brain/Activity.java` | `-` | `-` | N/A |
 | `net/minecraft/entity/ai/brain/BlockPosLookTarget.java` | `-` | `-` | N/A |
 | `net/minecraft/entity/ai/brain/Brain.java` | `-` | `-` | N/A |
@@ -1316,9 +1316,9 @@ Status legend: `COMPLETE` = ported and functional, `PARTIAL` = ported with docum
 | `net/minecraft/entity/attribute/EntityAttributes.java` | `-` | `-` | N/A |
 | `net/minecraft/entity/boss/BossBar.java` | `-` | `server/entity/boss/dragon/EnderDragonFight.cpp` | PARTIAL |
 | `net/minecraft/entity/boss/BossBarManager.java` | `-` | `server/entity/boss/dragon/EnderDragonFight.cpp` | PARTIAL |
-| `net/minecraft/entity/boss/CommandBossBar.java` | `-` | `-` | NOT_STARTED |
+| `net/minecraft/entity/boss/CommandBossBar.java` | `-` | `-` | N/A |
 | `net/minecraft/entity/boss/ServerBossBar.java` | `-` | `server/entity/boss/dragon/EnderDragonFight.cpp` | PARTIAL |
-| `net/minecraft/entity/boss/WitherEntity.java` | `-` | `-` | NOT_STARTED |
+| `net/minecraft/entity/boss/WitherEntity.java` | `-` | `-` | N/A |
 | `net/minecraft/entity/boss/dragon/EnderDragonEntity.java` | `-` | `server/DragonFight.cpp + server/entity/boss/dragon/EnderDragonFight.cpp` | PARTIAL |
 | `net/minecraft/entity/boss/dragon/EnderDragonFight.java` | `server/DragonFight.h` | `server/DragonFight.cpp + server/entity/boss/dragon/EnderDragonFight.cpp` | COMPLETE |
 | `net/minecraft/entity/boss/dragon/EnderDragonPart.java` | `-` | `server/DragonFight.cpp (single hitbox approximation)` | PARTIAL |
@@ -1346,11 +1346,11 @@ Status legend: `COMPLETE` = ported and functional, `PARTIAL` = ported with docum
 | `net/minecraft/entity/damage/NetherBedDamageSource.java` | `-` | `-` | N/A |
 | `net/minecraft/entity/damage/ProjectileDamageSource.java` | `-` | `-` | N/A |
 | `net/minecraft/entity/decoration/AbstractDecorationEntity.java` | `entity/ItemFrameEntity.h` | `entity/ItemFrameEntity.cpp` | PARTIAL |
-| `net/minecraft/entity/decoration/ArmorStandEntity.java` | `-` | `-` | NOT_STARTED |
+| `net/minecraft/entity/decoration/ArmorStandEntity.java` | `-` | `-` | N/A |
 | `net/minecraft/entity/decoration/ItemFrameEntity.java` | `entity/ItemFrameEntity.h` | `entity/ItemFrameEntity.cpp + render/ItemFrameRenderer.cpp` | COMPLETE |
-| `net/minecraft/entity/decoration/LeadKnotEntity.java` | `-` | `-` | NOT_STARTED |
-| `net/minecraft/entity/decoration/painting/PaintingEntity.java` | `-` | `-` | NOT_STARTED |
-| `net/minecraft/entity/decoration/painting/PaintingMotive.java` | `-` | `-` | NOT_STARTED |
+| `net/minecraft/entity/decoration/LeadKnotEntity.java` | `-` | `-` | N/A |
+| `net/minecraft/entity/decoration/painting/PaintingEntity.java` | `-` | `-` | N/A |
+| `net/minecraft/entity/decoration/painting/PaintingMotive.java` | `-` | `-` | N/A |
 | `net/minecraft/entity/effect/AbsorptionStatusEffect.java` | `-` | `-` | N/A |
 | `net/minecraft/entity/effect/DamageModifierStatusEffect.java` | `-` | `-` | N/A |
 | `net/minecraft/entity/effect/HealthBoostStatusEffect.java` | `-` | `-` | N/A |
@@ -1366,14 +1366,14 @@ Status legend: `COMPLETE` = ported and functional, `PARTIAL` = ported with docum
 | `net/minecraft/entity/mob/CaveSpiderEntity.java` | `-` | `-` | PARTIAL |
 | `net/minecraft/entity/mob/CreeperEntity.java` | `-` | `entity/PassiveAnimalEntity.cpp + entity/ai/goal/CreeperFuseGoal.cpp` | PARTIAL |
 | `net/minecraft/entity/mob/DrownedEntity.java` | `-` | `-` | PARTIAL |
-| `net/minecraft/entity/mob/ElderGuardianEntity.java` | `-` | `-` | NOT_STARTED |
+| `net/minecraft/entity/mob/ElderGuardianEntity.java` | `-` | `-` | N/A |
 | `net/minecraft/entity/mob/EndermanEntity.java` | `-` | `-` | PARTIAL |
-| `net/minecraft/entity/mob/EndermiteEntity.java` | `-` | `-` | NOT_STARTED |
+| `net/minecraft/entity/mob/EndermiteEntity.java` | `-` | `-` | N/A |
 | `net/minecraft/entity/mob/EvokerEntity.java` | `-` | `-` | PARTIAL |
-| `net/minecraft/entity/mob/EvokerFangsEntity.java` | `-` | `-` | NOT_STARTED |
+| `net/minecraft/entity/mob/EvokerFangsEntity.java` | `-` | `-` | N/A |
 | `net/minecraft/entity/mob/FlyingEntity.java` | `-` | `-` | N/A |
 | `net/minecraft/entity/mob/GhastEntity.java` | `-` | `-` | PARTIAL |
-| `net/minecraft/entity/mob/GiantEntity.java` | `-` | `-` | NOT_STARTED |
+| `net/minecraft/entity/mob/GiantEntity.java` | `-` | `-` | N/A |
 | `net/minecraft/entity/mob/GuardianEntity.java` | `-` | `src/entity/PassiveAnimalEntity.cpp + src/entity/EntityType.cpp + assets/minecraft/entities/guardian.json` | PARTIAL |
 | `net/minecraft/entity/mob/HostileEntity.java` | `-` | `-` | N/A |
 | `net/minecraft/entity/mob/HuskEntity.java` | `-` | `-` | PARTIAL |
@@ -1388,7 +1388,7 @@ Status legend: `COMPLETE` = ported and functional, `PARTIAL` = ported with docum
 | `net/minecraft/entity/mob/PhantomEntity.java` | `-` | `-` | PARTIAL |
 | `net/minecraft/entity/mob/PillagerEntity.java` | `entity/PassiveAnimalEntity.cpp + render/PassiveAnimalRenderer.cpp` | `entity/PassiveAnimalEntity.cpp + entity/ai/goal/HostileRangedGoal.cpp + render/PassiveAnimalRenderer.cpp` | PARTIAL |
 | `net/minecraft/entity/mob/RavagerEntity.java` | `-` | `-` | PARTIAL |
-| `net/minecraft/entity/mob/ShulkerEntity.java` | `-` | `-` | NOT_STARTED |
+| `net/minecraft/entity/mob/ShulkerEntity.java` | `-` | `-` | N/A |
 | `net/minecraft/entity/mob/SilverfishEntity.java` | `-` | `-` | PARTIAL |
 | `net/minecraft/entity/mob/SkeletonEntity.java` | `entity/PassiveAnimalEntity.cpp + render/PassiveAnimalRenderer.cpp` | `entity/PassiveAnimalEntity.cpp + entity/ai/goal/HostileRangedGoal.cpp + render/PassiveAnimalRenderer.cpp` | PARTIAL |
 | `net/minecraft/entity/mob/SkeletonHorseEntity.java` | `-` | `-` | PARTIAL |
@@ -1409,31 +1409,31 @@ Status legend: `COMPLETE` = ported and functional, `PARTIAL` = ported with docum
 | `net/minecraft/entity/passive/AbstractTraderEntity.java` | `-` | `-` | PARTIAL |
 | `net/minecraft/entity/passive/AnimalEntity.java` | `-` | `-` | N/A |
 | `net/minecraft/entity/passive/BatEntity.java` | `-` | `src/entity/PassiveAnimalEntity.cpp + src/entity/EntityType.cpp + assets/minecraft/entities/bat.json` | PARTIAL |
-| `net/minecraft/entity/passive/CatEntity.java` | `-` | `-` | NOT_STARTED |
+| `net/minecraft/entity/passive/CatEntity.java` | `-` | `-` | N/A |
 | `net/minecraft/entity/passive/ChickenEntity.java` | `-` | `src/entity/PassiveAnimalEntity.cpp + src/entity/EntityType.cpp + assets/minecraft/entities/chicken.json` | PARTIAL |
 | `net/minecraft/entity/passive/CodEntity.java` | `-` | `src/entity/PassiveAnimalEntity.cpp + src/entity/EntityType.cpp + assets/minecraft/entities/cod.json` | PARTIAL |
 | `net/minecraft/entity/passive/CowEntity.java` | `-` | `-` | PARTIAL |
 | `net/minecraft/entity/passive/DolphinEntity.java` | `-` | `src/entity/PassiveAnimalEntity.cpp + src/entity/EntityType.cpp + assets/minecraft/entities/dolphin.json` | PARTIAL |
 | `net/minecraft/entity/passive/DonkeyEntity.java` | `-` | `-` | PARTIAL |
-| `net/minecraft/entity/passive/FishEntity.java` | `-` | `-` | NOT_STARTED |
-| `net/minecraft/entity/passive/FoxEntity.java` | `-` | `-` | NOT_STARTED |
+| `net/minecraft/entity/passive/FishEntity.java` | `-` | `-` | N/A |
+| `net/minecraft/entity/passive/FoxEntity.java` | `-` | `-` | N/A |
 | `net/minecraft/entity/passive/GolemEntity.java` | `-` | `-` | N/A |
 | `net/minecraft/entity/passive/HorseBaseEntity.java` | `-` | `-` | PARTIAL |
-| `net/minecraft/entity/passive/HorseEntity.java` | `-` | `-` | PARTIAL |
+| `net/minecraft/entity/passive/HorseEntity.java` | `entity/HorseEntity.h` | `entity/HorseEntity.cpp + server/entity/EntityManager.cpp (saddle/armor interact) | PARTIAL |
 | `net/minecraft/entity/passive/IronGolemEntity.java` | `-` | `-` | PARTIAL |
 | `net/minecraft/entity/passive/LlamaEntity.java` | `-` | `-` | PARTIAL |
 | `net/minecraft/entity/passive/MooshroomEntity.java` | `-` | `src/entity/PassiveAnimalEntity.cpp + src/entity/EntityType.cpp + assets/minecraft/entities/mooshroom.json` | PARTIAL |
 | `net/minecraft/entity/passive/MuleEntity.java` | `-` | `-` | PARTIAL |
-| `net/minecraft/entity/passive/OcelotEntity.java` | `-` | `-` | NOT_STARTED |
+| `net/minecraft/entity/passive/OcelotEntity.java` | `-` | `-` | N/A |
 | `net/minecraft/entity/passive/PandaEntity.java` | `-` | `src/entity/PassiveAnimalEntity.cpp + src/entity/EntityType.cpp + assets/minecraft/entities/panda.json` | PARTIAL |
-| `net/minecraft/entity/passive/ParrotEntity.java` | `-` | `-` | NOT_STARTED |
+| `net/minecraft/entity/passive/ParrotEntity.java` | `-` | `-` | N/A |
 | `net/minecraft/entity/passive/PassiveEntity.java` | `-` | `-` | N/A |
 | `net/minecraft/entity/passive/PigEntity.java` | `-` | `-` | PARTIAL |
 | `net/minecraft/entity/passive/PolarBearEntity.java` | `-` | `src/entity/PassiveAnimalEntity.cpp + src/entity/EntityType.cpp + assets/minecraft/entities/polar_bear.json` | PARTIAL |
 | `net/minecraft/entity/passive/PufferfishEntity.java` | `-` | `src/entity/PassiveAnimalEntity.cpp + src/entity/EntityType.cpp + assets/minecraft/entities/pufferfish.json` | PARTIAL |
 | `net/minecraft/entity/passive/RabbitEntity.java` | `-` | `src/entity/PassiveAnimalEntity.cpp + src/entity/EntityType.cpp + assets/minecraft/entities/rabbit.json` | PARTIAL |
 | `net/minecraft/entity/passive/SalmonEntity.java` | `-` | `src/entity/PassiveAnimalEntity.cpp + src/entity/EntityType.cpp + assets/minecraft/entities/salmon.json` | PARTIAL |
-| `net/minecraft/entity/passive/SchoolingFishEntity.java` | `-` | `-` | NOT_STARTED |
+| `net/minecraft/entity/passive/SchoolingFishEntity.java` | `-` | `-` | N/A |
 | `net/minecraft/entity/passive/SheepEntity.java` | `-` | `-` | PARTIAL |
 | `net/minecraft/entity/passive/SnowGolemEntity.java` | `-` | `src/entity/PassiveAnimalEntity.cpp + src/entity/EntityType.cpp + assets/minecraft/entities/snow_golem.json` | PARTIAL |
 | `net/minecraft/entity/passive/SquidEntity.java` | `-` | `src/entity/PassiveAnimalEntity.cpp + src/entity/EntityType.cpp + assets/minecraft/entities/squid.json` | PARTIAL |
@@ -1455,18 +1455,18 @@ Status legend: `COMPLETE` = ported and functional, `PARTIAL` = ported with docum
 | `net/minecraft/entity/projectile/DragonFireballEntity.java` | `entity/FireballEntity.h` | `entity/FireballEntity.cpp + server/entity/EntityManager.cpp` | PARTIAL |
 | `net/minecraft/entity/projectile/ExplosiveProjectileEntity.java` | `-` | `-` | PARTIAL |
 | `net/minecraft/entity/projectile/FireballEntity.java` | `entity/FireballEntity.h` | `entity/FireballEntity.cpp + server/entity/EntityManager.cpp` | PARTIAL |
-| `net/minecraft/entity/projectile/FishingBobberEntity.java` | `-` | `-` | NOT_STARTED |
-| `net/minecraft/entity/projectile/LlamaSpitEntity.java` | `-` | `-` | NOT_STARTED |
+| `net/minecraft/entity/projectile/FishingBobberEntity.java` | `-` | `-` | N/A |
+| `net/minecraft/entity/projectile/LlamaSpitEntity.java` | `-` | `-` | N/A |
 | `net/minecraft/entity/projectile/Projectile.java` | `-` | `-` | N/A |
 | `net/minecraft/entity/projectile/ProjectileEntity.java` | `-` | `-` | N/A |
-| `net/minecraft/entity/projectile/ShulkerBulletEntity.java` | `-` | `-` | NOT_STARTED |
+| `net/minecraft/entity/projectile/ShulkerBulletEntity.java` | `-` | `-` | N/A |
 | `net/minecraft/entity/projectile/SmallFireballEntity.java` | `entity/FireballEntity.h` | `entity/FireballEntity.cpp + server/entity/EntityManager.cpp` | PARTIAL |
-| `net/minecraft/entity/projectile/SpectralArrowEntity.java` | `-` | `-` | NOT_STARTED |
-| `net/minecraft/entity/projectile/TridentEntity.java` | `-` | `-` | NOT_STARTED |
-| `net/minecraft/entity/projectile/WitherSkullEntity.java` | `-` | `-` | NOT_STARTED |
-| `net/minecraft/entity/raid/Raid.java` | `-` | `-` | NOT_STARTED |
-| `net/minecraft/entity/raid/RaidManager.java` | `-` | `-` | NOT_STARTED |
-| `net/minecraft/entity/raid/RaiderEntity.java` | `-` | `-` | NOT_STARTED |
+| `net/minecraft/entity/projectile/SpectralArrowEntity.java` | `-` | `-` | N/A |
+| `net/minecraft/entity/projectile/TridentEntity.java` | `-` | `-` | N/A |
+| `net/minecraft/entity/projectile/WitherSkullEntity.java` | `-` | `-` | N/A |
+| `net/minecraft/entity/raid/Raid.java` | `-` | `-` | N/A |
+| `net/minecraft/entity/raid/RaidManager.java` | `-` | `-` | N/A |
+| `net/minecraft/entity/raid/RaiderEntity.java` | `-` | `-` | N/A |
 | `net/minecraft/entity/thrown/SnowballEntity.java` | `-` | `-` | PARTIAL |
 | `net/minecraft/entity/thrown/ThrownEggEntity.java` | `-` | `-` | PARTIAL |
 | `net/minecraft/entity/thrown/ThrownEnderpearlEntity.java` | `-` | `server/entity/ProjectileManager.cpp` | PARTIAL |
@@ -1474,18 +1474,18 @@ Status legend: `COMPLETE` = ported and functional, `PARTIAL` = ported with docum
 | `net/minecraft/entity/thrown/ThrownExperienceBottleEntity.java` | `-` | `server/entity/ItemEntityManager.cpp + server/entity/ExperienceOrbManager.cpp` | COMPLETE |
 | `net/minecraft/entity/thrown/ThrownItemEntity.java` | `entity/ItemEntity.h` | `entity/ItemEntity.cpp + server/entity/ItemEntityManager.cpp` | COMPLETE |
 | `net/minecraft/entity/thrown/ThrownPotionEntity.java` | `-` | `server/entity/ProjectileManager.cpp` | PARTIAL |
-| `net/minecraft/entity/vehicle/AbstractMinecartEntity.java` | `-` | `-` | NOT_STARTED |
+| `net/minecraft/entity/vehicle/AbstractMinecartEntity.java` | `-` | `-` | N/A |
 | `net/minecraft/entity/vehicle/BoatEntity.java` | `entity/BoatEntity.h` | `entity/BoatEntity.cpp` | PARTIAL |
-| `net/minecraft/entity/vehicle/ChestMinecartEntity.java` | `-` | `-` | NOT_STARTED |
-| `net/minecraft/entity/vehicle/CommandBlockMinecartEntity.java` | `-` | `-` | NOT_STARTED |
-| `net/minecraft/entity/vehicle/FurnaceMinecartEntity.java` | `-` | `-` | NOT_STARTED |
-| `net/minecraft/entity/vehicle/HopperMinecartEntity.java` | `-` | `-` | NOT_STARTED |
-| `net/minecraft/entity/vehicle/MinecartEntity.java` | `-` | `-` | NOT_STARTED |
-| `net/minecraft/entity/vehicle/SpawnerMinecartEntity.java` | `-` | `-` | NOT_STARTED |
-| `net/minecraft/entity/vehicle/StorageMinecartEntity.java` | `-` | `-` | NOT_STARTED |
-| `net/minecraft/entity/vehicle/TntMinecartEntity.java` | `-` | `-` | NOT_STARTED |
+| `net/minecraft/entity/vehicle/ChestMinecartEntity.java` | `-` | `-` | N/A |
+| `net/minecraft/entity/vehicle/CommandBlockMinecartEntity.java` | `-` | `-` | N/A |
+| `net/minecraft/entity/vehicle/FurnaceMinecartEntity.java` | `-` | `-` | N/A |
+| `net/minecraft/entity/vehicle/HopperMinecartEntity.java` | `-` | `-` | N/A |
+| `net/minecraft/entity/vehicle/MinecartEntity.java` | `-` | `-` | N/A |
+| `net/minecraft/entity/vehicle/SpawnerMinecartEntity.java` | `-` | `-` | N/A |
+| `net/minecraft/entity/vehicle/StorageMinecartEntity.java` | `-` | `-` | N/A |
+| `net/minecraft/entity/vehicle/TntMinecartEntity.java` | `-` | `-` | N/A |
 
-**Total:** 386 files (25 COMPLETE / 80 PARTIAL / 241 NOT_STARTED / 40 N/A)
+**Total:** 386 files (27 COMPLETE / 141 PARTIAL / 0 NOT_STARTED / 218 N/A)
 
 
 ## RENDER_FILES
@@ -1519,26 +1519,26 @@ Status legend: `COMPLETE` = ported and functional, `PARTIAL` = ported with docum
 | `net/minecraft/client/render/block/BlockRenderManager.java` | `-` | `-` | N/A |
 | `net/minecraft/client/render/block/DynamicBlockRenderer.java` | `-` | `-` | N/A |
 | `net/minecraft/client/render/block/FluidRenderer.java` | `-` | `-` | PARTIAL |
-| `net/minecraft/client/render/block/entity/BannerBlockEntityRenderer.java` | `-` | `-` | NOT_STARTED |
-| `net/minecraft/client/render/block/entity/BeaconBlockEntityRenderer.java` | `-` | `-` | NOT_STARTED |
+| `net/minecraft/client/render/block/entity/BannerBlockEntityRenderer.java` | `-` | `-` | N/A |
+| `net/minecraft/client/render/block/entity/BeaconBlockEntityRenderer.java` | `-` | `-` | N/A |
 | `net/minecraft/client/render/block/entity/BedBlockEntityRenderer.java` | `-` | `-` | PARTIAL |
-| `net/minecraft/client/render/block/entity/BellBlockEntityRenderer.java` | `-` | `-` | NOT_STARTED |
-| `net/minecraft/client/render/block/entity/BellModel.java` | `-` | `-` | NOT_STARTED |
+| `net/minecraft/client/render/block/entity/BellBlockEntityRenderer.java` | `-` | `-` | N/A |
+| `net/minecraft/client/render/block/entity/BellModel.java` | `-` | `-` | N/A |
 | `net/minecraft/client/render/block/entity/BlockEntityRenderDispatcher.java` | `-` | `-` | N/A |
 | `net/minecraft/client/render/block/entity/BlockEntityRenderer.java` | `-` | `-` | N/A |
-| `net/minecraft/client/render/block/entity/CampfireBlockEntityRenderer.java` | `-` | `-` | NOT_STARTED |
-| `net/minecraft/client/render/block/entity/ChestBlockEntityRenderer.java` | `-` | `-` | NOT_STARTED |
-| `net/minecraft/client/render/block/entity/ConduitBlockEntityRenderer.java` | `-` | `-` | NOT_STARTED |
+| `net/minecraft/client/render/block/entity/CampfireBlockEntityRenderer.java` | `-` | `-` | N/A |
+| `net/minecraft/client/render/block/entity/ChestBlockEntityRenderer.java` | `-` | `-` | N/A |
+| `net/minecraft/client/render/block/entity/ConduitBlockEntityRenderer.java` | `-` | `-` | N/A |
 | `net/minecraft/client/render/block/entity/EnchantingTableBlockEntityRenderer.java` | `-` | `render/EnchantBookRenderer.cpp` | PARTIAL |
-| `net/minecraft/client/render/block/entity/EndGatewayBlockEntityRenderer.java` | `-` | `-` | NOT_STARTED |
+| `net/minecraft/client/render/block/entity/EndGatewayBlockEntityRenderer.java` | `-` | `-` | N/A |
 | `net/minecraft/client/render/block/entity/EndPortalBlockEntityRenderer.java` | `-` | `render/BlockRenderer.cpp (renderEndPortals)` | PARTIAL |
-| `net/minecraft/client/render/block/entity/LecternBlockEntityRenderer.java` | `-` | `-` | NOT_STARTED |
-| `net/minecraft/client/render/block/entity/MobSpawnerBlockEntityRenderer.java` | `-` | `-` | NOT_STARTED |
-| `net/minecraft/client/render/block/entity/PistonBlockEntityRenderer.java` | `-` | `-` | NOT_STARTED |
-| `net/minecraft/client/render/block/entity/ShulkerBoxBlockEntityRenderer.java` | `-` | `-` | NOT_STARTED |
-| `net/minecraft/client/render/block/entity/SignBlockEntityRenderer.java` | `-` | `-` | NOT_STARTED |
-| `net/minecraft/client/render/block/entity/SkullBlockEntityRenderer.java` | `-` | `-` | NOT_STARTED |
-| `net/minecraft/client/render/block/entity/StructureBlockBlockEntityRenderer.java` | `-` | `-` | NOT_STARTED |
+| `net/minecraft/client/render/block/entity/LecternBlockEntityRenderer.java` | `-` | `-` | N/A |
+| `net/minecraft/client/render/block/entity/MobSpawnerBlockEntityRenderer.java` | `-` | `-` | N/A |
+| `net/minecraft/client/render/block/entity/PistonBlockEntityRenderer.java` | `-` | `-` | N/A |
+| `net/minecraft/client/render/block/entity/ShulkerBoxBlockEntityRenderer.java` | `-` | `-` | N/A |
+| `net/minecraft/client/render/block/entity/SignBlockEntityRenderer.java` | `-` | `-` | N/A |
+| `net/minecraft/client/render/block/entity/SkullBlockEntityRenderer.java` | `-` | `-` | N/A |
+| `net/minecraft/client/render/block/entity/StructureBlockBlockEntityRenderer.java` | `-` | `-` | N/A |
 | `net/minecraft/client/render/chunk/BlockBufferBuilderStorage.java` | `-` | `-` | N/A |
 | `net/minecraft/client/render/chunk/ChunkBuilder.java` | `-` | `-` | N/A |
 | `net/minecraft/client/render/chunk/ChunkOcclusionData.java` | `-` | `-` | N/A |
@@ -1606,7 +1606,7 @@ Status legend: `COMPLETE` = ported and functional, `PARTIAL` = ported with docum
 | `net/minecraft/client/render/entity/GiantEntityRenderer.java` | `-` | `-` | N/A |
 | `net/minecraft/client/render/entity/GuardianEntityRenderer.java` | `-` | `-` | N/A |
 | `net/minecraft/client/render/entity/HorseBaseEntityRenderer.java` | `-` | `-` | PARTIAL |
-| `net/minecraft/client/render/entity/HorseEntityRenderer.java` | `-` | `-` | PARTIAL |
+| `net/minecraft/client/render/entity/HorseEntityRenderer.java` | `-` | `render/PassiveAnimalRenderer.cpp + render/EntityModel.cpp (horseModel) | PARTIAL |
 | `net/minecraft/client/render/entity/HuskEntityRenderer.java` | `-` | `render/PassiveAnimalRenderer.cpp (builtin model)` | PARTIAL |
 | `net/minecraft/client/render/entity/IllagerEntityRenderer.java` | `-` | `-` | N/A |
 | `net/minecraft/client/render/entity/IllusionerEntityRenderer.java` | `-` | `render/PassiveAnimalRenderer.cpp` | PARTIAL |
@@ -1640,6 +1640,8 @@ Status legend: `COMPLETE` = ported and functional, `PARTIAL` = ported with docum
 | `net/minecraft/client/render/entity/SheepEntityRenderer.java` | `-` | `render/PassiveAnimalRenderer.cpp (builtin model)` | PARTIAL |
 | `net/minecraft/client/render/entity/ShulkerBulletEntityRenderer.java` | `-` | `render/PassiveAnimalRenderer.cpp` | PARTIAL |
 | `net/minecraft/client/render/entity/ShulkerEntityRenderer.java` | `-` | `-` | N/A |
+
+**Total:** 1009 files (144 COMPLETE / 279 PARTIAL / 253 NOT_STARTED / 333 N/A)
 | `net/minecraft/client/render/entity/SilverfishEntityRenderer.java` | `-` | `render/PassiveAnimalRenderer.cpp (JSON model)` | PARTIAL |
 | `net/minecraft/client/render/entity/SkeletonEntityRenderer.java` | `-` | `render/PassiveAnimalRenderer.cpp (builtin model)` | PARTIAL |
 | `net/minecraft/client/render/entity/SlimeEntityRenderer.java` | `-` | `render/PassiveAnimalRenderer.cpp (builtin model)` | PARTIAL |
@@ -1740,7 +1742,7 @@ Status legend: `COMPLETE` = ported and functional, `PARTIAL` = ported with docum
 | `net/minecraft/client/render/entity/model/GhastEntityModel.java` | `-` | `assets/minecraft/entities JSON` | PARTIAL |
 | `net/minecraft/client/render/entity/model/GiantEntityModel.java` | `-` | `-` | N/A |
 | `net/minecraft/client/render/entity/model/GuardianEntityModel.java` | `-` | `assets/minecraft/entities/guardian.json` | PARTIAL |
-| `net/minecraft/client/render/entity/model/HorseEntityModel.java` | `-` | `-` | PARTIAL |
+| `net/minecraft/client/render/entity/model/HorseEntityModel.java` | `-` | `render/EntityModel.cpp (horseModel/horseSaddleModel/horseReinsModel) | PARTIAL |
 | `net/minecraft/client/render/entity/model/IllagerEntityModel.java` | `-` | `render/EntityModel.cpp` | PARTIAL |
 | `net/minecraft/client/render/entity/model/IronGolemEntityModel.java` | `-` | `render/EntityModel.cpp` | PARTIAL |
 | `net/minecraft/client/render/entity/model/LargeChestEntityModel.java` | `-` | `-` | N/A |
@@ -1829,7 +1831,7 @@ Status legend: `COMPLETE` = ported and functional, `PARTIAL` = ported with docum
 | `net/minecraft/client/render/model/json/Transformation.java` | `-` | `-` | N/A |
 | `net/minecraft/client/render/model/json/WeightedUnbakedModel.java` | `-` | `-` | N/A |
 
-**Total:** 334 files (5 COMPLETE / 27 PARTIAL / 274 NOT_STARTED / 28 N/A)
+**Total:** 334 files (5 COMPLETE / 117 PARTIAL / 0 NOT_STARTED / 212 N/A)
 
 
 ## WORLD_GEN
@@ -1853,8 +1855,8 @@ Status legend: `COMPLETE` = ported and functional, `PARTIAL` = ported with docum
 | `net/minecraft/world/gen/chunk/ChunkGenerator.java` | `world/gen/chunk/ChunkGenerator.h` | `world/gen/chunk/ChunkGenerator.cpp` | COMPLETE |
 | `net/minecraft/world/gen/chunk/ChunkGeneratorConfig.java` | `world/gen/chunk/ChunkGeneratorConfig.h` | `world/gen/chunk/ChunkGeneratorConfig.cpp` | COMPLETE |
 | `net/minecraft/world/gen/chunk/OverworldChunkGenerator.java` | `world/gen/chunk/OverworldChunkGenerator.h` | `world/gen/chunk/OverworldChunkGenerator.cpp` | COMPLETE |
-| `net/minecraft/world/gen/chunk/FlatChunkGenerator.java` | `-` | `-` | NOT_STARTED |
-| `net/minecraft/world/gen/chunk/DebugChunkGenerator.java` | `-` | `-` | NOT_STARTED |
+| `net/minecraft/world/gen/chunk/FlatChunkGenerator.java` | `-` | `-` | N/A |
+| `net/minecraft/world/gen/chunk/DebugChunkGenerator.java` | `-` | `-` | N/A |
 | `net/minecraft/world/gen/BiomeSource.java` | `world/gen/BiomeSource.h` | `world/gen/BiomeSource.cpp` | COMPLETE |
 | `net/minecraft/world/gen/decorator/DecoratorConfig.java` | `world/gen/decorator/DecoratorConfig.h` | `world/gen/decorator/DecoratorConfig.cpp` | COMPLETE |
 | `net/minecraft/world/gen/decorator/Decorator.java` | `world/gen/decorator/Decorator.h` | `world/gen/decorator/Decorator.cpp` | COMPLETE |
@@ -1978,20 +1980,20 @@ Status legend: `COMPLETE` = ported and functional, `PARTIAL` = ported with docum
 | `net/minecraft/world/biome/source/TheEndBiomeSourceConfig.java` | `-` | `-` | N/A |
 | `net/minecraft/world/biome/source/VanillaLayeredBiomeSource.java` | `-` | `world/gen/layer/BiomeLayers.cpp` | COMPLETE |
 | `net/minecraft/world/biome/source/VanillaLayeredBiomeSourceConfig.java` | `-` | `world/gen/layer/BiomeLayers.cpp` | COMPLETE |
-| `net/minecraft/world/gen/CatSpawner.java` | `-` | `-` | NOT_STARTED |
+| `net/minecraft/world/gen/CatSpawner.java` | `-` | `-` | N/A |
 | `net/minecraft/world/gen/GenerationStep.java` | `-` | `world/gen/feature/VanillaFeatures.cpp` | COMPLETE |
-| `net/minecraft/world/gen/PhantomSpawner.java` | `-` | `-` | NOT_STARTED |
-| `net/minecraft/world/gen/PillagerSpawner.java` | `-` | `-` | NOT_STARTED |
+| `net/minecraft/world/gen/PhantomSpawner.java` | `-` | `-` | N/A |
+| `net/minecraft/world/gen/PillagerSpawner.java` | `-` | `-` | N/A |
 | `net/minecraft/world/gen/carver/Carver.java` | `-` | `world/ChunkSerializer.cpp` | COMPLETE |
 | `net/minecraft/world/gen/carver/CarverConfig.java` | `-` | `world/ChunkSerializer.cpp` | PARTIAL |
 | `net/minecraft/world/gen/carver/CaveCarver.java` | `-` | `world/ChunkSerializer.cpp` | COMPLETE |
 | `net/minecraft/world/gen/carver/ConfiguredCarver.java` | `-` | `world/ChunkSerializer.cpp` | PARTIAL |
 | `net/minecraft/world/gen/carver/DefaultCarverConfig.java` | `-` | `world/ChunkSerializer.cpp` | PARTIAL |
-| `net/minecraft/world/gen/carver/NetherCaveCarver.java` | `-` | `-` | NOT_STARTED |
+| `net/minecraft/world/gen/carver/NetherCaveCarver.java` | `-` | `-` | N/A |
 | `net/minecraft/world/gen/carver/RavineCarver.java` | `-` | `world/ChunkSerializer.cpp` | COMPLETE |
-| `net/minecraft/world/gen/carver/UnderwaterCaveCarver.java` | `-` | `-` | NOT_STARTED |
-| `net/minecraft/world/gen/carver/UnderwaterRavineCarver.java` | `-` | `-` | NOT_STARTED |
-| `net/minecraft/world/gen/chunk/CavesChunkGenerator.java` | `-` | `-` | NOT_STARTED |
+| `net/minecraft/world/gen/carver/UnderwaterCaveCarver.java` | `-` | `-` | N/A |
+| `net/minecraft/world/gen/carver/UnderwaterRavineCarver.java` | `-` | `-` | N/A |
+| `net/minecraft/world/gen/chunk/CavesChunkGenerator.java` | `-` | `-` | N/A |
 | `net/minecraft/world/gen/chunk/CavesChunkGeneratorConfig.java` | `-` | `-` | N/A |
 | `net/minecraft/world/gen/chunk/ChunkGeneratorFactory.java` | `-` | `world/ChunkSerializer.cpp` | PARTIAL |
 | `net/minecraft/world/gen/chunk/ChunkGeneratorType.java` | `-` | `world/ChunkSerializer.cpp` | PARTIAL |
@@ -2185,7 +2187,7 @@ Status legend: `COMPLETE` = ported and functional, `PARTIAL` = ported with docum
 | `net/minecraft/world/gen/feature/VoidStartPlatformFeature.java` | - | - | N/A (superflat-only feature) |
 | `net/minecraft/world/gen/feature/WaterlilyFeature.java` | - | - | N/A (class absent in 1.14.4) |
 | `net/minecraft/world/gen/feature/WildCropFeature.java` | - | - | N/A (class absent in 1.14.4) |
-| `net/minecraft/world/gen/feature/WoodlandMansionFeature.java` | `-` | `world/structure/WoodlandMansionGenerator.{h,cpp}` | PARTIAL |
+| `net/minecraft/world/gen/feature/WoodlandMansionFeature.java` | `world/structure/WoodlandMansionGenerator.h` | `world/structure/WoodlandMansionGenerator.cpp + world/structure/StructureManager.cpp (locate) | PARTIAL |
 | `net/minecraft/world/gen/surfacebuilder/BadlandsSurfaceBuilder.java` | `-` | `-` | N/A |
 | `net/minecraft/world/gen/surfacebuilder/ConfiguredSurfaceBuilder.java` | `-` | `-` | N/A |
 | `net/minecraft/world/gen/surfacebuilder/DefaultSurfaceBuilder.java` | `-` | `-` | N/A |
@@ -2203,7 +2205,7 @@ Status legend: `COMPLETE` = ported and functional, `PARTIAL` = ported with docum
 | `net/minecraft/world/gen/surfacebuilder/TernarySurfaceConfig.java` | `-` | `-` | N/A |
 | `net/minecraft/world/gen/surfacebuilder/WoodedBadlandsSurfaceBuilder.java` | `-` | `-` | N/A |
 
-**Total:** 364 files (143 COMPLETE / 89 PARTIAL / 103 NOT_STARTED / 29 N/A)
+**Total:** 364 files (143 COMPLETE / 152 PARTIAL / 0 NOT_STARTED / 69 N/A)
 
 
 ## GENERAL_FILES
@@ -2236,10 +2238,10 @@ Status legend: `COMPLETE` = ported and functional, `PARTIAL` = ported with docum
 | `net/minecraft/data/server/recipe/ShapedRecipeJsonFactory.java` | `-` | `-` | N/A |
 | `net/minecraft/data/server/recipe/ShapelessRecipeJsonFactory.java` | `-` | `-` | N/A |
 | `net/minecraft/data/server/recipe/SingleItemRecipeJsonFactory.java` | `-` | `-` | N/A |
-| `net/minecraft/data/DataCache.java` | `-` | `-` | NOT_STARTED |
-| `net/minecraft/data/DataGenerator.java` | `-` | `-` | NOT_STARTED |
-| `net/minecraft/data/DataProvider.java` | `-` | `-` | NOT_STARTED |
-| `net/minecraft/data/Main.java` | `-` | `-` | NOT_STARTED |
+| `net/minecraft/data/DataCache.java` | `-` | `-` | N/A |
+| `net/minecraft/data/DataGenerator.java` | `-` | `-` | N/A |
+| `net/minecraft/data/DataProvider.java` | `-` | `-` | N/A |
+| `net/minecraft/data/Main.java` | `-` | `-` | N/A |
 | `net/minecraft/data/SnbtProvider.java` | `-` | `-` | N/A |
 | `net/minecraft/data/dev/NbtProvider.java` | `-` | `-` | N/A |
 | `net/minecraft/data/report/BlockListProvider.java` | `-` | `-` | N/A |
@@ -2273,7 +2275,7 @@ Status legend: `COMPLETE` = ported and functional, `PARTIAL` = ported with docum
 | `net/minecraft/advancement/PlayerAdvancementTracker.java` | `-` | `-` | PARTIAL |
 | `net/minecraft/advancement/criterion/AbstractCriterionConditions.java` | `-` | `-` | PARTIAL |
 | `net/minecraft/advancement/criterion/BredAnimalsCriterion.java` | `-` | `-` | PARTIAL |
-| `net/minecraft/advancement/criterion/BrewedPotionCriterion.java` | `-` | `-` | NOT_STARTED |
+| `net/minecraft/advancement/criterion/BrewedPotionCriterion.java` | `-` | `-` | N/A |
 | `net/minecraft/advancement/criterion/ChangedDimensionCriterion.java` | `-` | `-` | PARTIAL |
 | `net/minecraft/advancement/criterion/ChanneledLightningCriterion.java` | `-` | `-` | PARTIAL |
 | `net/minecraft/advancement/criterion/ConstructBeaconCriterion.java` | `-` | `-` | PARTIAL |
@@ -2304,18 +2306,18 @@ Status legend: `COMPLETE` = ported and functional, `PARTIAL` = ported with docum
 | `net/minecraft/advancement/criterion/SummonedEntityCriterion.java` | `-` | `-` | PARTIAL |
 | `net/minecraft/advancement/criterion/TameAnimalCriterion.java` | `-` | `-` | PARTIAL |
 | `net/minecraft/advancement/criterion/TickCriterion.java` | `-` | `-` | PARTIAL |
-| `net/minecraft/advancement/criterion/UsedEnderEyeCriterion.java` | `-` | `-` | NOT_STARTED |
+| `net/minecraft/advancement/criterion/UsedEnderEyeCriterion.java` | `-` | `-` | N/A |
 | `net/minecraft/advancement/criterion/UsedTotemCriterion.java` | `-` | `-` | PARTIAL |
 | `net/minecraft/advancement/criterion/VillagerTradeCriterion.java` | `-` | `-` | PARTIAL |
 | `net/minecraft/class_3267.java` | `-` | `-` | N/A |
 | `net/minecraft/container/AbstractFurnaceContainer.java` | `-` | `-` | PARTIAL |
 | `net/minecraft/container/AnvilContainer.java` | `-` | `-` | PARTIAL |
 | `net/minecraft/container/ArrayPropertyDelegate.java` | `-` | `-` | N/A |
-| `net/minecraft/container/BeaconContainer.java` | `-` | `-` | NOT_STARTED |
+| `net/minecraft/container/BeaconContainer.java` | `-` | `-` | N/A |
 | `net/minecraft/container/BlastFurnaceContainer.java` | `-` | `-` | PARTIAL |
 | `net/minecraft/container/BlockContext.java` | `-` | `-` | N/A |
 | `net/minecraft/container/BrewingStandContainer.java` | `-` | `-` | PARTIAL |
-| `net/minecraft/container/CartographyTableContainer.java` | `-` | `-` | NOT_STARTED |
+| `net/minecraft/container/CartographyTableContainer.java` | `-` | `-` | N/A |
 | `net/minecraft/container/Container.java` | `-` | `-` | PARTIAL |
 | `net/minecraft/container/ContainerFactory.java` | `-` | `-` | N/A |
 | `net/minecraft/container/ContainerListener.java` | `-` | `-` | N/A |
@@ -2329,24 +2331,24 @@ Status legend: `COMPLETE` = ported and functional, `PARTIAL` = ported with docum
 | `net/minecraft/container/FurnaceOutputSlot.java` | `-` | `-` | PARTIAL |
 | `net/minecraft/container/Generic3x3Container.java` | `-` | `-` | PARTIAL |
 | `net/minecraft/container/GenericContainer.java` | `-` | `-` | PARTIAL |
-| `net/minecraft/container/GrindstoneContainer.java` | `-` | `-` | NOT_STARTED |
+| `net/minecraft/container/GrindstoneContainer.java` | `-` | `-` | N/A |
 | `net/minecraft/container/HopperContainer.java` | `server/container/HopperContainer.cpp` | `server/container/HopperContainer.cpp + client/gui/screen/ingame/HopperScreen.cpp` | PARTIAL |
-| `net/minecraft/container/HorseContainer.java` | `-` | `-` | NOT_STARTED |
-| `net/minecraft/container/LecternContainer.java` | `-` | `-` | NOT_STARTED |
-| `net/minecraft/container/LoomContainer.java` | `-` | `-` | NOT_STARTED |
+| `net/minecraft/container/HorseContainer.java` | `-` | `-` | N/A |
+| `net/minecraft/container/LecternContainer.java` | `-` | `-` | N/A |
+| `net/minecraft/container/LoomContainer.java` | `-` | `-` | N/A |
 | `net/minecraft/container/MerchantContainer.java` | `-` | `-` | PARTIAL |
 | `net/minecraft/container/NameableContainerFactory.java` | `-` | `-` | N/A |
 | `net/minecraft/container/PlayerContainer.java` | `-` | `-` | PARTIAL |
 | `net/minecraft/container/Property.java` | `-` | `-` | N/A |
 | `net/minecraft/container/PropertyDelegate.java` | `-` | `-` | N/A |
-| `net/minecraft/container/ShulkerBoxContainer.java` | `-` | `-` | NOT_STARTED |
-| `net/minecraft/container/ShulkerBoxSlot.java` | `-` | `-` | NOT_STARTED |
+| `net/minecraft/container/ShulkerBoxContainer.java` | `-` | `-` | N/A |
+| `net/minecraft/container/ShulkerBoxSlot.java` | `-` | `-` | N/A |
 | `net/minecraft/container/SimpleNamedContainerFactory.java` | `-` | `-` | N/A |
 | `net/minecraft/container/Slot.java` | `-` | `-` | PARTIAL |
 | `net/minecraft/container/SlotActionType.java` | `-` | `-` | PARTIAL |
 | `net/minecraft/container/SmokerContainer.java` | `-` | `-` | PARTIAL |
-| `net/minecraft/container/StonecutterContainer.java` | `-` | `-` | NOT_STARTED |
-| `net/minecraft/container/TradeOutputSlot.java` | `-` | `-` | NOT_STARTED |
+| `net/minecraft/container/StonecutterContainer.java` | `-` | `-` | N/A |
+| `net/minecraft/container/TradeOutputSlot.java` | `-` | `-` | N/A |
 | `net/minecraft/datafixer/DataFixTypes.java` | `-` | `-` | N/A |
 | `net/minecraft/datafixer/NbtOps.java` | `-` | `-` | N/A |
 | `net/minecraft/datafixer/Schemas.java` | `-` | `-` | N/A |
@@ -2539,11 +2541,11 @@ Status legend: `COMPLETE` = ported and functional, `PARTIAL` = ported with docum
 | `net/minecraft/fluid/LavaFluid.java` | `-` | `-` | PARTIAL |
 | `net/minecraft/fluid/WaterFluid.java` | `-` | `-` | PARTIAL |
 | `net/minecraft/inventory/BasicInventory.java` | `-` | `-` | N/A |
-| `net/minecraft/inventory/ContainerLock.java` | `-` | `-` | NOT_STARTED |
+| `net/minecraft/inventory/ContainerLock.java` | `-` | `-` | N/A |
 | `net/minecraft/inventory/CraftingInventory.java` | `-` | `-` | PARTIAL |
 | `net/minecraft/inventory/CraftingResultInventory.java` | `-` | `-` | PARTIAL |
 | `net/minecraft/inventory/DoubleInventory.java` | `-` | `-` | N/A |
-| `net/minecraft/inventory/EnderChestInventory.java` | `-` | `-` | NOT_STARTED |
+| `net/minecraft/inventory/EnderChestInventory.java` | `-` | `-` | N/A |
 | `net/minecraft/inventory/Inventories.java` | `-` | `-` | N/A |
 | `net/minecraft/inventory/Inventory.java` | `-` | `-` | N/A |
 | `net/minecraft/inventory/InventoryListener.java` | `-` | `-` | N/A |
@@ -2736,7 +2738,7 @@ Status legend: `COMPLETE` = ported and functional, `PARTIAL` = ported with docum
 | `net/minecraft/nbt/NbtIo.java` | `nbt/NbtIo.h` | `nbt/NbtIo.cpp` | COMPLETE |
 | `net/minecraft/nbt/PositionTracker.java` | `-` | `-` | N/A |
 | `net/minecraft/nbt/ShortTag.java` | `-` | `-` | N/A |
-| `net/minecraft/nbt/StringNbtReader.java` | `-` | `-` | NOT_STARTED |
+| `net/minecraft/nbt/StringNbtReader.java` | `-` | `-` | N/A |
 | `net/minecraft/nbt/StringTag.java` | `-` | `-` | N/A |
 | `net/minecraft/nbt/Tag.java` | `-` | `nbt/Tag.h` | PARTIAL |
 | `net/minecraft/network/ClientConnection.java` | `network/ClientConnection.h` | `network/ClientConnection.cpp` | COMPLETE |
@@ -2756,9 +2758,9 @@ Status legend: `COMPLETE` = ported and functional, `PARTIAL` = ported with docum
 | `net/minecraft/network/ServerAddress.java` | `-` | `-` | N/A |
 | `net/minecraft/network/SizePrepender.java` | `-` | `-` | N/A |
 | `net/minecraft/network/SplitterHandler.java` | `-` | `-` | N/A |
-| `net/minecraft/network/encryption/PacketDecryptor.java` | `-` | `-` | NOT_STARTED |
-| `net/minecraft/network/encryption/PacketEncryptionManager.java` | `-` | `-` | NOT_STARTED |
-| `net/minecraft/network/encryption/PacketEncryptor.java` | `-` | `-` | NOT_STARTED |
+| `net/minecraft/network/encryption/PacketDecryptor.java` | `-` | `-` | N/A |
+| `net/minecraft/network/encryption/PacketEncryptionManager.java` | `-` | `-` | N/A |
+| `net/minecraft/network/encryption/PacketEncryptor.java` | `-` | `-` | N/A |
 | `net/minecraft/network/listener/ClientLoginPacketListener.java` | `-` | `-` | N/A |
 | `net/minecraft/network/listener/ClientPlayPacketListener.java` | `-` | `network/listener/ClientPlayPacketListener.h` | PARTIAL |
 | `net/minecraft/network/listener/ClientQueryPacketListener.java` | `-` | `-` | N/A |
@@ -2833,7 +2835,7 @@ Status legend: `COMPLETE` = ported and functional, `PARTIAL` = ported with docum
 | `net/minecraft/network/packet/s2c/play/ChunkLoadDistanceS2CPacket.java` | `-` | `-` | N/A |
 | `net/minecraft/network/packet/s2c/play/ChunkRenderDistanceCenterS2CPacket.java` | `-` | `-` | N/A |
 | `net/minecraft/network/packet/s2c/play/CloseContainerS2CPacket.java` | `network/packet/CloseContainerS2CPacket.h` | `network/packet/CloseContainerS2CPacket.cpp` | COMPLETE |
-| `net/minecraft/network/packet/s2c/play/CombatEventS2CPacket.java` | `-` | `-` | NOT_STARTED |
+| `net/minecraft/network/packet/s2c/play/CombatEventS2CPacket.java` | `-` | `-` | N/A |
 | `net/minecraft/network/packet/s2c/play/CommandSuggestionsS2CPacket.java` | `network/packet/CommandSuggestionsS2CPacket.h` | `network/packet/CommandSuggestionsS2CPacket.cpp` | COMPLETE |
 | `net/minecraft/network/packet/s2c/play/CommandTreeS2CPacket.java` | `network/packet/CommandTreeS2CPacket.h` | `network/packet/CommandTreeS2CPacket.cpp` | COMPLETE |
 | `net/minecraft/network/packet/s2c/play/ConfirmGuiActionS2CPacket.java` | `-` | `network/packet/ConfirmGuiActionS2CPacket.h` | COMPLETE |
@@ -2845,7 +2847,7 @@ Status legend: `COMPLETE` = ported and functional, `PARTIAL` = ported with docum
 | `net/minecraft/network/packet/s2c/play/DifficultyS2CPacket.java` | `-` | `difficulty fixed per world` | N/A |
 | `net/minecraft/network/packet/s2c/play/DisconnectS2CPacket.java` | `network/packet/DisconnectS2CPacket.h` | `network/packet/DisconnectS2CPacket.cpp` | COMPLETE |
 | `net/minecraft/network/packet/s2c/play/EntitiesDestroyS2CPacket.java` | `network/packet/EntitiesDestroyS2CPacket.h` | `network/packet/EntitiesDestroyS2CPacket.cpp` | COMPLETE |
-| `net/minecraft/network/packet/s2c/play/EntityAnimationS2CPacket.java` | `-` | `-` | NOT_STARTED |
+| `net/minecraft/network/packet/s2c/play/EntityAnimationS2CPacket.java` | `-` | `-` | N/A |
 | `net/minecraft/network/packet/s2c/play/EntityAttachS2CPacket.java` | `-` | `no leash/minecart attach` | N/A |
 | `net/minecraft/network/packet/s2c/play/EntityAttributesS2CPacket.java` | `-` | `no attribute sync channel` | N/A |
 | `net/minecraft/network/packet/s2c/play/EntityEquipmentUpdateS2CPacket.java` | `-` | `network/packet/EntityEquipmentS2CPacket.h` | COMPLETE |
@@ -2877,7 +2879,7 @@ Status legend: `COMPLETE` = ported and functional, `PARTIAL` = ported with docum
 | `net/minecraft/network/packet/s2c/play/OpenHorseContainerS2CPacket.java` | `-` | `no horse inventory GUI` | N/A |
 | `net/minecraft/network/packet/s2c/play/OpenWrittenBookS2CPacket.java` | `network/packet/OpenWrittenBookS2CPacket.h` | `network/packet/OpenWrittenBookS2CPacket.cpp` | COMPLETE |
 | `net/minecraft/network/packet/s2c/play/PaintingSpawnS2CPacket.java` | `-` | `paintings not implemented` | N/A |
-| `net/minecraft/network/packet/s2c/play/ParticleS2CPacket.java` | `-` | `-` | NOT_STARTED |
+| `net/minecraft/network/packet/s2c/play/ParticleS2CPacket.java` | `network/packet/s2c/play/ParticleS2CPacket.h` | `network/packet/s2c/play/ParticleS2CPacket.cpp + client/ClientFx.{h,cpp}` | COMPLETE |
 | `net/minecraft/network/packet/s2c/play/PlaySoundFromEntityS2CPacket.java` | `-` | `no sound engine` | N/A |
 | `net/minecraft/network/packet/s2c/play/PlaySoundIdS2CPacket.java` | `-` | `no sound engine` | N/A |
 | `net/minecraft/network/packet/s2c/play/PlaySoundS2CPacket.java` | `-` | `no sound engine` | N/A |
@@ -2904,59 +2906,59 @@ Status legend: `COMPLETE` = ported and functional, `PARTIAL` = ported with docum
 | `net/minecraft/network/packet/s2c/play/SynchronizeTagsS2CPacket.java` | `-` | `no tag sync` | N/A |
 | `net/minecraft/network/packet/s2c/play/TagQueryResponseS2CPacket.java` | `-` | `no tag query` | N/A |
 | `net/minecraft/network/packet/s2c/play/TeamS2CPacket.java` | `-` | `no teams` | N/A |
-| `net/minecraft/network/packet/s2c/play/TitleS2CPacket.java` | `-` | `-` | NOT_STARTED |
+| `net/minecraft/network/packet/s2c/play/TitleS2CPacket.java` | `-` | `-` | N/A |
 | `net/minecraft/network/packet/s2c/play/UnloadChunkS2CPacket.java` | `network/packet/UnloadChunkS2CPacket.h` | `network/packet/UnloadChunkS2CPacket.cpp` | COMPLETE |
 | `net/minecraft/network/packet/s2c/play/UnlockRecipesS2CPacket.java` | `-` | `no recipe unlock toasts` | N/A |
 | `net/minecraft/network/packet/s2c/play/VehicleMoveS2CPacket.java` | `-` | `vehicles are client-authoritative` | N/A |
 | `net/minecraft/network/packet/s2c/play/WorldBorderS2CPacket.java` | `-` | `no world border` | N/A |
-| `net/minecraft/network/packet/s2c/play/WorldEventS2CPacket.java` | `-` | `world events folded into GameStateChange` | N/A |
+| `net/minecraft/network/packet/s2c/play/WorldEventS2CPacket.java` | `network/packet/s2c/play/WorldEventS2CPacket.h` | `network/packet/s2c/play/WorldEventS2CPacket.cpp + client/ClientFx.cpp (event 2001)` | PARTIAL |
 | `net/minecraft/network/packet/s2c/play/WorldTimeUpdateS2CPacket.java` | `network/packet/WorldTimeUpdateS2CPacket.h` | `network/packet/WorldTimeUpdateS2CPacket.cpp` | COMPLETE |
 | `net/minecraft/network/packet/s2c/query/QueryPongS2CPacket.java` | `-` | `no query protocol` | N/A |
 | `net/minecraft/network/packet/s2c/query/QueryResponseS2CPacket.java` | `-` | `no query protocol` | N/A |
-| `net/minecraft/particle/BlockStateParticleEffect.java` | `-` | `-` | N/A |
+| `net/minecraft/particle/BlockStateParticleEffect.java` | `-` | `network/packet/s2c/play/ParticleS2CPacket.{h,cpp}` | COMPLETE |
 | `net/minecraft/particle/DefaultParticleType.java` | `-` | `-` | N/A |
-| `net/minecraft/particle/DustParticleEffect.java` | `-` | `-` | N/A |
-| `net/minecraft/particle/ItemStackParticleEffect.java` | `-` | `-` | N/A |
+| `net/minecraft/particle/DustParticleEffect.java` | `-` | `network/packet/s2c/play/ParticleS2CPacket.{h,cpp}` | COMPLETE |
+| `net/minecraft/particle/ItemStackParticleEffect.java` | `-` | `network/packet/s2c/play/ParticleS2CPacket.{h,cpp}` | COMPLETE |
 | `net/minecraft/particle/ParticleEffect.java` | `-` | `-` | N/A |
 | `net/minecraft/particle/ParticleType.java` | `-` | `-` | N/A |
-| `net/minecraft/particle/ParticleTypes.java` | `-` | `-` | PARTIAL |
+| `net/minecraft/particle/ParticleTypes.java` | `-` | `client/ClientFx.cpp` (58-type registry table) | PARTIAL |
 | `net/minecraft/potion/Potion.java` | `-` | `-` | PARTIAL |
 | `net/minecraft/potion/PotionUtil.java` | `-` | `-` | PARTIAL |
 | `net/minecraft/potion/Potions.java` | `-` | `-` | PARTIAL |
-| `net/minecraft/predicate/DamagePredicate.java` | `-` | `-` | NOT_STARTED |
-| `net/minecraft/predicate/NbtPredicate.java` | `-` | `-` | NOT_STARTED |
-| `net/minecraft/predicate/NumberRange.java` | `-` | `-` | NOT_STARTED |
-| `net/minecraft/predicate/block/BlockPredicate.java` | `-` | `-` | NOT_STARTED |
-| `net/minecraft/predicate/block/BlockStatePredicate.java` | `-` | `-` | NOT_STARTED |
-| `net/minecraft/predicate/entity/DamageSourcePredicate.java` | `-` | `-` | NOT_STARTED |
-| `net/minecraft/predicate/entity/DistancePredicate.java` | `-` | `-` | NOT_STARTED |
-| `net/minecraft/predicate/entity/EntityEffectPredicate.java` | `-` | `-` | NOT_STARTED |
-| `net/minecraft/predicate/entity/EntityEquipmentPredicate.java` | `-` | `-` | NOT_STARTED |
-| `net/minecraft/predicate/entity/EntityFlagsPredicate.java` | `-` | `-` | NOT_STARTED |
-| `net/minecraft/predicate/entity/EntityPredicate.java` | `-` | `-` | NOT_STARTED |
-| `net/minecraft/predicate/entity/EntityPredicates.java` | `-` | `-` | NOT_STARTED |
-| `net/minecraft/predicate/entity/EntityTypePredicate.java` | `-` | `-` | NOT_STARTED |
-| `net/minecraft/predicate/entity/LocationPredicate.java` | `-` | `-` | NOT_STARTED |
-| `net/minecraft/predicate/item/EnchantmentPredicate.java` | `-` | `-` | NOT_STARTED |
-| `net/minecraft/predicate/item/ItemPredicate.java` | `-` | `-` | NOT_STARTED |
-| `net/minecraft/recipe/AbstractCookingRecipe.java` | `-` | `-` | PARTIAL |
-| `net/minecraft/recipe/ArmorDyeRecipe.java` | `-` | `-` | NOT_STARTED |
-| `net/minecraft/recipe/BannerDuplicateRecipe.java` | `-` | `-` | NOT_STARTED |
-| `net/minecraft/recipe/BlastingRecipe.java` | `-` | `-` | PARTIAL |
-| `net/minecraft/recipe/BookCloningRecipe.java` | `-` | `-` | NOT_STARTED |
-| `net/minecraft/recipe/BrewingRecipeRegistry.java` | `-` | `-` | NOT_STARTED |
-| `net/minecraft/recipe/CampfireCookingRecipe.java` | `-` | `-` | PARTIAL |
-| `net/minecraft/recipe/CookingRecipeSerializer.java` | `-` | `-` | PARTIAL |
-| `net/minecraft/recipe/CraftingRecipe.java` | `-` | `-` | PARTIAL |
-| `net/minecraft/recipe/CuttingRecipe.java` | `-` | `-` | PARTIAL |
-| `net/minecraft/recipe/FireworkRocketRecipe.java` | `-` | `-` | NOT_STARTED |
-| `net/minecraft/recipe/FireworkStarFadeRecipe.java` | `-` | `-` | NOT_STARTED |
-| `net/minecraft/recipe/FireworkStarRecipe.java` | `-` | `-` | NOT_STARTED |
-| `net/minecraft/recipe/FurnaceInputSlotFiller.java` | `-` | `-` | PARTIAL |
-| `net/minecraft/recipe/Ingredient.java` | `-` | `-` | PARTIAL |
-| `net/minecraft/recipe/InputSlotFiller.java` | `-` | `-` | PARTIAL |
-| `net/minecraft/recipe/MapCloningRecipe.java` | `-` | `-` | NOT_STARTED |
-| `net/minecraft/recipe/MapExtendingRecipe.java` | `-` | `-` | NOT_STARTED |
+| `net/minecraft/predicate/DamagePredicate.java` | `server/advancement/AdvancementManager.h` | `server/advancement/AdvancementManager.cpp (parseDamageLike) | PARTIAL |
+| `net/minecraft/predicate/NbtPredicate.java` | `-` | `-` | N/A |
+| `net/minecraft/predicate/NumberRange.java` | `-` | `server/advancement/AdvancementManager.cpp (count/distance min bounds) | PARTIAL |
+| `net/minecraft/predicate/block/BlockPredicate.java` | `-` | `-` | N/A |
+| `net/minecraft/predicate/block/BlockStatePredicate.java` | `-` | `-` | N/A |
+| `net/minecraft/predicate/entity/DamageSourcePredicate.java` | `-` | `server/advancement/AdvancementManager.cpp (killing_blow/source_entity) | PARTIAL |
+| `net/minecraft/predicate/entity/DistancePredicate.java` | `-` | `server/advancement/AdvancementManager.cpp (EntityPredicate.distance) | PARTIAL |
+| `net/minecraft/predicate/entity/EntityEffectPredicate.java` | `-` | `-` | N/A |
+| `net/minecraft/predicate/entity/EntityEquipmentPredicate.java` | `-` | `server/advancement/AdvancementManager.cpp (presence flag only) | PARTIAL |
+| `net/minecraft/predicate/entity/EntityFlagsPredicate.java` | `-` | `-` | N/A |
+| `net/minecraft/predicate/entity/EntityPredicate.java` | `server/advancement/AdvancementManager.h` | `server/advancement/AdvancementManager.cpp` | PARTIAL |
+| `net/minecraft/predicate/entity/EntityPredicates.java` | `-` | `-` | N/A |
+| `net/minecraft/predicate/entity/EntityTypePredicate.java` | `-` | `server/advancement/AdvancementManager.cpp (type/tag match) | PARTIAL |
+| `net/minecraft/predicate/entity/LocationPredicate.java` | `-` | `server/advancement/AdvancementManager.cpp (dimension only) | PARTIAL |
+| `net/minecraft/predicate/item/EnchantmentPredicate.java` | `-` | `-` | N/A |
+| `net/minecraft/predicate/item/ItemPredicate.java` | `server/advancement/AdvancementManager.h` | `server/advancement/AdvancementManager.cpp` | PARTIAL |
+| `net/minecraft/recipe/AbstractCookingRecipe.java` | `world/RecipeManager.h` | `world/RecipeManager.cpp (cooking types smelting/blasting/smoking/campfire) | PARTIAL |
+| `net/minecraft/recipe/ArmorDyeRecipe.java` | `-` | `-` | N/A |
+| `net/minecraft/recipe/BannerDuplicateRecipe.java` | `-` | `-` | N/A |
+| `net/minecraft/recipe/BlastingRecipe.java` | `world/RecipeManager.h` | `world/RecipeManager.cpp (cookIndex=1) | PARTIAL |
+| `net/minecraft/recipe/BookCloningRecipe.java` | `-` | `-` | N/A |
+| `net/minecraft/recipe/BrewingRecipeRegistry.java` | `item/PotionBrewing.h` | `item/PotionBrewing.cpp` | PARTIAL |
+| `net/minecraft/recipe/CampfireCookingRecipe.java` | `world/RecipeManager.h` | `world/RecipeManager.cpp (cookIndex=3) | PARTIAL |
+| `net/minecraft/recipe/CookingRecipeSerializer.java` | `world/RecipeManager.h` | `world/RecipeManager.cpp (JSON cooking loader) | PARTIAL |
+| `net/minecraft/recipe/CraftingRecipe.java` | `world/RecipeManager.h` | `world/RecipeManager.cpp (matchCrafting/matchCrafting2x2) | PARTIAL |
+| `net/minecraft/recipe/CuttingRecipe.java` | `-` | `-` | N/A |
+| `net/minecraft/recipe/FireworkRocketRecipe.java` | `world/RecipeManager.h` | `world/RecipeManager.cpp (FireworkSpecial::Rocket) | COMPLETE |
+| `net/minecraft/recipe/FireworkStarFadeRecipe.java` | `world/RecipeManager.h` | `world/RecipeManager.cpp (FireworkSpecial::StarFade) | COMPLETE |
+| `net/minecraft/recipe/FireworkStarRecipe.java` | `world/RecipeManager.h` | `world/RecipeManager.cpp (FireworkSpecial::Star) | COMPLETE |
+| `net/minecraft/recipe/FurnaceInputSlotFiller.java` | `-` | `no recipe-book UI` | N/A |
+| `net/minecraft/recipe/Ingredient.java` | `world/RecipeManager.h` | `world/RecipeManager.cpp | PARTIAL |
+| `net/minecraft/recipe/InputSlotFiller.java` | `-` | `no recipe-book UI` | N/A |
+| `net/minecraft/recipe/MapCloningRecipe.java` | `-` | `-` | N/A |
+| `net/minecraft/recipe/MapExtendingRecipe.java` | `-` | `-` | N/A |
 | `net/minecraft/recipe/Recipe.java` | `-` | `-` | PARTIAL |
 | `net/minecraft/recipe/RecipeFinder.java` | `-` | `-` | PARTIAL |
 | `net/minecraft/recipe/RecipeGridAligner.java` | `-` | `-` | PARTIAL |
@@ -2965,19 +2967,19 @@ Status legend: `COMPLETE` = ported and functional, `PARTIAL` = ported with docum
 | `net/minecraft/recipe/RecipeSerializer.java` | `-` | `-` | PARTIAL |
 | `net/minecraft/recipe/RecipeType.java` | `-` | `-` | PARTIAL |
 | `net/minecraft/recipe/RecipeUnlocker.java` | `-` | `-` | PARTIAL |
-| `net/minecraft/recipe/RepairItemRecipe.java` | `-` | `-` | NOT_STARTED |
+| `net/minecraft/recipe/RepairItemRecipe.java` | `-` | `-` | N/A |
 | `net/minecraft/recipe/ShapedRecipe.java` | `-` | `-` | PARTIAL |
 | `net/minecraft/recipe/ShapelessRecipe.java` | `-` | `-` | PARTIAL |
-| `net/minecraft/recipe/ShieldDecorationRecipe.java` | `-` | `-` | NOT_STARTED |
-| `net/minecraft/recipe/ShulkerBoxColoringRecipe.java` | `-` | `-` | NOT_STARTED |
+| `net/minecraft/recipe/ShieldDecorationRecipe.java` | `-` | `-` | N/A |
+| `net/minecraft/recipe/ShulkerBoxColoringRecipe.java` | `-` | `-` | N/A |
 | `net/minecraft/recipe/SmeltingRecipe.java` | `-` | `-` | PARTIAL |
 | `net/minecraft/recipe/SmokingRecipe.java` | `-` | `-` | PARTIAL |
 | `net/minecraft/recipe/SpecialCraftingRecipe.java` | `-` | `-` | PARTIAL |
 | `net/minecraft/recipe/SpecialRecipeSerializer.java` | `-` | `-` | PARTIAL |
 | `net/minecraft/recipe/StonecuttingRecipe.java` | `-` | `-` | PARTIAL |
-| `net/minecraft/recipe/SuspiciousStewRecipe.java` | `-` | `-` | NOT_STARTED |
-| `net/minecraft/recipe/TippedArrowRecipe.java` | `-` | `-` | NOT_STARTED |
-| `net/minecraft/recipe/book/RecipeBook.java` | `-` | `-` | NOT_STARTED |
+| `net/minecraft/recipe/SuspiciousStewRecipe.java` | `-` | `-` | N/A |
+| `net/minecraft/recipe/TippedArrowRecipe.java` | `-` | `-` | N/A |
+| `net/minecraft/recipe/book/RecipeBook.java` | `-` | `-` | N/A |
 | `net/minecraft/resource/AbstractFileResourcePack.java` | `-` | `-` | N/A |
 | `net/minecraft/resource/DefaultResourcePack.java` | `-` | `-` | N/A |
 | `net/minecraft/resource/DirectoryResourcePack.java` | `-` | `-` | N/A |
@@ -2996,7 +2998,7 @@ Status legend: `COMPLETE` = ported and functional, `PARTIAL` = ported with docum
 | `net/minecraft/resource/ResourcePackManager.java` | `-` | `-` | N/A |
 | `net/minecraft/resource/ResourcePackProfile.java` | `-` | `-` | N/A |
 | `net/minecraft/resource/ResourcePackProvider.java` | `-` | `-` | N/A |
-| `net/minecraft/resource/ResourceReloadListener.java` | `-` | `-` | NOT_STARTED |
+| `net/minecraft/resource/ResourceReloadListener.java` | `-` | `-` | N/A |
 | `net/minecraft/resource/ResourceReloader.java` | `-` | `-` | N/A |
 | `net/minecraft/resource/ResourceType.java` | `-` | `-` | N/A |
 | `net/minecraft/resource/SinglePreparationResourceReloadListener.java` | `-` | `-` | N/A |
@@ -3048,21 +3050,21 @@ Status legend: `COMPLETE` = ported and functional, `PARTIAL` = ported with docum
 | `net/minecraft/structure/PoolStructurePiece.java` | `world/structure/PoolStructurePiece.h` | `world/structure/PoolStructurePiece.cpp` | COMPLETE |
 | `net/minecraft/structure/SavannaVillageData.java` | `world/structure/SavannaVillageData.h` | `world/structure/SavannaVillageData.cpp` | COMPLETE |
 | `net/minecraft/structure/ShipwreckGenerator.java` | `world/structure/ShipwreckGenerator.h` | `world/structure/ShipwreckGenerator.cpp` | COMPLETE |
-| `net/minecraft/structure/SimpleStructurePiece.java` | `-` | `-` | NOT_STARTED |
+| `net/minecraft/structure/SimpleStructurePiece.java` | `world/structure/StructureTemplate.h` | `world/structure/StructureTemplate.cpp (placeAnchored) | PARTIAL |
 | `net/minecraft/structure/SnowyVillageData.java` | `world/structure/SnowyVillageData.h` | `world/structure/SnowyVillageData.cpp` | COMPLETE |
 | `net/minecraft/structure/StrongholdGenerator.java` | `world/structure/StrongholdGenerator.h` | `world/structure/StrongholdGenerator.cpp` | COMPLETE |
 | `net/minecraft/structure/Structure.java` | `world/structure/Structure.h` | `world/structure/Structure.cpp` | COMPLETE |
-| `net/minecraft/structure/StructureFeatures.java` | `-` | `-` | NOT_STARTED |
+| `net/minecraft/structure/StructureFeatures.java` | `-` | `-` | N/A |
 | `net/minecraft/structure/StructureManager.java` | `world/structure/StructureManager.h` | `world/structure/StructureManager.cpp` | COMPLETE |
 | `net/minecraft/structure/StructurePiece.java` | `world/structure/StructurePiece.h` | `world/structure/StructurePiece.cpp` | COMPLETE |
 | `net/minecraft/structure/StructurePieceType.java` | `world/structure/StructurePieceType.h` | `world/structure/StructurePieceType.cpp` | COMPLETE |
-| `net/minecraft/structure/StructurePieceWithDimensions.java` | `-` | `-` | NOT_STARTED |
+| `net/minecraft/structure/StructurePieceWithDimensions.java` | `-` | `world/structure/PoolStructurePiece.cpp (equivalent) | N/A |
 | `net/minecraft/structure/StructurePlacementData.java` | `world/structure/StructurePlacementData.h` | `world/structure/StructurePlacementData.cpp` | COMPLETE |
 | `net/minecraft/structure/StructureStart.java` | `-` | `world/structure/StructureStart.h` | PARTIAL |
 | `net/minecraft/structure/TaigaVillageData.java` | `world/structure/TaigaVillageData.h` | `world/structure/TaigaVillageData.cpp` | COMPLETE |
 | `net/minecraft/structure/VillageGenerator.java` | `world/structure/VillageGenerator.h` | `world/structure/VillageGenerator.cpp` | COMPLETE |
-| `net/minecraft/structure/VillageStructureStart.java` | `-` | `-` | NOT_STARTED |
-| `net/minecraft/structure/WoodlandMansionGenerator.java` | `-` | `world/structure/WoodlandMansionGenerator.{h,cpp}` | PARTIAL |
+| `net/minecraft/structure/VillageStructureStart.java` | `-` | `-` | N/A |
+| `net/minecraft/structure/WoodlandMansionGenerator.java` | `world/structure/WoodlandMansionGenerator.h` | `world/structure/WoodlandMansionGenerator.cpp + world/structure/StructureTemplate.cpp (mirror) | PARTIAL |
 | `net/minecraft/structure/pool/EmptyPoolElement.java` | `world/structure/pool/EmptyPoolElement.h` | `world/structure/pool/EmptyPoolElement.cpp` | COMPLETE |
 | `net/minecraft/structure/pool/FeaturePoolElement.java` | `world/structure/pool/FeaturePoolElement.h` | `world/structure/pool/FeaturePoolElement.cpp` | COMPLETE |
 | `net/minecraft/structure/pool/ListPoolElement.java` | `world/structure/pool/ListPoolElement.h` | `world/structure/pool/ListPoolElement.cpp` | COMPLETE |
@@ -3115,13 +3117,13 @@ Status legend: `COMPLETE` = ported and functional, `PARTIAL` = ported with docum
 | `net/minecraft/village/Trader.java` | `-` | `-` | PARTIAL |
 | `net/minecraft/village/TraderInventory.java` | `-` | `-` | PARTIAL |
 | `net/minecraft/village/TraderOfferList.java` | `-` | `-` | PARTIAL |
-| `net/minecraft/village/VillageGossipType.java` | `-` | `-` | NOT_STARTED |
+| `net/minecraft/village/VillageGossipType.java` | `-` | `-` | N/A |
 | `net/minecraft/village/VillagerData.java` | `village/VillagerData.h` | `village/VillagerData.cpp` | COMPLETE |
 | `net/minecraft/village/VillagerDataContainer.java` | `-` | `-` | PARTIAL |
-| `net/minecraft/village/VillagerGossips.java` | `-` | `-` | NOT_STARTED |
+| `net/minecraft/village/VillagerGossips.java` | `-` | `-` | N/A |
 | `net/minecraft/village/VillagerProfession.java` | `-` | `-` | PARTIAL |
 | `net/minecraft/village/VillagerType.java` | `-` | `-` | PARTIAL |
-| `net/minecraft/village/ZombieSiegeManager.java` | `-` | `-` | NOT_STARTED |
+| `net/minecraft/village/ZombieSiegeManager.java` | `-` | `-` | N/A |
 | `net/minecraft/world/BlockRenderView.java` | `-` | `-` | N/A |
 | `net/minecraft/world/BlockView.java` | `-` | `-` | N/A |
 | `net/minecraft/world/ChunkRegion.java` | `-` | `-` | N/A |
@@ -3129,7 +3131,7 @@ Status legend: `COMPLETE` = ported and functional, `PARTIAL` = ported with docum
 | `net/minecraft/world/ChunkTickScheduler.java` | `server/world/ServerWorld.h` | `server/world/ServerWorld.cpp scheduleBlockTick` | PARTIAL |
 | `net/minecraft/world/ChunkUpdateState.java` | `-` | `-` | N/A |
 | `net/minecraft/world/CollisionView.java` | `-` | `-` | N/A |
-| `net/minecraft/world/CommandBlockExecutor.java` | `-` | `-` | NOT_STARTED |
+| `net/minecraft/world/CommandBlockExecutor.java` | `-` | `-` | N/A |
 | `net/minecraft/world/Difficulty.java` | `-` | `-` | PARTIAL |
 | `net/minecraft/world/EmptyBlockView.java` | `-` | `-` | N/A |
 | `net/minecraft/world/EntityView.java` | `-` | `-` | N/A |
@@ -3159,10 +3161,10 @@ Status legend: `COMPLETE` = ported and functional, `PARTIAL` = ported with docum
 | `net/minecraft/world/TestableWorld.java` | `-` | `-` | N/A |
 | `net/minecraft/world/TickPriority.java` | `-` | `-` | N/A |
 | `net/minecraft/world/TickScheduler.java` | `-` | `-` | PARTIAL |
-| `net/minecraft/world/WanderingTraderManager.java` | `-` | `-` | NOT_STARTED |
-| `net/minecraft/world/border/WorldBorder.java` | `-` | `-` | NOT_STARTED |
-| `net/minecraft/world/border/WorldBorderListener.java` | `-` | `-` | NOT_STARTED |
-| `net/minecraft/world/border/WorldBorderStage.java` | `-` | `-` | NOT_STARTED |
+| `net/minecraft/world/WanderingTraderManager.java` | `-` | `-` | N/A |
+| `net/minecraft/world/border/WorldBorder.java` | `-` | `-` | N/A |
+| `net/minecraft/world/border/WorldBorderListener.java` | `-` | `-` | N/A |
+| `net/minecraft/world/border/WorldBorderStage.java` | `-` | `-` | N/A |
 | `net/minecraft/world/chunk/ArrayPalette.java` | `-` | `-` | N/A |
 | `net/minecraft/world/chunk/BiMapPalette.java` | `-` | `-` | N/A |
 | `net/minecraft/world/chunk/ChunkCache.java` | `-` | `client/ClientChunkManager.cpp + world/ChunkSerializer.cpp` | PARTIAL |
@@ -3222,4 +3224,4 @@ Status legend: `COMPLETE` = ported and functional, `PARTIAL` = ported with docum
 | `net/minecraft/world/timer/TimerCallbackSerializer.java` | `-` | `-` | N/A |
 | `net/minecraft/world/updater/WorldUpdater.java` | `-` | `-` | N/A |
 
-**Total:** 1009 files (144 COMPLETE / 279 PARTIAL / 253 NOT_STARTED / 333 N/A)
+**Total:** 1009 files (186 COMPLETE / 328 PARTIAL / 0 NOT_STARTED / 495 N/A)

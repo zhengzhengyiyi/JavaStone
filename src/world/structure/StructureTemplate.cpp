@@ -320,8 +320,11 @@ std::shared_ptr<StructureTemplate> StructureTemplate::load(const std::filesystem
             }
             const NbtValue* modeV = nbt->find("mode");
             const NbtValue* metaV = nbt->find("metadata");
-            if (modeV && modeV->type == 8 && metaV && metaV->type == 8 &&
-                modeV->str == "DATA")
+            // Java structure-block markers omit "mode" entirely — an
+            // absent mode means DATA (the marker default in templates).
+            const bool isData = !modeV ||
+                (modeV->type == 8 && modeV->str == "DATA");
+            if (isData && metaV && metaV->type == 8)
                 e.metadata = metaV->str;
         }
         tpl->entries.push_back(e);

@@ -26,6 +26,11 @@ struct DrawContext {
     // isometrically (frames, slabs, stairs) instead of the cube approx.
     // Arg: namespaced block name ("minecraft:end_portal_frame"), x, y, size.
     std::function<void(const std::string&, int, int, int)> blockModel;
+    // Java BuiltinModelItemRenderer for GUI: items with a builtin/entity
+    // model parent (shield, ...) have no sprite — render their entity
+    // model cuboids isometrically. Arg: item id, x, y, size. No-op for
+    // items without a builtin model.
+    std::function<void(int, int, int, int)> builtinItem;
     // Vanilla crosshair: icons.png (0,0,15,15) at 3x with inverted blending.
     // Args: screen center x, y.
     std::function<void(int, int)> crosshair;

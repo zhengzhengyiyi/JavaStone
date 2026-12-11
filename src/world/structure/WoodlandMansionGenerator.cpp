@@ -24,8 +24,10 @@ using util::math::DirectionUtils;
 
 // Java Direction.Type.HORIZONTAL iteration order (by idHorizontal):
 // NORTH, EAST, SOUTH, WEST — differs from DirectionUtils::HORIZONTAL.
+// Java Direction.Type.HORIZONTAL iterates Direction.values() order:
+// NORTH, SOUTH, WEST, EAST (not compass order) — matters for RNG draws.
 constexpr std::array<Direction, 4> kJavaHorizontal = {
-    Direction::NORTH, Direction::EAST, Direction::SOUTH, Direction::WEST};
+    Direction::NORTH, Direction::SOUTH, Direction::WEST, Direction::EAST};
 
 int offX(Direction d) { return DirectionUtils::getOffsetX(d); }
 int offZ(Direction d) { return DirectionUtils::getOffsetZ(d); }
@@ -78,7 +80,10 @@ struct IntGrid {
     std::vector<int> a;
 
     IntGrid() = default;
-    IntGrid(int x, int z, int f) : sx(x), sz(z), fill(f), a(x * z, f) {}
+    // Java class_3478: the backing array is a zero-initialised int[][];
+    // the ctor's third arg is ONLY the out-of-bounds return value
+    // (method_15066), never the cell fill.
+    IntGrid(int x, int z, int f) : sx(x), sz(z), fill(f), a(x * z, 0) {}
 
     void set(int x, int z, int v) {          // method_15065
         if (x >= 0 && x < sx && z >= 0 && z < sz) a[x * sz + z] = v;

@@ -427,7 +427,8 @@ InGameScreen::InGameScreen(Render::Window& window,
     integratedClient_->getNetworkHandler()->setEntityVelocityCallback([chunkLoadQueue](const auto& packet) {
         std::lock_guard<std::mutex> lock(chunkLoadQueue->mutex);
         chunkLoadQueue->entityVelocityUpdates.push_back({packet.entityId, packet.velocityX,
-                                                         packet.velocityY, packet.velocityZ});
+                                                         packet.velocityY, packet.velocityZ,
+                                                         packet.additive});
     });
     integratedClient_->getNetworkHandler()->setEntityHeadYawCallback([chunkLoadQueue](const auto& packet) {
         std::lock_guard<std::mutex> lock(chunkLoadQueue->mutex);
@@ -448,6 +449,14 @@ InGameScreen::InGameScreen(Render::Window& window,
                                                     packet.radius, packet.playerVelocityX,
                                                     packet.playerVelocityY,
                                                     packet.playerVelocityZ});
+    });
+    integratedClient_->getNetworkHandler()->setParticleCallback([chunkLoadQueue](const auto& packet) {
+        std::lock_guard<std::mutex> lock(chunkLoadQueue->mutex);
+        chunkLoadQueue->particleUpdates.push_back(packet);
+    });
+    integratedClient_->getNetworkHandler()->setWorldEventCallback([chunkLoadQueue](const auto& packet) {
+        std::lock_guard<std::mutex> lock(chunkLoadQueue->mutex);
+        chunkLoadQueue->worldEventUpdates.push_back(packet);
     });
     integratedClient_->getNetworkHandler()->setUnloadChunkCallback([chunkManager](const auto& packet) {
         std::lock_guard<std::mutex> lock(chunkManager->queue().mutex);
@@ -1372,6 +1381,8 @@ void InGameScreen::tick() {
     applyStatUpdates();
     updateRemotePlayerLimbs();
     applyExplosionUpdates();
+    applyParticleUpdates();
+    applyWorldEventUpdates();
     chunkManager_->applyChunkUnloadUpdates();
     applyEntitySpawnUpdates();
     applyEntityDespawnUpdates();
@@ -1564,6 +1575,18 @@ void InGameScreen::applyEntityDamageUpdates() {
             corpseLinger ? false : update.dead,
             update.x, update.y, update.z,
             update.velocityX, update.velocityY, update.velocityZ);
+        // Java sends ParticleS2CPacket for hit feedback: crits burst
+        // critical-hit sprites, every damaging hit shows the damage
+        // indicator above the target.
+        if (update.critical) {
+            ClientFx::ParticleParams none;
+            fx_.spawnParticlePacket(6, false, update.x, update.y + 1.0,
+                                    update.z, 0.3f, 0.3f, 0.3f, 0.1f, 8, none);
+        } else if (!corpseLinger) {
+            ClientFx::ParticleParams none;
+            fx_.spawnParticlePacket(7, false, update.x, update.y + 1.0,
+                                    update.z, 0.2f, 0.2f, 0.2f, 0.05f, 2, none);
+        }
         (*animal)->setBurnTicks(update.fireTicks);
         // Attribute damage/kills to the local player when the server reports
         // a hit within 10s of our attack (Java's ServerStatHandler window).
@@ -1719,7 +1742,13 @@ void InGameScreen::applyEntityVelocityUpdates() {
         // rubber-bands us every tick ("lag back", can't move/look).
         if (update.entityId == ownEntityId_ ||
             (ownEntityId_ < 0 && update.entityId == player_.getId())) {
-            player_.setVelocityClient(update.x, update.y, update.z);
+            // Java LivingEntity.addVelocity (riptide trident) adds to the
+            // simulated velocity; everything else replaces it.
+            if (update.additive) {
+                player_.addVelocity(update.x, update.y, update.z);
+            } else {
+                player_.setVelocityClient(update.x, update.y, update.z);
+            }
             continue;
         }
         const auto animal = std::find_if(passiveAnimals_.begin(), passiveAnimals_.end(),
@@ -1907,6 +1936,42 @@ void InGameScreen::applyExplosionUpdates() {
                 }), droppedItems_.end());
             for (const int id : deadItemIds) itemNetTargets_.erase(id);
         }
+    }
+}
+
+void InGameScreen::applyParticleUpdates() {
+    std::deque<network::packet::s2c::play::ParticleS2CPacket> updates;
+    {
+        std::lock_guard<std::mutex> lock(chunkLoadQueue_->mutex);
+        updates.swap(chunkLoadQueue_->particleUpdates);
+    }
+    // Java ClientPlayNetworkHandler.onParticle -> ClientFx spawn.
+    for (const auto& packet : updates) {
+        ClientFx::ParticleParams params;
+        params.blockStateId = packet.params.blockStateId;
+        params.dustR = packet.params.dustR;
+        params.dustG = packet.params.dustG;
+        params.dustB = packet.params.dustB;
+        params.dustScale = packet.params.dustScale;
+        params.itemId = packet.params.itemId;
+        params.itemCount = packet.params.itemCount;
+        fx_.spawnParticlePacket(packet.particleType, packet.longDistance,
+                                packet.x, packet.y, packet.z,
+                                packet.offsetX, packet.offsetY, packet.offsetZ,
+                                packet.speed, static_cast<int>(packet.count),
+                                params);
+    }
+}
+
+void InGameScreen::applyWorldEventUpdates() {
+    std::deque<network::packet::s2c::play::WorldEventS2CPacket> updates;
+    {
+        std::lock_guard<std::mutex> lock(chunkLoadQueue_->mutex);
+        updates.swap(chunkLoadQueue_->worldEventUpdates);
+    }
+    for (const auto& packet : updates) {
+        fx_.spawnWorldEvent(packet.eventId, packet.x, packet.y, packet.z,
+                            packet.data, packet.global);
     }
 }
 

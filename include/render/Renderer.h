@@ -44,6 +44,11 @@ private:
     // instead of the addBlockItem cube approximation. Falls back to the
     // cube when the model has no elements.
     void addBlockModelItem(const std::string& blockName, int x, int y, int size);
+    // Java BuiltinModelItemRenderer in GUI: builtin/entity items (the
+    // shield) have no baked sprite; emit their entity-model cuboids into
+    // the isometric GUI batch, far-to-near like addBlockModelItem.
+    // Arg: item id, x, y, size. No-op for items without a builtin model.
+    void addBuiltinItemModel(int itemId, int x, int y, int size);
     // Java ItemRenderer.renderGlint port: two additive passes of the
     // enchanted_item_glint texture over the item rect under rotated,
     // scrolling texture transforms.

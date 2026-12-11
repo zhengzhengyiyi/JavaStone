@@ -429,22 +429,6 @@ void appendItemFace(std::vector<float>& vertices,
     appendVertex(vertices, positions[3], 0.0f, 1.0f);
 }
 
-// Cube centered at the origin in item space.
-void appendItemCube(std::vector<float>& caps, std::vector<float>& sides,
-                    float half) {
-    const float x0 = -half, x1 = half;
-    const float y0 = -half, y1 = half;
-    const float z0 = -half, z1 = half;
-    // sides: front/back/left/right (same orders as appendBox)
-    appendItemFace(sides, {{{x0,y0,z1},{x1,y0,z1},{x1,y1,z1},{x0,y1,z1}}});
-    appendItemFace(sides, {{{x1,y0,z0},{x0,y0,z0},{x0,y1,z0},{x1,y1,z0}}});
-    appendItemFace(sides, {{{x1,y0,z1},{x1,y0,z0},{x1,y1,z0},{x1,y1,z1}}});
-    appendItemFace(sides, {{{x0,y0,z0},{x0,y0,z1},{x0,y1,z1},{x0,y1,z0}}});
-    // caps: top/bottom
-    appendItemFace(caps, {{{x0,y1,z1},{x1,y1,z1},{x1,y1,z0},{x0,y1,z0}}});
-    appendItemFace(caps, {{{x0,y0,z0},{x1,y0,z0},{x1,y0,z1},{x0,y0,z1}}});
-}
-
 void transformItemVertices(std::vector<float>& vertices, std::size_t firstVertex,
                            const Mat4& matrix) {
     transformHandVertices(vertices, firstVertex, matrix);
@@ -472,22 +456,13 @@ HeldItemTextures heldItemTexturesFor(int itemId) {
     return {};
 }
 
-// Flat item sprite quad in the XY plane, centered at the origin.
-void appendItemQuad(std::vector<float>& vertices, float half) {
-    const float x0 = -half, x1 = half;
-    const float y0 = -half, y1 = half;
-    const float z = 0.0f;
-    appendItemFace(vertices, {{{x0,y0,z},{x1,y0,z},{x1,y1,z},{x0,y1,z}}});
-    // Double-sided: also emit the back face so the sprite is visible from behind.
-    appendItemFace(vertices, {{{x1,y0,z},{x0,y0,z},{x0,y1,z},{x1,y1,z}}});
-}
-
 // Java item space: baked item models span [0,1] on x/y (z=0 for sprites, [0,1]
 // for block cubes) with the origin at the min corner. Display transforms are
 // authored around that anchor.
 void appendUnitItemQuad(std::vector<float>& vertices) {
+    // Single face like Java's baked sprite quad — culling is off in this
+    // pass, so a second coplanar winding would just double-draw the sprite.
     appendItemFace(vertices, {{{0,0,0},{1,0,0},{1,1,0},{0,1,0}}});
-    appendItemFace(vertices, {{{1,0,0},{0,0,0},{0,1,0},{1,1,0}}});
 }
 
 void appendUnitItemCube(std::vector<float>& caps, std::vector<float>& sides) {
@@ -500,6 +475,101 @@ void appendUnitItemCube(std::vector<float>& caps, std::vector<float>& sides) {
     appendItemFace(sides, {{{x0,y0,z0},{x0,y0,z1},{x0,y1,z1},{x0,y1,z0}}});
     appendItemFace(caps, {{{x0,y1,z1},{x1,y1,z1},{x1,y1,z0},{x0,y1,z0}}});
     appendItemFace(caps, {{{x0,y0,z0},{x1,y0,z0},{x1,y0,z1},{x0,y0,z1}}});
+}
+
+// Java TridentEntityModel (textures/entity/trident.png, 32x32) ported as
+// item-space cuboids. BuiltinModelItemRenderer renders the model inside
+// scale(1,-1,-1) after the -0.5 item centering; this port's item space
+// drops the -0.5 like every other item, leaving the y/z-negated cuboid.
+// Coordinates are Java model pixels -> blocks; UVs follow Java's Box
+// polygon rects with v flipped for the bottom-up texture upload.
+void appendTridentFace(std::vector<float>& vertices,
+                       const std::array<Position, 4>& positions,
+                       float u0, float u1, float v0, float v1,
+                       float texSize = 32.0f) {
+    const float us[4] = {u1, u0, u0, u1};
+    const float vs[4] = {v0, v0, v1, v1};
+    constexpr int order[6] = {0, 1, 2, 0, 2, 3};
+    for (const int i : order) {
+        appendVertex(vertices, positions[i], us[i] / texSize,
+                     1.0f - vs[i] / texSize);
+    }
+}
+
+void appendTridentBox(std::vector<float>& vertices,
+                      float x0, float y0, float z0,
+                      float x1, float y1, float z1,
+                      float tu, float tv, float w, float h, float d,
+                      float texSize = 32.0f) {
+    const auto corner = [](float x, float y, float z) {
+        return Position{x / 16.0f, -y / 16.0f, -z / 16.0f};
+    };
+    const Position a = corner(x0, y0, z0), b = corner(x1, y0, z0);
+    const Position c = corner(x1, y1, z0), dd = corner(x0, y1, z0);
+    const Position e = corner(x0, y0, z1), f = corner(x1, y0, z1);
+    const Position g = corner(x1, y1, z1), hh = corner(x0, y1, z1);
+    const float u = tu, v = tv;
+    // Java Box polygon order/UV rects (ModelPart.addCuboid).
+    appendTridentFace(vertices, {f, b, c, g},
+                      u + d + w, u + d + w + d, v + d, v + d + h, texSize);
+    appendTridentFace(vertices, {a, e, hh, dd},
+                      u, u + d, v + d, v + d + h, texSize);
+    appendTridentFace(vertices, {f, e, a, b},
+                      u + d, u + d + w, v, v + d, texSize);
+    appendTridentFace(vertices, {c, dd, hh, g},
+                      u + d + w, u + d + 2.0f * w, v + d, v, texSize);
+    appendTridentFace(vertices, {b, a, dd, c},
+                      u + d, u + d + w, v + d, v + d + h, texSize);
+    appendTridentFace(vertices, {e, f, g, hh},
+                      u + d + w + d, u + d + w + d + w, v + d, v + d + h,
+                      texSize);
+}
+
+void appendTridentModelVertices(std::vector<float>& vertices) {
+    // TridentEntityModel: 1x31x1 shaft, 3x2x1 crossguard, two 1x4x1
+    // prongs — all child parts sit at the origin pivot.
+    appendTridentBox(vertices, -0.5f, -4.0f, -0.5f, 0.5f, 27.0f, 0.5f,
+                     0.0f, 0.0f, 1.0f, 31.0f, 1.0f);
+    appendTridentBox(vertices, -1.5f, 0.0f, -0.5f, 1.5f, 2.0f, 0.5f,
+                     4.0f, 0.0f, 3.0f, 2.0f, 1.0f);
+    appendTridentBox(vertices, -2.5f, -3.0f, -0.5f, -1.5f, 1.0f, 0.5f,
+                     4.0f, 3.0f, 1.0f, 4.0f, 1.0f);
+    // Mirrored prong: Java flips the winding only — same geometry.
+    appendTridentBox(vertices, 1.5f, -3.0f, -0.5f, 2.5f, 1.0f, 0.5f,
+                     4.0f, 3.0f, 1.0f, 4.0f, 1.0f);
+}
+
+constexpr const char* kTridentHeldTexture =
+    "minecraft/textures/entity/trident.png";
+
+// Java ShieldEntityModel (textures/entity/shield_base_nopattern.png,
+// 64x64): a 12x22x1 board plus the 2x6x6 handle boss, both child parts at
+// the origin pivot. BuiltinModelItemRenderer renders it under
+// scale(1,-1,-1) like the trident.
+void appendShieldModelVertices(std::vector<float>& vertices) {
+    appendTridentBox(vertices, -6.0f, -11.0f, -2.0f, 6.0f, 11.0f, -1.0f,
+                     0.0f, 0.0f, 12.0f, 22.0f, 1.0f, 64.0f);
+    appendTridentBox(vertices, -1.0f, -3.0f, -1.0f, 1.0f, 3.0f, 5.0f,
+                     26.0f, 0.0f, 2.0f, 6.0f, 6.0f, 64.0f);
+}
+
+constexpr const char* kShieldHeldTexture =
+    "minecraft/textures/entity/shield_base_nopattern.png";
+
+bool isTridentItem(int itemId) {
+    const auto* def = inventory::ItemRegistry::byId(itemId);
+    return def && def->identifier == "minecraft:trident";
+}
+
+bool isShieldItem(int itemId) {
+    const auto* def = inventory::ItemRegistry::byId(itemId);
+    return def && def->identifier == "minecraft:shield";
+}
+
+// Items rendered by Java's BuiltinModelItemRenderer as entity models rather
+// than baked item geometry (trident cuboids, shield cuboids).
+bool isBuiltinModelItem(int itemId) {
+    return isTridentItem(itemId) || isShieldItem(itemId);
 }
 
 // Baked block-model geometry for held items (beds). Mirrors
@@ -573,10 +643,11 @@ void appendBlockModelItemVertices(
 }
 
 std::vector<float> buildFirstPersonHandModel(float equipProgress, float swingProgress,
-                                             bool includeLeftArm) {
+                                             bool rightArm, bool leftArm) {
     std::vector<float> vertices;
-    for (int hand = 0; hand < (includeLeftArm ? 2 : 1); ++hand) {
+    for (int hand = 0; hand < 2; ++hand) {
         const bool leftHand = hand == 1;
+        if (leftHand ? !leftArm : !rightArm) continue;
         const float side = leftHand ? -1.0f : 1.0f;
         const Mat4 pivot = matTranslate((leftHand ? 5.0f : -5.0f) * 0.0625f,
                                         2.0f * 0.0625f, 0.0f);
@@ -587,12 +658,6 @@ std::vector<float> buildFirstPersonHandModel(float equipProgress, float swingPro
     return vertices;
 }
 
-Mat4 firstPersonArmTotalMatrix(bool leftHand, float equipProgress, float swingProgress) {
-    const float side = leftHand ? -1.0f : 1.0f;
-    const Mat4 pivot = matTranslate((leftHand ? 5.0f : -5.0f) * 0.0625f,
-                                    2.0f * 0.0625f, 0.0f);
-    return matMultiply(firstPersonArmMatrix(side, equipProgress, swingProgress), pivot);
-}
 
 std::vector<float> buildAnimatedPlayerModel(float limbAngle, float limbDistance) {
     std::vector<float> vertices;
@@ -1019,9 +1084,18 @@ void PlayerEntityRenderer::render(const Camera::Matrix4& viewProjection,
         // pivot, so arm-frame coords map as q' = (x, -y, z) + (0, -0.5, 0).
         auto drawHeldItem = [&](int itemId, bool leftHand) {
             const HeldItemTextures texturesFor = heldItemTexturesFor(itemId);
-            if (texturesFor.top.empty() && texturesFor.side.empty()) return;
+            const bool builtinModel = isBuiltinModelItem(itemId);
+            if (!builtinModel && texturesFor.top.empty() && texturesFor.side.empty())
+                return;
+            item::Item* useItem = inventory::ItemRegistry::itemForId(itemId);
+            const int useHand = ::client::StatusEffects::useHand();
+            const int useTicksLeft = ::client::StatusEffects::useTicksLeft();
+            const int maxUse = useItem ? useItem->getMaxUseTime() : 0;
+            const bool inUse = useHand == (leftHand ? 1 : 0) &&
+                               useTicksLeft > 0 && useItem && maxUse > 0;
             const inventory::ItemDisplayTransform xf =
-                inventory::thirdPersonDisplayTransform(itemId, leftHand);
+                inventory::heldItemDisplayTransform(itemId, leftHand, true,
+                                                   inUse);
             Mat4 display = matTranslate(0.0f, 0.0f, 0.0f);
             if (xf.valid) {
                 float tx = xf.translation[0], ty = xf.translation[1], tz = xf.translation[2];
@@ -1072,6 +1146,22 @@ void PlayerEntityRenderer::render(const Camera::Matrix4& viewProjection,
                 transformModelToWorld(verts, x, y, z, yaw, camX, camY, camZ);
                 addPass(tex, std::move(verts), false);
             };
+            if (isTridentItem(itemId)) {
+                // Java BuiltinModelItemRenderer: trident renders the
+                // TridentEntityModel cuboid in third person too.
+                std::vector<float> trident;
+                appendTridentModelVertices(trident);
+                drawItemPass(trident, kTridentHeldTexture);
+                return;
+            }
+            if (isShieldItem(itemId)) {
+                // Java BuiltinModelItemRenderer: shield renders the
+                // ShieldEntityModel cuboids in third person too.
+                std::vector<float> shield;
+                appendShieldModelVertices(shield);
+                drawItemPass(shield, kShieldHeldTexture);
+                return;
+            }
             if (texturesFor.sprite) {
                 std::vector<float> quad;
                 appendUnitItemQuad(quad);
@@ -1143,8 +1233,15 @@ void PlayerEntityRenderer::renderFirstPersonHand(const Camera::Matrix4& projecti
     if (!program_ || !textures_) return;
     ensureGpuResources();
 
-    const bool hasOffHand = offHandItem != 0;
-    const std::vector<float> vertices = buildFirstPersonHandModel(0.0f, swingProgress, hasOffHand);
+    // Java HeldItemRenderer.renderFirstPersonItem: the first-person arm is
+    // only drawn for an EMPTY hand (renderArmHoldingItem) — a held item
+    // renders on its own, and an invisible player shows no arms at all.
+    const bool selfInvisible =
+        ::client::StatusEffects::has(effect::Id::INVISIBILITY);
+    const std::vector<float> vertices = buildFirstPersonHandModel(
+        0.0f, swingProgress,
+        !selfInvisible && mainHandItem == 0,
+        !selfInvisible && offHandItem == 0);
 
     program_->use();
     program_->setUniform("blockTexture", 0);
@@ -1183,13 +1280,31 @@ void PlayerEntityRenderer::renderFirstPersonHand(const Camera::Matrix4& projecti
 
     auto drawHeldItem = [&](int itemId, bool leftHand) {
         const HeldItemTextures texturesFor = heldItemTexturesFor(itemId);
-        if (texturesFor.top.empty() && texturesFor.side.empty()) return;
+        const bool builtinModel = isBuiltinModelItem(itemId);
+        if (!builtinModel && texturesFor.top.empty() && texturesFor.side.empty())
+            return;
+        item::Item* useItem = inventory::ItemRegistry::itemForId(itemId);
+        const int useHand = ::client::StatusEffects::useHand();
+        const int useTicksLeft = ::client::StatusEffects::useTicksLeft();
+        const int maxUse = useItem ? useItem->getMaxUseTime() : 0;
+        const bool inUse = useHand == (leftHand ? 1 : 0) &&
+                           useTicksLeft > 0 && useItem && maxUse > 0;
+        const util::UseAction useAction =
+            inUse ? useItem->getUseAction() : util::UseAction::NONE;
         // Position the item with the model JSON's display.firstperson_*
         // transform (ModelTransformation.applyGl: translate, XYZ-euler
         // rotate, scale; leftyFlip negates x translation and y/z rotation).
+        // heldItemDisplayTransform resolves the trident's builtin/entity
+        // trident_in_hand/trident_throwing models like Java's
+        // ItemRenderer.getHeldItemModel.
         const inventory::ItemDisplayTransform xf =
-            inventory::firstPersonDisplayTransform(itemId, leftHand);
-        Mat4 local;
+            inventory::heldItemDisplayTransform(itemId, leftHand, false, inUse);
+        // Java ItemRenderer.renderItem: ModelTransformation.applyGl
+        // (translate, XYZ-euler rotate, scale; leftHanded negates x
+        // translation and y/z rotation) then renderItemAndGlow's
+        // translate(-0.5,-0.5,-0.5) ahead of the baked [0,1] item
+        // geometry. A missing display transform is Transformation.IDENTITY.
+        Mat4 local = matTranslate(-0.5f, -0.5f, -0.5f);
         if (xf.valid) {
             float tx = xf.translation[0], ty = xf.translation[1], tz = xf.translation[2];
             float rx = xf.rotation[0], ry = xf.rotation[1], rz = xf.rotation[2];
@@ -1198,33 +1313,26 @@ void PlayerEntityRenderer::renderFirstPersonHand(const Camera::Matrix4& projecti
                 ry = -ry;
                 rz = -rz;
             }
-            local = matTranslate(tx / 16.0f, ty / 16.0f, tz / 16.0f);
+            Mat4 display = matTranslate(tx / 16.0f, ty / 16.0f, tz / 16.0f);
             const Mat4 rotation = matMultiply(
                 matMultiply(matRotateX(rx), matRotateY(ry)), matRotateZ(rz));
-            local = matMultiply(local, rotation);
-            local = matMultiply(local,
-                                matScale(xf.scale[0], xf.scale[1], xf.scale[2]));
-        } else {
-            // No display transform in the model chain: keep the previous
-            // hand-tuned placement for centered item geometry.
-            const float cx = leftHand ? 0.0625f : -0.0625f;
-            local = matTranslate(cx, 0.78f, -0.10f);
-            local = matMultiply(local, matRotateX(-35.0f));
+            display = matMultiply(display, rotation);
+            display = matMultiply(display,
+                                  matScale(xf.scale[0], xf.scale[1], xf.scale[2]));
+            local = matMultiply(display, local);
         }
-        // Java HeldItemRenderer.applyEatOrDrinkTransformation: while the
-        // server reports this hand "using" an eat-action item, the item
-        // lifts to the face with the signature tremble (the cos bob
-        // while use progress g < 0.8) and a quick raise via 1 - g^27.
-        Mat4 eatTransform{};
+        // Java HeldItemRenderer.renderFirstPersonItem use-action
+        // transforms. EAT/DRINK ops are outermost like Java's call order
+        // (applyEatOrDrinkTransformation before applyHandOffset); BOW and
+        // SPEAR ops sit between the hand matrix and the display transform
+        // (applyHandOffset before the use ops), matching Java's nesting.
+        Mat4 useTransform{};
+        bool useOpsInner = false;
         {
             constexpr float pi = 3.14159265358979323846f;
-            const int useHand = ::client::StatusEffects::useHand();
-            const int useTicksLeft = ::client::StatusEffects::useTicksLeft();
-            item::Item* useItem = inventory::ItemRegistry::itemForId(itemId);
-            const int maxUse = useItem ? useItem->getMaxUseTime() : 0;
-            if (useHand == (leftHand ? 1 : 0) && useTicksLeft > 0 &&
-                maxUse > 0 && useItem &&
-                useItem->getUseAction() == util::UseAction::EAT) {
+            if (inUse &&
+                (useAction == util::UseAction::EAT ||
+                 useAction == util::UseAction::DRINK)) {
                 const float f = static_cast<float>(useTicksLeft);
                 const float g = f / static_cast<float>(maxUse);
                 const float side = leftHand ? -1.0f : 1.0f;
@@ -1233,34 +1341,133 @@ void PlayerEntityRenderer::renderFirstPersonHand(const Camera::Matrix4& projecti
                     bobY = std::abs(std::cos(f / 4.0f * pi) * 0.1f);
                 }
                 const float h = 1.0f - std::pow(g, 27.0f);
-                eatTransform = matTranslate(0.0f, bobY, 0.0f);
-                eatTransform = matMultiply(eatTransform,
+                useTransform = matTranslate(0.0f, bobY, 0.0f);
+                useTransform = matMultiply(useTransform,
                     matTranslate(h * 0.6f * side, h * -0.5f, 0.0f));
-                eatTransform = matMultiply(eatTransform,
+                useTransform = matMultiply(useTransform,
                     matRotateY(side * h * 90.0f));
-                eatTransform = matMultiply(eatTransform,
+                useTransform = matMultiply(useTransform,
                     matRotateX(h * 10.0f));
-                eatTransform = matMultiply(eatTransform,
+                useTransform = matMultiply(useTransform,
                     matRotateZ(side * h * 30.0f));
+            } else if (inUse && useAction == util::UseAction::BOW) {
+                // Java BOW: aim pose + pull progress g = ease(n/20).
+                const float m = leftHand ? -1.0f : 1.0f;
+                const float n = static_cast<float>(maxUse) -
+                                static_cast<float>(useTicksLeft) - 1.0f;
+                useTransform = matTranslate(m * -0.2785682f, 0.18344387f,
+                                            0.15731531f);
+                useTransform = matMultiply(useTransform, matRotateX(-13.935f));
+                useTransform = matMultiply(useTransform, matRotateY(m * 35.3f));
+                useTransform = matMultiply(useTransform, matRotateZ(m * -9.785f));
+                float g = n / 20.0f;
+                g = (g * g + g * 2.0f) / 3.0f;
+                if (g > 1.0f) g = 1.0f;
+                if (g > 0.1f) {
+                    const float h = std::sin((n - 0.1f) * 1.3f);
+                    const float k = h * (g - 0.1f);
+                    useTransform = matMultiply(useTransform,
+                        matTranslate(0.0f, k * 0.004f, 0.0f));
+                }
+                useTransform = matMultiply(useTransform,
+                    matTranslate(0.0f, 0.0f, g * 0.04f));
+                useTransform = matMultiply(useTransform,
+                    matScale(1.0f, 1.0f, 1.0f + g * 0.2f));
+                useTransform = matMultiply(useTransform, matRotateY(-m * 45.0f));
+                useOpsInner = true;
+            } else if (inUse && useAction == util::UseAction::SPEAR) {
+                // Java SPEAR (trident charge): same aim pose, g = n/10.
+                const float m = leftHand ? -1.0f : 1.0f;
+                const float n = static_cast<float>(maxUse) -
+                                static_cast<float>(useTicksLeft) - 1.0f;
+                useTransform = matTranslate(m * -0.5f, 0.7f, 0.1f);
+                useTransform = matMultiply(useTransform, matRotateX(-55.0f));
+                useTransform = matMultiply(useTransform, matRotateY(m * 35.3f));
+                useTransform = matMultiply(useTransform, matRotateZ(m * -9.785f));
+                float g = n / 10.0f;
+                if (g > 1.0f) g = 1.0f;
+                if (g > 0.1f) {
+                    const float h = std::sin((n - 0.1f) * 1.3f);
+                    const float k = h * (g - 0.1f);
+                    useTransform = matMultiply(useTransform,
+                        matTranslate(0.0f, k * 0.004f, 0.0f));
+                }
+                useTransform = matMultiply(useTransform,
+                    matTranslate(0.0f, 0.0f, g * 0.2f));
+                useTransform = matMultiply(useTransform,
+                    matScale(1.0f, 1.0f, 1.0f + g * 0.2f));
+                useTransform = matMultiply(useTransform, matRotateY(-m * 45.0f));
+                useOpsInner = true;
             } else {
-                eatTransform = matTranslate(0.0f, 0.0f, 0.0f);
+                useTransform = matTranslate(0.0f, 0.0f, 0.0f);
             }
         }
-        const Mat4 armTotal = firstPersonArmTotalMatrix(
-            leftHand, 0.0f, swingProgress);
-        const Mat4 total = matMultiply(
-            matMultiply(eatTransform, armTotal), local);
+        // Java HeldItemRenderer.renderFirstPersonItem: the item is NOT
+        // parented to the arm bone — it lives in hand space. Idle applies
+        // the swing translate, applyHandOffset and method_3217 rotations;
+        // while a use action is active only applyHandOffset applies (the
+        // use ops above slot between it and the display transform, and
+        // EAT/DRINK ops stay outermost like Java's call order).
+        const float side = leftHand ? -1.0f : 1.0f;
+        const Mat4 handOffset =
+            matTranslate(side * 0.56f, -0.52f, -0.72f);
+        Mat4 handMatrix = handOffset;
+        if (!inUse) {
+            constexpr float pi = 3.14159265358979323846f;
+            const float f = swingProgress;
+            const float i = std::sqrt(f);
+            const float o = -0.4f * std::sin(i * pi);
+            const float n = 0.2f * std::sin(i * pi * 2.0f);
+            const float g = -0.2f * std::sin(f * pi);
+            const Mat4 swingTranslate = matTranslate(side * o, n, g);
+            // method_3217: the equip/swing rotation set.
+            const float g2 = std::sin(f * f * pi);
+            const float h2 = std::sin(i * pi);
+            Mat4 method3217 = matRotateY(side * (45.0f + g2 * -20.0f));
+            method3217 = matMultiply(method3217, matRotateZ(side * h2 * -20.0f));
+            method3217 = matMultiply(method3217, matRotateX(h2 * -80.0f));
+            method3217 = matMultiply(method3217, matRotateY(side * -45.0f));
+            handMatrix = matMultiply(swingTranslate,
+                                     matMultiply(handOffset, method3217));
+        }
+        const Mat4 total = useOpsInner
+            ? matMultiply(handMatrix, matMultiply(useTransform, local))
+            : matMultiply(matMultiply(useTransform, handMatrix), local);
+        if (isTridentItem(itemId)) {
+            // Java BuiltinModelItemRenderer: trident renders the
+            // TridentEntityModel cuboid, not the flat item sprite.
+            std::vector<float> trident;
+            appendTridentModelVertices(trident);
+            transformItemVertices(trident, 0, total);
+            drawVertices(trident, kTridentHeldTexture, false);
+            return;
+        }
+        if (isShieldItem(itemId)) {
+            // Java BuiltinModelItemRenderer: shield renders the
+            // ShieldEntityModel cuboids, not the flat item sprite.
+            std::vector<float> shield;
+            appendShieldModelVertices(shield);
+            transformItemVertices(shield, 0, total);
+            drawVertices(shield, kShieldHeldTexture, false);
+            return;
+        }
         if (texturesFor.sprite) {
-            std::vector<float> quad;
-            if (xf.valid) {
-                appendUnitItemQuad(quad);
-            } else {
-                appendItemQuad(quad, 0.22f);
+            // Java bow "pull"/"pulling" predicates swap the sprite for
+            // bow_pulling_0/1/2 as the draw progresses.
+            std::string spriteTexture = texturesFor.top;
+            if (useAction == util::UseAction::BOW && inUse) {
+                const float pull =
+                    static_cast<float>(maxUse - useTicksLeft) / 20.0f;
+                const int stage = pull >= 0.9f ? 2 : (pull >= 0.65f ? 1 : 0);
+                spriteTexture = "minecraft/textures/item/bow_pulling_" +
+                                std::to_string(stage) + ".png";
             }
+            std::vector<float> quad;
+            appendUnitItemQuad(quad);
             transformItemVertices(quad, 0, total);
             // Held items draw after the hand with depth testing off so the
             // fist never occludes them (Java renders item+arm as one pass).
-            drawVertices(quad, texturesFor.top.c_str(), false);
+            drawVertices(quad, spriteTexture.c_str(), false);
             return;
         }
         if (texturesFor.bed && !texturesFor.model.empty()) {
@@ -1273,11 +1480,7 @@ void PlayerEntityRenderer::renderFirstPersonHand(const Camera::Matrix4& projecti
         }
         std::vector<float> caps;
         std::vector<float> sides;
-        if (xf.valid) {
-            appendUnitItemCube(caps, sides);
-        } else {
-            appendItemCube(caps, sides, 0.16f);
-        }
+        appendUnitItemCube(caps, sides);
         transformItemVertices(caps, 0, total);
         transformItemVertices(sides, 0, total);
         drawVertices(sides, texturesFor.side.c_str(), false);
@@ -1285,7 +1488,7 @@ void PlayerEntityRenderer::renderFirstPersonHand(const Camera::Matrix4& projecti
     };
 
     if (mainHandItem != 0) drawHeldItem(mainHandItem, false);
-    if (hasOffHand) drawHeldItem(offHandItem, true);
+    if (offHandItem != 0) drawHeldItem(offHandItem, true);
 }
 
 void PlayerEntityRenderer::shutdown() {

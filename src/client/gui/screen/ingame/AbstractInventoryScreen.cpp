@@ -438,6 +438,10 @@ void AbstractInventoryScreen::drawItemIcon(const DrawContext& context, const inv
     } else if (!icon.sprite.empty() && context.image) {
         context.image(icon.sprite, x, y, size, size,
                       0, 0, 16, 16, 16, 16, 0xffffffffu);
+    } else if (context.builtinItem) {
+        // Java BuiltinModelItemRenderer: builtin/entity items (shield)
+        // draw their entity model cuboids, not a sprite.
+        context.builtinItem(stack.item, x, y, size);
     }
     // Java ItemStack.hasGlint: enchanted items get the scrolling
     // enchanted_item_glint overlay.

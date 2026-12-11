@@ -34,6 +34,8 @@
 #include "network/packet/ContainerSlotUpdateS2CPacket.h"
 #include "network/packet/EntityStatusS2CPacket.h"
 #include "network/packet/ExplosionS2CPacket.h"
+#include "network/packet/s2c/play/ParticleS2CPacket.h"
+#include "network/packet/s2c/play/WorldEventS2CPacket.h"
 #include "network/packet/GameStateChangeS2CPacket.h"
 #include "network/packet/PlayerInteractEntityC2SPacket.h"
 #include "network/packet/EntityDamageS2CPacket.h"
@@ -279,6 +281,19 @@ void initializePacketRegistry() {
     registry.registerPacket(NetworkState::PLAY, NetworkSide::CLIENTBOUND, 0x17,
         []() -> std::unique_ptr<Packet> {
             return std::make_unique<packet::s2c::play::CooldownUpdateS2CPacket>();
+        });
+
+    // Java WorldEventS2CPacket (0x22) — block-break crack particles,
+    // piston heads, and other one-shot world events.
+    registry.registerPacket(NetworkState::PLAY, NetworkSide::CLIENTBOUND, 0x22,
+        []() -> std::unique_ptr<Packet> {
+            return std::make_unique<packet::s2c::play::WorldEventS2CPacket>();
+        });
+
+    // Java ParticleS2CPacket (0x23) — all server-driven particles.
+    registry.registerPacket(NetworkState::PLAY, NetworkSide::CLIENTBOUND, 0x23,
+        []() -> std::unique_ptr<Packet> {
+            return std::make_unique<packet::s2c::play::ParticleS2CPacket>();
         });
 
     // PLAY state - SERVERBOUND

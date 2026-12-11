@@ -26,6 +26,7 @@
 #include "network/packet/PlayerInteractItemC2SPacket.h"
 #include "network/packet/UpdateHealthS2CPacket.h"
 #include "network/packet/PlayerKnockbackS2CPacket.h"
+#include "network/packet/EntityVelocityS2CPacket.h"
 #include "network/packet/DroppedItemSpawnS2CPacket.h"
 #include "network/packet/DimensionChangeS2CPacket.h"
 #include "network/packet/BossBarS2CPacket.h"
@@ -251,6 +252,147 @@ void IntegratedServer::stopUsingItem() {
     }
     sendEffectsUpdate();
 
+    // Java TridentItem.onStoppedUsing: releasing a charged trident
+    // throws it as a projectile; a riptide-charged trident instead
+    // launches the player (no projectile) when in water or rain.
+    const auto* tridentDef = inventory::ItemRegistry::byId(usedItem);
+    if (tridentDef && tridentDef->identifier == "minecraft:trident" &&
+        ticksLeft > 0) {
+        constexpr int kTridentMaxUse = 72000;
+        const int useTicks = kTridentMaxUse - ticksLeft;
+        if (useTicks < 10) return; // Java: i < 10
+        int riptide = 0;
+        float meleeBonus = 0.0f;
+        {
+            std::lock_guard<std::mutex> lock(inventoryMutex_);
+            const inventory::ItemStack held =
+                playerInventory_.getSlotByIndex(usedSlot);
+            if (held.isEmpty() || held.item != usedItem) return;
+            riptide = enchantment::getLevel(held, enchantment::RIPTIDE);
+            // Java TridentEntity.onEntityHit: 8.0 + attack-damage bonus
+            // vs the victim's group — sharpness applies to every group.
+            meleeBonus = enchantment::attackDamageBonus(
+                held, enchantment::MobGroup::kDefault);
+        }
+        double px = 0.0, py = 0.0, pz = 0.0;
+        float yaw = 0.0f, pitch = 0.0f;
+        bool creative = false, onGround = false;
+        {
+            std::lock_guard<std::mutex> lock(playerStateMutex_);
+            px = playerX_; py = playerY_; pz = playerZ_;
+            yaw = playerYaw_; pitch = playerPitch_;
+            creative = networkHandler_ && networkHandler_->gameModeId() == 1;
+            onGround = playerOnGround_;
+        }
+        // Java isTouchingWaterOrRain: water at feet/waist, or rain.
+        bool waterOrRain = weatherRaining_;
+        if (!waterOrRain && serverWorld_) {
+            const auto wet = [&](double wy) {
+                std::uint16_t id = 0;
+                if (!serverWorld_->getBlockIfLoaded(
+                        static_cast<int>(std::floor(px)),
+                        static_cast<int>(std::floor(wy)),
+                        static_cast<int>(std::floor(pz)), id))
+                    return false;
+                const auto& name = block::Blocks::fromRawId(id).name;
+                return name.find("water") != std::string::npos ||
+                       name.find("bubble_column") != std::string::npos;
+            };
+            waterOrRain = wet(py) || wet(py + 0.9);
+        }
+        if (riptide > 0 && !waterOrRain) return;
+        // Java stack.damage(1, player): the trident loses durability
+        // (survival only — creative stacks don't degrade, like the bow).
+        {
+            std::lock_guard<std::mutex> lock(inventoryMutex_);
+            auto held = playerInventory_.getSlotByIndex(usedSlot);
+            if (!held.isEmpty() && held.item == usedItem && !creative) {
+                const int maxD = inventory::itemMaxDamage(held.item);
+                if (maxD > 0) {
+                    ++held.damage;
+                    if (held.damage >= maxD) held = inventory::ItemStack();
+                    playerInventory_.setSlotByIndex(usedSlot, held);
+                }
+            }
+        }
+        sendInventorySync();
+
+        constexpr double kPi = 3.14159265358979323846;
+        const double yawR = static_cast<double>(yaw) * kPi / 180.0;
+        const double pitchR = static_cast<double>(pitch) * kPi / 180.0;
+        const double dx = -std::sin(yawR) * std::cos(pitchR);
+        const double dy = -std::sin(pitchR);
+        const double dz = std::cos(yawR) * std::cos(pitchR);
+
+        if (riptide == 0) {
+            // TridentEntity: ProjectileEntity.setProperties with speed
+            // 2.5 + riptide*0.5 (= 2.5 here) — same gaussian spread as
+            // the arrow path.
+            static thread_local std::mt19937 rng(std::random_device{}());
+            std::normal_distribution<double> gauss(0.0, 0.0075);
+            PendingProjectile shot;
+            shot.typeId = ::entity::EntityTypes::idForIdentifier(
+                "minecraft:trident");
+            if (shot.typeId < 0) return;
+            shot.x = px; shot.y = py + 1.52; shot.z = pz;
+            const double speed = 2.5;
+            shot.vx = (dx + gauss(rng)) * speed;
+            shot.vy = (dy + gauss(rng)) * speed;
+            shot.vz = (dz + gauss(rng)) * speed;
+            // TridentEntity.onEntityHit: 8.0 + group attack bonus.
+            shot.damage = 8.0f + meleeBonus;
+            shot.dimension = playerDimension_;
+            // Java TridentEntity owner = the throwing player (id 1) —
+            // ArrowEntity grants the owner 5 ticks of hit immunity.
+            shot.ownerId = 1;
+            {
+                std::lock_guard<std::mutex> alock(animalsMutex_);
+                pendingProjectiles_.push_back(shot);
+            }
+            // Java lets the TridentEntity carry the stack (pickup /
+            // loyalty return); ours despawns on impact, so survival
+            // consumes one trident like the thrown item.
+            if (!creative) {
+                std::lock_guard<std::mutex> lock(inventoryMutex_);
+                auto held = playerInventory_.getSlotByIndex(usedSlot);
+                if (!held.isEmpty() && held.item == usedItem) {
+                    if (held.count > 1) --held.count;
+                    else held = inventory::ItemStack();
+                    playerInventory_.setSlotByIndex(usedSlot, held);
+                    sendInventorySync();
+                }
+            }
+        } else {
+            // Java riptide branch: player.addVelocity(lookdir *
+            // 3*(1+j)/4); a grounded player also hops up 1.2 blocks.
+            const double m = std::sqrt(dx * dx + dy * dy + dz * dz);
+            double vx = 0.0, vy = 0.0, vz = 0.0;
+            if (m > 0.0) {
+                const double n = 3.0 * (1.0 + riptide) / 4.0;
+                vx = dx / m * n; vy = dy / m * n; vz = dz / m * n;
+            }
+            // Java move(SELF, 0, 1.2, 0) is an instant hop — approximate
+            // with an upward velocity pop since the client owns motion.
+            if (onGround) vy += 0.4;
+            if (networkHandler_) {
+                auto packet = std::make_shared<
+                    ::network::packet::s2c::play::EntityVelocityS2CPacket>();
+                packet->entityId = 1; // Java player entity id
+                packet->velocityX = vx;
+                packet->velocityY = vy;
+                packet->velocityZ = vz;
+                packet->additive = true;
+                std::lock_guard<std::mutex> sendLock(networkSendMutex_);
+                networkHandler_->sendPacket(packet);
+            }
+            // Java method_6018(20): 20-tick item cooldown.
+            setItemCooldown(usedItem,
+                std::chrono::steady_clock::now() +
+                    std::chrono::milliseconds(1000));
+        }
+        return;
+    }
+
     // Java BowItem.onStoppedUsing: releasing the use button fires the
     // arrow — pull progress comes from the held-tick count.
     const auto* bowDef =
@@ -379,7 +521,9 @@ void IntegratedServer::stopUsingItem() {
         }
     }
     shot.dimension = playerDimension_;
-    shot.ownerId = -1;
+    // Java ArrowEntity owner = the shooting player (id 1) — grants the
+    // owner 5 ticks of hit immunity and kill credit.
+    shot.ownerId = 1;
     {
         std::lock_guard<std::mutex> alock(animalsMutex_);
         pendingProjectiles_.push_back(shot);
@@ -687,7 +831,52 @@ bool IntegratedServer::tryUseTotemOfUndying() {
     return true;
 }
 
+bool IntegratedServer::isBlockingPlayerHitLocked(double attackerX,
+                                                 double attackerZ) {
+    // Java LivingEntity.method_6061: only a held BLOCK-use item counts.
+    if (usingItemId_ <= 0 || usingItemTicksLeft_ <= 0) return false;
+    const item::Item* held =
+        inventory::ItemRegistry::itemForId(usingItemId_);
+    if (!held || held->getUseAction() != util::UseAction::BLOCK)
+        return false;
+    // Java method_6039: the use must have run >= 5 ticks (block delay).
+    if (held->getMaxUseTime() - usingItemTicksLeft_ < 5) return false;
+    const double toX = attackerX - playerX_;
+    const double toZ = attackerZ - playerZ_;
+    const double len = std::sqrt(toX * toX + toZ * toZ);
+    if (len < 1.0e-4) return true; // point-blank: treat as frontal
+    // Player look vector on XZ uses (-sin(yaw), cos(yaw)); a frontal hit
+    // means the attacker sits in the direction the player faces.
+    const double yawRad = static_cast<double>(playerYaw_) * M_PI / 180.0;
+    const double dot =
+        (toX / len) * (-std::sin(yawRad)) +
+        (toZ / len) * std::cos(yawRad);
+    return dot > 0.0;
+}
 
+void IntegratedServer::damageBlockingShieldLocked(float amount) {
+    // Java PlayerEntity.damageShield: only hits >= 3 damage wear it.
+    if (amount < 3.0f) return;
+    static const int shieldId = [] {
+        const auto* def =
+            inventory::ItemRegistry::byIdentifier("minecraft:shield");
+        return def ? def->id : -1;
+    }();
+    if (shieldId < 0 || usingItemId_ != shieldId) return;
+    if (networkHandler_ && networkHandler_->gameModeId() == 1) return;
+    const int durabilityLoss = 1 + static_cast<int>(std::floor(amount));
+    {
+        std::lock_guard<std::mutex> lock(inventoryMutex_);
+        auto held = playerInventory_.getSlotByIndex(usingItemSlot_);
+        if (held.isEmpty() || held.item != shieldId) return;
+        const int maxD = inventory::itemMaxDamage(held.item);
+        if (maxD <= 0) return;
+        held.damage += durabilityLoss;
+        if (held.damage >= maxD) held = inventory::ItemStack{};
+        playerInventory_.setSlotByIndex(usingItemSlot_, held);
+    }
+    sendInventorySyncLocked();
+}
 
 void IntegratedServer::tickStatusEffects() {
     bool changed = false;
