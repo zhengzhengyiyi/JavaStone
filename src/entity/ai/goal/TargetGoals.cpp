@@ -106,8 +106,9 @@ void FollowTargetGoal::tick() {
     if (distSq > MAX_CHASE_DIST_SQ) return;
     const double dist = std::sqrt(distSq);
     if (dist > 0.05) {
-        mob_.setSteerVelocity(dx / dist * speed_ * SPEED_SCALE, 0.0,
-                              dz / dist * speed_ * SPEED_SCALE);
+        const double steer = mob_.goalSteerSpeed(speed_, SPEED_SCALE);
+        mob_.setSteerVelocity(dx / dist * steer, 0.0,
+                              dz / dist * steer);
         const float yaw =
             static_cast<float>(std::atan2(-dx, dz) * 180.0 / M_PI);
         mob_.setRotation(turnTowards(mob_.getYaw(), yaw, 30.0f),
@@ -156,8 +157,9 @@ void RevengeGoal::tick() {
     mob_.setRotation(turnTowards(mob_.getYaw(), yaw, 30.0f),
                      mob_.getPitch());
     if (dist > reach_) {
-        mob_.setSteerVelocity(dx / dist * speed_ * SPEED_SCALE, 0.0,
-                              dz / dist * speed_ * SPEED_SCALE);
+        const double steer = mob_.goalSteerSpeed(speed_, SPEED_SCALE);
+        mob_.setSteerVelocity(dx / dist * steer, 0.0,
+                              dz / dist * steer);
     } else {
         mob_.setSteerVelocity(0.0, 0.0);
         if (context_->hurtPlayer && attackCooldown_ <= 0.0) {

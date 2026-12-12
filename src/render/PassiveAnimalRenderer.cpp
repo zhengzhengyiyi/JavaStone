@@ -535,6 +535,22 @@ void PassiveAnimalRenderer::render(const std::array<float, 16>& viewProjection,
                    type->identifier == "minecraft:pillager") {
             heldWeapons.push_back({animal.get(),
                 "minecraft/textures/item/crossbow_standby.png"});
+        } else if (!animal->isDead() &&
+                   type->identifier == "minecraft:piglin") {
+            heldWeapons.push_back({animal.get(),
+                animal->isPiglinAdmiring()
+                    ? "minecraft/textures/item/gold_ingot.png"
+                    : animal->piglinWeaponVariant() == "crossbow"
+                    ? "minecraft/textures/item/crossbow_standby.png"
+                    : "minecraft/textures/item/golden_sword.png"});
+        } else if (!animal->isDead() &&
+                   type->identifier == "minecraft:piglin_brute") {
+            heldWeapons.push_back({animal.get(),
+                "minecraft/textures/item/golden_axe.png"});
+        } else if (!animal->isDead() &&
+                   type->identifier == "minecraft:mooshroom") {
+            heldWeapons.push_back({animal.get(),
+                "minecraft:textures/item/golden_sword.png"});
         }
     }
     for (const auto& animal : animals) {
@@ -546,8 +562,16 @@ void PassiveAnimalRenderer::render(const std::array<float, 16>& viewProjection,
             type->identifier == "minecraft:dragon_fireball" ||
             type->identifier == "minecraft:arrow" ||
             type->identifier == "minecraft:trident") continue;
-        const std::string_view modelId = type->model.empty()
+        const std::string_view registeredModelId = type->model.empty()
             ? std::string_view(type->identifier) : std::string_view(type->model);
+        const std::string_view modelId =
+            type->identifier == "minecraft:piglin" &&
+                    animal->isPiglinAdmiring()
+                ? std::string_view("minecraft:piglin_admiring")
+                                : type->identifier == "minecraft:piglin" &&
+                                            animal->isPiglinCelebrating()
+                                        ? std::string_view("minecraft:piglin_celebrating")
+                : registeredModelId;
         const EntityModel* model = EntityModels::forModelId(modelId);
         // Villager skins (Java VillagerClothingFeatureRenderer): the
         // variant is "type/profession/level" — villager.png + type
@@ -1188,7 +1212,7 @@ void PassiveAnimalRenderer::renderFireball(
     const double nlen = std::sqrt(nx * nx + ny * ny + nz * nz);
     if (nlen < 1.0e-6) return;
     nx /= nlen; ny /= nlen; nz /= nlen;
-    // right = normalize(cross(normal, worldUp)) = normalize((-nz, 0, nx))
+       // right = normalize(cross(normal, worldUp)) = normalize((-nz, 0, nx))
     double rx = -nz, ry = 0.0, rz = nx;
     const double rlen = std::sqrt(rx * rx + ry * ry + rz * rz);
     if (rlen < 1.0e-4) return;
@@ -1355,17 +1379,24 @@ void PassiveAnimalRenderer::renderHeldWeapons(
         // entity-right = forward x up = (-cos yaw, 0, -sin yaw).
         const double rx = -cy, rz = -sy;
         const double fx = -sy, fz = cy;
-        // Right hand: ~0.30 out, chest height, slightly ahead of the
-        // body plane so the sprite clears the torso.
-        const double hx = mob->getX() + rx * 0.30 + fx * 0.12;
-        const double hy = mob->getY() + 1.02;
-        const double hz = mob->getZ() + rz * 0.30 + fz * 0.12;
-        constexpr double half = 0.28;
+        const bool heldGold =
+            std::string_view(texture).find("gold_ingot.png") !=
+                std::string_view::npos;
+        const double handSide = heldGold ? -1.0 : 1.0;
+        const double handX = rx * handSide, handZ = rz * handSide;
+        // Weapons sit in the right hand at chest height. Admired gold is
+        // held in the offhand just ahead of the lowered face so the head
+        // cuboids cannot depth-occlude the icon.
+        const double forwardOffset = heldGold ? 0.42 : 0.12;
+        const double hx = mob->getX() + handX * 0.30 + fx * forwardOffset;
+        const double hy = mob->getY() + (heldGold ? 1.52 : 1.02);
+        const double hz = mob->getZ() + handZ * 0.30 + fz * forwardOffset;
+        const double half = heldGold ? 0.12 : 0.28;
         const double p[4][3] = {
-            {hx - rx * half, hy + half, hz - rz * half},
-            {hx + rx * half, hy + half, hz + rz * half},
-            {hx + rx * half, hy - half, hz + rz * half},
-            {hx - rx * half, hy - half, hz - rz * half},
+            {hx - handX * half, hy + half, hz - handZ * half},
+            {hx + handX * half, hy + half, hz + handZ * half},
+            {hx + handX * half, hy - half, hz + handZ * half},
+            {hx - handX * half, hy - half, hz - handZ * half},
         };
         const float uvs[4][2] = {
             {0.0f, 0.0f}, {1.0f, 0.0f}, {1.0f, 1.0f}, {0.0f, 1.0f}};

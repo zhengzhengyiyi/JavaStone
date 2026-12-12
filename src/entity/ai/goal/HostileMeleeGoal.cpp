@@ -116,7 +116,8 @@ void HostileMeleeGoal::tick() {
     }
 
     const double inv = distXZ > 1.0e-3 ? 1.0 / distXZ : 0.0;
-    mob_.setSteerVelocity(dx * inv * speed_, dz * inv * speed_);
+    const double steer = mob_.goalSteerSpeed(speed_, 1.0);
+    mob_.setSteerVelocity(dx * inv * steer, dz * inv * steer);
     // Step up 1-block ledges like Java's pathfinding-free mobs do.
     if (dy > 1.0 && mob_.isOnGround()) mob_.requestJump();
 }

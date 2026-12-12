@@ -26,6 +26,7 @@
 #include "network/packet/PlayerInteractItemC2SPacket.h"
 #include "network/packet/UpdateHealthS2CPacket.h"
 #include "network/packet/DroppedItemSpawnS2CPacket.h"
+#include "network/packet/EntityVelocityS2CPacket.h"
 #include "network/packet/DimensionChangeS2CPacket.h"
 #include "network/packet/BossBarS2CPacket.h"
 #include "network/packet/OpenChestS2CPacket.h"
@@ -77,7 +78,9 @@ using namespace ::network::packet::s2c::play;
 
 namespace server {
 
-void IntegratedServer::dropItemStack(int itemId, int count, double x, double y, double z) {
+void IntegratedServer::dropItemStack(
+    int itemId, int count, double x, double y, double z,
+    std::optional<std::array<double, 3>> initialVelocity) {
     if (!networkHandler_ || itemId <= 0 || count <= 0) return;
     const auto* def = inventory::ItemRegistry::byId(itemId);
     if (!def) return;
@@ -90,37 +93,44 @@ void IntegratedServer::dropItemStack(int itemId, int count, double x, double y, 
     std::vector<entity::ItemEntity*> mergedInto;
     {
         std::lock_guard<std::mutex> lock(droppedItemsMutex_);
-        // Java merge-on-spawn (ItemEntity.merge / Explosion's stack
-        // combining): same-item stacks whose positions are close enough
-        // to overlap combine immediately. Keeps a bed/TNT blast from
-        // flooding the client with hundreds of single-item entities.
-        for (auto& entry : droppedItems_) {
-            if (remaining <= 0) break;
-            if (entry.dimension != playerDimension_) continue;
-            entity::ItemEntity& other = *entry.item;
-            if (other.getItemId() != itemId || other.isEnderEye() ||
-                other.isThrownProjectile() || other.getItemAge() >= 6000 ||
-                other.getCount() >= def->maxCount) continue;
-            const double dx = other.getX() - x;
-            const double dy = other.getY() - y;
-            const double dz = other.getZ() - z;
-            if (dx * dx + dy * dy + dz * dz > 1.0) continue;
-            const int moved =
-                std::min(def->maxCount - other.getCount(), remaining);
-            other.setCount(other.getCount() + moved);
-            remaining -= moved;
-            if (std::find(mergedInto.begin(), mergedInto.end(), &other) ==
-                mergedInto.end())
-                mergedInto.push_back(&other);
+        if (!initialVelocity) {
+            // Merge stationary loot stacks on spawn; aimed player throws
+            // must get their own entity so their launch velocity is kept.
+            for (auto& entry : droppedItems_) {
+                if (remaining <= 0) break;
+                if (entry.dimension != playerDimension_) continue;
+                entity::ItemEntity& other = *entry.item;
+                if (other.getItemId() != itemId || other.isEnderEye() ||
+                    other.isThrownProjectile() || other.getItemAge() >= 6000 ||
+                    other.getCount() >= def->maxCount) continue;
+                const double dx = other.getX() - x;
+                const double dy = other.getY() - y;
+                const double dz = other.getZ() - z;
+                if (dx * dx + dy * dy + dz * dz > 1.0) continue;
+                const int moved =
+                    std::min(def->maxCount - other.getCount(), remaining);
+                other.setCount(other.getCount() + moved);
+                remaining -= moved;
+                if (std::find(mergedInto.begin(), mergedInto.end(), &other) ==
+                    mergedInto.end())
+                    mergedInto.push_back(&other);
+            }
         }
         if (remaining > 0) {
             auto item = std::make_shared<entity::ItemEntity>(
                 nextDroppedItemId_++, itemId, remaining,
-                x + jitter(rng), y, z + jitter(rng));
-            item->setVelocity(toss(rng), 0.2, toss(rng));
+                initialVelocity ? x : x + jitter(rng), y,
+                initialVelocity ? z : z + jitter(rng));
+            if (initialVelocity) {
+                item->setVelocity((*initialVelocity)[0],
+                                  (*initialVelocity)[1],
+                                  (*initialVelocity)[2]);
+            } else {
+                item->setVelocity(toss(rng), 0.2, toss(rng));
+            }
             // Java ItemEntity.spawn: fresh drops can't be picked up for
-            // 10 ticks.
-            item->setPickupDelay(10);
+            // 10 ticks; player-thrown items use Java's 40-tick delay.
+            item->setPickupDelay(initialVelocity ? 40 : 10);
             droppedItems_.push_back({item, playerDimension_});
             spawned = std::move(item);
         }
@@ -145,6 +155,14 @@ void IntegratedServer::dropItemStack(int itemId, int count, double x, double y, 
     if (packets.empty()) return;
     std::lock_guard<std::mutex> sendLock(networkSendMutex_);
     for (const auto& packet : packets) networkHandler_->sendPacket(packet);
+    if (spawned && initialVelocity) {
+        auto velocityPacket = std::make_shared<EntityVelocityS2CPacket>();
+        velocityPacket->entityId = spawned->getId();
+        velocityPacket->velocityX = (*initialVelocity)[0];
+        velocityPacket->velocityY = (*initialVelocity)[1];
+        velocityPacket->velocityZ = (*initialVelocity)[2];
+        networkHandler_->sendPacket(velocityPacket);
+    }
 }
 
 

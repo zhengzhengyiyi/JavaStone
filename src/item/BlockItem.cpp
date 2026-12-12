@@ -132,8 +132,16 @@ ActionResult BlockItem::useOnBlock(ItemUsageContext& context) {
         return ActionResult::SUCCESS;
     }
 
-    std::uint16_t blockId =
-        static_cast<std::uint16_t>(block::Blocks::getId(*def->block));
+    std::uint16_t blockId;
+    if (*def->block == "minecraft:respawn_anchor") {
+        // Java RespawnAnchorBlock is placed at charge=0. The generic
+        // getId(path) fallback would otherwise reuse a charged runtime
+        // variant and make creative placements appear already full.
+        blockId = static_cast<std::uint16_t>(
+            block::Blocks::stateId(*def->block, {{"charges", "0"}}));
+    } else {
+        blockId = static_cast<std::uint16_t>(block::Blocks::getId(*def->block));
+    }
     // Java GrassPathBlock/FarmlandBlock.getPlacementState: the path can't
     // exist under a solid block, so dirt is placed instead.
     if (*def->block == "minecraft:grass_path" ||

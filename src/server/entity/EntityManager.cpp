@@ -668,12 +668,9 @@ void IntegratedServer::advanceAnimalsToNow() {
                     }
                 }
             }
-            pendingEntityDespawns_.push_back(animal->first);
-            // Java remove(): the corpse vanishes the moment it dies —
-            // send the despawn now rather than waiting for the next
-            // broadcastAnimalPositions flush, so kills without a damage
-            // packet (fire/poison DoT, golem kills) don't leave an
-            // animated corpse on the client.
+            // Java remove(): the corpse vanishes the moment it dies.
+            // Do not also enqueue this ID; the despawn packet below is
+            // already sent immediately, preventing duplicate despawn glitches.
             if (networkHandler_) {
                 auto despawn = std::make_shared<
                     ::network::packet::s2c::play::EntityDespawnS2CPacket>();
@@ -785,6 +782,16 @@ void IntegratedServer::advanceAnimalsToNow() {
         const auto* def = inventory::ItemRegistry::byId(helmet.item);
         return def && def->identifier.find("carved_pumpkin") != std::string::npos;
     };
+    animalContext.playerWearingGoldArmor = [this]() -> bool {
+        std::lock_guard<std::mutex> lock(inventoryMutex_);
+        for (const auto& stack : playerInventory_.armor) {
+            if (stack.isEmpty()) continue;
+            const auto* def = inventory::ItemRegistry::byId(stack.item);
+            if (def && def->identifier.rfind("minecraft:golden_", 0) == 0)
+                return true;
+        }
+        return false;
+    };
     // Java TemptGoal food check: the nearest player's main/off-hand item
     // identifiers. Empty strings = empty hands.
     animalContext.playerHeldItems =
@@ -799,6 +806,149 @@ void IntegratedServer::advanceAnimalsToNow() {
         return std::array<std::string, 2>{
             identOf(playerInventory_.getMainHandStack()),
             identOf(playerInventory_.offHand[0])};
+    };
+    animalContext.nearestPiglinGold = [this](::world::Dimension dimension,
+                                              double x, double y, double z,
+                                              double range)
+        -> std::optional<entity::ai::AiContext::PiglinItemTarget> {
+        const auto* gold =
+            inventory::ItemRegistry::byIdentifier("minecraft:gold_ingot");
+        if (!gold) return std::nullopt;
+        const double rangeSq = range * range;
+        double nearestSq = rangeSq;
+        std::optional<entity::ai::AiContext::PiglinItemTarget> target;
+        std::lock_guard<std::mutex> lock(droppedItemsMutex_);
+        for (const auto& entry : droppedItems_) {
+            if (!entry.item || entry.dimension != dimension ||
+                entry.item->getItemId() != gold->id ||
+                entry.item->getCount() <= 0 ||
+                entry.item->getPickupDelay() > 0 ||
+                entry.item->isThrownProjectile()) continue;
+            const double dx = entry.item->getX() - x;
+            const double dy = entry.item->getY() - y;
+            const double dz = entry.item->getZ() - z;
+            const double distanceSq = dx * dx + dy * dy + dz * dz;
+            if (distanceSq >= nearestSq) continue;
+            nearestSq = distanceSq;
+            target = entity::ai::AiContext::PiglinItemTarget{
+                entry.item->getId(), entry.item->getX(), entry.item->getY(),
+                entry.item->getZ()};
+        }
+        return target;
+    };
+    animalContext.pickupPiglinGold = [this](::world::Dimension dimension,
+                                             int itemEntityId) {
+        const auto* gold =
+            inventory::ItemRegistry::byIdentifier("minecraft:gold_ingot");
+        if (!gold) return false;
+        std::lock_guard<std::mutex> lock(droppedItemsMutex_);
+        for (auto& entry : droppedItems_) {
+            if (!entry.item || entry.dimension != dimension ||
+                entry.item->getId() != itemEntityId ||
+                entry.item->getItemId() != gold->id ||
+                entry.item->getCount() <= 0 ||
+                entry.item->getPickupDelay() > 0) continue;
+            entry.item->setCount(entry.item->getCount() - 1);
+            return true;
+        }
+        return false;
+    };
+    const auto nearestPiglinMob = [this](
+            ::world::Dimension dimension, double x, double y, double z,
+            double range, const std::string& identifier)
+        -> std::optional<entity::ai::AiContext::PiglinMobTarget> {
+        const double rangeSq = range * range;
+        double nearestSq = rangeSq;
+        std::optional<entity::ai::AiContext::PiglinMobTarget> target;
+        for (const auto& [id, animal] : animals_) {
+            if (!animal || animal->isDead() ||
+                animal->getDimension() != dimension) continue;
+            const auto* type = animal->getType();
+            if (!type || type->identifier != identifier) continue;
+            const double dx = animal->getX() - x;
+            const double dy = animal->getY() - y;
+            const double dz = animal->getZ() - z;
+            const double distanceSq = dx * dx + dy * dy + dz * dz;
+            if (distanceSq >= nearestSq) continue;
+            nearestSq = distanceSq;
+            target = entity::ai::AiContext::PiglinMobTarget{
+                id, Math::Vec3d(animal->getX(), animal->getY(),
+                                animal->getZ()), animal->getHealth()};
+        }
+        return target;
+    };
+    animalContext.nearestZombifiedPiglin =
+        [nearestPiglinMob](::world::Dimension dimension, double x,
+                           double y, double z, double range) {
+            auto target = nearestPiglinMob(dimension, x, y, z, range,
+                                            "minecraft:zombie_pigman");
+            if (!target)
+                target = nearestPiglinMob(dimension, x, y, z, range,
+                                           "minecraft:zombified_piglin");
+            return target;
+        };
+    animalContext.nearestPiglinHoglin =
+        [nearestPiglinMob](::world::Dimension dimension, double x,
+                           double y, double z, double range) {
+            return nearestPiglinMob(dimension, x, y, z, range,
+                                    "minecraft:hoglin");
+        };
+    animalContext.nearestPiglinRepellent = [this](
+            double x, double y, double z, double range)
+        -> std::optional<Math::Vec3d> {
+        if (!serverWorld_) return std::nullopt;
+        const int centerX = static_cast<int>(std::floor(x));
+        const int centerY = static_cast<int>(std::floor(y));
+        const int centerZ = static_cast<int>(std::floor(z));
+        const int horizontalRange = static_cast<int>(std::ceil(range));
+        const double rangeSq = range * range;
+        double nearestSq = rangeSq;
+        std::optional<Math::Vec3d> target;
+        for (int by = centerY - 1; by <= centerY + 2; ++by) {
+            for (int bz = centerZ - horizontalRange;
+                 bz <= centerZ + horizontalRange; ++bz) {
+                for (int bx = centerX - horizontalRange;
+                     bx <= centerX + horizontalRange; ++bx) {
+                    const double dx = bx + 0.5 - x;
+                    const double dz = bz + 0.5 - z;
+                    if (dx * dx + dz * dz > rangeSq) continue;
+                    std::uint16_t blockId = 0;
+                    if (!serverWorld_->getBlockIfLoaded(bx, by, bz, blockId))
+                        continue;
+                    const std::string& name =
+                        block::Blocks::fromRawId(blockId).name;
+                    if (name != "minecraft:soul_fire" &&
+                        name != "minecraft:soul_torch" &&
+                        name != "minecraft:soul_wall_torch" &&
+                        name != "minecraft:soul_lantern" &&
+                        name != "minecraft:soul_campfire") continue;
+                    const double dy = by + 0.5 - y;
+                    const double distanceSq = dx * dx + dy * dy + dz * dz;
+                    if (distanceSq >= nearestSq) continue;
+                    nearestSq = distanceSq;
+                    target = Math::Vec3d(bx + 0.5, by + 0.5, bz + 0.5);
+                }
+            }
+        }
+        return target;
+    };
+    animalContext.completePiglinBarter = [this](
+            int entityId, ::world::Dimension, double x, double y, double z) {
+        piglinInteractCooldown_.erase(entityId);
+        for (const auto& drop :
+             ::world::LootTables::roll("gameplay/piglin_bartering")) {
+            dropItemStack(drop.itemId, drop.count, x, y + 0.5, z);
+        }
+    };
+    animalContext.syncEntityVariant = [this](
+            int entityId, const std::string& variant) {
+        if (!networkHandler_) return;
+        auto packet = std::make_shared<
+            ::network::packet::s2c::play::EntityVariantS2CPacket>();
+        packet->entityId = entityId;
+        packet->variant = variant;
+        std::lock_guard<std::mutex> sendLock(networkSendMutex_);
+        networkHandler_->sendPacket(packet);
     };
     // Java ProjectileEntity.onEntityHit -> damageEntity: arrows and
     // fireballs strike animals (and the dragon, via its phase brain).
@@ -1832,8 +1982,7 @@ void IntegratedServer::trySpawnOverworldHostiles() {
             animal = ::entity::EntityTypes::createEntity(
                 typeId, entityId, spawnX, spawnY, spawnZ);
             animal->setDimension(::world::Dimension::Overworld);
-            animal->setPosition(spawnX, spawnY, spawnZ,
-                                static_cast<float>(yawDist(rng)), 0.0f);
+            animal->setPosition(spawnX, spawnY, spawnZ, 0.0f, 0.0f);
             if (mobSize > 0) {
                 animal->setMobSize(mobSize);
                 animal->setVariant(std::to_string(mobSize));
@@ -2023,6 +2172,7 @@ void IntegratedServer::spawnStructureEntity(
         animal->setDimension(
             static_cast<::world::Dimension>(spawn.dimension));
         animal->setPosition(spawn.x, spawn.y, spawn.z, 0.0f, 0.0f);
+        if (!spawn.variant.empty()) animal->setVariant(spawn.variant);
         if (auto* frame =
                 dynamic_cast<entity::ItemFrameEntity*>(animal.get())) {
             // setFacing recomputes the entity position from the
@@ -2050,6 +2200,13 @@ void IntegratedServer::spawnStructureEntity(
     {
         std::lock_guard<std::mutex> sendLock(networkSendMutex_);
         networkHandler_->sendPacket(packet);
+        if (!spawn.variant.empty()) {
+            auto variant = std::make_shared<
+                ::network::packet::s2c::play::EntityVariantS2CPacket>();
+            variant->entityId = entityId;
+            variant->variant = spawn.variant;
+            networkHandler_->sendPacket(variant);
+        }
         // Java sends the frame's ITEM_STACK/ROTATION tracked data with
         // the spawn; our equivalent is the frame update packet.
         if (!spawn.item.empty()) {

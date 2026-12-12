@@ -28,6 +28,7 @@
 #include "entity/ai/goal/VillageGoals.h"
 #include "entity/ai/AiContext.h"
 #include "world/structure/StructureFeature.h"
+#include "world/gen/NetherBiomeRegistry.h"
 #include "world/gen/BiomeRegistry.h"
 
 #include <algorithm>
@@ -245,7 +246,8 @@ std::vector<PassiveAnimalSpawn> generatePassiveAnimalSpawns(
 
 std::vector<PassiveAnimalSpawn> generateNetherMobSpawns(
     std::int64_t worldSeed, int chunkX, int chunkZ,
-    const std::vector<std::uint16_t>& chunkBlocks) {
+    const std::vector<std::uint16_t>& chunkBlocks,
+    const std::vector<std::uint8_t>* chunkBiomes) {
     constexpr std::size_t expectedSize = 16u * 16u * 256u;
     if (chunkBlocks.size() != expectedSize) return {};
 
@@ -255,11 +257,24 @@ std::vector<PassiveAnimalSpawn> generateNetherMobSpawns(
         static_cast<std::uint32_t>(chunkZ * 0x85ebca6bu);
     std::mt19937 random(seed);
 
+    auto biomeIdAt = [&](int localX, int localZ) -> std::uint8_t {
+        if (!chunkBiomes || chunkBiomes->size() != 16 * 16)
+            return static_cast<std::uint8_t>(world::gen::NetherBiomeId::NetherWastes);
+        return (*chunkBiomes)[static_cast<std::size_t>(localZ) * 16 + localX];
+    };
+
     // Java NetherBiome MONSTER entries weighted zombie pigman 100 / ghast
-    // 50 — pick proportionally from the registry's NetherMonster group.
+    // 50 / piglin 15 in Nether Wastes — sample those weights on valid
+    // netherrack surfaces (the local Nether biome registry uses one Nether
+    // biome id rather than Java's separate Nether Wastes/Crimson Forest ids).
     const auto pigmanId = EntityTypes::registry().getId("minecraft:zombie_pigman");
     const auto ghastId = EntityTypes::registry().getId("minecraft:ghast");
-    if (pigmanId < 0 || ghastId < 0) return {};
+    const auto piglinId = EntityTypes::registry().getId("minecraft:piglin");
+    const auto hoglinId = EntityTypes::registry().getId("minecraft:hoglin");
+    const auto skeletonId = EntityTypes::registry().getId("minecraft:skeleton");
+    const auto endermanId = EntityTypes::registry().getId("minecraft:enderman");
+    const auto magmaCubeId = EntityTypes::registry().getId("minecraft:magma_cube");
+    if (pigmanId < 0 || ghastId < 0 || piglinId < 0) return {};
 
     // Find netherrack surface columns: the topmost solid block must be
     // netherrack (Java pigman spawn rule), with air above it.
@@ -273,8 +288,17 @@ std::vector<PassiveAnimalSpawn> generateNetherMobSpawns(
                 if (block == air) continue;
                 const std::string& name = block::Blocks::fromRawId(block).name;
                 if (name == "minecraft:lava") continue;
-                // Need two air blocks above: pigmen are 1.95 tall.
-                if (name == "minecraft:netherrack" && y + 2 <= 127 &&
+                // Biome surfaces expose Java names when registered; otherwise
+                // netherrack/soul-sand fallback columns remain valid.
+                const bool validNetherSurface =
+                    name == "minecraft:netherrack" ||
+                    name == "minecraft:soul_sand" ||
+                    name == "minecraft:soul_soil" ||
+                    name == "minecraft:crimson_nylium" ||
+                    name == "minecraft:warped_nylium" ||
+                    name == "minecraft:basalt" ||
+                    name == "minecraft:blackstone";
+                if (validNetherSurface && y + 2 <= 127 &&
                     chunkBlocks[(static_cast<std::size_t>(y + 1) * 16 + z) * 16 + x] == air &&
                     chunkBlocks[(static_cast<std::size_t>(y + 2) * 16 + z) * 16 + x] == air) {
                     surfaceColumns.push_back({x, z, y});
@@ -301,15 +325,52 @@ std::vector<PassiveAnimalSpawn> generateNetherMobSpawns(
         idHash *= 0x7feb352d;
         idHash ^= idHash >> 15;
         const std::int32_t entityId = 1000000000 + static_cast<std::int32_t>(idHash & 0x3fffffff);
-        // Java weights: pigman 100, ghast 50.
-        const bool ghast = (random() % 3) == 0;
-        const int typeId = ghast ? ghastId : pigmanId;
+        const std::uint8_t biome = biomeIdAt(localX, localZ);
+        int typeId = pigmanId;
+        bool ghast = false;
+        bool piglin = false;
+
+        if (biome == static_cast<std::uint8_t>(world::gen::NetherBiomeId::SoulSandValley)) {
+            // Java Soul Sand Valley: skeleton 20, ghast 50, enderman 1.
+            const unsigned int roll = random() % 71;
+            ghast = roll >= 20 && roll < 70;
+            if (roll < 20 && skeletonId >= 0) typeId = skeletonId;
+            else if (ghast) typeId = ghastId;
+            else if (endermanId >= 0) typeId = endermanId;
+        } else if (biome == static_cast<std::uint8_t>(world::gen::NetherBiomeId::CrimsonForest)) {
+            // Java Crimson Forest: zombified piglin 1, hoglin 9, piglin 5.
+            const unsigned int roll = random() % 15;
+            if (roll == 0) typeId = pigmanId;
+            else if (roll < 10 && hoglinId >= 0) typeId = hoglinId;
+            else if (piglinId >= 0) { typeId = piglinId; piglin = true; }
+        } else if (biome == static_cast<std::uint8_t>(world::gen::NetherBiomeId::WarpedForest)) {
+            // Java Warped Forest: endermen dominate the biome spawn table.
+            if (endermanId >= 0) typeId = endermanId;
+        } else if (biome == static_cast<std::uint8_t>(world::gen::NetherBiomeId::BasaltDeltas)) {
+            // Java Basalt Deltas: ghast 40, magma cube 100.
+            const unsigned int roll = random() % 140;
+            ghast = roll < 40;
+            if (ghast) typeId = ghastId;
+            else if (magmaCubeId >= 0) typeId = magmaCubeId;
+        } else {
+            // Java Nether Wastes: ghast 50, zombified piglin 100, piglin 15.
+            const unsigned int roll = random() % 165;
+            ghast = roll < 50;
+            piglin = roll >= 150;
+            if (ghast) typeId = ghastId;
+            else if (piglin) typeId = piglinId;
+            else typeId = pigmanId;
+        }
         // Ghasts hover above the terrain like Java's flying mobs; pigmen
         // stand on the surface. Cap below the bedrock roof (y>=128).
         const double spawnY = ghast
             ? std::min(static_cast<double>(surfaceY) + 1.0 + (random() % 8), 120.0)
             : static_cast<double>(surfaceY) + 1.0;
-        spawns.push_back({entityId, typeId, worldX + 0.5, spawnY, worldZ + 0.5});
+        PassiveAnimalSpawn spawn{
+            entityId, typeId, worldX + 0.5, spawnY, worldZ + 0.5};
+        if (piglin)
+            spawn.variant = (random() & 1u) ? "crossbow" : "sword";
+        spawns.push_back(std::move(spawn));
     }
     return spawns;
 }
@@ -662,6 +723,25 @@ void PassiveAnimalEntity::initGoals() {
         typeDef && typeDef->category ==
             EntityTypeDefinition::Category::Monster) {
         const std::string& mid = typeDef->identifier;
+        // Java EntityAttributes.GENERIC_MOVEMENT_SPEED per mob
+        // (createAttributes in each Entity class; inherited values shown
+        // on the subclass). goalSteerSpeed() turns these plus the goal
+        // nav speed into Java-equivalent terminal velocity.
+        static const std::unordered_map<std::string, double> kMoveSpeed = {
+            {"minecraft:zombie", 0.23}, {"minecraft:zombie_villager", 0.23},
+            {"minecraft:husk", 0.23}, {"minecraft:drowned", 0.23},
+            {"minecraft:skeleton", 0.25}, {"minecraft:stray", 0.25},
+            {"minecraft:wither_skeleton", 0.25},
+            {"minecraft:spider", 0.3}, {"minecraft:cave_spider", 0.3},
+            {"minecraft:creeper", 0.25}, {"minecraft:witch", 0.25},
+            {"minecraft:pillager", 0.35}, {"minecraft:vindicator", 0.35},
+            {"minecraft:evoker", 0.5}, {"minecraft:illusioner", 0.5},
+            {"minecraft:ravager", 0.3}, {"minecraft:guardian", 0.5},
+            {"minecraft:blaze", 0.23},
+            {"minecraft:piglin", 0.35}, {"minecraft:piglin_brute", 0.35},
+        };
+        if (const auto it = kMoveSpeed.find(mid); it != kMoveSpeed.end())
+            setMovementSpeedAttribute(it->second);
         // effect::Id values (include/effect/StatusEffect.h).
         constexpr int kHunger = static_cast<int>(::effect::Id::HUNGER);
         constexpr int kPoison = static_cast<int>(::effect::Id::POISON);
@@ -683,7 +763,7 @@ void PassiveAnimalEntity::initGoals() {
             // that was hurt still retaliates (RevengeGoal has no such
             // predicate — the gate is bypassed while provoked).
             goalSelector_.add(2, std::make_unique<ai::HostileMeleeGoal>(
-                *this, 0.25, 3.0f, 1.9, 20, -1, 0, 0, 20.0, false,
+                *this, 1.0, 3.0f, 1.9, 20, -1, 0, 0, 20.0, false,
                 [](const ai::AiContext& ctx) {
                     // Missing hooks degrade to "always night / dry
                     // player" = unrestricted aggro (pre-gate behavior).
@@ -697,7 +777,7 @@ void PassiveAnimalEntity::initGoals() {
             // Java DrownedEntity.shouldBreakDoors() == false.
         } else if (mid == "minecraft:zombie" ||
                    mid == "minecraft:zombie_villager") {
-            melee(0.25, 3.0f, 1.9, 20);
+            melee(1.0, 3.0f, 1.9, 20);
             // Java ZombieEntity BreakDoorGoal: undead smash wooden doors
             // blocking their path (mobGriefing-gated inside the goal).
             // Husk inherits this from ZombieEntity too.
@@ -705,7 +785,7 @@ void PassiveAnimalEntity::initGoals() {
         } else if (mid == "minecraft:husk") {
             // Java HuskEntity: hunger effect on hit (30s); inherits
             // ZombieEntity's door breaking.
-            melee(0.25, 3.0f, 1.9, 20, kHunger, 0, 600);
+            melee(1.0, 3.0f, 1.9, 20, kHunger, 0, 600);
             goalSelector_.add(2, std::make_unique<ai::BreakDoorGoal>(*this));
         } else if (mid == "minecraft:skeleton") {
             goalSelector_.add(2, std::make_unique<ai::HostileRangedGoal>(
@@ -748,6 +828,37 @@ void PassiveAnimalEntity::initGoals() {
                 *this, 0.25, 30, -1, 0, 0, 3.0f, 10.0));
         } else if (mid == "minecraft:ravager") {
             melee(0.3, 10.0f, 2.6, 20, -1, 0, 0, 16.0);
+        } else if (mid == "minecraft:piglin") {
+            // Java PiglinBrain selects melee or crossbow combat from its
+            // held weapon; gold armor suppresses natural player aggro.
+            const auto targetable = [this](const ai::AiContext& ctx) {
+                return piglinWeaponVariant() != "crossbow" &&
+                    !isPiglinAdmiring() &&
+                    !(ctx.playerWearingGoldArmor &&
+                      ctx.playerWearingGoldArmor());
+            };
+            const auto crossbowTargetable = [this](const ai::AiContext& ctx) {
+                return piglinWeaponVariant() == "crossbow" &&
+                    !isPiglinAdmiring() &&
+                    !(ctx.playerWearingGoldArmor &&
+                      ctx.playerWearingGoldArmor());
+            };
+            goalSelector_.add(3,
+                std::make_unique<ai::DoorInteractGoal>(*this));
+            goalSelector_.add(2, std::make_unique<ai::HostileRangedGoal>(
+                *this, 0.75, 40, -1, 0, 0, 5.0f, 10.0,
+                crossbowTargetable));
+            goalSelector_.add(2, std::make_unique<ai::HostileMeleeGoal>(
+                *this, 1.0, 5.0f, 2.0, 20, -1, 0, 0, 16.0, false,
+                targetable));
+        } else if (mid == "minecraft:piglin_brute") {
+            // Java PiglinBruteBrain: never barters or admires gold, is
+            // always hostile to targetable players, and attacks at close
+            // range with the golden axe. 7.5 is Java normal-difficulty
+            // damage; 20-tick cooldown matches the melee attack cadence.
+            goalSelector_.add(3,
+                std::make_unique<ai::DoorInteractGoal>(*this));
+            melee(1.0, 7.5f, 2.2, 20, -1, 0, 0, 16.0);
         } else if (mid == "minecraft:guardian") {
             // Java GuardianEntity: melee approximation of its laser
             // attack; spikes/beam rendering aren't modeled yet.
@@ -878,7 +989,216 @@ void PassiveAnimalEntity::tick() {
 }
 
 void PassiveAnimalEntity::tickAi(const ai::AiContext& context) {
+    const auto* type = getType();
+    if (type && type->identifier == "minecraft:piglin") {
+        if (isPiglinAdmiring()) {
+            setSteerVelocity(-getVelocityX() * 0.6,
+                             -getVelocityZ() * 0.6);
+            if (context.completePiglinBarter) {
+                if (piglinAdmireTicks_ <= 0) piglinAdmireTicks_ = 120;
+                if (--piglinAdmireTicks_ <= 0) {
+                    context.completePiglinBarter(
+                        getId(), getDimension(), getX(), getY(), getZ());
+                    stopPiglinAdmiring();
+                    if (context.syncEntityVariant)
+                        context.syncEntityVariant(getId(), getVariant());
+                }
+            }
+            return;
+        }
+        if (isPiglinCelebrating()) {
+            setSteerVelocity(-getVelocityX() * 0.6,
+                             -getVelocityZ() * 0.6);
+            if (context.syncEntityVariant && piglinCelebrateTicks_ > 0 &&
+                --piglinCelebrateTicks_ == 0) {
+                stopPiglinCelebrating();
+                context.syncEntityVariant(getId(), getVariant());
+            }
+            return;
+        }
+
+        if (context.nearestZombifiedPiglin) {
+            const auto threat = context.nearestZombifiedPiglin(
+                getDimension(), getX(), getY(), getZ(), 6.0);
+            if (threat) {
+                const double dx = getX() - threat->position.x;
+                const double dz = getZ() - threat->position.z;
+                const double distance = std::sqrt(dx * dx + dz * dz);
+                if (distance > 1.0e-3) {
+                    const double speed = goalSteerSpeed(1.0, 1.0);
+                    setSteerVelocity(dx / distance * speed,
+                                     dz / distance * speed);
+                    setRotation(static_cast<float>(
+                        std::atan2(-dx, dz) * 180.0 / M_PI), getPitch());
+                    return;
+                }
+            }
+        }
+
+        if (context.nearestPiglinRepellent) {
+            const auto repellent = context.nearestPiglinRepellent(
+                getX(), getY(), getZ(), 8.0);
+            if (repellent) {
+                const double dx = getX() - repellent->x;
+                const double dz = getZ() - repellent->z;
+                const double distance = std::sqrt(dx * dx + dz * dz);
+                if (distance > 1.0e-3) {
+                    const double speed = goalSteerSpeed(1.0, 1.0);
+                    setSteerVelocity(dx / distance * speed,
+                                     dz / distance * speed);
+                    setRotation(static_cast<float>(
+                        std::atan2(-dx, dz) * 180.0 / M_PI), getPitch());
+                    return;
+                }
+            }
+        }
+
+        if (context.nearestPiglinGold && context.pickupPiglinGold) {
+            const auto target = context.nearestPiglinGold(
+                getDimension(), getX(), getY(), getZ(), 9.0);
+            if (target && (!context.hasLineOfSight ||
+                context.hasLineOfSight(
+                    Math::Vec3d(getX(), getY() + 1.5, getZ()),
+                    Math::Vec3d(target->x, target->y, target->z)))) {
+                const double dx = target->x - getX();
+                const double dy = target->y - getY();
+                const double dz = target->z - getZ();
+                const double distance = std::sqrt(dx * dx + dy * dy + dz * dz);
+                if (distance <= 1.0) {
+                    setSteerVelocity(-getVelocityX() * 0.6,
+                                     -getVelocityZ() * 0.6);
+                    if (context.pickupPiglinGold(getDimension(),
+                                                  target->entityId)) {
+                        startPiglinAdmiring();
+                        if (context.syncEntityVariant)
+                            context.syncEntityVariant(getId(), getVariant());
+                    }
+                } else if (distance > 1.0e-3) {
+                    const float desiredYaw = static_cast<float>(
+                        std::atan2(-dx, dz) * 180.0 / M_PI);
+                    setRotation(desiredYaw, getPitch());
+                    const double speed = goalSteerSpeed(1.0, 1.0);
+                    setSteerVelocity(dx / distance * speed,
+                                     dz / distance * speed);
+                    if (dy > 1.0 && isOnGround()) requestJump();
+                }
+                return;
+            }
+        }
+
+        // Java PiglinBrain follows a nearby player holding gold while idle.
+        if (context.nearestPlayer && context.playerHeldItems) {
+            const auto player = context.nearestPlayer();
+            const auto held = context.playerHeldItems();
+            if (player && held &&
+                ((*held)[0] == "minecraft:gold_ingot" ||
+                 (*held)[1] == "minecraft:gold_ingot")) {
+                const double dx = player->x - getX();
+                const double dy = player->y - getY();
+                const double dz = player->z - getZ();
+                const double distance = std::sqrt(dx * dx + dy * dy + dz * dz);
+                if (distance > 3.5 && distance <= 14.0) {
+                    const float desiredYaw = static_cast<float>(
+                        std::atan2(-dx, dz) * 180.0 / M_PI);
+                    setRotation(desiredYaw, getPitch());
+                    const double speed = goalSteerSpeed(0.8, 1.0);
+                    setSteerVelocity(dx / distance * speed,
+                                     dz / distance * speed);
+                    if (dy > 1.0 && isOnGround()) requestJump();
+                    return;
+                }
+            }
+        }
+
+        if (context.nearestPiglinHoglin && context.damageEntity) {
+            if (piglinHuntCooldownTicks_ > 0) --piglinHuntCooldownTicks_;
+            if (piglinHuntAttackCooldownTicks_ > 0)
+                --piglinHuntAttackCooldownTicks_;
+            if (piglinHuntCooldownTicks_ == 0) {
+                const auto hoglin = context.nearestPiglinHoglin(
+                    getDimension(), getX(), getY(), getZ(), 12.0);
+                if (hoglin && (!context.hasLineOfSight ||
+                    context.hasLineOfSight(
+                        Math::Vec3d(getX(), getY() + 1.4, getZ()),
+                        Math::Vec3d(hoglin->position.x,
+                                    hoglin->position.y + 0.7,
+                                    hoglin->position.z)))) {
+                    const double dx = hoglin->position.x - getX();
+                    const double dy = hoglin->position.y - getY();
+                    const double dz = hoglin->position.z - getZ();
+                    const double distance = std::sqrt(
+                        dx * dx + dy * dy + dz * dz);
+                    if (distance > 2.2) {
+                        const float desiredYaw = static_cast<float>(
+                            std::atan2(-dx, dz) * 180.0 / M_PI);
+                        setRotation(desiredYaw, getPitch());
+                        const double speed = goalSteerSpeed(1.0, 1.0);
+                        setSteerVelocity(dx / distance * speed,
+                                         dz / distance * speed);
+                    } else if (piglinHuntAttackCooldownTicks_ == 0) {
+                        context.damageEntity(hoglin->entityId, 5.0f);
+                        piglinHuntAttackCooldownTicks_ = 40;
+                        if (hoglin->health <= 5.0f) {
+                            piglinHuntCooldownTicks_ = 600 + nextInt(1800);
+                            startPiglinCelebrating();
+                            if (context.syncEntityVariant)
+                                context.syncEntityVariant(getId(),
+                                                          getVariant());
+                        }
+                    }
+                    return;
+                }
+            }
+        }
+    }
     goalSelector_.tick(context);
+}
+
+void PassiveAnimalEntity::setVariant(const std::string& variant) {
+    variant_ = variant;
+    const auto* type = getType();
+    if (type && type->identifier == "minecraft:piglin") {
+        piglinAdmireTicks_ = isPiglinAdmiring() ? 120 : 0;
+        piglinCelebrateTicks_ = isPiglinCelebrating() ? 200 : 0;
+    }
+}
+
+std::string PassiveAnimalEntity::piglinWeaponVariant() const {
+    const std::size_t separator = variant_.find('|');
+    return separator == std::string::npos
+        ? variant_ : variant_.substr(0, separator);
+}
+
+bool PassiveAnimalEntity::isPiglinAdmiring() const {
+    return variant_.find("|admiring") != std::string::npos;
+}
+
+bool PassiveAnimalEntity::isPiglinCelebrating() const {
+    return variant_.find("|celebrating") != std::string::npos;
+}
+
+void PassiveAnimalEntity::startPiglinAdmiring() {
+    std::string weapon = piglinWeaponVariant();
+    if (weapon != "crossbow") weapon = "sword";
+    variant_ = weapon + "|admiring";
+    piglinAdmireTicks_ = 120;
+}
+
+void PassiveAnimalEntity::stopPiglinAdmiring() {
+    variant_ = piglinWeaponVariant();
+    piglinAdmireTicks_ = 0;
+}
+
+void PassiveAnimalEntity::startPiglinCelebrating() {
+    std::string weapon = piglinWeaponVariant();
+    if (weapon != "crossbow") weapon = "sword";
+    variant_ = weapon + "|celebrating";
+    piglinCelebrateTicks_ = 200;
+}
+
+void PassiveAnimalEntity::stopPiglinCelebrating() {
+    variant_ = piglinWeaponVariant();
+    piglinCelebrateTicks_ = 0;
 }
 
 void PassiveAnimalEntity::tickWithCollision(const std::function<bool(const Math::Box&)>& collides,

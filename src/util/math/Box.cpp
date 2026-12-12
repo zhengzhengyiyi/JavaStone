@@ -215,6 +215,38 @@ std::optional<Vec3d> Box::rayTrace(const Vec3d& min, const Vec3d& max) const {
     const double dx = max.x - min.x;
     const double dy = max.y - min.y;
     const double dz = max.z - min.z;
+
+    // Java ProjectileUtil raycasts a box even when the camera is inside it:
+    // the hit is the nearest positive-distance face/exit point. Returning
+    // the start point as a hit would collapse distance to zero and can make
+    // block/entity comparison behave incorrectly.
+    if (contains(min)) {
+        double normalizedExit = 1.0;
+
+        if (std::abs(dx) > TRACE_EPSILON) {
+            const double t = (dx > 0.0 ? x2 : x1) - min.x;
+            const double distance = t / dx;
+            if (distance > 0.0 && distance < normalizedExit)
+                normalizedExit = distance;
+        }
+        if (std::abs(dy) > TRACE_EPSILON) {
+            const double t = (dy > 0.0 ? y2 : y1) - min.y;
+            const double distance = t / dy;
+            if (distance > 0.0 && distance < normalizedExit)
+                normalizedExit = distance;
+        }
+        if (std::abs(dz) > TRACE_EPSILON) {
+            const double t = (dz > 0.0 ? z2 : z1) - min.z;
+            const double distance = t / dz;
+            if (distance > 0.0 && distance < normalizedExit)
+                normalizedExit = distance;
+        }
+
+        return min.add(normalizedExit * dx,
+                       normalizedExit * dy,
+                       normalizedExit * dz);
+    }
+
     const auto hit = traceBox(*this, min, dx, dy, dz, 1.0);
     if (!hit) return std::nullopt;
     return min.add(hit->distance * dx, hit->distance * dy, hit->distance * dz);

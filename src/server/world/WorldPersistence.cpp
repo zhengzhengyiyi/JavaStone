@@ -116,6 +116,8 @@ void IntegratedServer::savePersistedEntities() {
                 if (const auto* horse =
                         dynamic_cast<const entity::HorseEntity*>(animal.get())) {
                     saved.entityVariant = horse->getVariant();
+                } else if (type->identifier == "minecraft:piglin") {
+                    saved.entityVariant = animal->getVariant();
                 }
                 if (const auto* frame = dynamic_cast<
                         const entity::ItemFrameEntity*>(animal.get())) {
@@ -268,6 +270,9 @@ void IntegratedServer::loadPersistedEntities() {
                     horse->setVariant(saved.entityVariant);
                     horse->parseVariantFields();
                 }
+            } else if (saved.identifier == "minecraft:piglin" &&
+                       !saved.entityVariant.empty()) {
+                animal->setVariant(saved.entityVariant);
             }
             if (auto* frame =
                     dynamic_cast<entity::ItemFrameEntity*>(animal.get())) {
@@ -320,7 +325,7 @@ void IntegratedServer::loadPersistedEntities() {
                     entityVariants.emplace_back(saved.id, saved.boatType);
                 }
                 if (nearPlayer && !saved.entityVariant.empty()) {
-                    // Horse colour/markings/saddle/armor variant.
+                    // Horse cosmetics or Piglin weapon loadout.
                     entityVariants.emplace_back(saved.id,
                                                 saved.entityVariant);
                 }

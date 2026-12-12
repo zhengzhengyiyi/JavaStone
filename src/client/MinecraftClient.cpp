@@ -802,7 +802,7 @@ void MinecraftClient::showTitleScreen(Render::Window& window) {
 			multiplayerScreen->setSelf(multiplayerScreen);
 			openScreen(multiplayerScreen);
 		}
-	});
+	}, assetRoot_, arguments_.username);
 	openScreen(titleScreen);
 }
 

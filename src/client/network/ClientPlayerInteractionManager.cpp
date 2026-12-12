@@ -109,7 +109,8 @@ bool blockMayActivate(const std::string& blockName) {
         "minecraft:campfire", "minecraft:sweet_berry_bush",
         "minecraft:cake", "minecraft:composter", "minecraft:daylight_detector",
         "minecraft:flower_pot", "minecraft:bee_nest", "minecraft:beehive",
-        "minecraft:bell"
+        "minecraft:bell",
+        "minecraft:respawn_anchor"
     };
     const bool isDoorLike = blockName.size() > 14 &&
         (blockName.find("_door") != std::string::npos ||

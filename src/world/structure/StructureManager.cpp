@@ -15,6 +15,7 @@
 #include "world/structure/StrongholdGenerator.h"
 #include "world/structure/WoodlandMansionGenerator.h"
 #include "world/structure/NetherFortressGenerator.h"
+#include "world/structure/BastionRemnantGenerator.h"
 #include "world/structure/StructureFeature.h"
 #include "world/ChunkSerializer.h"
 #include "world/gen/ChunkRandom.h"
@@ -112,6 +113,7 @@ std::string canonicalName(std::string name) {
     if (name == "mineshaft") return "mineshaft";
     if (name == "pillager_outpost") return "pillager_outpost";
     if (name == "fortress") return "fortress";
+    if (name == "bastion_remnant" || name == "bastion") return "bastion_remnant";
     if (name == "stronghold") return "stronghold";
     if (name == "ocean_ruin") return "ocean_ruin";
     if (name == "igloo") return "igloo";
@@ -142,6 +144,7 @@ bool hasValidBiome(const std::string& name, const std::string& biome) {
                biome == "taiga" || biome == "snowy_tundra" || biome == "snowy_taiga";
     }
     if (name == "fortress") return true;
+    if (name == "bastion_remnant") return true;
     if (name == "stronghold") return true;
     if (name == "ocean_ruin") {
         return biome == "ocean" || biome == "deep_ocean" || biome == "cold_ocean" ||
@@ -187,6 +190,11 @@ std::pair<int, int> startFor(const std::string& name, std::int64_t seed, int chu
     if (name == "pillager_outpost") return StructureFeature::getSpacedStartChunk(seed, chunkX, chunkZ, 32, 8, 165745296);
     if (name == "fortress")
         return NetherFortressGenerator::isFortressStartChunk(seed, chunkX, chunkZ)
+            ? std::pair<int, int>{chunkX, chunkZ}
+            : std::pair<int, int>{std::numeric_limits<int>::min(),
+                                  std::numeric_limits<int>::min()};
+    if (name == "bastion_remnant")
+        return BastionRemnantGenerator::isStartChunk(seed, chunkX, chunkZ)
             ? std::pair<int, int>{chunkX, chunkZ}
             : std::pair<int, int>{std::numeric_limits<int>::min(),
                                   std::numeric_limits<int>::min()};

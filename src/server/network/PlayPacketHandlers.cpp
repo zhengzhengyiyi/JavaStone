@@ -489,6 +489,120 @@ void IntegratedServer::handleBlockInteract(
                            packet.blockZ);
             return;
         }
+        // Java RespawnAnchorBlock: glowstone charges 0..4. In the Nether,
+        // a charged anchor sets the respawn point; in the Overworld/End,
+        // it detonates like Java's bad respawn point block.
+        if (doorName == "minecraft:respawn_anchor") {
+            const std::string key = block::Blocks::stateKeyOf(
+                static_cast<block::BlockId>(doorId));
+            int charges = 0;
+            std::size_t chargePos = key.find("charges=");
+            if (chargePos != std::string::npos) {
+                try { charges = std::stoi(key.substr(chargePos + 8)); }
+                catch (...) { charges = 0; }
+            }
+
+            // Desired server behavior: glowstone can charge an anchor in any
+            // dimension. Dimension rules apply when the anchor is USED, not
+            // when it is charged.
+
+            inventory::ItemStack held;
+            {
+                std::lock_guard<std::mutex> lock(inventoryMutex_);
+                held = packet.hand == 1
+                    ? playerInventory_.offHand[0]
+                    : playerInventory_.getMainHandStack();
+            }
+            const auto* heldDef = held.isEmpty()
+                ? nullptr : inventory::ItemRegistry::byId(held.item);
+            if (heldDef && heldDef->identifier == "minecraft:glowstone" && charges < 4) {
+                std::unordered_map<std::string, std::string> props;
+                props["charges"] = std::to_string(charges + 1);
+                const std::uint16_t next = static_cast<std::uint16_t>(
+                    block::Blocks::stateId(doorName, props));
+                serverWorld_->setBlock(packet.blockX, packet.blockY,
+                                       packet.blockZ, next);
+                sendBlockUpdate(packet.blockX, packet.blockY, packet.blockZ,
+                                next, playerDimension_);
+
+                if (!(networkHandler_ && networkHandler_->gameModeId() == 1)) {
+                    {
+                        std::lock_guard<std::mutex> lock(inventoryMutex_);
+                        inventory::ItemStack updated = held;
+                        --updated.count;
+                        if (updated.count <= 0) updated = inventory::ItemStack{};
+                        if (packet.hand == 1)
+                            playerInventory_.offHand[0] = updated;
+                        else
+                            playerInventory_.setStack(selectedSlot, updated);
+                    }
+                    // sendInventorySync() locks inventoryMutex_ itself;
+                    // call it only after the update scope has released it.
+                    sendInventorySync();
+                }
+                return;
+            }
+
+            if (playerDimension_ == ::world::Dimension::Nether) {
+                if (charges > 0) {
+                    std::lock_guard<std::mutex> lock(playerStateMutex_);
+                    saveSpawnX_ = packet.blockX;
+                    saveSpawnY_ = packet.blockY + 1;
+                    saveSpawnZ_ = packet.blockZ;
+                    anchorRespawnValid_ = true;
+                    anchorRespawnX_ = packet.blockX;
+                    anchorRespawnY_ = packet.blockY;
+                    anchorRespawnZ_ = packet.blockZ;
+                }
+                return;
+            }
+
+            // Java RespawnAnchorBlock: charge=0 in an invalid dimension does
+            // not explode. Only charged anchors explode on use.
+            if (charges > 0) {
+                const std::uint16_t liveId = serverWorld_->getBlock(
+                    packet.blockX, packet.blockY, packet.blockZ);
+                if (block::Blocks::fromRawId(liveId).name != doorName)
+                    return;
+                const std::string liveKey = block::Blocks::stateKeyOf(
+                    static_cast<block::BlockId>(liveId));
+                int liveCharges = 0;
+                const std::size_t livePos = liveKey.find("charges=");
+                if (livePos != std::string::npos) {
+                    try { liveCharges = std::stoi(liveKey.substr(livePos + 8)); }
+                    catch (...) { liveCharges = 0; }
+                }
+                if (liveCharges <= 0) return;
+
+                const std::string blastKey =
+                    std::to_string(static_cast<int>(playerDimension_)) + ":" +
+                    std::to_string(packet.blockX) + ":" +
+                    std::to_string(packet.blockY) + ":" +
+                    std::to_string(packet.blockZ);
+                {
+                    std::lock_guard<std::mutex> lock(playerStateMutex_);
+                    if (!explodingRespawnAnchors_.insert(blastKey).second)
+                        return;
+                    anchorRespawnValid_ = false;
+                    anchorRespawnX_ = 0;
+                    anchorRespawnY_ = 0;
+                    anchorRespawnZ_ = 0;
+                }
+
+                serverWorld_->setBlock(packet.blockX, packet.blockY, packet.blockZ, 0);
+                sendBlockUpdate(packet.blockX, packet.blockY, packet.blockZ,
+                                0, playerDimension_);
+                explodeAt(packet.blockX + 0.5, packet.blockY + 0.5,
+                          packet.blockZ + 0.5, 5.0f);
+
+                {
+                    std::lock_guard<std::mutex> lock(playerStateMutex_);
+                    explodingRespawnAnchors_.erase(blastKey);
+                }
+            }
+            return;
+        }
+
         // Java BedBlock.activate: beds can't be used outside the
         // Overworld (canPlayersSleep() is false in the Nether and the
         // End) — using one removes it and triggers a power-5 explosion.
@@ -530,8 +644,7 @@ void IntegratedServer::handleBlockInteract(
             const std::uint16_t otherBedId =
                 serverWorld_->getBlock(otherX, packet.blockY, otherZ);
 
-            serverWorld_->setBlock(packet.blockX, packet.blockY,
-                                   packet.blockZ, 0);
+            serverWorld_->setBlock(packet.blockX, packet.blockY, packet.blockZ, 0);
             sendBlockUpdate(packet.blockX, packet.blockY, packet.blockZ, 0,
                             playerDimension_);
             if (block::Blocks::fromRawId(otherBedId).name == doorName &&
@@ -1666,6 +1779,70 @@ void IntegratedServer::handleEntityInteract(int entityId, int hand, int type) {
     if (boardBoat) {
         boardVehicle(entityId);
         return;
+    }
+    if (type != 2) {
+        bool isPiglin = false;
+        bool traded = false;
+        std::string piglinVariant;
+        int heldSlot = -1;
+        {
+            std::scoped_lock lock(animalsMutex_, inventoryMutex_);
+            const auto found = animals_.find(entityId);
+            if (found != animals_.end() && found->second &&
+                !found->second->isDead() &&
+                found->second->getDimension() == playerDim &&
+                found->second->getType() &&
+                found->second->getType()->identifier == "minecraft:piglin") {
+                const double dx = found->second->getX() - playerX;
+                const double dy = found->second->getY() - playerY;
+                const double dz = found->second->getZ() - playerZ;
+                if (dx * dx + dy * dy + dz * dz <= reachSq) {
+                    isPiglin = true;
+                    heldSlot = hand == 1
+                        ? inventory::PlayerInventory::OFFHAND_INDEX
+                        : playerInventory_.getSelectedSlot();
+                    if (heldSlot >= 0 && heldSlot <
+                            inventory::PlayerInventory::SLOT_COUNT) {
+                        auto held = playerInventory_.getSlotByIndex(heldSlot);
+                        const auto* heldDef = held.isEmpty()
+                            ? nullptr
+                            : inventory::ItemRegistry::byId(held.item);
+                        if (heldDef && heldDef->identifier ==
+                                "minecraft:gold_ingot" &&
+                            !found->second->isPiglinAdmiring()) {
+                            const auto now =
+                                std::chrono::steady_clock::now();
+                            auto& last = piglinInteractCooldown_[entityId];
+                            if (last.time_since_epoch().count() == 0 ||
+                                now - last >=
+                                    std::chrono::seconds(6)) {
+                                last = now;
+                                --held.count;
+                                if (held.count <= 0)
+                                    held = inventory::ItemStack{};
+                                playerInventory_.setSlotByIndex(heldSlot,
+                                                                held);
+                                found->second->startPiglinAdmiring();
+                                piglinVariant = found->second->getVariant();
+                                traded = true;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if (isPiglin) {
+            if (traded) {
+                sendInventorySync();
+                auto variant = std::make_shared<
+                    ::network::packet::s2c::play::EntityVariantS2CPacket>();
+                variant->entityId = entityId;
+                variant->variant = piglinVariant;
+                std::lock_guard<std::mutex> sendLock(networkSendMutex_);
+                if (networkHandler_) networkHandler_->sendPacket(variant);
+            }
+            return;
+        }
     }
     {
         std::lock_guard<std::mutex> lock(animalsMutex_);

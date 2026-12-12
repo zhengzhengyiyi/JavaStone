@@ -636,6 +636,9 @@ private:
     // Variants that arrived before their entity's spawn packet (ordering
     // edge): applied when the animal is created.
     std::unordered_map<int, std::string> pendingEntityVariants_;
+    // Velocity updates can arrive before their entity-spawn update is
+    // applied in the same client tick; retain them until the entity exists.
+    std::unordered_map<int, std::array<double, 3>> pendingEntityVelocities_;
     // Vehicle riding (Java ClientPlayerEntity.hasVehicle): the entity id
     // of the boat the local player sits in (-1 = on foot), set by
     // SetPassengersS2CPacket. While riding, movement packets go out as

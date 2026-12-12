@@ -8,8 +8,10 @@
 #include "world/gen/feature/VanillaFeatures.h"
 #include "world/Heightmap.h"
 #include "world/gen/BiomeRegistry.h"
+#include "world/gen/NetherBiomeRegistry.h"
 #include "world/structure/StructureManager.h"
 #include "world/structure/NetherFortressGenerator.h"
+#include "world/structure/BastionRemnantGenerator.h"
 #include "world/structure/TemplateFeature.h"
 #include "world/structure/StructureTemplate.h"
 #include "world/ChestLoot.h"
@@ -1746,17 +1748,47 @@ namespace {
 struct NetherIds {
     std::uint16_t netherrack = 0;
     std::uint16_t soulSand = 0;
+    std::uint16_t soulSoil = 0;
+    std::uint16_t crimsonNylium = 0;
+    std::uint16_t warpedNylium = 0;
+    std::uint16_t crimsonStem = 0;
+    std::uint16_t warpedStem = 0;
+    std::uint16_t netherWartBlock = 0;
+    std::uint16_t warpedWartBlock = 0;
+    std::uint16_t shroomlight = 0;
+    std::uint16_t basalt = 0;
+    std::uint16_t blackstone = 0;
     std::uint16_t gravel = 0;
     std::uint16_t glowstone = 0;
     std::uint16_t quartzOre = 0;
     NetherIds() {
         netherrack = blockIdOf("minecraft:netherrack");
         soulSand   = blockIdOf("minecraft:soul_sand");
+        soulSoil   = blockIdOf("minecraft:soul_soil");
+        crimsonNylium = blockIdOf("minecraft:crimson_nylium");
+        warpedNylium = blockIdOf("minecraft:warped_nylium");
+        crimsonStem = blockIdOf("minecraft:crimson_stem");
+        warpedStem = blockIdOf("minecraft:warped_stem");
+        netherWartBlock = blockIdOf("minecraft:nether_wart_block");
+        warpedWartBlock = blockIdOf("minecraft:warped_wart_block");
+        shroomlight = blockIdOf("minecraft:shroomlight");
+        basalt = blockIdOf("minecraft:basalt");
+        blackstone = blockIdOf("minecraft:blackstone");
         gravel     = blockIdOf("minecraft:gravel");
         glowstone  = blockIdOf("minecraft:glowstone");
         quartzOre  = blockIdOf("minecraft:nether_quartz_ore");
         if (!netherrack) netherrack = static_cast<std::uint16_t>(block::BlockId::STONE);
         if (!soulSand)   soulSand   = netherrack;
+        if (!soulSoil)   soulSoil   = soulSand;
+        if (!crimsonNylium) crimsonNylium = netherrack;
+        if (!warpedNylium) warpedNylium = netherrack;
+        if (!crimsonStem) crimsonStem = netherrack;
+        if (!warpedStem) warpedStem = netherrack;
+        if (!netherWartBlock) netherWartBlock = netherrack;
+        if (!warpedWartBlock) warpedWartBlock = netherrack;
+        if (!shroomlight) shroomlight = glowstone;
+        if (!basalt) basalt = netherrack;
+        if (!blackstone) blackstone = netherrack;
         if (!gravel)     gravel     = netherrack;
         if (!glowstone)  glowstone  = netherrack;
         if (!quartzOre)  quartzOre  = netherrack;
@@ -1853,9 +1885,17 @@ static void netherSampleNoiseColumn(std::array<double, 17>& buf, int x, int z,
 
 std::vector<std::uint8_t> ChunkSerializer::generateNetherBiomeMap(
         std::int64_t seed, int originX, int originZ, int W, int D) {
-    (void)seed; (void)originX; (void)originZ;
-    // BiomeRegistry id 8 is "nether" — the whole dimension is wastes.
-    return std::vector<std::uint8_t>(static_cast<std::size_t>(W) * D, 8);
+    std::vector<std::uint8_t> biomes(static_cast<std::size_t>(W) * D);
+    for (int z = 0; z < D; ++z) {
+        for (int x = 0; x < W; ++x) {
+            const int worldX = originX + x;
+            const int worldZ = originZ + z;
+            biomes[static_cast<std::size_t>(z) * W + x] =
+                static_cast<std::uint8_t>(world::gen::netherBiomeIdForCoordinates(
+                    seed, worldX, worldZ));
+        }
+    }
+    return biomes;
 }
 
 std::vector<std::uint16_t> ChunkSerializer::generateNetherBlockVolume(
@@ -1944,6 +1984,21 @@ std::vector<std::uint16_t> ChunkSerializer::generateNetherBlockVolume(
                 depthNoise / 3.0 + 3.0 + chunkRng.nextDouble() * 0.25);
             int r = -1;
             std::uint16_t b3 = netherrack, b4 = netherrack;
+            const auto biome = world::gen::netherBiomeForCoordinates(
+                seed, wx, wz);
+            if (biome.id == world::gen::NetherBiomeId::SoulSandValley) {
+                b3 = ids.soulSoil ? ids.soulSoil : ids.soulSand;
+                b4 = ids.soulSoil ? ids.soulSoil : ids.soulSand;
+            } else if (biome.id == world::gen::NetherBiomeId::CrimsonForest) {
+                b3 = ids.crimsonNylium;
+                b4 = ids.netherrack;
+            } else if (biome.id == world::gen::NetherBiomeId::WarpedForest) {
+                b3 = ids.warpedNylium;
+                b4 = ids.netherrack;
+            } else if (biome.id == world::gen::NetherBiomeId::BasaltDeltas) {
+                b3 = ids.blackstone;
+                b4 = ids.basalt;
+            }
             for (int s = kNetherHeight - 1; s >= nBottom; --s) {
                 if (s >= minY + H) continue;
                 std::uint16_t& cell = blocks[IDX(lx, s, lz)];
@@ -1965,6 +2020,67 @@ std::vector<std::uint16_t> ChunkSerializer::generateNetherBlockVolume(
                 --r;
                 cell = b4;
             }
+        }
+    }
+
+    // -- Pass 2b: Crimson/Warped huge-fungus trees --
+    // Java HugeFungusFeature: tall stem, 5/6-block wart hat, and
+    // occasional shroomlight in the canopy. We place one on selected
+    // nylium columns only, avoiding lava, bedrock, and occupied cells.
+    {
+        Random fungusRng((seed * 41 + chunkX) * 41 + chunkZ);
+        for (int attempt = 0; attempt < 5; ++attempt) {
+            const int gx = fungusRng.nextInt(W);
+            const int gz = fungusRng.nextInt(D);
+            int groundY = nBottom;
+            bool foundGround = false;
+            for (int y = kNetherHeight - 2; y >= nBottom; --y) {
+                if (y < nBottom || y >= nBottom + H) continue;
+                const std::uint16_t surface = blocks[IDX(gx, y, gz)];
+                if (surface != ids.crimsonNylium && surface != ids.warpedNylium)
+                    continue;
+                groundY = y;
+                foundGround = true;
+                break;
+            }
+            if (!foundGround) continue;
+
+            const bool crimson = blocks[IDX(gx, groundY, gz)] == ids.crimsonNylium;
+            const std::uint16_t stem = crimson ? ids.crimsonStem : ids.warpedStem;
+            const std::uint16_t hat = crimson ? ids.netherWartBlock : ids.warpedWartBlock;
+            const int trunkHeight = 5 + fungusRng.nextInt(4);
+            bool blocked = false;
+            for (int y = groundY + 1; y <= groundY + trunkHeight + 4; ++y) {
+                if (y >= nBottom + H) { blocked = true; break; }
+                const std::uint16_t cell = blocks[IDX(gx, y, gz)];
+                if (cell == lava || cell == bedrock) { blocked = true; break; }
+            }
+            if (blocked) continue;
+
+            for (int y = groundY + 1; y <= groundY + trunkHeight; ++y)
+                blocks[IDX(gx, y, gz)] = stem;
+
+            const int hatY = groundY + trunkHeight;
+            for (int dz = -2; dz <= 2; ++dz) {
+                for (int dx = -2; dx <= 2; ++dx) {
+                    if (std::abs(dx) + std::abs(dz) > 3) continue;
+                    const int px = gx + dx, pz = gz + dz;
+                    if (px < 0 || px >= W || pz < 0 || pz >= D) continue;
+                    for (int dy = 0; dy <= 1; ++dy) {
+                        const int py = hatY + dy;
+                        if (py < nBottom || py >= nBottom + H) continue;
+                        if (dy == 1 && std::abs(dx) == 2 && std::abs(dz) == 2)
+                            continue;
+                        if (blocks[IDX(px, py, pz)] == air)
+                            blocks[IDX(px, py, pz)] = hat;
+                    }
+                }
+            }
+            const int capY = hatY + 2;
+            if (capY < nBottom + H)
+                blocks[IDX(gx, capY, gz)] = hat;
+            if (fungusRng.nextInt(3) == 0 && hatY >= nBottom && hatY < nBottom + H)
+                blocks[IDX(gx, hatY, gz)] = ids.shroomlight;
         }
     }
 
@@ -2039,6 +2155,7 @@ std::vector<std::uint16_t> ChunkSerializer::generateNetherBlockVolume(
             [&](int, int) -> const gen::BiomeDefinition& { return kNetherBiome; }
         };
         structure::NetherFortressGenerator::generate(fortressContext);
+        structure::BastionRemnantGenerator::generate(fortressContext);
     }
 
     return blocks;

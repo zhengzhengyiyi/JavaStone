@@ -79,6 +79,10 @@ namespace server {
 
 
 void IntegratedServer::respawnPlayer() {
+    {
+        std::lock_guard<std::mutex> lock(playerStateMutex_);
+        if (playerVitals_.health > 0.0f) return;
+    }
     // Java PlayerManager.respawnPlayer is called with DimensionType.OVERWORLD
     // hardcoded on PERFORM_RESPAWN: death always sends you back to the
     // Overworld spawn, never the Nether (beds can't be placed there anyway).
@@ -89,7 +93,39 @@ void IntegratedServer::respawnPlayer() {
     double respawnX = saveSpawnX_ + 0.5;
     double respawnY = saveSpawnY_;
     double respawnZ = saveSpawnZ_ + 0.5;
+    bool usedRespawnAnchor = false;
+    if (playerDimension_ == ::world::Dimension::Nether && anchorRespawnValid_) {
+        if (serverWorld_) {
+            const std::uint16_t anchorId = serverWorld_->getBlock(
+                anchorRespawnX_, anchorRespawnY_, anchorRespawnZ_);
+            const std::string key = block::Blocks::stateKeyOf(
+                static_cast<block::BlockId>(anchorId));
+            int charges = 0;
+            const std::size_t chargePos = key.find("charges=");
+            if (key.find("charges=") != std::string::npos) {
+                try { charges = std::stoi(key.substr(chargePos + 8)); }
+                catch (...) { charges = 0; }
+            }
+            if (block::Blocks::fromRawId(anchorId).name == "minecraft:respawn_anchor" && charges > 0) {
+                respawnX = anchorRespawnX_ + 0.5;
+                respawnY = anchorRespawnY_ + 1.0;
+                respawnZ = anchorRespawnZ_ + 0.5;
+                usedRespawnAnchor = true;
+
+                std::unordered_map<std::string, std::string> props;
+                props["charges"] = std::to_string(charges - 1);
+                const std::uint16_t depleted = static_cast<std::uint16_t>(
+                    block::Blocks::stateId("minecraft:respawn_anchor", props));
+                serverWorld_->setBlock(anchorRespawnX_, anchorRespawnY_, anchorRespawnZ_, depleted);
+                sendBlockUpdate(anchorRespawnX_, anchorRespawnY_, anchorRespawnZ_,
+                                depleted, ::world::Dimension::Nether);
+            } else {
+                anchorRespawnValid_ = false;
+            }
+        }
+    }
     const bool dimensionSwitch = playerDimension_ != ::world::Dimension::Overworld;
+    (void)usedRespawnAnchor;
     // Java PlayerManager.respawnPlayer: the spawn point is resolved to a
     // safe standable position (bed wake-up spot or nearby dry land) and
     // the player box is lifted out of any residual collision — the stored
@@ -118,9 +154,11 @@ void IntegratedServer::respawnPlayer() {
         absorptionBonus_ = 0.0f;
         maxHealthBonus_ = 0.0f;
         // Java respawns a fresh ServerPlayerEntity — the hurt-resistant
-        // timer and last-damage tracking reset with it.
+        // timer, last-damage tracking, and remaining fire ticks reset
+        // with it (ServerPlayerEntity.copyFrom doesn't copy fire).
         hurtResistantTime_ = 0;
         lastDamage_ = 0.0f;
+        playerFireTicks_ = 0;
         effectsDirty_ = true;
     }
     {

@@ -18,6 +18,16 @@ namespace entity::ai {
  * no player / grass cannot be eaten).
  */
 struct AiContext {
+    struct PiglinItemTarget {
+        int entityId = 0;
+        double x = 0.0, y = 0.0, z = 0.0;
+    };
+    struct PiglinMobTarget {
+        int entityId = 0;
+        Math::Vec3d position;
+        float health = 20.0f;
+    };
+
     std::function<bool(const Math::Box&)> collides;
     // Returns the raw block id at a world position, or AIR when unknown.
     std::function<std::uint16_t(int, int, int)> getBlockId;
@@ -50,11 +60,30 @@ struct AiContext {
     // check and the player.canSee(mob) raycast. Both empty = pumpkin never
     // worn / always visible (graceful degradation).
     std::function<bool()> playerWearingPumpkin;
+    std::function<bool()> playerWearingGoldArmor;
     // playerHeldItems: {main-hand, off-hand} item identifiers of the
     // nearest player ("" = empty hand), for TemptGoal food checks.
     // Empty optional = no targetable player (spectator).
     std::function<std::optional<std::array<std::string, 2>>()>
         playerHeldItems;
+    // PiglinBrain: visible dropped gold ingots are wanted items. The
+    // server owns item removal and barter loot generation; entity AI only
+    // steers toward the nearest candidate and requests one-item pickup.
+    std::function<std::optional<PiglinItemTarget>(
+        ::world::Dimension, double, double, double, double)>
+        nearestPiglinGold;
+    std::function<bool(::world::Dimension, int)> pickupPiglinGold;
+    std::function<std::optional<PiglinMobTarget>(
+        ::world::Dimension, double, double, double, double)>
+        nearestZombifiedPiglin;
+    std::function<std::optional<PiglinMobTarget>(
+        ::world::Dimension, double, double, double, double)>
+        nearestPiglinHoglin;
+    std::function<std::optional<Math::Vec3d>(double, double, double, double)>
+        nearestPiglinRepellent;
+    std::function<void(int, ::world::Dimension, double, double, double)>
+        completePiglinBarter;
+    std::function<void(int, const std::string&)> syncEntityVariant;
     std::function<bool(const Math::Vec3d&, const Math::Vec3d&)>
         hasLineOfSight;
     // Iron-golem hooks (Java IronGolemEntity.attackMob): nearestHostile

@@ -95,6 +95,11 @@ private:
     static EntityModel magmaCubeModel();
     static EntityModel witchModel();
     static EntityModel phantomModel();
+    static EntityModel piglinModel();
+    static EntityModel piglinBruteModel();
+    static EntityModel piglinAdmiringModel();
+    static EntityModel piglinCelebratingModel();
+    static EntityModel hoglinModel();
     // Rideable horse family (Java HorseEntityModel / LlamaEntityModel
     // ports). The body models carry a placeholder texture — the renderer
     // swaps slot 0 for the per-variant composite spec. The saddle/reins

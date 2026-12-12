@@ -227,7 +227,18 @@ const std::vector<BlockDefinition>& seedDefinitions() {
     {BlockId::CRACKED_STONE_BRICKS, "minecraft:cracked_stone_bricks", true, false, true, false},
     {BlockId::CHISELED_STONE_BRICKS, "minecraft:chiseled_stone_bricks", true, false, true, false},
     {BlockId::NETHER_BRICK_STAIRS, "minecraft:nether_brick_stairs", false, false, true, false},
-    {BlockId::DRAGON_EGG, "minecraft:dragon_egg", true, false, false, false}
+    {BlockId::DRAGON_EGG, "minecraft:dragon_egg", true, false, false, false},
+    {BlockId::CRIMSON_NYLIUM, "minecraft:crimson_nylium", true, false, false, true},
+    {BlockId::WARPED_NYLIUM, "minecraft:warped_nylium", true, false, false, true},
+    {BlockId::SOUL_SOIL, "minecraft:soul_soil", true, false, false, true},
+    {BlockId::BASALT, "minecraft:basalt", true, false, true, false},
+    {BlockId::BLACKSTONE, "minecraft:blackstone", true, false, true, false},
+    {BlockId::CRIMSON_STEM, "minecraft:crimson_stem", true, false, false, false},
+    {BlockId::WARPED_STEM, "minecraft:warped_stem", true, false, false, false},
+    {BlockId::NETHER_WART_BLOCK, "minecraft:nether_wart_block", true, false, false, false},
+    {BlockId::WARPED_WART_BLOCK, "minecraft:warped_wart_block", true, false, false, false},
+    {BlockId::SHROOMLIGHT, "minecraft:shroomlight", true, false, false, false},
+    {BlockId::RESPAWN_ANCHOR, "minecraft:respawn_anchor", true, false, true, false}
     };
     return defs;
 }

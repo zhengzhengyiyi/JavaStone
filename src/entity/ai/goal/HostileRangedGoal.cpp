@@ -4,6 +4,7 @@
 #include "entity/PassiveAnimalEntity.h"
 
 #include <cmath>
+#include <utility>
 
 namespace entity::ai {
 namespace {
@@ -19,11 +20,12 @@ HostileRangedGoal::HostileRangedGoal(PassiveAnimalEntity& mob, double speed,
                                      int shootCooldownTicks, int effectId,
                                      int effectAmplifier,
                                      int effectDurationTicks, float arrowDamage,
-                                     double preferredRange)
+                                     double preferredRange,
+                                     std::function<bool(const AiContext&)> targetGate)
     : mob_(mob), speed_(speed), cooldownTicks_(shootCooldownTicks),
       effectId_(effectId), effectAmplifier_(effectAmplifier),
       effectDurationTicks_(effectDurationTicks), arrowDamage_(arrowDamage),
-      preferredRange_(preferredRange),
+    preferredRange_(preferredRange), targetGate_(std::move(targetGate)),
       rng_(static_cast<std::uint32_t>(mob.getId()) * 2654435761u +
            0x9e3779b9u) {
     setControls({GoalControl::MOVE, GoalControl::LOOK});
@@ -34,6 +36,8 @@ bool HostileRangedGoal::canStart() {
         return false;
     const auto player = context_->nearestPlayer();
     if (!player || !playerAttackable(context_)) return false;
+    if (targetGate_ && !targetGate_(*context_)) return false;
+    if (targetGate_ && !targetGate_(*context_)) return false;
     const double dx = player->x - mob_.getX();
     const double dy = player->y - mob_.getY();
     const double dz = player->z - mob_.getZ();
@@ -76,19 +80,23 @@ void HostileRangedGoal::tick() {
 
     // Range keeping: approach when far, back off when too close,
     // strafe while in the firing band (Java BowAttackGoal strafe).
+    // Java MoveControl: navSpeed * GENERIC_MOVEMENT_SPEED -> accel;
+    // goalSteerSpeed reproduces the terminal velocity (legacy fallback
+    // keeps the old raw speed_ behavior for attribute-less mobs).
+    const double steerSpeed = mob_.goalSteerSpeed(speed_, 1.0);
     double mx = 0.0, mz = 0.0;
     if (distXZ > preferredRange_ + 4.0) {
-        mx = dx / distXZ * speed_;
-        mz = dz / distXZ * speed_;
+        mx = dx / distXZ * steerSpeed;
+        mz = dz / distXZ * steerSpeed;
     } else if (distXZ < preferredRange_ - 3.0) {
-        mx = -dx / distXZ * speed_ * 0.6;
-        mz = -dz / distXZ * speed_ * 0.6;
+        mx = -dx / distXZ * steerSpeed * 0.6;
+        mz = -dz / distXZ * steerSpeed * 0.6;
     } else {
         // Strafe perpendicular; flip direction periodically.
         if ((shootTimer_ % 60) == 0)
             strafeDir_ = (rng_() & 1) ? 1 : -1;
-        mx = (-dz / distXZ) * strafeDir_ * speed_ * 0.7;
-        mz = (dx / distXZ) * strafeDir_ * speed_ * 0.7;
+        mx = (-dz / distXZ) * strafeDir_ * steerSpeed * 0.7;
+        mz = (dx / distXZ) * strafeDir_ * steerSpeed * 0.7;
         if (mob_.isOnGround() && dy > 1.0) mob_.requestJump();
     }
     mob_.setSteerVelocity(mx, mz);

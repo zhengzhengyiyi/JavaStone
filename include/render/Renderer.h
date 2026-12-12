@@ -1,6 +1,7 @@
 #pragma once
 
 #include "client/gui/Screen.h"
+#include "render/FontProvider.h"
 #include "render/PlayerEntityRenderer.h"
 #include "render/TextureManager.h"
 
@@ -54,6 +55,12 @@ private:
     // scrolling texture transforms.
     void drawGlint(int x, int y, int width, int height);
     void addText(const std::string& text, int x, int y, unsigned int color, bool centered, int scale);
+    // Java RenderSystem pushMatrix/translate/rotate/scale text effects
+    // (e.g. the title-screen splash): draws `text` centered on the local
+    // origin's 8px line, then maps local pixels through
+    // pivot + rotate(angleDegrees) * scale. `color` is 0xAARRGGBB.
+    void addRotatedText(const std::string& text, float pivotX, float pivotY,
+                        float angleDegrees, float scale, unsigned int color);
     unsigned int loadTexture(const std::string& asset);
     void loadPanorama();
     void updatePanoramaVertices(float panoramaTime);
@@ -62,6 +69,7 @@ private:
     std::unique_ptr<ShaderProgram> guiProgram_;
     std::unique_ptr<ShaderProgram> panoramaProgram_;
     std::unique_ptr<TextureManager> textureManager_;
+    FontProvider fontProvider_;
     std::unique_ptr<PlayerEntityRenderer> playerPreviewRenderer_;
     unsigned int guiVertexArray_ = 0;
     unsigned int guiVertexBuffer_ = 0;

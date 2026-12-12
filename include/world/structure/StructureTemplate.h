@@ -1,6 +1,7 @@
 #pragma once
 
 #include "world/structure/StructureContext.h"
+#include "block/BlockClass.h"
 
 #include <cstdint>
 #include <filesystem>
@@ -30,6 +31,24 @@ public:
         std::string metadata;
         // Palette entry is a real air block — placeAnchored can carve it.
         bool isAir = false;
+        // Jigsaw block data (palette name == "minecraft:jigsaw").
+        bool isJigsaw = false;
+        int jigsawFacing = -1;    // Direction ordinal of JigsawOrientation.facing
+        int jigsawRotation = -1;  // Direction ordinal of JigsawOrientation.rotation
+        std::string jigsawName;
+        std::string jigsawTarget;
+        std::string jigsawPool;
+        std::string jigsawFinalState;
+        std::string jigsawJoint;  // "rollable" | "aligned"
+    };
+
+    // Structure entity (bastion mob templates): pos is the entity's
+    // position relative to the template origin, blockPos its attachment.
+    struct EntityInfo {
+        double px = 0.0, py = 0.0, pz = 0.0;
+        int bx = 0, by = 0, bz = 0;
+        std::string id;
+        std::string variant;
     };
 
     int sizeX = 0;
@@ -41,7 +60,10 @@ public:
     // paletteNames[p][state] -> block id string ("minecraft:...") for
     // entries whose paletteBlockId resolved to 0 (air/structure blocks).
     std::vector<std::vector<std::string>> paletteNames;
+    // paletteProps[p][state] -> block properties (parallel to palettes).
+    std::vector<std::vector<block::Properties>> paletteProps;
     std::vector<Entry> entries;
+    std::vector<EntityInfo> entities;
 
     // Load (and cache) a template from a .nbt file. Returns nullptr on failure.
     static std::shared_ptr<StructureTemplate> load(const std::filesystem::path& file);

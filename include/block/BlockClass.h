@@ -366,6 +366,13 @@ public:
     BlockTraits traits() const override;
 };
 
+// Java: RespawnAnchorBlock — charge=0..4.
+class RespawnAnchorBlock : public BlockClass {
+public:
+    const std::vector<std::pair<std::string, std::vector<std::string>>>&
+    properties() const override;
+};
+
 // Java: blocks with a single lit=true|false state (redstone_lamp).
 class LitBlock : public BlockClass {
 public:

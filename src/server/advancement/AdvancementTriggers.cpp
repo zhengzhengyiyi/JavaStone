@@ -180,12 +180,36 @@ void IntegratedServer::pollAdvancementLocation() {
         const auto found = ::world::structure::StructureManager::locateStructure(
             name, worldSeed_, static_cast<int>(ctx.x),
             static_cast<int>(ctx.z), 3, biomeLookup_);
-        return found && found->distance <= 48 ? found->name : std::string();
+        if (!found) return std::string();
+
+        // Java LocationPredicate feature checks the actual generated structure
+        // bounds.  Start-chunk proximity is not structure containment; use
+        // the known structure scale as a conservative guard instead of the
+        // old 48-block constant for every dimension and structure type.
+        const double dx = static_cast<double>(ctx.x) - found->x;
+        const double dz = static_cast<double>(ctx.z) - found->z;
+        const double distanceSquared = dx * dx + dz * dz;
+        double containmentRadius = 48.0;
+        if (std::string(name) == "end_city") containmentRadius = 64.0;
+        if (std::string(name) == "fortress") containmentRadius = 96.0;
+        if (std::string(name) == "bastion_remnant") containmentRadius = 96.0;
+        return distanceSquared <= containmentRadius * containmentRadius
+            ? found->name : std::string();
     };
     switch (playerDimension_) {
-        case ::world::Dimension::Nether: ctx.featureMatch = featureFor("fortress"); break;
-        case ::world::Dimension::End:    ctx.featureMatch = featureFor("end_city"); break;
-        default:                         ctx.featureMatch = featureFor("stronghold"); break;
+        case ::world::Dimension::Nether:
+            // Java locates the structure whose bounds contain the player.
+            // Keep fortress and bastion as distinct feature predicates.
+            ctx.featureMatch = featureFor("fortress");
+            if (ctx.featureMatch.empty())
+                ctx.featureMatch = featureFor("bastion_remnant");
+            break;
+        case ::world::Dimension::End:
+            ctx.featureMatch = featureFor("end_city");
+            break;
+        default:
+            ctx.featureMatch = featureFor("stronghold");
+            break;
     }
     fireAdvancements("location", ctx);
 

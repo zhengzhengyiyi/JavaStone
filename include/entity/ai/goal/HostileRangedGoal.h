@@ -3,6 +3,7 @@
 #include "entity/ai/goal/Goal.h"
 
 #include <cstdint>
+#include <functional>
 #include <random>
 #include <string>
 
@@ -21,7 +22,8 @@ public:
     HostileRangedGoal(PassiveAnimalEntity& mob, double speed,
                      int shootCooldownTicks, int effectId = -1,
                      int effectAmplifier = 0, int effectDurationTicks = 0,
-                     float arrowDamage = 3.0f, double preferredRange = 10.0);
+                     float arrowDamage = 3.0f, double preferredRange = 10.0,
+                     std::function<bool(const AiContext&)> targetGate = nullptr);
 
     bool canStart() override;
     bool shouldContinue() override;
@@ -38,6 +40,7 @@ private:
     int effectDurationTicks_;
     float arrowDamage_;
     double preferredRange_;
+    std::function<bool(const AiContext&)> targetGate_;
     int shootTimer_ = 0;
     int strafeDir_ = 1;
     std::mt19937 rng_;

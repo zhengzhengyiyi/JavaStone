@@ -230,6 +230,12 @@ const auto kFacingBlockProps = [] {
     return kAllFacingProps;
 }();
 
+const auto kRespawnAnchorProps = [] {
+    std::vector<std::pair<std::string, std::vector<std::string>>> p;
+    p.emplace_back("charges", std::vector<std::string>{"0", "1", "2", "3", "4"});
+    return p;
+}();
+
 const auto kLitProps = [] {
     std::vector<std::pair<std::string, std::vector<std::string>>> p;
     p.emplace_back("lit", kBooleans);
@@ -369,6 +375,7 @@ PROPS_TABLE(PistonBlock, kPistonProps)
 PROPS_TABLE(PistonHeadBlock, kPistonHeadProps)
 PROPS_TABLE(RedstoneTorchBlock, kLitProps)
 PROPS_TABLE(RedstoneWallTorchBlock, kWallTorchLitProps)
+PROPS_TABLE(RespawnAnchorBlock, kRespawnAnchorProps)
 PROPS_TABLE(LitBlock, kLitProps)
 PROPS_TABLE(DaylightDetectorBlock, kDaylightProps)
 PROPS_TABLE(TripwireBlock, kTripwireProps)
@@ -606,6 +613,10 @@ const BlockClass& pick(const std::string& shortName) {
     if (shortName == "redstone_torch") return kTorchLit;
     if (shortName == "redstone_wall_torch") return kWallTorchLit;
     if (shortName == "redstone_lamp") return kLit;
+    if (shortName == "respawn_anchor") {
+        static const RespawnAnchorBlock kRespawnAnchor;
+        return kRespawnAnchor;
+    }
     if (shortName == "daylight_detector") return kDaylight;
     if (shortName == "tripwire") return kTripwire;
     if (shortName == "tripwire_hook") return kTripwireHook;

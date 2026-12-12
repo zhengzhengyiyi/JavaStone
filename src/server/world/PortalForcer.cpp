@@ -248,6 +248,8 @@ void IntegratedServer::travelThroughPortal() {
         dest = *created;
     }
 
+    // Java: reuse portals as-is. The returned destination is the
+    // exact bottom interior corner/row of the validated portal plane.
     // Packet order matters: the client swaps its world snapshot on
     // DimensionChange before the teleport and the new dimension's chunk
     // stream arrive.
@@ -386,109 +388,197 @@ void IntegratedServer::travelEndPortal() {
 
 std::optional<std::array<int, 3>> IntegratedServer::findPortalNear(
         world::ServerWorld& world, double x, double y, double z) const {
-    // Java searches a 128-block radius for an existing portal frame.
+    // Java getPortal: preload/scan POIs within 128 blocks, choose the
+    // closest Nether portal POI, validate the AreaHelper, and use its
+    // lower-corner teleport position.
     const auto candidates = world.portalBlocksNear(
         static_cast<int>(std::floor(x)), static_cast<int>(std::floor(y)),
         static_cast<int>(std::floor(z)), 128);
-    if (candidates.empty()) return std::nullopt;
-    std::array<int, 3> best{};
+
+    std::optional<std::array<int, 3>> best;
     double bestDistance = std::numeric_limits<double>::max();
+
     for (const auto& candidate : candidates) {
-        const double dx = candidate[0] + 0.5 - x;
-        const double dy = candidate[1] + 0.5 - y;
-        const double dz = candidate[2] + 0.5 - z;
-        const double distance = dx * dx + dy * dy + dz * dz;
-        if (distance < bestDistance) {
-            bestDistance = distance;
-            best = candidate;
+        const std::uint16_t candidateId =
+            world.getBlock(candidate[0], candidate[1], candidate[2]);
+        const std::string stateKey = block::Blocks::stateKeyOf(
+            static_cast<block::BlockId>(candidateId));
+
+        for (const char axis : {'x', 'z'}) {
+            if (stateKey != "axis=x" && stateKey != "axis=z" &&
+                stateKey != "minecraft:nether_portal" && !stateKey.empty())
+                continue;
+            if (axis == 'x' && stateKey == "axis=z") continue;
+            if (axis == 'z' && stateKey == "axis=x") continue;
+
+            const int w0 = axis == 'x' ? candidate[0] : candidate[2];
+            const int t0 = axis == 'x' ? candidate[2] : candidate[0];
+
+            auto isPortalCell = [&](int w, int py, int t) {
+                const int px = axis == 'x' ? w : t;
+                const int pz = axis == 'x' ? t : w;
+                return isNetherPortalBlock(world.getBlock(px, py, pz));
+            };
+
+            if (!isPortalCell(w0, candidate[1], t0)) continue;
+
+            int wMin = w0, wMax = w0, yMin = candidate[1], yMax = candidate[1];
+            constexpr int scanLimit = 21;
+            while (wMin - 1 >= w0 - scanLimit &&
+                   isPortalCell(wMin - 1, candidate[1], t0)) --wMin;
+            while (wMax + 1 <= w0 + scanLimit &&
+                   isPortalCell(wMax + 1, candidate[1], t0)) ++wMax;
+            while (yMin - 1 >= candidate[1] - scanLimit &&
+                   isPortalCell(w0, yMin - 1, t0)) --yMin;
+            while (yMax + 1 <= candidate[1] + scanLimit &&
+                   isPortalCell(w0, yMax + 1, t0)) ++yMax;
+
+            const int width = wMax - wMin + 1;
+            const int height = yMax - yMin + 1;
+            if (width < 2 || width > 21 || height < 3 || height > 21)
+                continue;
+
+            bool complete = true;
+            for (int w = wMin; w <= wMax && complete; ++w)
+                for (int py = yMin; py <= yMax && complete; ++py)
+                    if (!isPortalCell(w, py, t0)) complete = false;
+            if (!complete) continue;
+
+            // Java AreaHelper validates the four obsidian borders.
+            bool framed = true;
+            for (int py = yMin; py <= yMax && framed; ++py) {
+                auto isObsidianAt = [&](int w, int y, int t) {
+                    const int px = axis == 'x' ? w : t;
+                    const int pz = axis == 'x' ? t : w;
+                    return block::Blocks::fromRawId(world.getBlock(px, y, pz)).name
+                           == "minecraft:obsidian";
+                };
+                if (!isObsidianAt(wMin - 1, py, t0) ||
+                    !isObsidianAt(wMax + 1, py, t0)) framed = false;
+            }
+            for (int w = wMin; w <= wMax && framed; ++w) {
+                const int px1 = axis == 'x' ? w : t0;
+                const int pz1 = axis == 'x' ? t0 : w;
+                if (block::Blocks::fromRawId(world.getBlock(px1, yMin - 1, pz1)).name
+                    != "minecraft:obsidian" ||
+                    block::Blocks::fromRawId(world.getBlock(px1, yMax + 1, pz1)).name
+                    != "minecraft:obsidian") framed = false;
+            }
+            if (!framed) continue;
+
+            const int destX = axis == 'x' ? (wMin + wMax) / 2 : t0;
+            const int destZ = axis == 'x' ? t0 : (wMin + wMax) / 2;
+            const double dx = destX + 0.5 - x;
+            const double dy = yMin + 0.5 - y;
+            const double dz = destZ + 0.5 - z;
+            const double distance = dx * dx + dy * dy + dz * dz;
+            if (distance < bestDistance) {
+                bestDistance = distance;
+                best = std::array<int, 3>{destX, yMin, destZ};
+            }
         }
     }
-    // portalBlocksNear returns ANY of the 6 interior cells. The arrival
-    // position is dest + (0.5, 1.0, 0.5), so a middle/top-row cell would
-    // drop the player's feet inside the obsidian frame (suffocation).
-    // Walk down to the bottom interior row like createPortal's return.
-    int bottomY = best[1];
-    while (bottomY > 0 &&
-           isNetherPortalBlock(world.getBlock(best[0], bottomY - 1, best[2]))) {
-        --bottomY;
-    }
-    return std::array<int, 3>{best[0], bottomY, best[2]};
+    return best;
 }
-
 
 
 std::optional<std::array<int, 3>> IntegratedServer::createPortal(
         world::ServerWorld& world, double x, double y, double z) {
-    // Java PortalForcer.createPortal: a 2x3 interior ringed by obsidian
-    // (4x5 total). Find a solid floor near the target height first.
-    const std::uint16_t obsidian = static_cast<std::uint16_t>(block::BlockId::OBSIDIAN);
-    // Interior spans X and is thin in Z -> NetherPortalBlock.AXIS = x
-    // (Java PortalForcer sets AXIS to the axis the portal plane spans).
+    // Java PortalForcer.createPortal: search 16 blocks in X/Z and downward
+    // for a valid 3-block-high, solid-bottom candidate. Prefer the closest
+    // candidate, then create a 2-wide, 3-high portal with obsidian frame.
+    const std::uint16_t obsidian =
+        static_cast<std::uint16_t>(block::BlockId::OBSIDIAN);
+    const std::uint16_t air =
+        static_cast<std::uint16_t>(block::BlockId::AIR);
     const std::uint16_t portalId = static_cast<std::uint16_t>(
         block::Blocks::stateId("minecraft:nether_portal", {{"axis", "x"}}));
+
     const int cx = static_cast<int>(std::floor(x));
     const int cz = static_cast<int>(std::floor(z));
+    const int maxY = std::min(190, 254);
 
     int floorY = -1;
-    // Scan the whole column from just under the bedrock roof downward:
-    // the arrival Y is an Overworld height and says nothing about where
-    // the Nether surface is, so searching only near it buries the frame
-    // inside netherrack. Scanning from the top finds the actual surface
-    // (or the highest cave floor) like Java's PortalForcer position search.
-    const int startY = 190;
-    for (int yy = startY; yy > 8; --yy) {
-        const std::uint16_t below = world.getBlock(cx, yy - 1, cz);
-        const std::uint16_t at = world.getBlock(cx, yy, cz);
-        const auto& belowDef = block::Blocks::fromRawId(below);
-        const auto& atDef = block::Blocks::fromRawId(at);
-        if (belowDef.solid && !belowDef.fluid &&
-            !atDef.solid && !atDef.fluid) {
-            floorY = yy;
-            break;
+    int floorX = cx;
+    int floorZ = cz;
+    double bestDistance = std::numeric_limits<double>::max();
+
+    for (int rz = cz - 16; rz <= cz + 16; ++rz) {
+        for (int rx = cx - 16; rx <= cx + 16; ++rx) {
+            for (int yy = maxY; yy >= 5; --yy) {
+                const auto& below = block::Blocks::fromRawId(world.getBlock(rx, yy - 1, rz));
+                bool clearAbove = true;
+                for (int py = yy; py <= yy + 2; ++py) {
+                    const auto& def = block::Blocks::fromRawId(world.getBlock(rx, py, rz));
+                    if (def.solid || def.fluid) clearAbove = false;
+                }
+                if (!below.solid || below.fluid || !clearAbove) continue;
+
+                // Java searches 2x3 interior space and a surrounding frame.
+                // Require 2 columns and 4 supporting wall positions to be clear.
+                bool candidateClear = true;
+                for (int px = rx - 1; px <= rx + 1 && candidateClear; ++px)
+                    for (int py = yy - 1; py <= yy + 3 && candidateClear; ++py)
+                        for (int pz = rz - 1; pz <= rz + 1 && candidateClear; ++pz) {
+                            if (py == yy - 1) continue;
+                            const auto& def = block::Blocks::fromRawId(world.getBlock(px, py, pz));
+                            if (px == rx - 1 || px == rx + 1 ||
+                                py == yy + 3) {
+                                continue;
+                            }
+                            if (def.solid || def.fluid) candidateClear = false;
+                        }
+                if (!candidateClear) continue;
+
+                const double dx = rx + 0.5 - x;
+                const double dy = yy + 0.5 - y;
+                const double dz = rz + 0.5 - z;
+                const double distance = dx * dx + dy * dy + dz * dz;
+                if (distance < bestDistance) {
+                    bestDistance = distance;
+                    floorY = yy;
+                    floorX = rx;
+                    floorZ = rz;
+                }
+            }
         }
     }
-    // Java PortalForcer fallback: when no clean spot exists it still
-    // builds the frame at a clamped height instead of giving up —
-    // without this the crossing silently aborts and the player is stuck
-    // inside the portal.
+
     if (floorY < 0) {
-        floorY = std::clamp(static_cast<int>(std::floor(y)), 64, 200);
+        floorY = std::clamp(static_cast<int>(std::floor(y)), 70, 200);
+        floorX = cx;
+        floorZ = cz;
     }
 
-    // Interior is x in [cx-1, cx], z fixed at cz, y in [floorY, floorY+2];
-    // the obsidian frame wraps it one block wider and taller.
-    const int x0 = cx - 1;   // interior left
-    const int x1 = cx;       // interior right
-    const int y0 = floorY;   // interior bottom
-    const int y1 = floorY + 2; // interior top
-    const int portalZ = cz;
+    // Java fallback clamps and places a complete obsidian frame at the
+    // bottom of a 2x3 interior. Interior left/right are one block apart.
+    const int x0 = floorX - 1;
+    const int x1 = floorX;
+    const int y0 = floorY;
+    const int y1 = floorY + 2;
 
-    auto setPortal = [&](int px, int py, int pz, std::uint16_t id) {
-        world.setBlock(px, py, pz, id);
-    };
-    // Clear the interior (2x3) to air, then ring it with obsidian.
+    // Clear the 2x3 interior before constructing the Java-like frame.
     for (int py = y0; py <= y1; ++py)
         for (int px = x0; px <= x1; ++px)
-            setPortal(px, py, portalZ, static_cast<std::uint16_t>(block::BlockId::AIR));
-    // Frame: bottom row y0-1, top row y1+1, sides x0-1 and x1+1 across
-    // y0-1 .. y1+1, including the four corners.
+            world.setBlock(px, py, floorZ, air);
+
+    // Bottom/top rails and left/right side rails (not the interior).
     for (int px = x0 - 1; px <= x1 + 1; ++px) {
-        setPortal(px, y0 - 1, portalZ, obsidian);
-        setPortal(px, y1 + 1, portalZ, obsidian);
+        world.setBlock(px, y0 - 1, floorZ, obsidian);
+        world.setBlock(px, y1 + 1, floorZ, obsidian);
     }
     for (int py = y0 - 1; py <= y1 + 1; ++py) {
-        setPortal(x0 - 1, py, portalZ, obsidian);
-        setPortal(x1 + 1, py, portalZ, obsidian);
+        world.setBlock(x0 - 1, py, floorZ, obsidian);
+        world.setBlock(x1 + 1, py, floorZ, obsidian);
     }
-    // Interior portal blocks. axis "x" matches a portal plane spanning X
-    // (thin in Z) in the blockstate variants.
+
     for (int py = y0; py <= y1; ++py)
         for (int px = x0; px <= x1; ++px)
-            setPortal(px, py, portalZ, portalId);
+            world.setBlock(px, py, floorZ, portalId);
 
-    // Return the bottom-centre of the interior: where an arriving player
-    // should stand.
-    return std::array<int, 3>{(x0 + x1) / 2, y0, portalZ};
+    // Java's bottom-left-ish interior is the return origin; the travel
+    // packet adds 0.5 X/Z and 1.0 Y to place feet inside the portal.
+    return std::array<int, 3>{(x0 + x1) / 2, y0, floorZ};
 }
 
 

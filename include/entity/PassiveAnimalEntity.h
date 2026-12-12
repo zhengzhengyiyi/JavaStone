@@ -45,12 +45,13 @@ std::vector<PassiveAnimalSpawn> generatePassiveAnimalSpawns(
     const std::vector<std::uint16_t>& chunkBlocks,
     const std::vector<std::uint8_t>* chunkBiomes = nullptr);
 
-// Nether monster spawning (Java NetherBiome MONSTER entries: zombie
-// pigman weight 100, ghast weight 50). Scans for netherrack surface
-// columns in the chunk's 16x128 block volume.
+// Nether monster spawning (Java Nether Wastes weights for ghasts,
+// zombified piglins, and piglins). Scans for netherrack surface columns
+// in the chunk's 16x256 block volume.
 std::vector<PassiveAnimalSpawn> generateNetherMobSpawns(
     std::int64_t worldSeed, int chunkX, int chunkZ,
-    const std::vector<std::uint16_t>& chunkBlocks);
+    const std::vector<std::uint16_t>& chunkBlocks,
+    const std::vector<std::uint8_t>* chunkBiomes = nullptr);
 
 // Overworld monsters are spawned dynamically by IntegratedServer's
 // trySpawnOverworldHostiles (Java SpawnHelper equivalent) — light-level
@@ -83,6 +84,28 @@ public:
                            const ai::AiContext& context = {});
     int getTypeId() const { return typeId_; }
     const EntityTypeDefinition* getType() const;
+    // Java EntityAttributes.GENERIC_MOVEMENT_SPEED. 0 means "not set" —
+    // goals then fall back to their legacy SPEED_SCALE tuning.
+    double movementSpeedAttribute() const { return movementSpeedAttribute_; }
+    void setMovementSpeedAttribute(double value) {
+        movementSpeedAttribute_ = value;
+    }
+    // Converts a Java navigation speed (the `speed` argument goals pass
+    // to MoveControl, ~1.0 for most mobs) into this port's per-tick steer
+    // magnitude. Java: MoveControl sets movementSpeed = navSpeed * attr,
+    // travel accel = (navSpeed*attr)^2, friction 0.546 -> terminal
+    // (navSpeed*attr)^2/0.454 blocks/tick. This port merges steer then
+    // applies 0.6 momentum + 0.546 friction -> terminal steer/0.6724,
+    // so steer = (navSpeed*attr)^2 * 0.6724/0.454 = *1.481.
+    // legacyScale preserves each goal's old speed*SPEED_SCALE behavior
+    // for entities without an attribute (passive mobs).
+    double goalSteerSpeed(double navSpeed, double legacyScale) const {
+        if (movementSpeedAttribute_ > 0.0) {
+            const double s = navSpeed * movementSpeedAttribute_;
+            return s * s * 1.481;
+        }
+        return navSpeed * legacyScale;
+    }
     PassiveAnimalKind getKind() const;
     bool isFlying() const;
     // Dimension the entity lives in (server assigns at spawn; the client
@@ -156,11 +179,17 @@ public:
     void onEatingGrass() { eatingGrassTimer_ = 40; }
     int getEatingGrassTimer() const { return eatingGrassTimer_; }
 
-    // Visual variant driven by EntityVariantS2CPacket — currently the
-    // villager profession texture suffix ("armorer", "nitwit", ...).
-    // Empty = default skin. Only meaningful for villagers.
-    void setVariant(const std::string& variant) { variant_ = variant; }
+    // Variant driven by EntityVariantS2CPacket — used for villager skins,
+    // Piglin weapon loadouts, and other visual entity state.
+    void setVariant(const std::string& variant);
     const std::string& getVariant() const { return variant_; }
+    std::string piglinWeaponVariant() const;
+    bool isPiglinAdmiring() const;
+    bool isPiglinCelebrating() const;
+    void startPiglinAdmiring();
+    void stopPiglinAdmiring();
+    void startPiglinCelebrating();
+    void stopPiglinCelebrating();
 
     // Java MobEntity.attack damage/effect plumbing for hostile AI.
     // mobSize scales the hitbox for slime/magma_cube (Java
@@ -275,6 +304,7 @@ private:
     double steerY_ = 0.0;
     double steerZ_ = 0.0;
     double swimSteerY_ = 0.0;
+    double movementSpeedAttribute_ = 0.0;
     bool jumpRequested_ = false;
     double jumpPower_ = -1.0;   // -1 = default 0.42 jump
     bool climbing_ = false;
@@ -306,6 +336,10 @@ private:
     int ageTicks_ = -1;   // lazy: random phase on first tickAge()
     std::chrono::steady_clock::time_point lastAgeTick_{};
     std::string variant_;
+    int piglinAdmireTicks_ = 0;
+    int piglinCelebrateTicks_ = 0;
+    int piglinHuntCooldownTicks_ = 1200;
+    int piglinHuntAttackCooldownTicks_ = 0;
 };
 
 } // namespace entity

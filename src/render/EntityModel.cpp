@@ -586,21 +586,96 @@ EntityModel EntityModels::witchModel() {
     return m;
 }
 
-EntityModel EntityModels::phantomModel() {
+EntityModel EntityModels::piglinModel() {
     EntityModel m;
-    m.id = "minecraft:phantom";
-    m.textures = {"minecraft/textures/entity/phantom.png"};
+    m.id = "minecraft:piglin";
+    m.textures = {"minecraft/textures/entity/piglin/piglin.png"};
     m.textureWidth = 64;
     m.textureHeight = 64;
-    m.boundsRadius = 1.6f;
-    add(m, -0.125, 0.0625, -0.0625, 0.1875, 0.25, 0.5, 0, 8, 5, 3, 9, 0, -1.0f, 0.0f, 0.125f, 0.0f);
-    add(m, -0.1875, 0.0, 0.4375, 0.25, 0.1875, 0.75, 0, 0, 7, 3, 5, 0, -1.0f, 0.0f, 0.0625f, 0.4375f);
-    add(m, -0.5, 0.125, 0.4375, -0.125, 0.25, 0.5, 23, 12, 6, 2, 9, 0, -1.0f, -0.125f, 0.25f, 0.5f);
-    add(m, -1.3125, 0.1875, 0.4375, -0.5, 0.25, 0.5, 16, 24, 13, 1, 9, 0, -1.0f, -0.5f, 0.25f, 0.5f);
-    add(m, 0.1875, 0.125, 0.4375, 0.5625, 0.25, 0.5, 23, 12, 6, 2, 9, 0, -1.0f, 0.1875f, 0.25f, 0.5f);
-    add(m, 0.5625, 0.1875, 0.4375, 1.375, 0.25, 0.5, 16, 24, 13, 1, 9, 0, -1.0f, 0.5625f, 0.25f, 0.5f);
-    add(m, -0.0625, 0.125, -0.4375, 0.125, 0.25, -0.0625, 3, 20, 3, 2, 6, 0, -1.0f, 0.0f, 0.25f, -0.0625f);
-    add(m, -0.0, 0.15625, -0.8125, 0.0625, 0.21875, -0.4375, 4, 29, 1, 1, 6, 0, -1.0f, 0.0f, 0.21875f, -0.4375f);
+    m.boundsRadius = 0.7f;
+    add(m, -0.3125f, 1.5f, -0.25f, 0.3125f, 2.0f, 0.25f,
+        0, 0, 10, 8, 8);
+    add(m, -0.125f, 1.625f, 0.25f, 0.125f, 1.875f, 0.3125f,
+        31, 1, 4, 4, 1);
+    add(m, 0.125f, 1.625f, 0.25f, 0.1875f, 1.75f, 0.3125f,
+        2, 4, 1, 2, 1);
+    add(m, -0.1875f, 1.625f, 0.25f, -0.125f, 1.75f, 0.3125f,
+        2, 0, 1, 2, 1);
+    add(m, -0.34375f, 1.5625f, -0.125f, -0.28125f, 1.875f, 0.125f,
+        51, 6, 1, 5, 4);
+    add(m, 0.28125f, 1.5625f, -0.125f, 0.34375f, 1.875f, 0.125f,
+        39, 6, 1, 5, 4);
+    add(m, -0.25f, 0.75f, -0.125f, 0.25f, 1.5f, 0.125f,
+        16, 16, 8, 12, 4);
+    add(m, 0.25f, 0.75f, -0.125f, 0.5f, 1.5f, 0.125f,
+        40, 16, 4, 12, 4, 0, 3.141593f, 0.3125f, 1.375f, 0.0f);
+    add(m, -0.5f, 0.75f, -0.125f, -0.25f, 1.5f, 0.125f,
+        40, 16, 4, 12, 4, 0, 0.0f, -0.3125f, 1.375f, 0.0f);
+    add(m, -0.25f, 0.0f, -0.125f, 0.0f, 0.75f, 0.125f,
+        0, 16, 4, 12, 4, 0, 0.0f, -0.11875f, 0.75f, 0.0f);
+    add(m, 0.0f, 0.0f, -0.125f, 0.25f, 0.75f, 0.125f,
+        0, 16, 4, 12, 4, 0, 3.141593f, 0.11875f, 0.75f, 0.0f);
+    finish(m);
+    return m;
+}
+
+EntityModel EntityModels::piglinAdmiringModel() {
+    EntityModel m = piglinModel();
+    m.id = "minecraft:piglin_admiring";
+    // Java PiglinEntityModel sets head.pitch = 0.5 while admiring. The
+    // first six cuboids are the head, nose, nostrils, and ears.
+    constexpr float kAdmiringPitchDegrees = 28.6479f;
+    for (std::size_t index = 0;
+         index < 6 && index < m.partsByTexture[0].size(); ++index) {
+        auto& headPart = m.partsByTexture[0][index];
+        headPart.pivotX = 0.0f;
+        headPart.pivotY = 1.5f;
+        headPart.pivotZ = 0.0f;
+        headPart.rotX = kAdmiringPitchDegrees;
+    }
+    return m;
+}
+
+EntityModel EntityModels::piglinCelebratingModel() {
+    EntityModel m = piglinModel();
+    m.id = "minecraft:piglin_celebrating";
+    // Java PiglinEntityModel raises both arms while dancing.
+    if (m.partsByTexture.size() > 0 && m.partsByTexture[0].size() > 8) {
+        m.partsByTexture[0][7].rotZ = 70.0f;
+        m.partsByTexture[0][8].rotZ = -70.0f;
+    }
+    return m;
+}
+
+EntityModel EntityModels::hoglinModel() {
+    EntityModel m;
+    m.id = "minecraft:hoglin";
+    m.textures = {"minecraft/textures/entity/hoglin/hoglin.png"};
+    m.textureWidth = 128;
+    m.textureHeight = 64;
+    m.boundsRadius = 1.2f;
+    add(m, -0.5f, 0.625f, -0.8125f, 0.5f, 1.5f, 0.8125f,
+        1, 1, 16, 14, 26);
+    add(m, -0.4375f, 1.1875f, 0.75f, 0.4375f, 1.5625f, 1.9375f,
+        61, 1, 14, 6, 19);
+    add(m, 0.375f, 1.5f, 0.8125f, 0.75f, 1.5625f, 1.0625f,
+        1, 1, 6, 1, 4);
+    add(m, -0.75f, 1.5f, 0.8125f, -0.375f, 1.5625f, 1.0625f,
+        1, 6, 6, 1, 4);
+    add(m, 0.375f, 1.375f, 0.6875f, 0.5f, 2.0625f, 0.8125f,
+        10, 13, 2, 11, 2);
+    add(m, -0.5f, 1.375f, 0.6875f, -0.375f, 2.0625f, 0.8125f,
+        1, 13, 2, 11, 2);
+    add(m, 0.0625f, 0.0f, 0.34375f, 0.4375f, 0.875f, 0.71875f,
+        66, 42, 6, 14, 6, 0, 0.0f, 0.25f, 0.875f, 0.53125f);
+    add(m, -0.4375f, 0.0f, 0.34375f, -0.0625f, 0.875f, 0.71875f,
+        41, 42, 6, 14, 6, 0, 3.141593f, -0.25f, 0.875f, 0.53125f);
+    add(m, 0.15625f, 0.0f, -0.78125f, 0.46875f, 0.6875f, -0.46875f,
+        21, 45, 5, 11, 5, 0, 3.141593f, 0.3125f, 0.6875f, -0.625f);
+    add(m, -0.46875f, 0.0f, -0.78125f, -0.15625f, 0.6875f, -0.46875f,
+        0, 45, 5, 11, 5, 0, 0.0f, -0.3125f, 0.6875f, -0.625f);
+    add(m, -0.03125f, 1.3125f, -0.3125f, 0.03125f, 1.9375f, 0.875f,
+        90, 33, 1, 10, 19);
     finish(m);
     return m;
 }
@@ -629,6 +704,11 @@ const EntityModel* EntityModels::builtin(std::string_view modelId) {
     static const EntityModel magmaCube = magmaCubeModel();
     static const EntityModel witch = witchModel();
     static const EntityModel phantom = phantomModel();
+    static const EntityModel piglin = piglinModel();
+    static const EntityModel piglinBrute = piglinBruteModel();
+    static const EntityModel piglinAdmiring = piglinAdmiringModel();
+    static const EntityModel piglinCelebrating = piglinCelebratingModel();
+    static const EntityModel hoglin = hoglinModel();
     static const EntityModel horse = horseModel();
     static const EntityModel horseSaddle = horseSaddleModel();
     static const EntityModel horseReins = horseReinsModel();
@@ -656,6 +736,11 @@ const EntityModel* EntityModels::builtin(std::string_view modelId) {
     if (modelId == "minecraft:magma_cube") return &magmaCube;
     if (modelId == "minecraft:witch") return &witch;
     if (modelId == "minecraft:phantom") return &phantom;
+    if (modelId == "minecraft:piglin") return &piglin;
+    if (modelId == "minecraft:piglin_brute") return &piglinBrute;
+    if (modelId == "minecraft:piglin_admiring") return &piglinAdmiring;
+    if (modelId == "minecraft:piglin_celebrating") return &piglinCelebrating;
+    if (modelId == "minecraft:hoglin") return &hoglin;
     // Java renders donkey/mule/skeleton/zombie horses with
     // HorseEntityModel too — only the texture differs (handled by the
     // renderer's per-variant spec).
@@ -768,7 +853,7 @@ EntityModel EntityModels::ironGolemModel() {
 // verified against the iron-golem port. Parts parented to the neck share
 // its rest pose (pitch +0.5236 rad -> rotX +30 about the neck pivot);
 // the tail pitches about its own pivot the same way. Reins' own pitch
-// (-0.5236) exactly cancels the neck's, so they stay axis-aligned.
+// (-0.5236) exactly cancels the neck's, so they stay axis-aligned;
 //
 // Visibility groups (Java field_3304 / field_3301):
 //   body model  : body, neck+head assembly, legs, tail
@@ -817,25 +902,23 @@ EntityModel EntityModels::horseModel() {
     add(m, 0.034375, 1.875, 0.4375, 0.159375, 2.0625, 0.5,
         19, 16, 2, 3, 1, 0, -1.0f, kNeckPivotX, kNeckPivotY, kNeckPivotZ,
         kNeckRotX, 0.0f, 0.0f);
-    // Legs (48,21) — Java pivots are the hips: front pair at java z=-12
-    // (our +Z), back pair at java z=+7. Diagonal trot pairs via
-    // legPhaseFor on the hip position.
-    struct Leg { float x0, z0, x1, z1, px, pz; };
-    const Leg legs[4] = {
-        // front-right (java pivot +4,-12) -> our x -, z +
-        {-0.3125f, 0.61875f, -0.0625f, 0.86875f, -0.25f, 0.75f},
-        // front-left (java pivot -4,-12)
-        {0.0625f, 0.61875f, 0.3125f, 0.86875f, 0.25f, 0.75f},
-        // back-right (java pivot +4,+7) -> our x -, z -
-        {-0.3125f, -0.625f, -0.0625f, -0.375f, -0.25f, -0.4375f},
-        // back-left (java pivot -4,+7)
-        {0.0625f, -0.625f, 0.3125f, -0.375f, 0.25f, -0.4375f},
-    };
-    for (const auto& leg : legs) {
-        add(m, leg.x0, 0.0, leg.z0, leg.x1, 0.688, leg.z1,
-            48, 21, 4, 11, 4, 0,
-            legPhaseFor(leg.px, leg.pz),
-            leg.px, 0.625f, leg.pz);
+    // Torso (29,0).
+    add(m, -0.375, 0.6875, -0.3125, 0.375, 1.8125, 0.3125,
+        29, 0, 12, 18, 10);
+    // Legs (29,29) — 4x14x4 px, diagonal trot pairs. Java +X maps to our
+    // -X, so sx>0 (java right) lands on our negative-x side.
+    for (double sx : {-1.0, 1.0}) {
+        for (double sz : {0.3125, -0.375}) {
+            const double px = -sx * 0.21875, pz = sz;
+            const double x0 = (sx > 0 ? -0.34375 : 0.09375);
+            const double x1 = (sx > 0 ? -0.09375 : 0.34375);
+            const double z0 = (sz > 0 ? 0.1875 : -0.5);
+            const double z1 = (sz > 0 ? 0.4375 : -0.25);
+            add(m, x0, 0.0, z0, x1, 0.875, z1,
+                29, 29, 4, 14, 4, 0,
+                legPhaseFor(px, pz),
+                static_cast<float>(px), 0.875f, static_cast<float>(pz));
+        }
     }
     // Tail (42,36) — child of the body, own pitch +0.5236.
     add(m, -0.09375, 0.25, -0.6875, 0.09375, 1.125, -0.4375,
@@ -935,4 +1018,35 @@ EntityModel EntityModels::llamaModel() {
     return m;
 }
 
+EntityModel EntityModels::piglinBruteModel() {
+    EntityModel m = piglinModel();
+    m.id = "minecraft:piglin_brute";
+    // Java PiglinBruteEntityModel uses the Piglin body geometry with the
+    // brute texture and a distinct held-axe pose. The repository 1.16.1
+    // asset pack predates a standalone brute texture, so reuse Piglin's
+    // geometry/spec with the nearest available texture until that asset
+    // is supplied by the data pack.
+    m.textures = {"minecraft/textures/entity/piglin/piglin.png"};
+    m.boundsRadius = 0.7f;
+    return m;
+}
+
+EntityModel EntityModels::phantomModel() {
+    EntityModel m;
+    m.id = "minecraft:phantom";
+    m.textures = {"minecraft/textures/entity/phantom.png"};
+    m.textureWidth = 64;
+    m.textureHeight = 64;
+    m.boundsRadius = 0.9f;
+    add(m, -1.0f, 0.25f, -0.5f, 1.0f, 0.75f, 0.5f,
+        0, 8, 32, 8, 16);
+    add(m, -0.375f, 0.0f, -0.25f, 0.375f, 0.25f, 0.25f,
+        0, 24, 12, 4, 8);
+    add(m, -1.5f, 0.375f, -0.375f, -1.0f, 0.625f, 0.375f,
+        0, 0, 8, 4, 12);
+    add(m, 1.0f, 0.375f, -0.375f, 1.5f, 0.625f, 0.375f,
+        0, 12, 8, 4, 12);
+    finish(m);
+    return m;
+}
 } // namespace Render

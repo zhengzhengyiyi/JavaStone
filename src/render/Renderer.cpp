@@ -170,6 +170,7 @@ Renderer::~Renderer() { shutdown(); }
 void Renderer::initialize(const std::filesystem::path& assetRoot) {
     assetRoot_ = assetRoot;
     textureManager_ = std::make_unique<TextureManager>(assetRoot_);
+    fontProvider_ = FontProvider::load(assetRoot_);
     playerPreviewRenderer_ = std::make_unique<PlayerEntityRenderer>();
     playerPreviewRenderer_->initialize(assetRoot_);
     panoramaStart_ = std::chrono::steady_clock::now();
@@ -253,6 +254,10 @@ Client::Gui::DrawContext Renderer::createDrawContext() {
     context.text = [this](const std::string& text, int x, int y, unsigned int color, bool centered, int scale) {
         addText(text, x, y, color, centered, scale);
     };
+    context.rotatedText = [this](const std::string& text, float pivotX, float pivotY,
+                                 float angleDegrees, float scale, unsigned int color) {
+        addRotatedText(text, pivotX, pivotY, angleDegrees, scale, color);
+    };
     context.clippedText = [this](const std::string& text, int x, int y, unsigned int color, int scale,
                                  int clipX, int clipY, int clipWidth, int clipHeight) {
         if (clipWidth <= 0 || clipHeight <= 0) return;
@@ -264,7 +269,7 @@ Client::Gui::DrawContext Renderer::createDrawContext() {
         glDisable(GL_SCISSOR_TEST);
     };
     context.textWidth = [this](const std::string& text, int scale) {
-        loadTexture("minecraft/textures/font/ascii.png");
+        scale = std::max(scale, 1);
         int width = 0;
         for (std::size_t i = 0; i < text.size();) {
             const std::size_t next = skipFormattingCode(text, i);
@@ -272,9 +277,10 @@ Client::Gui::DrawContext Renderer::createDrawContext() {
                 i = next;
                 continue;
             }
-            width += textureManager_->getAsciiGlyphAdvance(
-                static_cast<unsigned char>(text[i])) * std::max(scale, 1);
-            ++i;
+            uint32_t codepoint = 0;
+            decodeUtf8(text, i, codepoint);
+            const FontGlyph* glyph = fontProvider_.find(codepoint);
+            if (glyph) width += static_cast<int>(glyph->advance + 0.5f) * scale;
         }
         return width;
     };
@@ -851,8 +857,6 @@ void Renderer::addBuiltinItemModel(int itemId, int x, int y, int size) {
 
 void Renderer::addText(const std::string& text, int x, int y, unsigned int color, bool centered, int scale) {
     scale = std::max(scale, 1);
-    const std::string fontAsset = "minecraft/textures/font/ascii.png";
-    loadTexture(fontAsset);
 
     // §-format sequences change the active color; everything else advances.
     int textWidth = 0;
@@ -867,9 +871,10 @@ void Renderer::addText(const std::string& text, int x, int y, unsigned int color
             i = next;
             continue;
         }
-        const unsigned char character = static_cast<unsigned char>(text[i]);
-        textWidth += textureManager_->getAsciiGlyphAdvance(character) * scale;
-        ++i;
+        uint32_t codepoint = 0;
+        decodeUtf8(text, i, codepoint);
+        const FontGlyph* glyph = fontProvider_.find(codepoint);
+        if (glyph) textWidth += static_cast<int>(glyph->advance + 0.5f) * scale;
     }
     int cursorX = centered ? x - textWidth / 2 : x;
     activeColor = color;
@@ -883,13 +888,92 @@ void Renderer::addText(const std::string& text, int x, int y, unsigned int color
             i = next;
             continue;
         }
-        const unsigned char character = static_cast<unsigned char>(text[i]);
-        if (character >= 32 && character < 128) {
-            addImage("minecraft/textures/font/ascii.png", cursorX + scale, y, 7 * scale, 8 * scale,
-                     (character % 16) * 8 + 0, (character / 16) * 8, 7, 8, 128, 128, activeColor);
+        uint32_t codepoint = 0;
+        decodeUtf8(text, i, codepoint);
+        const FontGlyph* glyph = fontProvider_.find(codepoint);
+        if (glyph && glyph->hasImage) {
+            const int glyphX = cursorX + scale;
+            const int glyphY = y - (glyph->drawH - 8 * scale) / 2;
+            addImage(glyph->texture, glyphX, glyphY, glyph->drawW * scale, glyph->drawH * scale,
+                     glyph->u, glyph->v, glyph->w, glyph->h,
+                     glyph->texW, glyph->texH, activeColor);
         }
-        cursorX += textureManager_->getAsciiGlyphAdvance(character) * scale;
-        ++i;
+        if (glyph) cursorX += static_cast<int>(glyph->advance + 0.5f) * scale;
+    }
+}
+
+void Renderer::addRotatedText(const std::string& text, float pivotX, float pivotY,
+                              float angleDegrees, float scale, unsigned int color) {
+    if (scale <= 0.0f || text.empty()) return;
+    const float radians = angleDegrees * PI / 180.0f;
+    const float cosA = std::cos(radians);
+    const float sinA = std::sin(radians);
+    auto mapPoint = [&](float lx, float ly, float& sx, float& sy) {
+        const float px = lx * scale, py = ly * scale;
+        sx = pivotX + px * cosA - py * sinA;
+        sy = pivotY + px * sinA + py * cosA;
+    };
+
+    // Measure at base size, mirroring addText's advance rounding.
+    float textWidth = 0.0f;
+    for (std::size_t i = 0; i < text.size();) {
+        const std::size_t next = skipFormattingCode(text, i);
+        if (next != i) { i = next; continue; }
+        uint32_t codepoint = 0;
+        decodeUtf8(text, i, codepoint);
+        const FontGlyph* glyph = fontProvider_.find(codepoint);
+        if (glyph) textWidth += static_cast<float>(static_cast<int>(glyph->advance + 0.5f));
+    }
+
+    // Local space: text centered horizontally, 8px line with top at y=-8
+    // (Java drawCenteredString(0, -8) inside the transformed matrix).
+    float cursorX = -textWidth / 2.0f;
+    unsigned int activeColor = color;
+    for (std::size_t i = 0; i < text.size();) {
+        const std::size_t next = skipFormattingCode(text, i);
+        if (next != i) {
+            const int len = (text[i] == static_cast<char>(0xC2)) ? 2 : 1;
+            const char code = text[i + len];
+            if (code == 'r') activeColor = color;
+            else activeColor = sectionSignColor(code, activeColor);
+            i = next;
+            continue;
+        }
+        uint32_t codepoint = 0;
+        decodeUtf8(text, i, codepoint);
+        const FontGlyph* glyph = fontProvider_.find(codepoint);
+        if (glyph && glyph->hasImage) {
+            const float gx = cursorX + 1.0f;
+            const float gy = -8.0f - (glyph->drawH - 8) / 2.0f;
+            const float gw = static_cast<float>(glyph->drawW);
+            const float gh = static_cast<float>(glyph->drawH);
+            const unsigned int texture = loadTexture(glyph->texture);
+            if (batchTexture_ != static_cast<int>(texture)) {
+                flushGui();
+                batchTexture_ = static_cast<int>(texture);
+                batchTextureKey_ = glyph->texture;
+            }
+            const float red = static_cast<float>((activeColor >> 16) & 0xff) / 255.0f;
+            const float green = static_cast<float>((activeColor >> 8) & 0xff) / 255.0f;
+            const float blue = static_cast<float>(activeColor & 0xff) / 255.0f;
+            const float alpha = static_cast<float>((activeColor >> 24) & 0xff) / 255.0f;
+            const float left = static_cast<float>(glyph->u) / glyph->texW;
+            const float right = static_cast<float>(glyph->u + glyph->w) / glyph->texW;
+            const float top = 1.0f - static_cast<float>(glyph->v) / glyph->texH;
+            const float bottom = 1.0f - static_cast<float>(glyph->v + glyph->h) / glyph->texH;
+            float x1, y1, x2, y2, x3, y3, x4, y4;
+            mapPoint(gx, gy, x1, y1);
+            mapPoint(gx + gw, gy, x2, y2);
+            mapPoint(gx + gw, gy + gh, x3, y3);
+            mapPoint(gx, gy + gh, x4, y4);
+            appendVertex(guiVertices_, x1, y1, red, green, blue, alpha, left, top);
+            appendVertex(guiVertices_, x2, y2, red, green, blue, alpha, right, top);
+            appendVertex(guiVertices_, x3, y3, red, green, blue, alpha, right, bottom);
+            appendVertex(guiVertices_, x1, y1, red, green, blue, alpha, left, top);
+            appendVertex(guiVertices_, x3, y3, red, green, blue, alpha, right, bottom);
+            appendVertex(guiVertices_, x4, y4, red, green, blue, alpha, left, bottom);
+        }
+        if (glyph) cursorX += static_cast<float>(static_cast<int>(glyph->advance + 0.5f));
     }
 }
 

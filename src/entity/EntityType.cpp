@@ -219,6 +219,12 @@ util::Registry<EntityTypeDefinition>& EntityTypes::registry() {
         };
         netherHostile("minecraft:magma_cube", "Magma Cube",
                       0.51f, 0.85f, 1.0f, true);
+        // Bastion templates place these entities directly (Java
+        // bastion/mobs pools); dimensions and health match EntityType and
+        // each mob's attribute builder in minecraftsource.
+        netherHostile("minecraft:piglin", "Piglin", 0.6f, 1.95f, 16.0f);
+        netherHostile("minecraft:piglin_brute", "Piglin Brute", 0.6f, 1.95f, 50.0f);
+        netherHostile("minecraft:hoglin", "Hoglin", 1.3964844f, 1.4f, 40.0f);
         // Java ARROW — skeleton/stray/drowned/pillager projectile.
         // Category::Monster keeps it out of loot/ despawn-animal paths;
         // ArrowEntity drives its own flight like FireballEntity.

@@ -1761,7 +1761,10 @@ void InGameScreen::applyEntityVelocityUpdates() {
             [&](const auto& candidate) { return candidate && candidate->getId() == update.entityId; });
         if (item != droppedItems_.end()) {
             (*item)->setVelocity(update.x, update.y, update.z);
+            continue;
         }
+        pendingEntityVelocities_[update.entityId] =
+            {update.x, update.y, update.z};
     }
 }
 
@@ -2080,6 +2083,13 @@ void InGameScreen::applyEntitySpawnUpdates() {
         }
         if (auto* horse = dynamic_cast<entity::HorseEntity*>(animal.get()))
             horse->parseVariantFields();
+        if (const auto velocity =
+                pendingEntityVelocities_.find(update.entityId);
+            velocity != pendingEntityVelocities_.end()) {
+            animal->setVelocity(velocity->second[0], velocity->second[1],
+                                velocity->second[2]);
+            pendingEntityVelocities_.erase(velocity);
+        }
         passiveAnimals_.push_back(std::move(animal));
     }
     // Once the server's spawn stream is flowing, any locally-predicted animal
@@ -2171,6 +2181,7 @@ void InGameScreen::applyEntityDespawnUpdates() {
         animalNetTargets_.erase(id);
         itemNetTargets_.erase(id);
         pendingEntityVariants_.erase(id);
+        pendingEntityVelocities_.erase(id);
         remotePlayers_.erase(id);
         pendingEquipment_.erase(id);
     }
@@ -2472,6 +2483,13 @@ void InGameScreen::applyDroppedItemSpawnUpdates() {
             auto item = std::make_shared<entity::ItemEntity>(
                 update.entityId, update.itemId, update.count,
                 update.x, update.y, update.z);
+            if (const auto velocity =
+                    pendingEntityVelocities_.find(update.entityId);
+                velocity != pendingEntityVelocities_.end()) {
+                item->setVelocity(velocity->second[0], velocity->second[1],
+                                  velocity->second[2]);
+                pendingEntityVelocities_.erase(velocity);
+            }
             itemById[item->getId()] = item.get();
             droppedItems_.push_back(std::move(item));
         }
@@ -3587,6 +3605,7 @@ void InGameScreen::applyAdvancementUpdates() {
         }
         for (const auto& [id, entries] : packet.progress) {
             auto& entry = store.advancements[id]; // progress may precede def
+            const bool wasComplete = AdvancementStore::isComplete(entry);
             entry.id = id;
             // Java AdvancementProgress is replaced wholesale per update —
             // criteria not mentioned in this packet reset to unobtained.
@@ -3596,7 +3615,7 @@ void InGameScreen::applyAdvancementUpdates() {
             // Java AdvancementToast fires whenever an update reports a done
             // advancement (not only on transitions) — except on clearCurrent
             // packets, which never toast.
-            if (!packet.clearCurrent && inGameHud_ &&
+            if (!packet.clearCurrent && inGameHud_ && !wasComplete &&
                 AdvancementStore::isComplete(entry) &&
                 entry.def.hasDisplay && entry.def.display.showToast) {
                 inGameHud_->pushAdvancementToast(

@@ -61,8 +61,9 @@ void MoveToTargetPosGoal::steerToward(double speed) {
     const double dz = targetZ_ - mob_.getZ();
     const double distance = std::hypot(dx, dz);
     if (distance > 0.05) {
-        mob_.setSteerVelocity(dx / distance * speed * SPEED_SCALE,
-                              dz / distance * speed * SPEED_SCALE);
+        const double steer = mob_.goalSteerSpeed(speed, SPEED_SCALE);
+        mob_.setSteerVelocity(dx / distance * steer,
+                              dz / distance * steer);
         faceTarget(targetX_, targetZ_);
     }
 }

@@ -89,7 +89,9 @@ void CreeperFuseGoal::tick() {
             const double distXZ = std::sqrt(dx * dx + dz * dz);
             if (distXZ > 2.5) {
                 const double inv = distXZ > 1.0e-3 ? 1.0 / distXZ : 0.0;
-                mob_.setSteerVelocity(dx * inv * 0.25, dz * inv * 0.25);
+                const double steer = mob_.goalSteerSpeed(1.0, 0.25);
+                mob_.setSteerVelocity(dx * inv * steer,
+                                      dz * inv * steer);
             } else {
                 mob_.setSteerVelocity(0.0, 0.0);
             }

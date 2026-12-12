@@ -66,8 +66,9 @@ void WanderAroundGoal::steerTowardTarget() {
     const double dz = targetZ_ - mob_.getZ();
     const double distance = std::hypot(dx, dz);
     if (distance > 0.3) {
-        mob_.setSteerVelocity(dx / distance * speed_ * SPEED_SCALE,
-                              dz / distance * speed_ * SPEED_SCALE);
+        const double steer = mob_.goalSteerSpeed(speed_, SPEED_SCALE);
+        mob_.setSteerVelocity(dx / distance * steer,
+                              dz / distance * steer);
         faceTarget(targetX_, targetZ_);
     } else {
         mob_.setSteerVelocity(0.0, 0.0);

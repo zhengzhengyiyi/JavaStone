@@ -1609,11 +1609,23 @@ void IntegratedServer::dropSelectedItem(bool dropAll) {
         playerInventory_.setSlotByIndex(slot, stack);
     }
     double px = playerX_, py = playerY_, pz = playerZ_;
+    float yaw = 0.0f, pitch = 0.0f;
     {
         std::lock_guard<std::mutex> lock(playerStateMutex_);
         px = playerX_; py = playerY_; pz = playerZ_;
+        yaw = playerYaw_;
+        pitch = playerPitch_;
     }
-    dropItemStack(itemId, droppedCount, px, py + 0.5, pz);
+    const double yawRad = yaw * (M_PI / 180.0);
+    const double pitchRad = pitch * (M_PI / 180.0);
+    const double pitchCos = std::cos(pitchRad);
+    const std::array<double, 3> velocity = {
+        -std::sin(yawRad) * pitchCos * 0.3,
+        -std::sin(pitchRad) * 0.3 + 0.1,
+        std::cos(yawRad) * pitchCos * 0.3};
+    // Java PlayerEntity.dropItem: spawn just below eye height and launch
+    // along the player's full yaw/pitch look vector.
+    dropItemStack(itemId, droppedCount, px, py + 1.32, pz, velocity);
     sendInventorySync();
 }
 

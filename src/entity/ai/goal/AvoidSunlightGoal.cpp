@@ -78,8 +78,9 @@ void AvoidSunlightGoal::steerTowardTarget() {
     }
     const double distance = std::hypot(dx, dz);
     if (distance > 0.3) {
-        mob_.setSteerVelocity(dx / distance * speed_ * SPEED_SCALE,
-                              dz / distance * speed_ * SPEED_SCALE);
+        const double steer = mob_.goalSteerSpeed(speed_, SPEED_SCALE);
+        mob_.setSteerVelocity(dx / distance * steer,
+                              dz / distance * steer);
         const float desired =
             static_cast<float>(std::atan2(-dx, dz) * 180.0 / M_PI);
         mob_.setRotation(turnTowards(mob_.getYaw(), desired, 30.0f),

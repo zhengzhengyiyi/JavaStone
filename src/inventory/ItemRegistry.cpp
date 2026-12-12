@@ -424,6 +424,9 @@ const std::vector<ItemDefinition> ITEMS = {
     blockItem(343, "peony",              "decorations"),
     blockItem(344, "wither_rose",        "decorations"),
 
+    // ---- Nether building block ----
+    blockItem(352, "respawn_anchor",     "nature"),
+
     // ---- Brewing: potions & bottles ----
     flatItem(345, "potion",              "potion",           "brewing"),
     flatItem(346, "splash_potion",       "splash_potion",    "brewing"),
@@ -641,7 +644,7 @@ void registerModelItems(const std::filesystem::path& assetRoot) {
         const bool isBlock = block::Blocks::contains(identifier);
         static const std::unordered_set<std::string> unstackable = {
             "crossbow", "fishing_rod", "carrot_on_a_stick", "shield",
-            "warped_fungus_on_a_stick", "end_crystal", "brush", "spyglass",
+            "warped_fungus_on_a_stick", "brush", "spyglass",
             "recovery_compass", "echo_shard"};
         // Java: shulker boxes (all colours) have max stack size 1;
         // shulker_shell is a normal stackable item.
@@ -738,6 +741,16 @@ namespace {
 std::filesystem::path g_assetRoot;
 std::unordered_map<int, ItemIcon> g_iconCache;
 
+// 1.16 model JSONs reference textures as namespaced ids
+// ("minecraft:item/netherite_boots"); older packs used bare paths.
+std::string layer0TexturePath(const std::string& layer0) {
+    std::string value = layer0;
+    const std::size_t colon = value.find(':');
+    if (colon != std::string::npos) value = value.substr(colon + 1);
+    if (value.find('/') == std::string::npos) value = "item/" + value;
+    return "minecraft/textures/" + value + ".png";
+}
+
 } // namespace
 
 void ItemRegistry::initialize(const std::filesystem::path& assetRoot) {
@@ -791,7 +804,7 @@ ItemIcon iconForItem(int itemId) {
                                 icon.blockModelName).elements.empty())
                             icon.blockModelName.clear();
                     } else if (!layer0.empty()) {
-                        icon.sprite = "minecraft/textures/" + layer0 + ".png";
+                        icon.sprite = layer0TexturePath(layer0);
                     }
                 } else {
                     // Java ModelLoader resolves textures through the parent
@@ -827,7 +840,7 @@ ItemIcon iconForItem(int itemId) {
                         }
                     }
                     if (!layer0.empty()) {
-                        icon.sprite = "minecraft/textures/" + layer0 + ".png";
+                        icon.sprite = layer0TexturePath(layer0);
                     }
                 }
             } catch (...) {
@@ -1201,11 +1214,9 @@ bool anvilMaterialRepairsItem(int targetId, int materialId) {
     const AnvilMaterial kind = anvilTargetMaterial(tname);
     if (kind != AnvilMaterial::None)
         return anvilMaterialIdMatches(kind, mid);
-    // Fixed-ingredient specials that don't fit the material table.
     if (tname == "bow" || tname == "fishing_rod")
         return mid == "minecraft:stick";
     if (tname == "trident") return mid == "minecraft:nautilus_shell";
-    // Java ElytraItem.isValidRepairItem.
     if (tname == "elytra") return mid == "minecraft:phantom_membrane";
     return false;
 }
@@ -1213,9 +1224,7 @@ bool anvilMaterialRepairsItem(int targetId, int materialId) {
 int itemMaxStackCount(int itemId) {
     const ItemDefinition* def = ItemRegistry::byId(itemId);
     if (!def) return 64;
-    // Explicit registry override (the unstackable table registers 1).
     if (def->maxCount != 64) return def->maxCount;
-    // Damageable items (tools, weapons, armor, bows...) never stack.
     if (itemMaxDamage(itemId) > 0) return 1;
     const std::string& id = def->identifier;
     const std::string name =
@@ -1224,16 +1233,11 @@ int itemMaxStackCount(int itemId) {
         const std::size_t n = std::char_traits<char>::length(suffix);
         return name.size() > n && name.compare(name.size() - n, n, suffix) == 0;
     };
-    // Java maxCount(16): pearls, snowballs, eggs, XP bottles, signs,
-    // banners, beds, the empty bucket and written books.
     if (name == "ender_pearl" || name == "snowball" || name == "egg" ||
         name == "experience_bottle" || name == "bucket" ||
         name == "written_book" ||
         endsWith("_sign") || endsWith("_banner") || endsWith("_bed"))
         return 16;
-    // Java maxCount(1): writable/enchanted/knowledge books, potions and
-    // dragon breath, music discs, boats, minecarts, filled buckets,
-    // saddle, totem, armor stand.
     if (name == "writable_book" || name == "enchanted_book" ||
         name == "knowledge_book" || name == "potion" ||
         name == "splash_potion" || name == "lingering_potion" ||
@@ -1241,8 +1245,7 @@ int itemMaxStackCount(int itemId) {
         name == "water_bucket" || name == "lava_bucket" ||
         name == "milk_bucket" || name == "saddle" ||
         name == "totem_of_undying" || name == "armor_stand" ||
-        endsWith("_stew") ||
-        name.rfind("music_disc", 0) == 0 ||
+        endsWith("_stew") || name.rfind("music_disc", 0) == 0 ||
         name.rfind("disc_fragment", 0) == 0 ||
         endsWith("_boat") || endsWith("_minecart"))
         return 1;
@@ -1250,10 +1253,6 @@ int itemMaxStackCount(int itemId) {
 }
 
 CombatAttributes combatAttributesForItem(int itemId) {
-    // Java item attribute modifiers (SwordItem/AxeItem/MiningToolItem/
-    // HoeItem/TridentItem): ATTACK_DAMAGE base 1.0 + modifier,
-    // ATTACK_SPEED base 4.0 + modifier. ToolMaterial.attackDamage:
-    // wood 0, stone 1, iron 2, diamond 3, gold 0.
     const ItemDefinition* def = findById(itemId);
     if (!def) return {};
     const std::string id = def->identifier;
@@ -1270,21 +1269,18 @@ CombatAttributes combatAttributesForItem(int itemId) {
     };
     CombatAttributes out;
     if (name == "trident") {
-        // TridentItem: +8.0 damage, -2.9 speed.
-        out.attackDamage = 1.0f + 8.0f;
-        out.attackSpeed = 4.0f - 2.9f;
+        out.attackDamage = 9.0f;
+        out.attackSpeed = 1.1f;
         return out;
     }
     int tier = -1;
     float dmgMod = 0.0f, speedMod = 0.0f;
     if (name.size() > 7 && name.compare(name.size() - 7, 7, "_sword") == 0 &&
         (tier = tierOf("")) >= 0) {
-        // SwordItem: damage = 3 + tier, speed -2.4.
         dmgMod = 3.0f + tier;
         speedMod = -2.4f;
-    } else if (name.size() > 4 && name.compare(name.size() - 4, 4, "_axe") == 0 &&
-               (tier = tierOf("")) >= 0) {
-        // AxeItem: per-tier damage arg + tier damage; speed per tier.
+    } else if (name.size() > 4 && name.compare(name.size() - 4, 4, "_axe") == 0
+               && (tier = tierOf("")) >= 0) {
         static const float kAxeDmg[] = {6.0f, 7.0f, 6.0f, 5.0f, 6.0f};
         static const float kAxeSpeed[] = {-3.2f, -3.2f, -3.1f, -3.0f, -3.0f};
         const int t = name.rfind("wooden_", 0) == 0 ? 0
@@ -1296,18 +1292,15 @@ CombatAttributes combatAttributesForItem(int itemId) {
     } else if (name.size() > 9 &&
                name.compare(name.size() - 9, 9, "_pickaxe") == 0 &&
                (tier = tierOf("")) >= 0) {
-        // PickaxeItem: damage = 1 + tier, speed -2.8.
         dmgMod = 1.0f + tier;
         speedMod = -2.8f;
     } else if (name.size() > 7 &&
                name.compare(name.size() - 7, 7, "_shovel") == 0 &&
                (tier = tierOf("")) >= 0) {
-        // ShovelItem: damage = 1.5 + tier, speed -3.0.
         dmgMod = 1.5f + tier;
         speedMod = -3.0f;
-    } else if (name.size() > 4 && name.compare(name.size() - 4, 4, "_hoe") == 0 &&
-               (tier = tierOf("")) >= 0) {
-        // HoeItem: flat 0 damage modifier, per-tier speed.
+    } else if (name.size() > 4 && name.compare(name.size() - 4, 4, "_hoe") == 0
+               && (tier = tierOf("")) >= 0) {
         static const float kHoeSpeed[] = {-3.0f, -2.0f, -1.0f, 0.0f, -3.0f};
         const int t = name.rfind("wooden_", 0) == 0 ? 0
                     : name.rfind("stone_", 0) == 0 ? 1
@@ -1322,8 +1315,6 @@ CombatAttributes combatAttributesForItem(int itemId) {
 }
 
 float attackCooldownTicks(const CombatAttributes& attrs) {
-    // Java getAttackCooldownProgressPerTick: (1 / attackSpeed) * 20 —
-    // the number of ticks for the cooldown meter to fully charge.
     if (attrs.attackSpeed <= 0.0f) return 20.0f;
     return 20.0f / attrs.attackSpeed;
 }
@@ -1339,7 +1330,6 @@ bool isSwordItem(int itemId) {
 }
 
 bool hasAttackAttributes(int itemId) {
-    // Same recognition as combatAttributesForItem's weapon/tool branches.
     const ItemDefinition* def = findById(itemId);
     if (!def) return false;
     const std::string& id = def->identifier;

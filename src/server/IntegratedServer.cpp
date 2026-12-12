@@ -251,7 +251,7 @@ void IntegratedServer::configureChunkManager(world::ServerWorld* world,
                 }
             } else if (dimension == ::world::Dimension::Nether) {
                 mobSpawns = entity::generateNetherMobSpawns(
-                    worldSeed_, chunkX, chunkZ, chunkBlocks);
+                    worldSeed_, chunkX, chunkZ, chunkBlocks, &chunkBiomes);
             } else if (dimension == ::world::Dimension::End) {
                 mobSpawns = entity::generateEndMobSpawns(
                     worldSeed_, chunkX, chunkZ, chunkBlocks);

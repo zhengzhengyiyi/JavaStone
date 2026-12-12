@@ -23,6 +23,7 @@ struct PendingEntitySpawn {
     int facing = 3;         // Java Direction id (0=down 1=up 2=north 3=south
                             // 4=west 5=east)
     std::string item;       // held item identifier ("" = empty)
+    std::string variant;    // optional entity loadout/model state
 };
 
 // Safe to call from chunk-gen worker threads. Deduped by

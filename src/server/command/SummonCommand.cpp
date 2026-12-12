@@ -76,12 +76,10 @@ std::vector<std::string> SummonCommand::suggest(const std::string& command, int 
     const std::string prefix = args.empty() ? "/summon" : args[0];
     const std::string partial = args.size() == 2 ? args[1] : "";
     for (const auto& entry : entity::EntityTypes::registry().entries()) {
-        if (entry.value.category == entity::EntityTypeDefinition::Category::Item) continue;
         const std::string& id = entry.identifier;
-        const std::string shortName = id.substr(id.find(':') + 1);
         if (partial.empty() || id.find(partial) != std::string::npos ||
-            shortName.find(partial) != std::string::npos) {
-            suggestions.push_back(prefix + " " + shortName);
+            id.substr(id.find(':') + 1).find(partial) != std::string::npos) {
+            suggestions.push_back(prefix + " " + id);
         }
     }
     return suggestions;

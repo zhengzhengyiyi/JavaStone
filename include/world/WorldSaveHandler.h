@@ -106,10 +106,8 @@ struct SavedEntity {
     std::string frameItem;      // held item identifier ("" = empty)
     int frameItemCount = 0;
     int frameRotation = 0;      // 0-7
-    // Horse-family variant ("<variantInt>/<saddled>/<armorItemId>"),
-    // saved under an "EntityVariant" string so colour/markings/saddle/
-    // armor survive a reload — Java splits these across Variant int,
-    // SaddleItem and ArmorItem tags.
+    // Entity variant saved under an "EntityVariant" string: horse
+    // cosmetics/equipment and mob loadouts survive a reload.
     std::string entityVariant;
     // Villager trading state (identifier == "minecraft:villager"), saved
     // Java-style under a "VillagerData" compound.

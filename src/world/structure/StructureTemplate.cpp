@@ -240,39 +240,47 @@ std::shared_ptr<StructureTemplate> StructureTemplate::load(const std::filesystem
 
     // Appends one palette's block ids; `listVal` is a list of compounds
     // each holding a "Name" string. `names` (optional) collects the raw
-    // block id strings parallel to `out`.
+    // block id strings parallel to `out`; `propsOut` collects each
+    // entry's "Properties" compound (needed for jigsaw orientations).
     auto parsePalette = [](const NbtValue* listVal,
                            std::vector<std::uint16_t>& out,
-                           std::vector<std::string>* names = nullptr) {
+                           std::vector<std::string>* names = nullptr,
+                           std::vector<block::Properties>* propsOut = nullptr) {
         if (!listVal || listVal->type != 9) return;
         for (const auto& entry : listVal->list) {
             if (entry.type != 10) continue;
             const NbtValue* nameV = entry.find("Name");
             if (!nameV || nameV->type != 8) continue;
             if (names) names->push_back(nameV->str);
+            if (propsOut) propsOut->push_back(paletteProperties(entry));
             out.push_back(paletteBlockId(nameV->str, paletteProperties(entry)));
         }
     };
     if (const NbtValue* p = root.find("palette")) {
         std::vector<std::uint16_t> pal;
         std::vector<std::string> names;
-        parsePalette(p, pal, &names);
+        std::vector<block::Properties> props;
+        parsePalette(p, pal, &names, &props);
         if (!pal.empty()) {
             tpl->palettes.push_back(std::move(pal));
             tpl->paletteNames.push_back(std::move(names));
+            tpl->paletteProps.push_back(std::move(props));
         }
     }
     if (const NbtValue* ps = root.find("palettes")) {
         tpl->palettes.clear();
         tpl->paletteNames.clear();
+        tpl->paletteProps.clear();
         if (ps->type == 9) {
             for (const auto& inner : ps->list) {
                 std::vector<std::uint16_t> pal;
                 std::vector<std::string> names;
-                parsePalette(&inner, pal, &names);
+                std::vector<block::Properties> props;
+                parsePalette(&inner, pal, &names, &props);
                 if (!pal.empty()) {
                     tpl->palettes.push_back(std::move(pal));
                     tpl->paletteNames.push_back(std::move(names));
+                    tpl->paletteProps.push_back(std::move(props));
                 }
             }
         }
@@ -305,12 +313,12 @@ std::shared_ptr<StructureTemplate> StructureTemplate::load(const std::filesystem
             (*palName == "minecraft:air" || *palName == "minecraft:cave_air" ||
              *palName == "minecraft:void_air"))
             e.isAir = true;
+        const NbtValue* nbt = b.find("nbt");
         // Block-entity data rides along in "nbt" — chests carry their
         // loot table there ("LootTable": "minecraft:chests/...") and
         // structure blocks carry "mode"/"metadata" for Java's
         // handleMetadata (only mode == "DATA" is honoured).
-        if (const NbtValue* nbt = b.find("nbt");
-            nbt && nbt->type == 10) {
+        if (nbt && nbt->type == 10) {
             if (const NbtValue* lt = nbt->find("LootTable");
                 lt && lt->type == 8) {
                 std::string table = lt->str;
@@ -327,7 +335,87 @@ std::shared_ptr<StructureTemplate> StructureTemplate::load(const std::filesystem
             if (isData && metaV && metaV->type == 8)
                 e.metadata = metaV->str;
         }
+        // Jigsaw blocks: orientation lives in the palette Properties,
+        // name/target/pool/final_state/joint in the block-entity nbt.
+        if (palName && *palName == "minecraft:jigsaw") {
+            e.isJigsaw = true;
+            if (!tpl->paletteProps.empty() &&
+                !tpl->paletteProps[0].empty() &&
+                e.state < tpl->paletteProps[0].size()) {
+                const auto& props = tpl->paletteProps[0][e.state];
+                const auto it = props.find("orientation");
+                if (it != props.end()) {
+                    // "<facing>_<rotation>" e.g. "west_up", "up_east".
+                    const auto us = it->second.find('_');
+                    if (us != std::string::npos) {
+                        const auto dirOf = [](const std::string& s) -> int {
+                            if (s == "down") return 0;
+                            if (s == "up") return 1;
+                            if (s == "north") return 2;
+                            if (s == "south") return 3;
+                            if (s == "west") return 4;
+                            if (s == "east") return 5;
+                            return -1;
+                        };
+                        e.jigsawFacing = dirOf(it->second.substr(0, us));
+                        e.jigsawRotation = dirOf(it->second.substr(us + 1));
+                    }
+                }
+            }
+            if (nbt && nbt->type == 10) {
+                auto strField = [&](const char* key, std::string& out) {
+                    if (const NbtValue* v = nbt->find(key);
+                        v && v->type == 8) out = v->str;
+                };
+                strField("name", e.jigsawName);
+                strField("target", e.jigsawTarget);
+                strField("pool", e.jigsawPool);
+                strField("final_state", e.jigsawFinalState);
+                strField("joint", e.jigsawJoint);
+            }
+        }
         tpl->entries.push_back(e);
+    }
+
+    // Structure entities ("entities" list): pos = relative Vec3d,
+    // blockPos = attachment cell, nbt = entity data incl. "id".
+    if (const NbtValue* ents = root.find("entities");
+        ents && ents->type == 9) {
+        for (const auto& ent : ents->list) {
+            if (ent.type != 10) continue;
+            EntityInfo info;
+            const NbtValue* posV = ent.find("pos");
+            if (posV && posV->type == 9 && posV->list.size() >= 3) {
+                info.px = posV->list[0].f64;
+                info.py = posV->list[1].f64;
+                info.pz = posV->list[2].f64;
+            }
+            const NbtValue* bpV = ent.find("blockPos");
+            if (bpV) {
+                const auto bp = intList(bpV);
+                if (bp.size() >= 3) {
+                    info.bx = bp[0]; info.by = bp[1]; info.bz = bp[2];
+                }
+            }
+            if (const NbtValue* nbtV = ent.find("nbt");
+                nbtV && nbtV->type == 10) {
+                if (const NbtValue* idV = nbtV->find("id");
+                    idV && idV->type == 8) info.id = idV->str;
+                if (const NbtValue* hands = nbtV->find("HandItems");
+                    hands && hands->type == 9 && !hands->list.empty() &&
+                    hands->list.front().type == 10) {
+                    if (const NbtValue* itemId =
+                            hands->list.front().find("id");
+                        itemId && itemId->type == 8 &&
+                        info.id == "minecraft:piglin") {
+                        info.variant =
+                            itemId->str.find("crossbow") != std::string::npos
+                                ? "crossbow" : "sword";
+                    }
+                }
+            }
+            if (!info.id.empty()) tpl->entities.push_back(std::move(info));
+        }
     }
 
     {

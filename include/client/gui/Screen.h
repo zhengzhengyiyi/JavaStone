@@ -14,6 +14,9 @@ struct DrawContext {
     std::function<void(int, int, int, int)> clip;
     std::function<void()> resetClip;
     std::function<void(const std::string&, int, int, unsigned int, bool, int)> text;
+    // Renderer::addRotatedText — see its comment for the transform order.
+    // Args: text, pivotX, pivotY, angleDegrees, scale, color (0xAARRGGBB).
+    std::function<void(const std::string&, float, float, float, float, unsigned int)> rotatedText;
     std::function<void(const std::string&, int, int, unsigned int, int, int, int, int, int)> clippedText;
     std::function<int(const std::string&, int)> textWidth;
     std::function<void(const std::string&, int, int, int, int, int, int, int, int, int, int, unsigned int)> image;

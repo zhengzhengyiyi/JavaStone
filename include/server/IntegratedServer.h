@@ -303,7 +303,9 @@ private:
     // Java: loot drops spawn ItemEntity objects (entity::ItemEntity,
     // registered as "minecraft:item") that fall, sit on the ground, and are
     // picked up by players walking over them.
-    void dropItemStack(int itemId, int count, double x, double y, double z);
+    void dropItemStack(
+        int itemId, int count, double x, double y, double z,
+        std::optional<std::array<double, 3>> initialVelocity = std::nullopt);
     // `tool` is the held stack used to break the block (silk touch /
     // fortune); `looting` is the attacker's looting level for mob drops.
     void dropBlockLoot(std::uint16_t blockState, double x, double y, double z,
@@ -680,6 +682,8 @@ private:
     std::map<int, village::VillagerTradeState> villagerTrades_;
     std::unordered_map<int, std::chrono::steady_clock::time_point>
         villagerInteractCooldown_;
+    std::unordered_map<int, std::chrono::steady_clock::time_point>
+        piglinInteractCooldown_;
     // INTERACT_AT + INTERACT arrive as a pair per right-click — collapse
     // boat boarding the same way villagers collapse merchant opens.
     std::unordered_map<int, std::chrono::steady_clock::time_point>
@@ -1129,6 +1133,16 @@ private:
     int saveSpawnX_ = 0;
     int saveSpawnY_ = 64;
     int saveSpawnZ_ = 0;
+    // Java RespawnAnchor: separate dimension/spawn fields. A Nether death
+    // consumes one charge and falls back to the dimension/world spawn only
+    // when the anchor block is missing or has charge 0.
+    bool anchorRespawnValid_ = false;
+    int anchorRespawnX_ = 0;
+    int anchorRespawnY_ = 0;
+    int anchorRespawnZ_ = 0;
+    // One-shot guard for charged Respawn Anchor invalid-dimension explosions.
+    // Prevents duplicate/right-click packets from starting the blast twice.
+    std::unordered_set<std::string> explodingRespawnAnchors_;
     std::mutex autosaveMutex_;
     // Serializes saveBasicData() between the autosave thread and
     // /save-all so two writers never touch the save files at once.
