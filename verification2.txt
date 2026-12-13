@@ -1,3 +1,0 @@
-[36m[14:19:04][INFO][0m [Client] Setting user: zhengzhengyiyi
-[36m[14:19:07][INFO][0m [Advancement] Loaded 930 advancements
-[90m[14:19:15][DEBUG][0m [Net] MultiplayerScreen constructed, backHandler_: true, screenOpenHandler_: true
