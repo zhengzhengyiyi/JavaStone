@@ -1,6 +1,7 @@
 #pragma once
 
 #include "client/gui/Screen.h"
+#include "world/WorldGenSettings.h"
 
 #include <algorithm>
 #include <cmath>
@@ -22,6 +23,14 @@ struct LevelSummary {
     long long lastPlayed;
     int version;
     std::int64_t seed = 0;
+    // Java LevelSummary loads the world's LevelProperties — the creation
+    // options Re-Create prefills CreateWorldScreen with.
+    int difficulty = 2;
+    bool structures = true;
+    bool bonusChest = false;
+    world::WorldGeneratorType generatorType = world::WorldGeneratorType::Default;
+    world::FlatWorldOptions flatOptions;
+    world::BuffetWorldOptions buffetOptions;
     // Java WorldListWidget.Entry: <level>/icon.png rendered as the entry icon.
     bool hasIconFile = false;
 };
@@ -32,7 +41,7 @@ public:
     using SelectHandler = std::function<void(const LevelSummary&)>;
     using OpenScreenHandler = std::function<void(std::shared_ptr<Screen>)>;
     // Called when a new world should be created and entered
-    using StartNewWorldHandler = std::function<void(const std::string& worldName, const std::string& seed, const std::string& gameMode, bool cheatsEnabled)>;
+    using StartNewWorldHandler = std::function<void(const world::WorldCreationOptions&)>;
 
     explicit SingleplayerScreen(BackHandler backHandler = {}, SelectHandler selectHandler = {},
                                 OpenScreenHandler openScreenHandler = {},

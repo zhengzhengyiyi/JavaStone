@@ -45,6 +45,11 @@ public:
     // Custom display name decoded from the stack's NBT display.Name tag,
     // already rendered to §-format text (empty = use the registry name).
     std::string customName;
+    // Raw display.Name payload exactly as it appeared in the NBT tag
+    // (JSON text component or plain string). Kept so remote-Java clients
+    // can echo the tag back byte-identically inside ClickWindow/creative
+    // ItemStacks; empty means "synthesize {"text":...} from customName".
+    std::string displayNameJson;
     // filled_map's map id from the root "map" int NBT tag (-1 = none/other).
     int mapId = -1;
     // Java "Enchantments" NBT list — regular gear enchants.
@@ -84,7 +89,8 @@ public:
 // two enchanted books with different StoredEnchantments must not merge.
 inline bool itemStackDataEqual(const ItemStack& a, const ItemStack& b) {
     return a.item == b.item && a.damage == b.damage &&
-        a.customName == b.customName && a.mapId == b.mapId &&
+        a.customName == b.customName && a.displayNameJson == b.displayNameJson &&
+        a.mapId == b.mapId &&
         a.enchantments == b.enchantments &&
         a.storedEnchantments == b.storedEnchantments &&
         a.bookPages == b.bookPages && a.bookTitle == b.bookTitle &&

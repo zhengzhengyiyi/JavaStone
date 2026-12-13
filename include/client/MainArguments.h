@@ -30,6 +30,12 @@ struct MainArguments {
     int proxyPort = 8080;
     std::optional<std::string> proxyUser;
     std::optional<std::string> proxyPassword;
+
+    // --remote-control [--remote-port N]: opens a localhost TCP control
+    // channel for scripts/agents (see REMOTE_CONTROL.md).
+    bool remoteControl = false;
+    int remoteControlPort = 3000;
+
     std::vector<std::string> ignoredArguments;
 
     static MainArguments parse(int argc, char* argv[]);

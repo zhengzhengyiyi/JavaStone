@@ -13,7 +13,7 @@ namespace network {
 class Packet;
 
 /**
- * Java Edition 1.14.4 (protocol 498) client translator.
+ * Java Edition 1.16.1 (protocol 736) client translator.
  *
  * This is only used for remote TCP clients (ClientConnection sets
  * vanillaJavaProtocol_). It owns login compression state and translates
@@ -61,7 +61,7 @@ private:
     std::unique_ptr<Packet> decodePlayPacket(std::int32_t packetId, PacketByteBuf& buf);
     std::unique_ptr<Packet> decodeEntityTrackerUpdate(PacketByteBuf& buf);
     std::unique_ptr<Packet> decodeEntityMovePacket(std::int32_t packetId, PacketByteBuf& buf);
-    void setDimensionFromJavaRawId(std::int32_t rawId);
+    void setDimensionFromJavaIdentifier(const std::string& identifier);
 
     int compressionThreshold_ = -1;
     int currentDimension_ = 0; // world::Dimension ordinal

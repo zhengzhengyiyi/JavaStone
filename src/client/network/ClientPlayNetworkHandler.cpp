@@ -302,15 +302,15 @@ void ClientPlayNetworkHandler::onGameJoin(const ::network::packet::s2c::play::Ga
     // connection until the server pushes its own StatusEffectsS2CPacket.
     ::client::StatusEffects::clear();
     if (gameJoinCallback_) gameJoinCallback_(packet);
+    // Java 1.16.1 sends the client brand on GameJoin.
     if (vanillaJavaProtocol_) {
-        // Java ClientPlayNetworkHandler.onGameJoin sends the client brand on
-        // the "minecraft:brand" channel; proxies/anticheats read it.
-        auto brand = std::make_shared<::network::packet::c2s::play::CustomPayloadC2SPacket>();
+        auto brand = std::make_shared<
+            ::network::packet::c2s::play::CustomPayloadC2SPacket>();
         brand->channel = "minecraft:brand";
-        ::network::PacketByteBuf name;
-        name.writeString("JavaStone", 32767);
-        const auto& nameData = name.getData();
-        brand->data.assign(nameData.begin(), nameData.end());
+        const std::string name = "JavaStone";
+        ::network::PacketByteBuf brandData;
+        brandData.writeString(name, 32767);
+        brand->data.assign(brandData.getData().begin(), brandData.getData().end());
         sendPacket(brand);
     }
 }

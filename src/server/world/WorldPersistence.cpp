@@ -602,9 +602,27 @@ void IntegratedServer::saveBasicData() {
         const int id = networkHandler_->gameModeId();
         if (id >= 0 && id <= 3) saveGameMode_ = kModeNames[id];
     }
+    // Java LevelProperties: the mutable world state level.dat carries —
+    // world age/day time, weather timers and the live gamerule set.
+    ::world::SavedWorldRuntimeState runtime;
+    runtime.worldAge = worldAgeTicks_.load();
+    runtime.dayTime = overworldTimeOfDay_.load();
+    runtime.raining = weatherRaining_;
+    runtime.thundering = weatherThundering_;
+    if (weatherClearTick_ >= 0) {
+        runtime.clearWeatherTime = static_cast<int>(std::max<std::int64_t>(
+            0, weatherClearTick_ - worldAgeTicks_.load()));
+        // Java tracks rain/thunder countdowns separately; our weather
+        // model shares the single auto-clear timer.
+        runtime.rainTime = runtime.raining ? runtime.clearWeatherTime : 0;
+        runtime.thunderTime = runtime.thundering ? runtime.clearWeatherTime : 0;
+    }
+    runtime.difficultyLocked = difficultyLocked_.load();
+    runtime.initialized = true;
+    runtime.gameRules = ::server::command::GameRule::snapshotAll();
     success = saveHandler_->saveWorld(worldSeed_, saveGameMode_, saveLevelName_,
         saveSpawnX_, saveSpawnY_, saveSpawnZ_, {}, nullptr,
-        difficulty_.load()) && success;
+        difficulty_.load(), &runtime) && success;
     // Persist every live entity per dimension (Java entities/ region
     // files), alongside the chunk and player data.
     savePersistedEntities();

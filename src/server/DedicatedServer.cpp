@@ -53,7 +53,7 @@ bool DedicatedServer::start(const Options& options, const std::string& assetRoot
     const auto bootStart = std::chrono::steady_clock::now();
     options_ = options;
     // Java DedicatedServer boot lines, in vanilla order.
-    ::util::Logger::info("Server", "Starting minecraft server version 1.14.4");
+    ::util::Logger::info("Server", "Starting minecraft server version 1.16.1");
     ::util::Logger::info("Server", "Loading properties");
     // Java prints the server.properties game type uppercased.
     std::string defaultGameType = options_.gameMode;
@@ -63,7 +63,8 @@ bool DedicatedServer::start(const Options& options, const std::string& assetRoot
     saveHandler_ = std::make_shared<::world::WorldSaveHandler>(
         (std::filesystem::path("minecraft/saves") / options_.worldName).string(), nullptr, nullptr);
     ::world::SavedWorldMetadata savedMetadata;
-    if (saveHandler_->loadWorldMetadata(savedMetadata)) {
+    const bool hasWorldMetadata = saveHandler_->loadWorldMetadata(savedMetadata);
+    if (hasWorldMetadata) {
         options_.seed = savedMetadata.seed;
         options_.gameMode = savedMetadata.gameMode;
         options_.spawnX = savedMetadata.spawnX;
@@ -90,11 +91,24 @@ bool DedicatedServer::start(const Options& options, const std::string& assetRoot
             ::world::ChunkSerializer::generateBiomeMap(seed, worldX, worldZ, 1, 1);
         return ::world::gen::BiomeRegistry::fromRawId(biome.front());
     };
+    // Java LevelProperties: generator settings stored in level.dat drive
+    // chunk generation (flat/buffet/...) for dedicated worlds too.
+    {
+        ::world::WorldGenSettings genSettings;
+        genSettings.type = savedMetadata.generatorType;
+        genSettings.structures = savedMetadata.structures;
+        genSettings.bonusChest = savedMetadata.bonusChest;
+        genSettings.flat = savedMetadata.flatOptions;
+        genSettings.buffet = savedMetadata.buffetOptions;
+        ::world::setActiveWorldGenSettings(genSettings);
+    }
     const auto levelPrepStart = std::chrono::steady_clock::now();
     world_->initialize(options_.seed, biomeLookup_);
     world_->configureAutosave(saveHandler_, {}, options_.gameMode, options_.worldName,
         static_cast<int>(std::floor(options_.spawnX)), static_cast<int>(std::floor(options_.spawnY)),
-        static_cast<int>(std::floor(options_.spawnZ)));
+        static_cast<int>(std::floor(options_.spawnZ)),
+        hasWorldMetadata ? savedMetadata.difficulty : 2,
+        hasWorldMetadata ? &savedMetadata : nullptr);
     ::util::Logger::info("Server", "Preparing start region for dimension minecraft:overworld");
     ::util::Logger::info("Server", "Time elapsed: " +
         std::to_string(std::chrono::duration_cast<std::chrono::milliseconds>(
@@ -268,6 +282,8 @@ void DedicatedServer::stop() {
     ::util::Logger::info("Server", "Saving worlds");
     world_.reset();
     serverConnection_.reset();
+    // Java SessionLock.close(): release the world lock after the final save.
+    if (saveHandler_) saveHandler_->releaseSessionLock();
     ::util::Logger::info("Server", "All dimensions are saved");
     runCondition_.notify_all();
     ::util::Logger::info("Server", "DedicatedServer: stopped");

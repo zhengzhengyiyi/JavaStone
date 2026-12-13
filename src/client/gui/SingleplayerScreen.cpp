@@ -404,6 +404,12 @@ LevelSummary SingleplayerScreen::parseLevelDat(const std::filesystem::path& leve
         summary.hardcore = metadata.hardcore;
         summary.cheatsEnabled = metadata.allowCommands;
         summary.seed = metadata.seed;
+        summary.difficulty = metadata.difficulty;
+        summary.structures = metadata.structures;
+        summary.bonusChest = metadata.bonusChest;
+        summary.generatorType = metadata.generatorType;
+        summary.flatOptions = metadata.flatOptions;
+        summary.buffetOptions = metadata.buffetOptions;
     } else {
         summary.name = levelDatPath.parent_path().filename().string();
         summary.gameMode = "survival";
@@ -431,6 +437,7 @@ void SingleplayerScreen::createNewWorld() {
         auto startHandler = startNewWorldHandler_;
         auto openHandler  = openScreenHandler_;
         auto selfWeak     = self_;
+        auto savesDir     = savesDirectory_.string();
         auto createWorldScreen = std::make_shared<CreateWorldScreen>(
             [selfWeak, openHandler]() mutable {
                 // Back handler - return to the singleplayer screen
@@ -438,13 +445,15 @@ void SingleplayerScreen::createNewWorld() {
                     if (auto self = selfWeak.lock()) openHandler(self);
                 }
             },
-            [startHandler](const std::string& worldName, const std::string& seed, const std::string& gameMode, bool cheatsEnabled) {
+            [startHandler](const world::WorldCreationOptions& options) {
                 // Delegate to MinecraftClient — use the captured copy, not the
                 // member, because SingleplayerScreen is gone by this point.
                 if (startHandler) {
-                    startHandler(worldName, seed, gameMode, cheatsEnabled);
+                    startHandler(options);
                 }
-            }
+            },
+            openHandler,
+            savesDir
         );
         createWorldScreen->setSelf(createWorldScreen);
         openHandler(createWorldScreen);
@@ -508,20 +517,36 @@ void SingleplayerScreen::recreateWorld() {
     auto startHandler = startNewWorldHandler_;
     auto openHandler  = openScreenHandler_;
     auto selfWeak     = self_;
+    auto savesDir     = savesDirectory_.string();
     auto createWorldScreen = std::make_shared<CreateWorldScreen>(
         [selfWeak, openHandler]() mutable {
             if (openHandler) {
                 if (auto self = selfWeak.lock()) openHandler(self);
             }
         },
-        [startHandler](const std::string& worldName, const std::string& seed, const std::string& gameMode, bool cheatsEnabled) {
+        [startHandler](const world::WorldCreationOptions& options) {
             if (startHandler) {
-                startHandler(worldName, seed, gameMode, cheatsEnabled);
+                startHandler(options);
             }
-        }
+        },
+        openHandler,
+        savesDir
     );
-    createWorldScreen->recreateLevel(level->name, std::to_string(level->seed),
-                                     level->gameMode, level->cheatsEnabled);
+    // Java WorldListWidget.Entry.recreate(): prefill from the world's
+    // LevelProperties so Re-Create reproduces its generation options.
+    world::WorldCreationOptions options;
+    options.levelName = level->name;
+    options.seedText = std::to_string(level->seed);
+    options.gameMode = level->gameMode;
+    options.hardcore = level->hardcore;
+    options.difficulty = level->difficulty;
+    options.allowCommands = level->cheatsEnabled;
+    options.structures = level->structures;
+    options.bonusChest = level->bonusChest;
+    options.generatorType = level->generatorType;
+    options.flat = level->flatOptions;
+    options.buffet = level->buffetOptions;
+    createWorldScreen->recreateLevel(options);
     createWorldScreen->setSelf(createWorldScreen);
     openHandler(createWorldScreen);
 }

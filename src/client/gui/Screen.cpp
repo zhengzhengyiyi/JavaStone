@@ -576,6 +576,22 @@ void Screen::render(const DrawContext& context, double mouseX, double mouseY) {
     for (const auto& child : children_) child->render(context, mouseX, mouseY);
 }
 
+void Screen::renderDirtBackground(const DrawContext& context) const {
+    constexpr const char* kBackgroundTexture =
+        "minecraft/textures/gui/options_background.png";
+    if (context.image) {
+        for (int y = 0; y < height_; y += 32) {
+            for (int x = 0; x < width_; x += 32) {
+                context.image(kBackgroundTexture, x, y,
+                              std::min(32, width_ - x), std::min(32, height_ - y),
+                              0, 0, 16, 16, 16, 16, 0xffffffffu);
+            }
+        }
+    } else if (context.fill) {
+        context.fill(0, 0, width_, height_, 0xff202020u);
+    }
+}
+
 void Screen::removed() {}
 bool Screen::shouldCloseOnEscape() const { return true; }
 

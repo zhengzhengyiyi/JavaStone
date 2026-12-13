@@ -2,13 +2,15 @@
 
 #include "network/Packet.h"
 #include "network/NetworkState.h"
+#include "network/ProtocolVersion.h"
 
 #include <cstdint>
 #include <string>
 
 namespace network::packet::c2s::handshake {
 
-inline constexpr std::int32_t JAVA_REFERENCE_PROTOCOL_VERSION = 498;
+inline constexpr std::int32_t JAVA_REFERENCE_PROTOCOL_VERSION =
+    MINECRAFT_PROTOCOL_VERSION;
 
 /**
  * Client-to-server handshake packet

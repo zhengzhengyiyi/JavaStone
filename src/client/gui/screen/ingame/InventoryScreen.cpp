@@ -175,6 +175,69 @@ void InventoryScreen::craft() {
     if (onCraftDone_) onCraftDone_(match.recipeId);
 }
 
+bool InventoryScreen::keyPressed(int key) {
+    // Number key on the result slot crafts into that hotbar slot (Java
+    // ResultSlot.onSwapCraft). The generic SWAP path would copy the result
+    // into the hotbar without consuming the 2x2 grid — an item dupe.
+    // Only the private protocol needs this; the Java protocol sends
+    // ClickWindow SWAP and the server runs the real craft.
+    if (!onSlotClick_ && craftState_ && cursorStack_.isEmpty() &&
+        hoveredViewIndex_ >= 0 &&
+        hoveredViewIndex_ < static_cast<int>(slots_.size()) &&
+        slots_[hoveredViewIndex_].slotIndex == CRAFT_RESULT_INDEX &&
+        key >= GLFW_KEY_1 && key <= GLFW_KEY_9) {
+        craftToSlot(key - GLFW_KEY_1);
+        return true;
+    }
+    return AbstractInventoryScreen::keyPressed(key);
+}
+
+void InventoryScreen::craftToSlot(int slotIndex) {
+    if (!craftState_ || craftState_->result.isEmpty()) return;
+    const world::CraftingMatch match =
+        world::RecipeManager::matchCrafting2x2(craftState_->grid);
+    if (!match.valid || match.result.item != craftState_->result.item) return;
+
+    // The hotbar slot must be empty or hold the same item with room for
+    // the whole result — same constraint as the cursor in craft().
+    const inventory::ItemStack target = getSlotStack(slotIndex);
+    if (!target.isEmpty() &&
+        (target.item != match.result.item ||
+         !inventory::itemStackDataEqual(target, match.result) ||
+         target.count + match.result.count > target.getMaxCount())) {
+        return;
+    }
+
+    if (const auto* def = inventory::ItemRegistry::byId(match.result.item))
+        stat::record("crafted", def->identifier, match.result.count);
+
+    // Consume one item per used grid slot; consume[] is in the padded 3x3
+    // space — grid slot g maps to (g/2)*3 + (g%2).
+    for (int g = 0; g < 4; ++g) {
+        if (!match.consume[(g / 2) * 3 + (g % 2)] ||
+            craftState_->grid[static_cast<std::size_t>(g)].isEmpty()) continue;
+        auto& slot = craftState_->grid[static_cast<std::size_t>(g)];
+        const int remaining =
+            slot.count - match.consume[(g / 2) * 3 + (g % 2)];
+        if (remaining > 0) slot.count = remaining;
+        else slot = inventory::ItemStack();
+        syncSlot(CRAFT_GRID_BASE + g);
+    }
+    const world::CraftingMatch next =
+        world::RecipeManager::matchCrafting2x2(craftState_->grid);
+    craftState_->result = next.valid ? next.result : inventory::ItemStack();
+
+    const inventory::ItemStack give = target.isEmpty()
+        ? match.result
+        : inventory::itemStackWithCount(
+              target, target.count + match.result.count);
+    setSlotStack(slotIndex, give);
+    syncSlot(slotIndex);
+
+    // Java: taking the result unlocks the recipe — report the recipe id.
+    if (onCraftDone_) onCraftDone_(match.recipeId);
+}
+
 void InventoryScreen::drawBackground(const DrawContext& context) const {
     // Like Java's InventoryScreen.drawBackground: blit the (0,0,176,166)
     // region of inventory.png over the whole panel.

@@ -97,6 +97,18 @@ const auto kPaneProps = [] {
     return p;
 }();
 
+// Java MushroomBlock: ConnectingBlock's six face booleans — walls lack
+// "down", so mushrooms need their own table or the bottom face's
+// multipart clauses can never match.
+const auto kMushroomProps = [] {
+    std::vector<std::pair<std::string, std::vector<std::string>>> p;
+    p.emplace_back("up", kBooleans);
+    p.emplace_back("down", kBooleans);
+    for (const auto& d : kCardinals)
+        p.emplace_back(d, kBooleans);
+    return p;
+}();
+
 const auto kButtonProps = [] {
     std::vector<std::pair<std::string, std::vector<std::string>>> p;
     // Java AbstractButtonBlock FACE: floor|wall|ceiling for every button.
@@ -355,6 +367,7 @@ PROPS_TABLE(DoorBlock, kDoorProps)
 PROPS_TABLE(TrapdoorBlock, kTrapdoorProps)
 PROPS_TABLE(FenceGateBlock, kFenceGateProps)
 PROPS_TABLE(WallBlock, kWallProps)
+PROPS_TABLE(MushroomBlock, kMushroomProps)
 PROPS_TABLE(PaneBlock, kPaneProps)
 PROPS_TABLE(SnowLayerBlock, kSnowProps)
 PROPS_TABLE(TallPlantBlock, kTallPlantProps)

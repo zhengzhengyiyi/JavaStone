@@ -8,7 +8,7 @@
 
 namespace network::packet::s2c::play {
 
-// Java ClientboundSetDisplayObjectivePacket (0x42): which objective is shown
+// Java 1.16.1 ClientboundSetDisplayObjectivePacket (0x40): which objective is shown
 // in the player list (0), sidebar (1) or below nametags (2).
 class ScoreboardDisplayS2CPacket final : public Packet {
 public:
@@ -17,10 +17,10 @@ public:
 
     void read(PacketByteBuf& buf) override;
     void write(PacketByteBuf& buf) const override;
-    int getId() const override { return 0x42; }
+    int getId() const override { return 0x40; }
 };
 
-// Java ClientboundSetObjectivePacket (0x49): create/remove/update a
+// Java 1.16.1 ClientboundSetObjectivePacket (0x47): create/remove/update a
 // scoreboard objective. displayTextJson is the raw JSON text component.
 class ScoreboardObjectiveS2CPacket final : public Packet {
 public:
@@ -37,7 +37,7 @@ public:
 
     void read(PacketByteBuf& buf) override;
     void write(PacketByteBuf& buf) const override;
-    int getId() const override { return 0x49; }
+    int getId() const override { return 0x47; }
 };
 
 // Java ClientboundSetScorePacket (0x4C): set/remove an entity's score for

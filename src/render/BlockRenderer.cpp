@@ -316,7 +316,17 @@ bool readPngRgba(const std::filesystem::path& path, AtlasImage& out) {
     return true;
 }
 
+// Sprite gutter width in level-0 texels. Java generates mipmaps per
+// sprite before stitching, so distant minification never mixes two
+// sprites' texels; a packed atlas gets the same effect by replicating
+// each sprite's edge pixels into a border — mip bleed then only samples
+// the sprite's own colors. 8 texels covers mip level 4 (the max the
+// mipmapLevels option allows).
+constexpr int kAtlasPad = 8;
+
 // Shelf-packs `images` into an atlasW x atlasH RGBA buffer (bottom-up rows).
+// Each sprite is surrounded by a kAtlasPad border replicating its edge
+// pixels; the recorded rect covers only the sprite's own texels.
 // Returns false when the images do not fit.
 bool packAtlasShelf(std::vector<AtlasImage>& images, int atlasW, int atlasH,
                     std::vector<unsigned char>& atlas,
@@ -329,28 +339,37 @@ bool packAtlasShelf(std::vector<AtlasImage>& images, int atlasW, int atlasH,
               });
     int x = 0, y = 0, shelfHeight = 0;
     for (AtlasImage& image : images) {
-        if (image.width > atlasW || image.height > atlasH) return false;
-        if (x + image.width > atlasW) {
+        const int cellW = image.width + 2 * kAtlasPad;
+        const int cellH = image.height + 2 * kAtlasPad;
+        if (cellW > atlasW || cellH > atlasH) return false;
+        if (x + cellW > atlasW) {
             x = 0;
             y += shelfHeight;
             shelfHeight = 0;
         }
-        if (y + image.height > atlasH) return false;
+        if (y + cellH > atlasH) return false;
         const std::size_t stride = static_cast<std::size_t>(image.width) * 4;
-        for (int row = 0; row < image.height; ++row) {
+        for (int cy = 0; cy < cellH; ++cy) {
+            // Clamp-sample the sprite edge into the gutter.
+            const int sy = std::clamp(cy - kAtlasPad, 0, image.height - 1);
             unsigned char* dst = atlas.data() +
-                (static_cast<std::size_t>(y + row) * atlasW + x) * 4;
+                (static_cast<std::size_t>(y + cy) * atlasW + x) * 4;
             const unsigned char* src = image.pixels.data() +
-                static_cast<std::size_t>(row) * stride;
-            std::copy(src, src + stride, dst);
+                static_cast<std::size_t>(sy) * stride;
+            for (int cx = 0; cx < cellW; ++cx) {
+                const int sx = std::clamp(cx - kAtlasPad, 0, image.width - 1);
+                std::copy(src + static_cast<std::size_t>(sx) * 4,
+                          src + static_cast<std::size_t>(sx) * 4 + 4, dst);
+                dst += 4;
+            }
         }
         rects[image.path] = {
-            static_cast<float>(x) / atlasW,
-            static_cast<float>(y) / atlasH,
+            static_cast<float>(x + kAtlasPad) / atlasW,
+            static_cast<float>(y + kAtlasPad) / atlasH,
             static_cast<float>(image.width) / atlasW,
             static_cast<float>(image.height) / atlasH};
-        x += image.width;
-        shelfHeight = std::max(shelfHeight, image.height);
+        x += cellW;
+        shelfHeight = std::max(shelfHeight, cellH);
     }
     return true;
 }

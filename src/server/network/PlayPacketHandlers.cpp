@@ -275,18 +275,21 @@ void IntegratedServer::handlePlayerAction(
     // pops when its obsidian frame breaks — handled by ServerWorld's
     // neighbor validation in setBlockRaw).
     if (isNetherPortalBlock(targetId) || isEndPortalBlock(targetId)) return;
-    // Java: breaking a block rolls its loot table and spawns item entities.
-    // Creative/spectator players don't collect drops.
-    if (saveGameMode_ != "creative" && saveGameMode_ != "spectator") {
-        inventory::ItemStack held;
-        {
-            std::lock_guard<std::mutex> lock(inventoryMutex_);
-            held = playerInventory_.main[playerInventory_.getSelectedSlot()];
-        }
-        dropBlockLoot(targetId, packet.blockX + 0.5, packet.blockY + 0.5,
-                      packet.blockZ + 0.5, &held);
-    }
+    // Java tryBreakBlock: world.removeBlock must succeed before
+    // afterBreak drops loot — in debug worlds setBlockState is rejected,
+    // so nothing drops and the block stays in place.
     if (serverWorld_->setBlock(packet.blockX, packet.blockY, packet.blockZ, 0)) {
+        // Java: breaking a block rolls its loot table and spawns item
+        // entities. Creative/spectator players don't collect drops.
+        if (saveGameMode_ != "creative" && saveGameMode_ != "spectator") {
+            inventory::ItemStack held;
+            {
+                std::lock_guard<std::mutex> lock(inventoryMutex_);
+                held = playerInventory_.main[playerInventory_.getSelectedSlot()];
+            }
+            dropBlockLoot(targetId, packet.blockX + 0.5, packet.blockY + 0.5,
+                          packet.blockZ + 0.5, &held);
+        }
         sendBlockUpdate(packet.blockX, packet.blockY, packet.blockZ, 0, playerDimension_);
         // Java WorldEventS2CPacket 2001: block-break crack particles.
         sendWorldEvent(2001, packet.blockX, packet.blockY, packet.blockZ,
@@ -400,8 +403,10 @@ void IntegratedServer::handleBlockInteract(
                 props["open"] = props["open"] == "true" ? "false" : "true";
                 const std::uint16_t next = static_cast<std::uint16_t>(
                     block::Blocks::stateId(doorName, props));
-                serverWorld_->setBlock(x, y, z, next);
-                sendBlockUpdate(x, y, z, next, playerDimension_);
+                // Debug worlds reject every write — only broadcast the
+                // new state when the write actually landed.
+                if (serverWorld_->setBlock(x, y, z, next))
+                    sendBlockUpdate(x, y, z, next, playerDimension_);
             };
             flipOpen(packet.blockX, packet.blockY, packet.blockZ, doorId);
             if (isDoor) {
@@ -520,10 +525,10 @@ void IntegratedServer::handleBlockInteract(
                 props["charges"] = std::to_string(charges + 1);
                 const std::uint16_t next = static_cast<std::uint16_t>(
                     block::Blocks::stateId(doorName, props));
-                serverWorld_->setBlock(packet.blockX, packet.blockY,
-                                       packet.blockZ, next);
-                sendBlockUpdate(packet.blockX, packet.blockY, packet.blockZ,
-                                next, playerDimension_);
+                if (serverWorld_->setBlock(packet.blockX, packet.blockY,
+                                           packet.blockZ, next))
+                    sendBlockUpdate(packet.blockX, packet.blockY, packet.blockZ,
+                                    next, playerDimension_);
 
                 if (!(networkHandler_ && networkHandler_->gameModeId() == 1)) {
                     {
@@ -589,9 +594,10 @@ void IntegratedServer::handleBlockInteract(
                     anchorRespawnZ_ = 0;
                 }
 
-                serverWorld_->setBlock(packet.blockX, packet.blockY, packet.blockZ, 0);
-                sendBlockUpdate(packet.blockX, packet.blockY, packet.blockZ,
-                                0, playerDimension_);
+                if (serverWorld_->setBlock(packet.blockX, packet.blockY,
+                                           packet.blockZ, 0))
+                    sendBlockUpdate(packet.blockX, packet.blockY, packet.blockZ,
+                                    0, playerDimension_);
                 explodeAt(packet.blockX + 0.5, packet.blockY + 0.5,
                           packet.blockZ + 0.5, 5.0f);
 
@@ -644,9 +650,10 @@ void IntegratedServer::handleBlockInteract(
             const std::uint16_t otherBedId =
                 serverWorld_->getBlock(otherX, packet.blockY, otherZ);
 
-            serverWorld_->setBlock(packet.blockX, packet.blockY, packet.blockZ, 0);
-            sendBlockUpdate(packet.blockX, packet.blockY, packet.blockZ, 0,
-                            playerDimension_);
+            if (serverWorld_->setBlock(packet.blockX, packet.blockY,
+                                       packet.blockZ, 0))
+                sendBlockUpdate(packet.blockX, packet.blockY, packet.blockZ, 0,
+                                playerDimension_);
             if (block::Blocks::fromRawId(otherBedId).name == doorName &&
                 serverWorld_->setBlock(otherX, packet.blockY, otherZ, 0)) {
                 sendBlockUpdate(otherX, packet.blockY, otherZ, 0,

@@ -41,7 +41,7 @@ MainArguments MainArguments::parse(int argc, char* argv[]) {
         "gameDir", "assetsDir", "resourcePackDir", "proxyHost", "proxyPort", "proxyUser",
         "proxyPass", "username", "uuid", "accessToken", "version", "width", "height",
         "fullscreenWidth", "fullscreenHeight", "userProperties", "profileProperties",
-        "assetIndex", "userType", "versionType"
+        "assetIndex", "userType", "versionType", "remotePort", "remote-port"
     };
     result.username = generateDefaultUsername();
 
@@ -60,9 +60,11 @@ MainArguments MainArguments::parse(int argc, char* argv[]) {
         std::optional<std::string> inlineValue;
         if (equals != std::string_view::npos) inlineValue = std::string(argument.substr(equals + 1));
 
-        if (name == "fullscreen" || name == "checkGlErrors") {
+        if (name == "fullscreen" || name == "checkGlErrors" ||
+            name == "remoteControl" || name == "remote-control") {
             if (inlineValue) throw std::invalid_argument("Flag --" + name + " does not take a value");
             if (name == "fullscreen") result.fullscreen = true;
+            else if (name == "remoteControl" || name == "remote-control") result.remoteControl = true;
             else result.checkGlErrors = true;
             continue;
         }
@@ -84,6 +86,7 @@ MainArguments MainArguments::parse(int argc, char* argv[]) {
         else if (name == "resourcePackDir") result.resourcePackDirectory = *value;
         else if (name == "proxyHost") result.proxyHost = *value;
         else if (name == "proxyPort") result.proxyPort = parseInteger(*value, name);
+        else if (name == "remotePort" || name == "remote-port") result.remoteControlPort = parseInteger(*value, name);
         else if (name == "proxyUser") result.proxyUser = *value;
         else if (name == "proxyPass") result.proxyPassword = *value;
         else if (name == "username") {
@@ -105,6 +108,7 @@ MainArguments MainArguments::parse(int argc, char* argv[]) {
     if (result.fullscreenWidth && *result.fullscreenWidth <= 0) throw std::invalid_argument("--fullscreenWidth must be positive");
     if (result.fullscreenHeight && *result.fullscreenHeight <= 0) throw std::invalid_argument("--fullscreenHeight must be positive");
     if (result.proxyPort < 1 || result.proxyPort > 65535) throw std::invalid_argument("--proxyPort must be between 1 and 65535");
+    if (result.remoteControlPort < 1 || result.remoteControlPort > 65535) throw std::invalid_argument("--remotePort must be between 1 and 65535");
 
     return result;
 }

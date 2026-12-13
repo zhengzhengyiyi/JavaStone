@@ -18,6 +18,7 @@
 #include "stat/Stats.h"
 #include "util/Logger.h"
 #include "util/math/Box.h"
+#include "world/WorldGenSettings.h"
 
 #include <algorithm>
 #include <cmath>
@@ -164,7 +165,12 @@ void ClientPlayerInteractionManager::setGameModeProvider(
 
 void ClientPlayerInteractionManager::setPredictBlock(
     std::function<void(int, int, int, std::uint16_t)> fn) {
-    predictBlock_ = std::move(fn);
+    // Java debug worlds reject every World.setBlockState — the client
+    // must not predict breaks/placements the server will never confirm.
+    predictBlock_ = [fn = std::move(fn)](int x, int y, int z,
+                                       std::uint16_t state) {
+        if (!::world::activeIsDebugWorld()) fn(x, y, z, state);
+    };
 }
 
 void ClientPlayerInteractionManager::setEntityPicker(
@@ -350,8 +356,12 @@ void ClientPlayerInteractionManager::doItemUse() {
                 return def && def->block && def->block->size() >= 4 &&
                     def->block->compare(def->block->size() - 4, 4, "_bed") == 0;
             }();
+            // Debug worlds reject every server-side write (Java
+            // World.setBlockState), so don't predict or consume — the
+            // server will never confirm the placement.
             if (insideSnapshot && !intersectsPlayer && placeBlockId && targetAir &&
-                !isBedItem && !isAdventure()) {
+                !isBedItem && !isAdventure() &&
+                !::world::activeIsDebugWorld()) {
                 // Java StatType.USED counts successful item uses, including
                 // block placement.
                 if (const auto* def = inventory::ItemRegistry::byId(stack.item))
@@ -479,12 +489,14 @@ void ClientPlayerInteractionManager::interactEntity(int hand,
     at->hitPosX = static_cast<float>(target.hitX - target.entityX);
     at->hitPosY = static_cast<float>(target.hitY - target.entityY);
     at->hitPosZ = static_cast<float>(target.hitZ - target.entityZ);
+    at->sneaking = player_.isSneaking();
     sendPacket_(at);
     auto interact = std::make_shared<
         ::network::packet::c2s::play::PlayerInteractEntityC2SPacket>();
     interact->entityId = target.entityId;
     interact->type = ::network::packet::c2s::play::PlayerInteractEntityC2SPacket::InteractionType::INTERACT;
     interact->hand = hand;
+    interact->sneaking = player_.isSneaking();
     sendPacket_(interact);
 }
 
@@ -499,6 +511,7 @@ void ClientPlayerInteractionManager::attackEntity(const EntityHitResult& target)
         ::network::packet::c2s::play::PlayerInteractEntityC2SPacket>();
     attack->entityId = target.entityId;
     attack->type = ::network::packet::c2s::play::PlayerInteractEntityC2SPacket::InteractionType::ATTACK;
+    attack->sneaking = player_.isSneaking();
     if (sendPacket_) sendPacket_(attack);
 }
 

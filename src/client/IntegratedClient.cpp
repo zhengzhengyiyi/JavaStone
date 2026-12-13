@@ -88,6 +88,10 @@ void IntegratedClient::setDimensionChangeCallback(
 
 void IntegratedClient::sendPlayerMovement(double x, double y, double z, float yaw, float pitch, bool onGround,
                                           bool changePosition, bool changeLook) {
+    if (usesVanillaJavaProtocol_ && !receivedServerPosition_) {
+        ::util::Logger::debug("Net", "1.16.1 suppressed PlayerMove before server position");
+        return;
+    }
     using namespace ::network::packet::c2s::play;
     std::shared_ptr<::network::Packet> packet;
     if (changePosition && changeLook) {
@@ -114,7 +118,13 @@ void IntegratedClient::requestChunksAroundPlayer(double x, double z, int viewDis
 
 void IntegratedClient::setPlayerPositionCallback(
     std::function<void(double, double, double, float, float, int)> callback) {
-    networkHandler_->setPlayerPositionCallback(std::move(callback));
+    networkHandler_->setPlayerPositionCallback([this, callback = std::move(callback)]
+        (double x, double y, double z, float yaw, float pitch, int flags) mutable {
+            receivedServerPosition_ = true;
+            ::util::Logger::debug("Net", "1.16.1 server position received: " +
+                std::to_string(x) + " " + std::to_string(y) + " " + std::to_string(z));
+            if (callback) callback(x, y, z, yaw, pitch, flags);
+        });
 }
 
 void IntegratedClient::setGameJoinCallback(

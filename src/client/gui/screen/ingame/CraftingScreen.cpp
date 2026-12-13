@@ -143,7 +143,64 @@ bool CraftingScreen::keyPressed(int key) {
         if (onClose_) onClose_();
         return true;
     }
+    // Number key on the result slot crafts into that hotbar slot (Java
+    // ResultSlot.onSwapCraft). The generic SWAP path would copy result_
+    // into the hotbar without consuming the grid — an item dupe. Only
+    // the private protocol needs this; the Java protocol sends ClickWindow
+    // SWAP and the server runs the real craft.
+    if (!onSlotClick_ && cursorStack_.isEmpty() &&
+        hoveredViewIndex_ >= 0 &&
+        hoveredViewIndex_ < static_cast<int>(slots_.size()) &&
+        slots_[hoveredViewIndex_].slotIndex == 0 &&
+        key >= GLFW_KEY_1 && key <= GLFW_KEY_9) {
+        craftToSlot(37 + (key - GLFW_KEY_1));
+        return true;
+    }
     return AbstractInventoryScreen::keyPressed(key);
+}
+
+void CraftingScreen::craftToSlot(int slotIndex) {
+    if (result_.isEmpty()) return;
+    const world::CraftingMatch match = world::RecipeManager::matchCrafting(grid_);
+    if (!match.valid || match.result.item != result_.item) return;
+
+    // The hotbar slot must be empty or hold the same item with room for
+    // the whole result — same constraint as the cursor in craft().
+    const inventory::ItemStack target = getSlotStack(slotIndex);
+    if (!target.isEmpty() &&
+        (target.item != match.result.item ||
+         !inventory::itemStackDataEqual(target, match.result) ||
+         target.count + match.result.count > target.getMaxCount())) {
+        return;
+    }
+
+    if (const auto* def = inventory::ItemRegistry::byId(match.result.item))
+        stat::record("crafted", def->identifier, match.result.count);
+
+    for (int i = 0; i < 9; ++i) {
+        if (!match.consume[i] || grid_[i].isEmpty()) continue;
+        const int remaining = grid_[i].count - match.consume[i];
+        if (remaining > 0) grid_[i].count = remaining;
+        else grid_[i] = inventory::ItemStack();
+    }
+    const world::CraftingMatch next = world::RecipeManager::matchCrafting(grid_);
+    result_ = next.valid ? next.result : inventory::ItemStack();
+
+    const inventory::ItemStack give = target.isEmpty()
+        ? match.result
+        : inventory::itemStackWithCount(
+              target, target.count + match.result.count);
+    setSlotStack(slotIndex, give);
+    syncSlot(slotIndex);
+
+    // CraftResult goes first: the server consumes its pre-craft grid copy,
+    // then the slot updates below mirror the same post-craft state. The
+    // carried stack is empty — nothing lands on the cursor.
+    if (onCraft_) onCraft_(inventory::ItemStack{});
+    for (int i = 0; i < 9; ++i) {
+        if (match.consume[i] && onSlotChanged_)
+            onSlotChanged_(i + 1, grid_[i]);
+    }
 }
 
 void CraftingScreen::craft() {

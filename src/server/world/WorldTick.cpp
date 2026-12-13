@@ -153,10 +153,13 @@ void IntegratedServer::sendParticleEffect(
 
 void IntegratedServer::tickWorldTime() {
     if (!networkHandler_) return;
-    // Java ServerLevelData: world age and time-of-day advance once per
-    // tick; the Overworld is the only dimension with a day/night cycle.
+    // Java ServerLevelData.tickTime: world age advances every tick; the
+    // day clock only advances while the doDaylightCycle gamerule is on.
+    // DayTime is stored unbounded like Java — consumers wrap % 24000.
     ++worldAgeTicks_;
-    overworldTimeOfDay_ = (overworldTimeOfDay_.load() + 1) % 24000;
+    if (::server::command::GameRule::getBool("doDaylightCycle", true)) {
+        ++overworldTimeOfDay_;
+    }
     sendWorldTimeUpdate();
     // /weather <mode> <duration>: Java schedules the weather to revert
     // to clear when the timer expires.

@@ -112,6 +112,7 @@ public:
     // Java syncSelectedSlot — sends UpdateSelectedSlotC2SPacket when the
     // hotbar selection changed since the last sync.
     void syncSelectedSlot();
+    std::shared_ptr<inventory::PlayerInventory> inventory() const { return inventory_; }
 
     // Java Entity.raycast equivalent — block picking used by interactions and
     // by the screen's selection-outline render.

@@ -35,14 +35,15 @@ void IntegratedGameSession::start(
     double playerX, double playerY, double playerZ,
     float playerYaw, float playerPitch,
     const ::world::SavedPlayerPosition* savedPlayer,
-    ::world::Dimension dimension, int difficulty) {
+    ::world::Dimension dimension, int difficulty,
+    const ::world::SavedWorldMetadata* worldMeta) {
     ::network::initializePacketRegistry();
     // Java IntegratedServer boot lines (Server thread).
-    ::util::Logger::info("Server", "Starting integrated minecraft server version 1.14.4");
+    ::util::Logger::info("Server", "Starting integrated minecraft server version 1.16.1");
     state_->server->initialize(worldSeed, std::move(biomeLookup));
     state_->server->configureAutosave(std::move(saveHandler), playerUuid,
         std::move(gameMode), std::move(levelName), worldSpawnX, worldSpawnY, worldSpawnZ,
-        difficulty);
+        difficulty, worldMeta);
     state_->server->setSavedPlayer(playerUuid, playerX, playerY, playerZ,
                                    playerYaw, playerPitch, true, dimension);
     if (savedPlayer) state_->server->loadSavedInventory(*savedPlayer);

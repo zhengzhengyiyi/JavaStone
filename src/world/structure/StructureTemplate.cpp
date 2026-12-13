@@ -4,6 +4,7 @@
 #include "block/BlockClass.h"
 #include "world/ChestLoot.h"
 #include "world/ChunkSerializer.h"
+#include "util/Random.h"
 
 #include <zlib.h>
 
@@ -528,7 +529,7 @@ void StructureTemplate::placeAnchored(
         int rotation, int paletteIndex,
         bool carveAir,
         const std::function<void(int, int, int, int, const std::string&)>&
-            onMetadata, int mirror) const {
+            onMetadata, int mirror, float integrity) const {
     if (entries.empty() || palettes.empty()) return;
     if (paletteIndex < 0 || paletteIndex >= static_cast<int>(palettes.size()))
         paletteIndex = 0;
@@ -583,6 +584,22 @@ void StructureTemplate::placeAnchored(
             continue;
         }
         if (!inBounds) continue;
+
+        // Java BlockRotStructureProcessor: keep the template block with
+        // probability `integrity`, seeded by the WORLD position hash so
+        // every chunk that overlaps the piece makes the same choice.
+        if (integrity < 1.0f) {
+            // Java MathHelper.hashCode(x,y,z): x*3129871 is a 32-bit int
+            // multiply (wraps), the other terms are long multiplies, and
+            // the final >>16 is an arithmetic (sign-preserving) shift.
+            std::int64_t l = static_cast<std::int64_t>(
+                    static_cast<std::int32_t>(wx * 3129871)) ^
+                (static_cast<std::int64_t>(wz) * 116129781LL) ^
+                static_cast<std::int64_t>(wy);
+            l = l * l * 42317861LL + l * 11LL;
+            ::Random keep(l >> 16);
+            if (keep.nextFloat() > integrity) continue;
+        }
 
         // Rotate the palette state's block properties like place() does,
         // applying the Java mirror flip to facing props first

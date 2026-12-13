@@ -518,7 +518,7 @@ void EnderDragonBrain::moveToward(entity::PassiveAnimalEntity& dragon,
     double javaYawDeg = wrapDegrees(dragon.getYaw() + 180.0);
     const double javaYawRad = javaYawDeg * (kPi / 180.0);
 
-    // Yaw error to the target, clamped to ±50° like Java.
+    // Yaw error to the target, clamped to ±50degrees like Java.
     const double o = std::clamp(
         wrapDegrees(180.0 - std::atan2(ex, ez) * 180.0 / kPi - javaYawDeg),
         -50.0, 50.0);
@@ -528,7 +528,7 @@ void EnderDragonBrain::moveToward(entity::PassiveAnimalEntity& dragon,
     const double tx = ex * invL, ty = ey0 * invL, tz = ez * invL;
 
     // vec3d4: facing estimate — yaw direction carrying current vy.
-    // Its length² is 1+vy² so it can never degenerate.
+    // Its sqrt(length) is sqrt(1+vy) so it can never degenerate.
     double fx = std::sin(javaYawRad);
     double fy = velocity_.y;
     double fz = -std::cos(javaYawRad);

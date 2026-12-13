@@ -1,4 +1,6 @@
 #include "client/gui/InGameScreen.h"
+#include "client/remote/RemoteControl.h"
+#include "client/remote/RemoteControlServer.h"
 #include "client/MapTextureCache.h"
 #include "client/ItemCooldowns.h"
 #include "client/StatusEffects.h"
@@ -43,6 +45,7 @@
 #include "render/EnvironmentState.h"
 #include "render/Window.h"
 #include "world/ChunkDistance.h"
+#include "world/WorldGenSettings.h"
 #include "world/WorldSaveHandler.h"
 #include "world/structure/StructureContext.h"
 #include "world/structure/StructureManager.h"
@@ -929,13 +932,25 @@ void InGameScreen::tick() {
     const auto moveKeyDown = [this](int key) {
         return window_.isKeyDown(key) && f3SwallowedKeys_.count(key) == 0;
     };
-    player_.setInput(!deadOrUi && moveKeyDown(GLFW_KEY_W),
-                     !deadOrUi && moveKeyDown(GLFW_KEY_S),
-                     !deadOrUi && moveKeyDown(GLFW_KEY_A),
-                     !deadOrUi && moveKeyDown(GLFW_KEY_D),
-                     !deadOrUi && moveKeyDown(GLFW_KEY_SPACE),
-                     !deadOrUi && moveKeyDown(GLFW_KEY_LEFT_SHIFT),
-                     !deadOrUi && moveKeyDown(GLFW_KEY_LEFT_CONTROL));
+    // Remote-control channel (--remote-control): drains queued commands,
+    // steers walkto goals, and returns held inputs that OR into the
+    // keyboard state below — a human can keep playing at the same time.
+    client::remote::RemoteControlServer::InputState remoteInputs;
+    if (auto* remoteControl = client::remote::activeServer()) {
+        auto networkHandler = integratedClient_->getNetworkHandler();
+        remoteControl->service(player_, *interactionManager_,
+                               networkHandler.get(), gameMode_,
+                               playerHealth_,
+                               [this] { window_.requestClose(); });
+        remoteInputs = remoteControl->inputState();
+    }
+    player_.setInput(!deadOrUi && (moveKeyDown(GLFW_KEY_W) || remoteInputs.forward),
+                     !deadOrUi && (moveKeyDown(GLFW_KEY_S) || remoteInputs.backward),
+                     !deadOrUi && (moveKeyDown(GLFW_KEY_A) || remoteInputs.left),
+                     !deadOrUi && (moveKeyDown(GLFW_KEY_D) || remoteInputs.right),
+                     !deadOrUi && (moveKeyDown(GLFW_KEY_SPACE) || remoteInputs.jump),
+                     !deadOrUi && (moveKeyDown(GLFW_KEY_LEFT_SHIFT) || remoteInputs.sneak),
+                     !deadOrUi && (moveKeyDown(GLFW_KEY_LEFT_CONTROL) || remoteInputs.sprint));
     if (player_.isSprinting() != lastSprintCommand_) {
         auto packet = std::make_shared<network::packet::c2s::play::ClientCommandC2SPacket>();
         packet->mode = player_.isSprinting()
@@ -2801,10 +2816,12 @@ void InGameScreen::openEnchantScreen(
     auto onClose = [this, self]() {
         // Java ClientPlayerEntity.closeContainer: GuiClose makes the
         // server return the enchanting slots' contents.
-        if (integratedClient_)
-            integratedClient_->getNetworkHandler()->sendPacket(
-                std::make_shared<
-                    network::packet::c2s::play::CloseContainerC2SPacket>());
+        if (integratedClient_) {
+            auto closePacket = std::make_shared<
+                network::packet::c2s::play::CloseContainerC2SPacket>();
+            closePacket->syncId = containerSyncId_ >= 0 ? containerSyncId_ : 0;
+            integratedClient_->getNetworkHandler()->sendPacket(closePacket);
+        }
         enchantScreen_.reset();
         openScreen_(self);
     };
@@ -2830,9 +2847,12 @@ void InGameScreen::openChestScreen(const ChunkLoadQueue::OpenChestUpdate& update
     containerTransactionId_ = 0;
 
     auto onClose = [this, self]() {
-        if (integratedClient_)
-            integratedClient_->getNetworkHandler()->sendPacket(
-                std::make_shared<network::packet::c2s::play::CloseContainerC2SPacket>());
+        if (integratedClient_) {
+            auto closePacket = std::make_shared<
+                network::packet::c2s::play::CloseContainerC2SPacket>();
+            closePacket->syncId = containerSyncId_ >= 0 ? containerSyncId_ : 0;
+            integratedClient_->getNetworkHandler()->sendPacket(closePacket);
+        }
         chestScreen_.reset();
         furnaceScreen_.reset();
         anvilScreen_.reset();
@@ -3303,6 +3323,7 @@ void InGameScreen::openCraftingScreen(const ChunkLoadQueue::OpenCraftingUpdate& 
     auto onClose = [this, self]() {
         auto packet = std::make_shared<
             network::packet::c2s::play::CloseContainerC2SPacket>();
+        packet->syncId = containerSyncId_ >= 0 ? containerSyncId_ : 0;
         if (integratedClient_)
             integratedClient_->getNetworkHandler()->sendPacket(packet);
         craftingScreen_.reset();
@@ -3862,7 +3883,10 @@ void InGameScreen::renderWorld() {
         renderEnv.env.thunderLevel = thunderLevel_;
         renderEnv.env.dimension = dimension_;
         renderEnv.env.nightVision = nightVisionStrength_;
-        renderEnv.dynamicLighting = gameOptions_.dynamicLighting;
+        // Java ServerWorld.getBrightness returns 1.0 in debug worlds —
+        // the whole world renders fullbright regardless of light level.
+        renderEnv.dynamicLighting = gameOptions_.dynamicLighting &&
+            !::world::activeIsDebugWorld();
         renderEnv.smoothLighting = gameOptions_.smoothLighting;
         renderEnv.env.weatherEffects = gameOptions_.skyTimeEffects;
         fx_.updateExplosionParticles(gameRenderer_.get());
@@ -4265,7 +4289,7 @@ void InGameScreen::renderDebugOverlay(const DrawContext& context) {
 
     // Left column — Java DebugHud's primary info block.
     std::vector<std::string> left;
-    left.emplace_back("Java: JavaStone 1.14.4");
+    left.emplace_back("Java: JavaStone 1.16.1");
     const double frameMs = debugFps_ > 0.0 ? 1000.0 / debugFps_ : 0.0;
     std::snprintf(buffer, sizeof(buffer), "%d fps (%.3f ms)",
                   static_cast<int>(debugFps_ + 0.5), frameMs);
@@ -4873,8 +4897,10 @@ void InGameScreen::openInventoryScreen() {
         // the player inventory (syncId 0) so the server can drop its
         // cursor stack. The private server has no cursor state.
         if (remoteJava && integratedClient_) {
-            integratedClient_->getNetworkHandler()->sendPacket(
-                std::make_shared<network::packet::c2s::play::CloseContainerC2SPacket>());
+            auto closePacket = std::make_shared<
+                network::packet::c2s::play::CloseContainerC2SPacket>();
+            closePacket->syncId = 0;
+            integratedClient_->getNetworkHandler()->sendPacket(closePacket);
         }
         openScreen_(self);
     };

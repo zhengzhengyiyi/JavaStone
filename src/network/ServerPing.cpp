@@ -1,4 +1,5 @@
 #include "network/ServerPing.h"
+#include "network/ProtocolVersion.h"
 
 #include "util/text/JsonValue.h"
 
@@ -20,7 +21,6 @@
 namespace network {
 namespace {
 
-constexpr int kProtocolVersion = 498; // Minecraft 1.14.4
 constexpr int kRecvTimeoutMs = 4000;
 
 void appendVarInt(std::vector<std::uint8_t>& out, std::uint32_t value) {
@@ -270,7 +270,7 @@ ServerPingResult pingServerStatus(const std::string& host, int port) {
 
     // --- handshake (next state = status) ---
     std::vector<std::uint8_t> hsPayload;
-    appendVarInt(hsPayload, static_cast<std::uint32_t>(kProtocolVersion));
+    appendVarInt(hsPayload, static_cast<std::uint32_t>(MINECRAFT_PROTOCOL_VERSION));
     appendString(hsPayload, host);
     hsPayload.push_back(static_cast<std::uint8_t>((port >> 8) & 0xFF));
     hsPayload.push_back(static_cast<std::uint8_t>(port & 0xFF));
@@ -308,7 +308,7 @@ ServerPingResult pingServerStatus(const std::string& host, int port) {
     }
     std::vector<std::uint8_t> pingStream;
     appendPacket(pingStream, 0x01, pingBody);
-    if (sendAll(fd, pingStream.data(), pingStream.size()) ||
+    if (!sendAll(fd, pingStream.data(), pingStream.size()) ||
         !readPacket(fd, reader)) {
         // Ping failure doesn't invalidate the status itself.
     } else {

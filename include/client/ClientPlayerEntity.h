@@ -38,6 +38,7 @@ public:
     // Java ClientPlayerEntity hunger gate: sprint requires foodLevel > 6
     // (or allowFlying — creative/spectator). Synced via HealthUpdate.
     void setFoodLevel(int foodLevel) { foodLevel_ = foodLevel; }
+    int getFoodLevel() const { return foodLevel_; }
     void adjustSpectatorSpeed(double scrollAmount);
     void applySuccessfulSprintAttack();
     double getSpectatorSpeedMultiplier() const;

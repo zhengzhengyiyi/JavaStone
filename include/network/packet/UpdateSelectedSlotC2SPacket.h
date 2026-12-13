@@ -8,7 +8,7 @@ class UpdateSelectedSlotC2SPacket final : public Packet {
 public:
     int selectedSlot = 0;
 
-    int getId() const override { return 0x23; }
+    int getId() const override { return 0x21; }
     void read(PacketByteBuf& buf) override;
     void write(PacketByteBuf& buf) const override;
 };

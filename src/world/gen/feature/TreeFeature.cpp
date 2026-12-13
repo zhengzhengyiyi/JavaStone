@@ -1,10 +1,11 @@
 // Port of net.minecraft.world.gen.feature.TreeFeature (1.15+ placer
 // system) reduced to the pieces the overworld biomes use: a
-// StraightTrunkPlacer vertical trunk plus BlobFoliagePlacer (oak/birch)
-// or a conical pine foliage (spruce). TreeFeatureConfig carries the
-// flattened placer parameters; TwoLayersFeatureSize clips the canopy
-// scan. Leaf distance-property propagation and TreeDecorators are not
-// modeled — leaves are placed as their default state.
+// StraightTrunkPlacer vertical trunk plus BlobFoliagePlacer (oak/birch),
+// SpruceFoliagePlacer or PineFoliagePlacer (taiga/mountains).
+// TreeFeatureConfig carries the flattened placer parameters;
+// TwoLayersFeatureSize clips the canopy scan. Leaf distance-property
+// propagation and TreeDecorators are not modeled — leaves are placed
+// as their default state.
 
 #include "world/gen/feature/Feature.h"
 
@@ -68,6 +69,21 @@ void placeDirtPad(FeatureWorld& world, int x, int y, int z) {
         world.setBlock(x, y, z, static_cast<std::uint16_t>(block::Blocks::stateId("minecraft:dirt", {})));
 }
 
+// Shared SpruceFoliagePlacer/PineFoliagePlacer layer: a filled square of
+// half-size `half` centered on (cx, y, cz) with the four corner cells
+// trimmed when half > 0 (isInvalidForLeaves: |dx|==half && |dz|==half).
+void placeConiferLayer(FeatureWorld& world, int cx, int y, int cz,
+                       int half, std::uint16_t leaves) {
+    for (int dx = -half; dx <= half; ++dx) {
+        for (int dz = -half; dz <= half; ++dz) {
+            if (half > 0 && std::abs(dx) == half && std::abs(dz) == half)
+                continue;
+            if (canReplace(world, cx + dx, y, cz + dz))
+                world.setBlock(cx + dx, y, cz + dz, leaves);
+        }
+    }
+}
+
 class TreeFeatureImpl final : public Feature {
 public:
     bool generate(FeatureWorld& world, Random& random, const BlockPos& pos,
@@ -85,9 +101,32 @@ public:
 
         const int trunkHeight = cfg.baseHeight + random.nextInt(cfg.randA + 1) +
                                 random.nextInt(cfg.randB + 1);
-        const int foliageHeight = cfg.foliageHeight;
-        const int radius = cfg.radius + random.nextInt(cfg.radiusRand + 1);
-        const int offset = cfg.offset + random.nextInt(cfg.offsetRand + 1);
+
+        // Per-kind foliage parameters (Java foliagePlacer.getHeight +
+        // getRadius + offset draws).
+        int foliageHeight = 0, radiusParam = 0, offsetParam = 0;
+        if (cfg.kind == 0) {
+            foliageHeight = cfg.foliageHeight;
+            radiusParam = cfg.radius + random.nextInt(cfg.radiusRand + 1);
+            offsetParam = cfg.offset + random.nextInt(cfg.offsetRand + 1);
+        } else if (cfg.kind == 1) {
+            // SpruceFoliagePlacer.getHeight: max(4, trunkHeight -
+            // trunk_height - rand(random_trunk_height + 1)).
+            foliageHeight = std::max(
+                4, trunkHeight - cfg.dynFoliageA -
+                       random.nextInt(cfg.dynFoliageB + 1));
+            radiusParam = cfg.radius + random.nextInt(cfg.radiusRand + 1);
+            offsetParam = cfg.offset + random.nextInt(cfg.offsetRand + 1);
+        } else {
+            // PineFoliagePlacer.getHeight: height + rand(random_height+1);
+            // getRadius adds rand(trunkHeight - foliageHeight + 1).
+            foliageHeight = cfg.dynFoliageA +
+                            random.nextInt(cfg.dynFoliageB + 1);
+            const int belowTop = trunkHeight - foliageHeight;
+            radiusParam = cfg.radius + random.nextInt(cfg.radiusRand + 1) +
+                          random.nextInt(belowTop + 1);
+            offsetParam = cfg.offset + random.nextInt(cfg.offsetRand + 1);
+        }
 
         if (baseY < 1 || baseY + trunkHeight + 1 > world.maxY())
             return false;
@@ -113,12 +152,13 @@ public:
         }
         const int nodeY = baseY + trunkHeight;
 
-        // FoliagePlacer.generate — blob cone for kind 0, pine for kind 1.
+        // FoliagePlacer.generate — blob cone for kind 0, spruce/pine
+        // conifers for kinds 1/2.
         if (cfg.kind == 0) {
             // BlobFoliagePlacer: layers from offset down to
             // offset - foliageHeight; radius shrinks by j/2 per layer.
-            for (int j = offset; j >= offset - foliageHeight; --j) {
-                const int r = std::max(radius - 1 - j / 2, 0);
+            for (int j = offsetParam; j >= offsetParam - foliageHeight; --j) {
+                const int r = std::max(radiusParam - 1 - j / 2, 0);
                 for (int dx = -r; dx <= r; ++dx) {
                     for (int dz = -r; dz <= r; ++dz) {
                         // isInvalidForLeaves: layer corners randomly
@@ -133,17 +173,34 @@ public:
                     }
                 }
             }
+        } else if (cfg.kind == 1) {
+            // SpruceFoliagePlacer.generate: the layer half-size starts at
+            // 0/1 and ramps upward (periodically resetting) as the scan
+            // descends — a narrow tip at the top widening toward the
+            // bottom of the foliage.
+            int cur = random.nextInt(2), prev = 0, cap = 1;
+            for (int m = offsetParam; m >= offsetParam - foliageHeight; --m) {
+                placeConiferLayer(world, x, nodeY + m, z, cur, cfg.leaves);
+                if (cur >= cap) {
+                    cur = prev;
+                    prev = 1;
+                    cap = std::min(cap + 1, radiusParam);
+                } else {
+                    ++cur;
+                }
+            }
         } else {
-            // Pine/spruce cone: widest at the bottom of the foliage,
-            // narrowing to a point at nodeY + offset.
-            for (int y = nodeY + offset;
-                 y >= nodeY + offset - foliageHeight; --y) {
-                const int step = nodeY + offset - y;
-                const int r = std::max(radius - step / 2, step > 0 ? 1 : radius);
-                for (int dx = -r; dx <= r; ++dx)
-                    for (int dz = -r; dz <= r; ++dz)
-                        if (canReplace(world, x + dx, y, z + dz))
-                            world.setBlock(x + dx, y, z + dz, cfg.leaves);
+            // PineFoliagePlacer.generate: half-size grows 0..radiusParam
+            // top-down, then tapers one layer above the bottom.
+            int r = 0;
+            for (int m = offsetParam; m >= offsetParam - foliageHeight; --m) {
+                placeConiferLayer(world, x, nodeY + m, z, r, cfg.leaves);
+                if (r >= 1 && m == offsetParam - foliageHeight + 1) {
+                    --r;
+                    continue;
+                }
+                if (r >= radiusParam) continue;
+                ++r;
             }
         }
         return true;

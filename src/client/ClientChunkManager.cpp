@@ -305,7 +305,9 @@ void ClientChunkManager::applyLoadedChunks(int viewDistance) {
                 }
                 std::lock_guard<std::mutex> lock(queue_.mutex);
                 queue_.heldChunks.push_back(std::move(chunk));
-            } else if (chunkTraceEnabled()) {
+            }
+            if (chunkTraceEnabled() && chunk.blocks.size() != 16 * 16 * 256 &&
+                chunk.dimension == dimension_) {
                 ::util::Logger::debug("ChunkNet",
                     "DROP bad-size dim=" + std::to_string(chunk.dimension) +
                     " chunk=" + std::to_string(chunk.chunkX) + "," +

@@ -66,7 +66,11 @@ public:
     void configureAutosave(std::shared_ptr<::world::WorldSaveHandler> saveHandler,
                            std::string playerUuid, std::string gameMode,
                            std::string levelName, int spawnX, int spawnY, int spawnZ,
-                           int difficulty = 2);
+                           int difficulty = 2,
+                           // Java LevelProperties loaded from level.dat —
+                           // restores world age/day time, weather, gamerules
+                           // and DifficultyLocked. nullptr = fresh defaults.
+                           const ::world::SavedWorldMetadata* worldMeta = nullptr);
 
     // Update player position (for command source and chunk sending)
     void updatePlayerPosition(double x, double y, double z,
@@ -916,6 +920,8 @@ private:
     // exhaustionLevel_/foodStarvationTimer_/hunger positions are only
     // touched inside tickPlayerVitals on the animal thread.
     std::atomic<int> difficulty_{2};
+    // Java LevelProperties.difficultyLocked (level.dat DifficultyLocked).
+    std::atomic<bool> difficultyLocked_{false};
     // Java Stats.TIME_SINCE_REST: ticks since the player last slept,
     // reset by trySleepBed. PhantomSpawner requires ~3 days awake.
     std::int64_t timeSinceRestTicks_ = 0;

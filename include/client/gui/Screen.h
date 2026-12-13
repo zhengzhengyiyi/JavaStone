@@ -249,6 +249,9 @@ protected:
     std::shared_ptr<TextFieldWidget> addTextField(std::shared_ptr<TextFieldWidget> textField);
     virtual void initWidgets();
     bool changeFocus(bool forward);
+    // Java Screen.renderBackground(): tiled options_background dirt texture
+    // (falls back to a dark fill when no image callback exists).
+    void renderDirtBackground(const DrawContext& context) const;
 
     std::string title_;
     int width_ = 0;

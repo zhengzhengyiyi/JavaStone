@@ -57,6 +57,7 @@
 #include "world/structure/StructureBootstrap.h"
 #include "world/structure/StructureManager.h"
 #include "world/gen/BiomeRegistry.h"
+#include "world/WorldGenSettings.h"
 #include "world/structure/VillageGenerator.h"
 #include "server/command/GameRule.h"
 #include "block/Blocks.h"
@@ -1775,6 +1776,8 @@ void IntegratedServer::trySpawnOverworldHostiles() {
     if (playerDimension_ != ::world::Dimension::Overworld || !serverWorld_)
         return;
     if (!::server::command::GameRule::getBool("doMobSpawning", true)) return;
+    // Java: no natural spawning at all in debug worlds.
+    if (::world::activeIsDebugWorld()) return;
 
     double px = 0.0, pz = 0.0;
     {
@@ -1851,6 +1854,9 @@ void IntegratedServer::trySpawnOverworldHostiles() {
 
         const std::string biomeName =
             biomeLookup_ ? biomeLookup_(wx, wz).name : std::string();
+        // Java mushroom fields biomes have an empty MONSTER spawn list —
+        // the island only spawns mooshrooms/bats, never hostiles.
+        if (biomeName.find("mushroom") != std::string::npos) continue;
         const bool desert = biomeName.find("desert") != std::string::npos;
         const bool frozen = biomeName.find("ice") != std::string::npos ||
                             biomeName.find("snow") != std::string::npos ||
@@ -2011,6 +2017,7 @@ void IntegratedServer::trySpawnPhantoms() {
     if (playerDimension_ != ::world::Dimension::Overworld || !serverWorld_)
         return;
     if (!::server::command::GameRule::getBool("doMobSpawning", true)) return;
+    if (::world::activeIsDebugWorld()) return;
     if (difficulty_.load() == 0) return;  // peaceful: no monster spawns
 
     const std::int64_t tod =

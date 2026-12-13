@@ -7,8 +7,7 @@
 namespace network::packet::s2c::play {
 
 /**
- * ExperienceOrbSpawnS2CPacket (server to client) — private-protocol
- * packet carrying Java's ExperienceOrbSpawnS2CPacket semantics: entityId
+ * ExperienceOrbSpawnS2CPacket (server to client) — Minecraft 1.16.1 wire packet: entityId
  * is the orb's entity id, xpValue its experience amount (drives the
  * sprite-sheet frame and pickup value). Movement reuses
  * EntityPositionS2CPacket and removal EntityDespawnS2CPacket.
@@ -23,7 +22,7 @@ public:
 
     void read(PacketByteBuf& buf) override;
     void write(PacketByteBuf& buf) const override;
-    int getId() const override { return 0x95; }
+    int getId() const override { return 0x01; }
 };
 
 } // namespace network::packet::s2c::play

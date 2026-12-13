@@ -16,9 +16,12 @@
 #include "world/structure/WoodlandMansionGenerator.h"
 #include "world/structure/NetherFortressGenerator.h"
 #include "world/structure/BastionRemnantGenerator.h"
+#include "world/structure/RuinedPortalGenerator.h"
+#include "world/structure/OceanMonumentGenerator.h"
 #include "world/structure/StructureFeature.h"
 #include "world/ChunkSerializer.h"
 #include "world/gen/ChunkRandom.h"
+#include "world/gen/NetherBiomeRegistry.h"
 #include "nbt/NbtIo.h"
 
 #include <algorithm>
@@ -47,10 +50,12 @@ void StructureManager::generateStructures(StructureContext& context) {
     ShipwreckGenerator::generate(context);
     FossilGenerator::generate(context);
     UnderwaterRuinGenerator::generate(context);
+    OceanMonumentGenerator::generate(context);
     PillagerOutpostGenerator::generate(context);
     MineshaftGenerator::generate(context);
     StrongholdGenerator::generate(context);
     WoodlandMansionGenerator::generate(context);
+    RuinedPortalGenerator::generate(context);
 }
 
 std::shared_ptr<Structure> StructureManager::getStructureOrBlank(const std::string& id) {
@@ -122,6 +127,8 @@ std::string canonicalName(std::string name) {
     if (name == "mansion") return "mansion";
     if (name == "shipwreck") return "shipwreck";
     if (name == "village") return "village";
+    if (name == "ruined_portal") return "ruined_portal";
+    if (name == "nether_fossil") return "nether_fossil";
     return {};
 }
 
@@ -181,6 +188,12 @@ bool hasValidBiome(const std::string& name, const std::string& biome) {
                biome == "giant_spruce_taiga" || biome == "giant_spruce_taiga_hills" ||
                biome == "snowy_tundra" || biome == "snowy_taiga" || biome == "snowy_taiga_hills";
     }
+    if (name == "ruined_portal") {
+        // Every overworld biome has a ruined portal type in Java; only
+        // the End/Nether/the_void lack it.
+        return biome != "nether" && biome != "the_end" && biome != "the_void" &&
+               biome.find("end_") != 0 && biome != "small_end_islands";
+    }
     return false;
 }
 
@@ -203,7 +216,7 @@ std::pair<int, int> startFor(const std::string& name, std::int64_t seed, int chu
             ? std::pair<int, int>{chunkX, chunkZ}
             : std::pair<int, int>{std::numeric_limits<int>::min(),
                                   std::numeric_limits<int>::min()};
-    if (name == "ocean_ruin") return StructureFeature::getSpacedStartChunk(seed, chunkX, chunkZ, 20, 8, 14357921);
+    if (name == "ocean_ruin") return StructureFeature::getSpacedStartChunk(seed, chunkX, chunkZ, 20, 8, 14357621);
     if (name == "igloo") return StructureFeature::getSpacedStartChunk(seed, chunkX, chunkZ, 32, 8, 14357618);
     if (name == "monument") return StructureFeature::getSpacedStartChunk(seed, chunkX, chunkZ, 32, 5, 10387313);
     if (name == "end_city")
@@ -214,8 +227,10 @@ std::pair<int, int> startFor(const std::string& name, std::int64_t seed, int chu
         return StructureFeature::getSpacedStartChunk(seed, chunkX, chunkZ,
                                                      80, 20, 10387319,
                                                      /*averagePairs*/ true);
-    if (name == "shipwreck") return StructureFeature::getSpacedStartChunk(seed, chunkX, chunkZ, 16, 8, 165745295);
+    if (name == "shipwreck") return StructureFeature::getSpacedStartChunk(seed, chunkX, chunkZ, 24, 4, 165745295);
     if (name == "village") return StructureFeature::getSpacedStartChunk(seed, chunkX, chunkZ, 32, 8, 10387312);
+    if (name == "ruined_portal") return StructureFeature::getSpacedStartChunk(seed, chunkX, chunkZ, 40, 15, 34222645);
+    if (name == "nether_fossil") return StructureFeature::getSpacedStartChunk(seed, chunkX, chunkZ, 2, 1, 14357921);
     const int modifier = name == "desert_pyramid" ? 14357617 :
                          name == "jungle_pyramid" ? 14357619 : 14357620;
     return StructureFeature::getSpacedStartChunk(seed, chunkX, chunkZ, 32, 8, modifier);
@@ -285,6 +300,13 @@ std::optional<LocatedStructure> StructureManager::locateStructure(const std::str
                     // that generation would reject.
                     if (!world::ChunkSerializer::endCityStartChunkValid(
                             worldSeed, chunkX, chunkZ)) continue;
+                } else if (name == "nether_fossil") {
+                    // Nether fossils only generate in soul sand valley;
+                    // the overworld biomeAt lookup can't see nether
+                    // biomes, so check the nether biome field directly.
+                    if (gen::netherBiomeIdForCoordinates(
+                            worldSeed, chunkX * 16 + 8, chunkZ * 16 + 8)
+                        != gen::NetherBiomeId::SoulSandValley) continue;
                 } else if (!hasValidBiome(name, biomeAt(chunkX * 16 + 8, chunkZ * 16 + 8).name)) continue;
                 // Mansions additionally reject starts whose corner terrain
                 // dips below y=60 during generation — mirror that here so

@@ -166,14 +166,30 @@ std::vector<PassiveAnimalSpawn> generatePassiveAnimalSpawns(
         static_cast<std::uint32_t>(chunkZ * 0x85ebca6bu);
     std::mt19937 random(seed);
     std::vector<std::array<int, 3>> grassColumns;
+    const std::uint16_t airId =
+        static_cast<std::uint16_t>(block::BlockId::AIR);
+    // Java spawn-space rule: the two blocks above the ground must be free
+    // of fluids and full-collision blocks. Passable decor (flowers, grass,
+    // snow layers) still allows spawning; water/lava/solid reject it —
+    // this keeps animals off submerged dirt/riverbeds.
+    auto spaceBlockOk = [&](int z, int x, int yy) {
+        if (yy > 255) return false;
+        const std::uint16_t b =
+            chunkBlocks[(static_cast<std::size_t>(yy) * 16 + z) * 16 + x];
+        if (b == airId) return true;
+        const auto& def = block::Blocks::fromRawId(b);
+        return !def.solid && def.name != "minecraft:water" &&
+               def.name != "minecraft:lava";
+    };
     for (int z = 1; z < 15; ++z) {
         for (int x = 1; x < 15; ++x) {
             for (int y = 254; y >= 1; --y) {
                 const std::uint16_t block = chunkBlocks[(static_cast<std::size_t>(y) * 16 + z) * 16 + x];
-                if (block == static_cast<std::uint16_t>(block::BlockId::AIR) ||
+                if (block == airId ||
                     block == static_cast<std::uint16_t>(block::BlockId::WATER)) continue;
                 if (isAnimalSpawnGround(
-                        block::Blocks::fromRawId(block).name)) {
+                        block::Blocks::fromRawId(block).name) &&
+                    spaceBlockOk(z, x, y + 1) && spaceBlockOk(z, x, y + 2)) {
                     grassColumns.push_back({x, z, y + 1});
                 }
                 break;

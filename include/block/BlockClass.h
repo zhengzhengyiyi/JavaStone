@@ -142,6 +142,8 @@ class FenceBlock : public WallBlock {};
 class MushroomBlock : public WallBlock {
 public:
     BlockTraits traits() const override;
+    const std::vector<std::pair<std::string, std::vector<std::string>>>&
+    properties() const override;
 };
 
 // Java: PaneBlock (glass_pane, iron_bars, ...) — connections + waterlogged.

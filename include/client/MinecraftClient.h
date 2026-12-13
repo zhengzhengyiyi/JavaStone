@@ -13,6 +13,7 @@
 #include "client/gui/TitleScreen.h"
 #include "util/text/TranslationStorage.h"
 #include "world/Dimension.h"
+#include "world/WorldSaveHandler.h"
 
 #include <chrono>
 #include <cstdint>
@@ -23,9 +24,11 @@
 
 namespace Render { class Window; }
 namespace Client::Gui { class InGameScreen; }
+namespace client::remote { class RemoteControlServer; }
 namespace Client::Gui { struct MultiplayerJoinData; }
 namespace network { class ClientConnection; struct WorldSnapshot; }
-namespace world { class WorldSaveHandler; struct SavedPlayerPosition; enum class Dimension; class WorldGenProgressTracker; }
+namespace world { class WorldSaveHandler; struct SavedPlayerPosition; struct SavedWorldMetadata;
+                 enum class Dimension; class WorldGenProgressTracker; }
 
 namespace Client {
 
@@ -50,6 +53,10 @@ struct PreparedWorldJoin {
     int difficulty = 2;
     bool hardcore = false;
     bool hasWorldMetadata = false;
+    // level.dat metadata for this join — creation options for new worlds,
+    // the parsed Data compound for existing ones. configureAutosave uses it
+    // to restore time/weather/gamerules (Java LevelProperties).
+    world::SavedWorldMetadata savedMeta;
     std::filesystem::path worldDir;
 };
 
@@ -83,7 +90,10 @@ private:
                                        const std::string& worldName,
                                        const std::string& gameMode,
                                        const std::string& saveId,
-                                       world::WorldGenProgressTracker* progress);
+                                       world::WorldGenProgressTracker* progress,
+                                       // Java CreateWorldScreen options for a
+                                       // brand-new world; nullptr for joins.
+                                       const world::WorldCreationOptions* creation = nullptr);
     // Phase 2: GL init + integrated session + InGameScreen (render thread).
     void showPreparedWorldScreen(Render::Window& window, PreparedWorldJoin prepared);
     void showInGameScreen(Render::Window& window,
@@ -118,6 +128,12 @@ private:
     std::uint64_t memoryMegabytes_ = 0;
     bool splashScreenCompleted_ = false;
     std::shared_ptr<MusicTracker> musicTracker_;
+    // Localhost script/agent control channel (--remote-control). Null when
+    // the flag is not passed; socket threads only queue lines, all game
+    // interaction happens on the render thread via InGameScreen::tick.
+    std::unique_ptr<client::remote::RemoteControlServer> remoteControl_;
+    // Set once the window exists; lets remote `quit` close it from tick().
+    std::function<void()> remoteQuitHook_;
     std::shared_ptr<client::IntegratedGameSession> integratedGameSession_;
     // Holds the TCP connection for the active multiplayer game so it outlives
     // the ConnectScreen that established it. Singleplayer uses the in-memory

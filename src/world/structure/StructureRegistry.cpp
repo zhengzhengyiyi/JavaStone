@@ -25,7 +25,9 @@ void StructureRegistry::initialize() {
         "minecraft:monument",
         "minecraft:end_city",
         "minecraft:mansion",
-        "minecraft:shipwreck"
+        "minecraft:shipwreck",
+        "minecraft:ruined_portal",
+        "minecraft:nether_fossil"
     };
 
     for (const auto& name : structureNames) {

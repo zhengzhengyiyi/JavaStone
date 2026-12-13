@@ -176,8 +176,11 @@ struct Command {
 class LocateCommand {
 public:
     static CommandResult execute(const CommandSource& source, const std::vector<std::string>& arguments);
+    static CommandResult executeBiome(const CommandSource& source, const std::vector<std::string>& arguments);
     static std::vector<std::string> suggest(const std::string& command, int cursorPos,
                                             const CommandSource& source);
+    static std::vector<std::string> suggestBiome(const std::string& command, int cursorPos,
+                                                 const CommandSource& source);
 };
 
 } // namespace server::command

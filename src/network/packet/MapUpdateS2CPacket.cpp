@@ -15,7 +15,7 @@ void MapUpdateS2CPacket::read(PacketByteBuf& buf) {
         buf.readByte();                      // z
         buf.readByte();                      // rotation & 0xF
         if (buf.readBoolean()) {
-            buf.readString(32767);           // icon text (chat component)
+            buf.readString(262144);          // icon text JSON component
         }
     }
     width = buf.readUnsignedByte();

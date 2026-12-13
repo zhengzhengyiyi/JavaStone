@@ -65,6 +65,10 @@ protected:
 private:
     // Clicking the result slot crafts one item (Java CraftingResultSlot).
     void craft();
+    // Number-key on the result slot crafts into that hotbar slot
+    // (Java ResultSlot.onSwapCraft) — the generic SWAP path would copy
+    // the result without consuming the grid.
+    void craftToSlot(int slotIndex);
 
     std::array<inventory::ItemStack, 9> grid_{};
     inventory::ItemStack result_;

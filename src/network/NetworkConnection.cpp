@@ -106,6 +106,9 @@ void NetworkConnection::feed(const std::uint8_t* data, std::size_t length) {
 
         if (vanillaJavaProtocol_ &&
             side_ == NetworkSide::CLIENTBOUND) {
+            util::Logger::debug("Net", "Java clientbound frame state=" +
+                std::to_string(static_cast<int>(state_)) + " size=" +
+                std::to_string(body.size()));
             std::unique_ptr<Packet> packet;
             try {
                 packet = javaTranslator_.decodeClientboundFrame(body, state_);

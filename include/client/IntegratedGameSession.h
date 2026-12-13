@@ -9,7 +9,7 @@
 
 namespace client { class IntegratedClient; }
 namespace world::gen { struct BiomeDefinition; }
-namespace world { class WorldSaveHandler; struct SavedPlayerPosition; }
+namespace world { class WorldSaveHandler; struct SavedPlayerPosition; struct SavedWorldMetadata; }
 
 namespace client {
 
@@ -29,7 +29,10 @@ public:
                float playerYaw = 0.0f, float playerPitch = 0.0f,
                const ::world::SavedPlayerPosition* savedPlayer = nullptr,
                ::world::Dimension dimension = ::world::Dimension::Overworld,
-               int difficulty = 2);
+               int difficulty = 2,
+               // level.dat metadata (time/weather/gamerules) restored into
+               // the server's world state; nullptr = fresh defaults.
+               const ::world::SavedWorldMetadata* worldMeta = nullptr);
     std::shared_ptr<IntegratedClient> getClient() const;
 
 private:

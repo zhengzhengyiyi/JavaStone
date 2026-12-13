@@ -11,6 +11,7 @@
 #include "network/JavaItemMap.h"
 #include "network/Packet.h"
 #include "network/packet/BlockUpdateS2CPacket.h"
+#include "network/packet/BookUpdateC2SPacket.h"
 #include "network/packet/ChatMessageC2SPacket.h"
 #include "network/packet/ChatMessageS2CPacket.h"
 #include "network/packet/ChunkDataS2CPacket.h"
@@ -35,11 +36,20 @@
 #include "network/packet/GameJoinS2CPacket.h"
 #include "network/packet/GameStateChangeS2CPacket.h"
 #include "network/packet/HeldItemChangeS2CPacket.h"
+#include "network/packet/HandSwingC2SPacket.h"
 #include "network/packet/InventoryS2CPacket.h"
 #include "network/packet/KeepAliveS2CPacket.h"
 #include "network/packet/LoginSuccessS2CPacket.h"
+#include "network/packet/LoginHelloC2SPacket.h"
+#include "network/packet/LoginQueryResponseC2SPacket.h"
+#include "network/packet/UpdatePlayerAbilitiesC2SPacket.h"
+#include "network/packet/UpdateSelectedSlotC2SPacket.h"
 #include "network/packet/PlayerInteractEntityC2SPacket.h"
+#include "network/packet/PlayerInteractItemC2SPacket.h"
+#include "network/packet/PlayerInteractBlockC2CPacket.h"
 #include "network/packet/PlayerPositionLookS2CPacket.h"
+#include "network/packet/PlayerMoveC2SPacket.h"
+#include "network/packet/AdvancementTabC2SPacket.h"
 #include "network/packet/OpenChestS2CPacket.h"
 #include "network/packet/PlayerListS2CPacket.h"
 #include "network/packet/RequestCommandCompletionsC2SPacket.h"
@@ -58,6 +68,7 @@
 #include "network/packet/UnloadChunkS2CPacket.h"
 #include "network/packet/UpdateHealthS2CPacket.h"
 #include "network/packet/ExperienceBarUpdateS2CPacket.h"
+#include "network/packet/ExperienceOrbSpawnS2CPacket.h"
 #include "network/packet/WorldTimeUpdateS2CPacket.h"
 #include "network/packet/ScoreboardPackets.h"
 #include "network/packet/AdvancementPackets.h"
@@ -178,66 +189,293 @@ void skipNbtTag(PacketByteBuf& buf) {
 
 void skipCompoundTag(PacketByteBuf& buf);
 
+// NBT strings are modified UTF-8 (DataOutput modified UTF-8): U+0000 is
+// encoded as C0 80 and supplementary code points as UTF-16 surrogate
+// pairs. Decode to regular UTF-8 for internal storage so writeNbtUtf can
+// re-encode losslessly.
 std::string readNbtUtf(PacketByteBuf& buf) {
     const std::uint32_t length = buf.readUnsignedShort();
     if (length > buf.readableBytes()) throw std::runtime_error("NBT string past end");
     const auto& data = buf.getData();
-    std::string out(reinterpret_cast<const char*>(data.data() + buf.readerIndex()), length);
+    const char* p = reinterpret_cast<const char*>(data.data() + buf.readerIndex());
     buf.readerIndex(buf.readerIndex() + length);
-    return out;
-}
 
-// Walks a compound payload looking for display.Name (TAG_String). Everything
-// is still consumed so the stream stays aligned; `out` keeps the first hit.
-void scanCompoundDisplayName(PacketByteBuf& buf, int depth, bool inDisplay,
-                             std::string& out, int* color, int* mapId) {
-    if (depth > 64) throw std::runtime_error("NBT too deep");
-    for (;;) {
-        if (buf.readableBytes() < 1) throw std::runtime_error("NBT compound truncated");
-        const int type = buf.readUnsignedByte();
-        if (type == 0) return;
-        if (type < 1 || type > 12) throw std::runtime_error("NBT bad tag type");
-        const std::string name = readNbtUtf(buf);
-        if (inDisplay && type == 8 && name == "Name" && out.empty()) {
-            out = readNbtUtf(buf);
-            continue;
-        }
-        if (inDisplay && type == 3 && name == "color" && color && *color < 0) {
-            *color = buf.readInt(); // dye color for leather armor
-            continue;
-        }
-        if (!inDisplay && type == 3 && name == "map" && mapId && *mapId < 0) {
-            *mapId = buf.readInt(); // filled_map id
-            continue;
-        }
-        if (!inDisplay && type == 10 && name == "display") {
-            scanCompoundDisplayName(buf, depth + 1, true, out, color, mapId);
-            continue;
-        }
-        skipNbtPayload(buf, type, depth + 1);
-    }
-}
-
-// Parses the root compound tag of an item stack and returns the raw
-// display.Name string ("" when absent or malformed).
-std::string extractItemDisplayName(PacketByteBuf& buf, int* color = nullptr,
-                                   int* mapId = nullptr) {
-    if (buf.readableBytes() < 1) return {};
-    const std::size_t mark = buf.readerIndex();
-    const int type = buf.readUnsignedByte();
-    if (type == 0) return {};
-    if (type != 10) {
-        buf.readerIndex(mark);
-        skipCompoundTag(buf);
-        return {};
-    }
-    (void)readNbtUtf(buf); // root tag name (empty for item NBT)
     std::string out;
-    scanCompoundDisplayName(buf, 1, false, out, color, mapId);
+    out.reserve(length);
+    auto appendCodePoint = [&out](std::uint32_t cp) {
+        if (cp <= 0x7F) {
+            out.push_back(static_cast<char>(cp));
+        } else if (cp <= 0x7FF) {
+            out.push_back(static_cast<char>(0xC0 | (cp >> 6)));
+            out.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
+        } else if (cp <= 0xFFFF) {
+            out.push_back(static_cast<char>(0xE0 | (cp >> 12)));
+            out.push_back(static_cast<char>(0x80 | ((cp >> 6) & 0x3F)));
+            out.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
+        } else {
+            out.push_back(static_cast<char>(0xF0 | (cp >> 18)));
+            out.push_back(static_cast<char>(0x80 | ((cp >> 12) & 0x3F)));
+            out.push_back(static_cast<char>(0x80 | ((cp >> 6) & 0x3F)));
+            out.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
+        }
+    };
+    std::uint32_t pendingHigh = 0;
+    auto flushPending = [&]() {
+        if (pendingHigh != 0) {
+            appendCodePoint(0xFFFD);
+            pendingHigh = 0;
+        }
+    };
+    std::uint32_t i = 0;
+    while (i < length) {
+        const std::uint8_t c = static_cast<std::uint8_t>(p[i]);
+        std::uint32_t cp = 0;
+        std::uint32_t adv = 1;
+        if (c < 0x80) {
+            cp = c;
+        } else if ((c & 0xE0) == 0xC0 && i + 1 < length) {
+            cp = ((c & 0x1F) << 6) |
+                 (static_cast<std::uint8_t>(p[i + 1]) & 0x3F);
+            adv = 2;
+        } else if ((c & 0xF0) == 0xE0 && i + 2 < length) {
+            cp = ((c & 0x0F) << 12) |
+                 ((static_cast<std::uint8_t>(p[i + 1]) & 0x3F) << 6) |
+                 (static_cast<std::uint8_t>(p[i + 2]) & 0x3F);
+            adv = 3;
+        } else {
+            appendCodePoint(0xFFFD);
+            ++i;
+            continue;
+        }
+        i += adv;
+        if (cp >= 0xD800 && cp <= 0xDBFF) {
+            flushPending();
+            pendingHigh = cp;
+        } else if (cp >= 0xDC00 && cp <= 0xDFFF && pendingHigh != 0) {
+            const std::uint32_t full =
+                0x10000 + ((pendingHigh - 0xD800) << 10) + (cp - 0xDC00);
+            pendingHigh = 0;
+            appendCodePoint(full);
+        } else {
+            flushPending();
+            appendCodePoint(cp);
+        }
+    }
+    flushPending();
     return out;
 }
 
 std::string renderItemDisplayName(std::string_view nbtName);
+
+// Reads any numeric NBT payload (Byte/Short/Int/Long/Float/Double) as int —
+// CompoundTag.getInt accepts every numeric tag type.
+int readNbtNumericInt(PacketByteBuf& buf, int type) {
+    switch (type) {
+        case 1: return buf.readByte();
+        case 2: return buf.readShort();
+        case 3: return buf.readInt();
+        case 4: return static_cast<int>(buf.readLong());
+        case 5: return static_cast<int>(buf.readFloat());
+        case 6: return static_cast<int>(buf.readDouble());
+        default: throw std::runtime_error("NBT bad numeric tag");
+    }
+}
+
+void parseNbtIntArray(PacketByteBuf& buf, std::vector<int>& out) {
+    const std::int32_t n = buf.readInt();
+    if (n < 0 || static_cast<std::uint64_t>(n) * 4 > buf.readableBytes())
+        throw std::runtime_error("NBT int array too large");
+    out.clear();
+    out.reserve(static_cast<std::size_t>(n));
+    for (std::int32_t i = 0; i < n; ++i) out.push_back(buf.readInt());
+}
+
+// "Enchantments"/"StoredEnchantments" ListTag of {id: string, lvl: short}.
+void parseEnchantTagList(PacketByteBuf& buf, int depth,
+                         std::vector<enchantment::Slot>& out) {
+    const int elementType = buf.readUnsignedByte();
+    const std::int32_t count = buf.readInt();
+    if (elementType == 0) return;
+    if (count < 0 || count > 0x10000) throw std::runtime_error("NBT enchant list too large");
+    if (elementType != 10) {
+        for (std::int32_t i = 0; i < count; ++i)
+            skipNbtPayload(buf, elementType, depth + 1);
+        return;
+    }
+    for (std::int32_t i = 0; i < count; ++i) {
+        std::string id;
+        int level = 0;
+        for (;;) {
+            if (buf.readableBytes() < 1) throw std::runtime_error("NBT compound truncated");
+            const int t = buf.readUnsignedByte();
+            if (t == 0) break;
+            if (t < 1 || t > 12) throw std::runtime_error("NBT bad tag type");
+            const std::string field = readNbtUtf(buf);
+            if (field == "id" && t == 8) {
+                id = readNbtUtf(buf);
+            } else if (field == "lvl" && t >= 1 && t <= 6) {
+                level = readNbtNumericInt(buf, t);
+            } else {
+                skipNbtPayload(buf, t, depth + 1);
+            }
+        }
+        const std::size_t colon = id.rfind(':');
+        const std::string bare = colon == std::string::npos ? id : id.substr(colon + 1);
+        const int enchId = enchantment::idForName(bare);
+        if (enchId >= 0 && enchId < enchantment::COUNT && level > 0)
+            out.push_back({enchId, level});
+    }
+}
+
+// "pages" ListTag of TAG_String.
+void parseStringTagList(PacketByteBuf& buf, int depth, std::vector<std::string>& out) {
+    const int elementType = buf.readUnsignedByte();
+    const std::int32_t count = buf.readInt();
+    if (elementType == 0) return;
+    if (count < 0 || count > 0x100000) throw std::runtime_error("NBT list too large");
+    if (elementType != 8) {
+        for (std::int32_t i = 0; i < count; ++i)
+            skipNbtPayload(buf, elementType, depth + 1);
+        return;
+    }
+    out.clear();
+    out.reserve(static_cast<std::size_t>(count));
+    for (std::int32_t i = 0; i < count; ++i) out.push_back(readNbtUtf(buf));
+}
+
+// One firework explosion compound ({Type, Colors, FadeColors, Trail, Flicker}).
+void parseFireworkExplosionTag(PacketByteBuf& buf, inventory::FireworkExplosion& e, int depth) {
+    for (;;) {
+        if (buf.readableBytes() < 1) throw std::runtime_error("NBT compound truncated");
+        const int t = buf.readUnsignedByte();
+        if (t == 0) return;
+        if (t < 1 || t > 12) throw std::runtime_error("NBT bad tag type");
+        const std::string name = readNbtUtf(buf);
+        if (name == "Type" && t == 1) {
+            e.type = buf.readByte();
+        } else if (name == "Colors" && t == 11) {
+            parseNbtIntArray(buf, e.colors);
+        } else if (name == "FadeColors" && t == 11) {
+            parseNbtIntArray(buf, e.fadeColors);
+        } else if (name == "Trail" && t == 1) {
+            e.trail = buf.readByte() != 0;
+        } else if (name == "Flicker" && t == 1) {
+            e.flicker = buf.readByte() != 0;
+        } else {
+            skipNbtPayload(buf, t, depth + 1);
+        }
+    }
+}
+
+// "Fireworks" compound on firework_rocket: {Flight byte, Explosions list}.
+void parseFireworksTag(PacketByteBuf& buf, inventory::ItemStack& stack, int depth) {
+    for (;;) {
+        if (buf.readableBytes() < 1) throw std::runtime_error("NBT compound truncated");
+        const int t = buf.readUnsignedByte();
+        if (t == 0) return;
+        if (t < 1 || t > 12) throw std::runtime_error("NBT bad tag type");
+        const std::string name = readNbtUtf(buf);
+        if (name == "Flight" && t == 1) {
+            stack.fireworkFlight = buf.readByte();
+        } else if (name == "Explosions" && t == 9) {
+            const int elementType = buf.readUnsignedByte();
+            const std::int32_t count = buf.readInt();
+            if (elementType == 0) continue;
+            if (count < 0 || count > 0x10000) throw std::runtime_error("NBT list too large");
+            if (elementType != 10) {
+                for (std::int32_t i = 0; i < count; ++i)
+                    skipNbtPayload(buf, elementType, depth + 1);
+                continue;
+            }
+            stack.fireworkExplosions.clear();
+            stack.fireworkExplosions.reserve(static_cast<std::size_t>(count));
+            for (std::int32_t i = 0; i < count; ++i) {
+                inventory::FireworkExplosion e;
+                parseFireworkExplosionTag(buf, e, depth + 1);
+                e.fade = !e.fadeColors.empty();
+                stack.fireworkExplosions.push_back(std::move(e));
+            }
+        } else {
+            skipNbtPayload(buf, t, depth + 1);
+        }
+    }
+}
+
+// "display" compound: Name (JSON text component) + leather "color".
+void parseDisplayTag(PacketByteBuf& buf, inventory::ItemStack& stack,
+                     int* color, int depth) {
+    for (;;) {
+        if (buf.readableBytes() < 1) throw std::runtime_error("NBT compound truncated");
+        const int t = buf.readUnsignedByte();
+        if (t == 0) return;
+        if (t < 1 || t > 12) throw std::runtime_error("NBT bad tag type");
+        const std::string name = readNbtUtf(buf);
+        if (name == "Name" && t == 8) {
+            const std::string raw = readNbtUtf(buf);
+            stack.displayNameJson = raw;
+            stack.customName = renderItemDisplayName(raw);
+        } else if (name == "color" && t == 3) {
+            if (color && *color < 0) *color = buf.readInt();
+            else skipBytes(buf, 4);
+        } else {
+            skipNbtPayload(buf, t, depth + 1);
+        }
+    }
+}
+
+// Parses the root compound tag of a Java ItemStack into the internal
+// ItemStack fields. Consumes exactly the tag bytes; a TAG_End first byte
+// means "no tag".
+void parseJavaItemTag(PacketByteBuf& buf, inventory::ItemStack& stack, int* color) {
+    if (buf.readableBytes() < 1) return;
+    const std::size_t mark = buf.readerIndex();
+    const int type = buf.readUnsignedByte();
+    if (type == 0) return;
+    if (type != 10) {
+        buf.readerIndex(mark);
+        skipCompoundTag(buf);
+        return;
+    }
+    (void)readNbtUtf(buf); // root tag name (empty for item NBT)
+    for (;;) {
+        if (buf.readableBytes() < 1) throw std::runtime_error("NBT compound truncated");
+        const int t = buf.readUnsignedByte();
+        if (t == 0) return;
+        if (t < 1 || t > 12) throw std::runtime_error("NBT bad tag type");
+        const std::string name = readNbtUtf(buf);
+        if (name == "display" && t == 10) {
+            parseDisplayTag(buf, stack, color, 1);
+        } else if (name == "Damage" && t == 3) {
+            stack.damage = buf.readInt();
+        } else if (name == "map" && t == 3) {
+            stack.mapId = buf.readInt();
+        } else if ((name == "Enchantments" || name == "StoredEnchantments") && t == 9) {
+            parseEnchantTagList(buf, 1, name == "Enchantments"
+                ? stack.enchantments : stack.storedEnchantments);
+        } else if (name == "pages" && t == 9) {
+            parseStringTagList(buf, 1, stack.bookPages);
+        } else if (name == "title" && t == 8) {
+            stack.bookTitle = readNbtUtf(buf);
+        } else if (name == "author" && t == 8) {
+            stack.bookAuthor = readNbtUtf(buf);
+        } else if (name == "generation" && t >= 1 && t <= 6) {
+            stack.bookGeneration = readNbtNumericInt(buf, t);
+        } else if (name == "Potion" && t == 8) {
+            stack.potionType = readNbtUtf(buf);
+        } else if (name == "Fireworks" && t == 10) {
+            parseFireworksTag(buf, stack, 1);
+        } else if (name == "Explosion" && t == 10) {
+            // firework_star carries a single explosion compound at the root.
+            inventory::FireworkExplosion e;
+            parseFireworkExplosionTag(buf, e, 1);
+            e.fade = !e.fadeColors.empty();
+            if (stack.fireworkExplosions.empty())
+                stack.fireworkExplosions.push_back(std::move(e));
+        } else {
+            skipNbtPayload(buf, t, 1);
+        }
+    }
+}
 
 void skipCompoundTag(PacketByteBuf& buf) {
     if (buf.readableBytes() < 1) return;
@@ -321,12 +559,12 @@ inventory::ItemStack readJavaItemStack(PacketByteBuf& buf, int* colorOut = nullp
     inventory::ItemStack stack;
     if (!buf.readBoolean()) return stack;
 
-    const std::uint32_t rawItemId = static_cast<std::uint32_t>(buf.readVarInt());
-    stack.count = buf.readByte();
-    int mapId = -1;
-    stack.customName = renderItemDisplayName(
-        extractItemDisplayName(buf, colorOut, &mapId));
-    stack.mapId = mapId;
+    const std::int32_t rawItemId = buf.readVarInt();
+    if (rawItemId < 0) throw std::runtime_error("Invalid Java item registry id");
+    stack.count = static_cast<std::int32_t>(buf.readUnsignedByte());
+    if (stack.count < 0 || stack.count > 64)
+        throw std::runtime_error("Invalid Java ItemStack count");
+    parseJavaItemTag(buf, stack, colorOut);
 
     if (const auto* def = inventory::ItemRegistry::byIdentifier(
             std::string(network::java::javaItemName(rawItemId)))) {
@@ -358,6 +596,231 @@ int javaRawIdForLocalItem(int localItemId) {
     return found == rawByName.end() ? -1 : static_cast<int>(found->second);
 }
 
+// ---- Java NBT writer (PacketByteBuf.writeCompoundTag / NbtIo.write) ----
+// NBT strings are modified UTF-8 (DataOutput.writeUTF): a 2-byte length
+// prefix, U+0000 as C0 80 and supplementary code points as surrogate pairs.
+void writeNbtUtf(PacketByteBuf& buf, std::string_view value) {
+    std::vector<std::uint8_t> out;
+    out.reserve(value.size() + 8);
+    for (std::size_t i = 0; i < value.size();) {
+        const std::uint8_t c = static_cast<std::uint8_t>(value[i]);
+        std::uint32_t cp = 0;
+        std::size_t len = 1;
+        if (c < 0x80) {
+            cp = c;
+        } else if ((c & 0xE0) == 0xC0 && i + 1 < value.size()) {
+            cp = c & 0x1F; len = 2;
+        } else if ((c & 0xF0) == 0xE0 && i + 2 < value.size()) {
+            cp = c & 0x0F; len = 3;
+        } else if ((c & 0xF8) == 0xF0 && i + 3 < value.size()) {
+            cp = c & 0x07; len = 4;
+        } else {
+            cp = 0xFFFD;
+        }
+        if (len > 1) {
+            bool valid = true;
+            for (std::size_t k = 1; k < len; ++k) {
+                const std::uint8_t cc = static_cast<std::uint8_t>(value[i + k]);
+                if ((cc & 0xC0) != 0x80) { valid = false; break; }
+                cp = (cp << 6) | (cc & 0x3F);
+            }
+            if (!valid || cp > 0x10FFFF || (cp >= 0xD800 && cp <= 0xDFFF)) {
+                cp = 0xFFFD;
+                len = 1;
+            }
+        }
+        i += len;
+        std::uint16_t units[2];
+        int unitCount = 0;
+        if (cp > 0xFFFF) {
+            cp -= 0x10000;
+            units[0] = static_cast<std::uint16_t>(0xD800 | (cp >> 10));
+            units[1] = static_cast<std::uint16_t>(0xDC00 | (cp & 0x3FF));
+            unitCount = 2;
+        } else {
+            units[0] = static_cast<std::uint16_t>(cp);
+            unitCount = 1;
+        }
+        for (int u = 0; u < unitCount; ++u) {
+            const std::uint16_t ch = units[u];
+            if (ch == 0) {
+                out.push_back(0xC0); out.push_back(0x80);
+            } else if (ch < 0x80) {
+                out.push_back(static_cast<std::uint8_t>(ch));
+            } else if (ch < 0x800) {
+                out.push_back(static_cast<std::uint8_t>(0xC0 | (ch >> 6)));
+                out.push_back(static_cast<std::uint8_t>(0x80 | (ch & 0x3F)));
+            } else {
+                out.push_back(static_cast<std::uint8_t>(0xE0 | (ch >> 12)));
+                out.push_back(static_cast<std::uint8_t>(0x80 | ((ch >> 6) & 0x3F)));
+                out.push_back(static_cast<std::uint8_t>(0x80 | (ch & 0x3F)));
+            }
+        }
+    }
+    if (out.size() > 65535) throw std::runtime_error("NBT string too long");
+    buf.writeUnsignedShort(static_cast<std::uint16_t>(out.size()));
+    buf.writeBytes(out.data(), out.size());
+}
+
+void writeNbtEntryHeader(PacketByteBuf& buf, std::uint8_t type, std::string_view name) {
+    buf.writeByte(static_cast<std::int8_t>(type));
+    writeNbtUtf(buf, name);
+}
+void writeNbtStringEntry(PacketByteBuf& buf, std::string_view name, std::string_view value) {
+    writeNbtEntryHeader(buf, 8, name);
+    writeNbtUtf(buf, value);
+}
+void writeNbtIntEntry(PacketByteBuf& buf, std::string_view name, std::int32_t value) {
+    writeNbtEntryHeader(buf, 3, name);
+    buf.writeInt(value);
+}
+void writeNbtByteEntry(PacketByteBuf& buf, std::string_view name, std::int8_t value) {
+    writeNbtEntryHeader(buf, 1, name);
+    buf.writeByte(value);
+}
+
+// Gson (disableHtmlEscaping) string escaping for a synthesized display.Name.
+std::string jsonEscapeForDisplayName(std::string_view value) {
+    std::string out;
+    out.reserve(value.size() + 8);
+    for (const char ch : value) {
+        const std::uint8_t c = static_cast<std::uint8_t>(ch);
+        if (c == '"') {
+            out += "\\\"";
+        } else if (c == '\\') {
+            out += "\\\\";
+        } else if (c < 0x20) {
+            char esc[8];
+            std::snprintf(esc, sizeof(esc), "\\u%04x", c);
+            out += esc;
+        } else {
+            out += ch;
+        }
+    }
+    return out;
+}
+
+// {id: "minecraft:<name>", lvl: short} compounds inside the
+// "Enchantments"/"StoredEnchantments" ListTag.
+void writeEnchantTagList(PacketByteBuf& buf, std::string_view key,
+                         const std::vector<enchantment::Slot>& list) {
+    std::size_t valid = 0;
+    for (const auto& slot : list)
+        if (slot.id >= 0 && slot.id < enchantment::COUNT) ++valid;
+    if (valid == 0) return;
+    writeNbtEntryHeader(buf, 9, key);
+    buf.writeByte(10); // element type: compound
+    buf.writeInt(static_cast<std::int32_t>(valid));
+    for (const auto& slot : list) {
+        if (slot.id < 0 || slot.id >= enchantment::COUNT) continue;
+        writeNbtEntryHeader(buf, 10, "");
+        const std::string id = std::string("minecraft:") + enchantment::def(slot.id).name;
+        writeNbtStringEntry(buf, "id", id);
+        writeNbtEntryHeader(buf, 2, "lvl"); // TAG_Short
+        buf.writeShort(static_cast<std::int16_t>(slot.level));
+        buf.writeByte(0);
+    }
+}
+
+// Writes the explosion compound payload (entries, no wrapping tag).
+void writeFireworkExplosionPayload(PacketByteBuf& buf,
+                                   const inventory::FireworkExplosion& e) {
+    writeNbtByteEntry(buf, "Type", static_cast<std::int8_t>(e.type));
+    writeNbtEntryHeader(buf, 11, "Colors"); // TAG_Int_Array
+    buf.writeInt(static_cast<std::int32_t>(e.colors.size()));
+    for (const int c : e.colors) buf.writeInt(c);
+    if (!e.fadeColors.empty()) {
+        writeNbtEntryHeader(buf, 11, "FadeColors");
+        buf.writeInt(static_cast<std::int32_t>(e.fadeColors.size()));
+        for (const int c : e.fadeColors) buf.writeInt(c);
+    }
+    if (e.trail) writeNbtByteEntry(buf, "Trail", 1);
+    if (e.flicker) writeNbtByteEntry(buf, "Flicker", 1);
+}
+
+// Writes the item stack's CompoundTag exactly like the Java ItemStack tag.
+// A TAG_End byte is written when the stack carries no NBT (Java sends a
+// null compound -> byte 0).
+void writeJavaItemTag(PacketByteBuf& buf, const inventory::ItemStack& stack) {
+    const auto* def = inventory::ItemRegistry::byId(stack.item);
+    const std::string identifier = def ? def->identifier : std::string();
+    const bool isRocket = identifier == "minecraft:firework_rocket";
+    const bool isStar = identifier == "minecraft:firework_star";
+
+    auto hasValidEnchants = [](const std::vector<enchantment::Slot>& list) {
+        for (const auto& s : list)
+            if (s.id >= 0 && s.id < enchantment::COUNT) return true;
+        return false;
+    };
+    const bool hasTag = stack.damage != 0 ||
+        !stack.customName.empty() || !stack.displayNameJson.empty() ||
+        hasValidEnchants(stack.enchantments) ||
+        hasValidEnchants(stack.storedEnchantments) ||
+        !stack.bookPages.empty() || !stack.bookTitle.empty() ||
+        !stack.bookAuthor.empty() || stack.bookGeneration != 0 ||
+        !stack.potionType.empty() ||
+        (isRocket && (stack.fireworkFlight != 0 || !stack.fireworkExplosions.empty())) ||
+        (isStar && !stack.fireworkExplosions.empty()) ||
+        stack.mapId >= 0;
+    if (!hasTag) {
+        buf.writeByte(0); // TAG_End: null compound tag
+        return;
+    }
+
+    buf.writeByte(10); // TAG_Compound
+    writeNbtUtf(buf, ""); // root tag name is empty for item NBT
+
+    if (stack.damage != 0) writeNbtIntEntry(buf, "Damage", stack.damage);
+    writeEnchantTagList(buf, "Enchantments", stack.enchantments);
+    writeEnchantTagList(buf, "StoredEnchantments", stack.storedEnchantments);
+
+    if (!stack.customName.empty() || !stack.displayNameJson.empty()) {
+        writeNbtEntryHeader(buf, 10, "display");
+        const std::string nameJson = stack.displayNameJson.empty()
+            ? "{\"text\":\"" + jsonEscapeForDisplayName(stack.customName) + "\"}"
+            : stack.displayNameJson;
+        writeNbtStringEntry(buf, "Name", nameJson);
+        buf.writeByte(0);
+    }
+
+    if (!stack.bookPages.empty()) {
+        writeNbtEntryHeader(buf, 9, "pages");
+        buf.writeByte(8); // TAG_String elements
+        buf.writeInt(static_cast<std::int32_t>(stack.bookPages.size()));
+        for (const auto& page : stack.bookPages) writeNbtUtf(buf, page);
+    }
+    if (!stack.bookTitle.empty()) writeNbtStringEntry(buf, "title", stack.bookTitle);
+    if (!stack.bookAuthor.empty()) writeNbtStringEntry(buf, "author", stack.bookAuthor);
+    if (stack.bookGeneration != 0) writeNbtIntEntry(buf, "generation", stack.bookGeneration);
+
+    if (!stack.potionType.empty()) writeNbtStringEntry(buf, "Potion", stack.potionType);
+
+    if (isRocket && (stack.fireworkFlight != 0 || !stack.fireworkExplosions.empty())) {
+        writeNbtEntryHeader(buf, 10, "Fireworks");
+        writeNbtByteEntry(buf, "Flight", static_cast<std::int8_t>(stack.fireworkFlight));
+        if (!stack.fireworkExplosions.empty()) {
+            writeNbtEntryHeader(buf, 9, "Explosions");
+            buf.writeByte(10);
+            buf.writeInt(static_cast<std::int32_t>(stack.fireworkExplosions.size()));
+            for (const auto& e : stack.fireworkExplosions) {
+                writeNbtEntryHeader(buf, 10, "");
+                writeFireworkExplosionPayload(buf, e);
+                buf.writeByte(0);
+            }
+        }
+        buf.writeByte(0);
+    }
+    if (isStar && !stack.fireworkExplosions.empty()) {
+        writeNbtEntryHeader(buf, 10, "Explosion");
+        writeFireworkExplosionPayload(buf, stack.fireworkExplosions.front());
+        buf.writeByte(0);
+    }
+
+    if (stack.mapId >= 0) writeNbtIntEntry(buf, "map", stack.mapId);
+
+    buf.writeByte(0); // TAG_End
+}
+
 void writeJavaItemStack(PacketByteBuf& buf, const inventory::ItemStack& stack) {
     if (stack.isEmpty()) {
         buf.writeBoolean(false);
@@ -371,7 +834,7 @@ void writeJavaItemStack(PacketByteBuf& buf, const inventory::ItemStack& stack) {
     buf.writeBoolean(true);
     buf.writeVarInt(rawItemId);
     buf.writeByte(static_cast<std::int8_t>(stack.count));
-    buf.writeByte(0); // no NBT
+    writeJavaItemTag(buf, stack);
 }
 
 // Java truncates chat by UTF-16 code units (String.substring), not by UTF-8
@@ -459,16 +922,16 @@ void skipTrackedData(PacketByteBuf& buf) {
 }
 
 std::uint64_t packedGet(const std::vector<std::uint64_t>& storage, std::size_t index, int bits) {
-    const std::uint64_t mask = bits >= 64 ? ~std::uint64_t{0} : ((std::uint64_t{1} << bits) - 1);
-    const std::size_t bitIndex = index * static_cast<std::size_t>(bits);
-    const std::size_t word = bitIndex >> 6;
-    const int offset = static_cast<int>(bitIndex & 63);
+    // Vanilla PackedIntegerArray (1.16.1): each long holds floor(64/bits)
+    // values and values NEVER span long boundaries — the unused tail bits
+    // of each long are padding. element index i lives in long i/perLong at
+    // bit offset (i%perLong)*bits.
+    const int perLong = 64 / bits;
+    const std::size_t word = index / static_cast<std::size_t>(perLong);
+    const int offset = static_cast<int>(index % static_cast<std::size_t>(perLong)) * bits;
     if (word >= storage.size()) return 0;
-    std::uint64_t value = storage[word] >> offset;
-    if (offset + bits > 64 && word + 1 < storage.size()) {
-        value |= storage[word + 1] << (64 - offset);
-    }
-    return value & mask;
+    const std::uint64_t mask = bits >= 64 ? ~std::uint64_t{0} : ((std::uint64_t{1} << bits) - 1);
+    return (storage[word] >> offset) & mask;
 }
 
 void decodeChunkSection(PacketByteBuf& data, int sectionIndex,
@@ -476,9 +939,12 @@ void decodeChunkSection(PacketByteBuf& data, int sectionIndex,
                         std::unordered_map<std::uint32_t, std::uint16_t>& stateCache) {
     data.readShort(); // non-empty block count, not needed client-side
     const int paletteBits = data.readUnsignedByte();
-    if (paletteBits > 14) throw std::runtime_error("Chunk section bad palette size");
+    if (paletteBits < 0 || paletteBits > 32)
+        throw std::runtime_error("Chunk section bad palette size");
     const bool globalPalette = paletteBits >= 9;
-    const int elementBits = paletteBits <= 4 ? 4 : (globalPalette ? 14 : paletteBits);
+    // 1.16.1 PalettedContainer writes the exact palette size byte.
+    // For the IdList/global fallback, that size is used directly for storage.
+    const int elementBits = paletteBits <= 4 ? 4 : paletteBits;
 
     std::vector<std::uint32_t> palette;
     if (!globalPalette) {
@@ -490,9 +956,14 @@ void decodeChunkSection(PacketByteBuf& data, int sectionIndex,
         for (int i = 0; i < paletteSize; ++i) palette.push_back(static_cast<std::uint32_t>(data.readVarInt()));
     }
 
-    const int expectedLongs = static_cast<int>((4096 * elementBits + 63) / 64);
     const int longCount = data.readVarInt();
-    if (longCount != expectedLongs) throw std::runtime_error("Chunk section bad long array");
+    // PalettedContainer/PackedIntegerArray exact storage length.
+    const int valuesPerLong = 64 / elementBits;
+    const int expectedLongs = (4096 + valuesPerLong - 1) / valuesPerLong;
+    if (longCount != expectedLongs)
+        throw std::runtime_error("Chunk section bad long array");
+    if (static_cast<std::uint64_t>(longCount) * 8 > data.readableBytes())
+        throw std::runtime_error("Chunk section bad long array");
     std::vector<std::uint64_t> storage(static_cast<std::size_t>(longCount));
     for (auto& value : storage) value = static_cast<std::uint64_t>(data.readLong());
 
@@ -532,8 +1003,16 @@ std::unique_ptr<Packet> decodeChunkData(PacketByteBuf& buf, int dimension,
     packet->chunkX = chunkX;
     packet->chunkZ = chunkZ;
     packet->isFullChunk = buf.readBoolean();
+    buf.readBoolean(); // field_25720 / ignore skylight update
     const int sectionMask = buf.readVarInt();
     skipCompoundTag(buf); // heightmaps
+
+    if (packet->isFullChunk) {
+        // 1.16.1 BiomeArray is sent before the chunk-data byte array.
+        for (int i = 0; i < 1024; ++i) {
+            (void)buf.readInt();
+        }
+    }
 
     const int dataLength = buf.readVarInt();
     if (dataLength < 0 || dataLength > kMaxPacketSize) throw std::runtime_error("Chunk data too large");
@@ -556,13 +1035,6 @@ std::unique_ptr<Packet> decodeChunkData(PacketByteBuf& buf, int dimension,
     for (int section = 0; section < 16; ++section) {
         if ((sectionMask & (1 << section)) == 0) continue;
         decodeChunkSection(sectionBuf, section, packet->blocks, stateCache);
-    }
-
-    if (packet->isFullChunk) {
-        packet->biomes.reserve(256);
-        for (int i = 0; i < 256; ++i) {
-            packet->biomes.push_back(javaBiomeToLocal(static_cast<std::uint32_t>(sectionBuf.readInt())));
-        }
     }
 
     const int blockEntityCount = buf.readVarInt();
@@ -932,8 +1404,9 @@ std::unique_ptr<Packet> decodeCommandTree(PacketByteBuf& buf) {
     return packet;
 }
 
-// Container-type registry id (Registry.CONTAINER order in 1.14.4) -> number
-// of container-side slots that precede the player inventory in the window.
+// Container-type registry id (Registry.CONTAINER order in 1.16.1,
+// ScreenHandlerType.java declaration order) -> number of container-side
+// slots that precede the player inventory in the window.
 int javaContainerSlotCount(int containerTypeId) {
     static const int slots[] = {
         9, 18, 27, 36, 45, 54, // generic_9x1 .. generic_9x6
@@ -951,6 +1424,7 @@ int javaContainerSlotCount(int containerTypeId) {
         4,                     // loom
         3,                     // merchant
         27,                    // shulker_box
+        3,                     // smithing
         3,                     // smoker
         3,                     // cartography_table
         2,                     // stonecutter
@@ -984,11 +1458,19 @@ std::unique_ptr<Packet> JavaClientTranslator::decodeClientboundFrame(
 
     PacketByteBuf buf(std::move(packetBytes));
     const std::int32_t packetId = buf.readVarInt();
-    if (state == NetworkState::LOGIN) return decodeLoginPacket(packetId, buf);
-    if (state == NetworkState::PLAY) return decodePlayPacket(packetId, buf);
-    util::Logger::debug("Net", "Unhandled Java packet state=" +
-        std::to_string(static_cast<int>(state)) + " id=" + packetIdString(packetId));
-    return nullptr;
+    const std::size_t packetStart = buf.readerIndex();
+    try {
+        if (state == NetworkState::LOGIN) return decodeLoginPacket(packetId, buf);
+        if (state == NetworkState::PLAY) return decodePlayPacket(packetId, buf);
+        util::Logger::debug("Net", "Unhandled Java packet state=" +
+            std::to_string(static_cast<int>(state)) + " id=" + packetIdString(packetId));
+        return nullptr;
+    } catch (const std::exception& e) {
+        util::Logger::debug("Net", "Java packet " + packetIdString(packetId) +
+            " decode failed at offset=" + std::to_string(buf.readerIndex() - packetStart) +
+            ": " + e.what());
+        throw;
+    }
 }
 
 std::unique_ptr<Packet> JavaClientTranslator::decodeLoginPacket(std::int32_t packetId, PacketByteBuf& buf) {
@@ -1005,7 +1487,7 @@ std::unique_ptr<Packet> JavaClientTranslator::decodeLoginPacket(std::int32_t pac
         }
         case 0x02: { // Login Success
             auto packet = std::make_unique<packet::s2c::login::LoginSuccessS2CPacket>();
-            packet->playerId = buf.readString(36);
+            packet->playerId = buf.readUuidHex();
             packet->playerName = buf.readString(16);
             return packet;
         }
@@ -1013,7 +1495,17 @@ std::unique_ptr<Packet> JavaClientTranslator::decodeLoginPacket(std::int32_t pac
             compressionThreshold_ = buf.readVarInt();
             return nullptr;
         }
-        case 0x04: // Login Plugin Request: ignore unsupported plugin channels.
+        case 0x04: { // Login Plugin Request
+            auto packet = std::make_unique<packet::c2s::login::LoginQueryResponseC2SPacket>();
+            packet->queryId = buf.readVarInt();
+            (void)buf.readString(32767); // channel Identifier
+            const int payloadLength = buf.readableBytes();
+            if (payloadLength < 0 || payloadLength > 0x100000)
+                throw std::runtime_error("Invalid login plugin payload");
+            // Consume unsupported plugin payload; respond success=false.
+            buf.readerIndex(buf.writerIndex());
+            return packet;
+        }
         default:
             util::Logger::debug("Net", "Unhandled Java login packet id=" +
                 packetIdString(packetId) + " remaining=" +
@@ -1090,91 +1582,48 @@ std::unique_ptr<Packet> JavaClientTranslator::decodeEntityTrackerUpdate(PacketBy
 std::unique_ptr<Packet> JavaClientTranslator::decodeEntityMovePacket(
     std::int32_t packetId, PacketByteBuf& buf) {
     const int entityId = buf.readVarInt();
+    if (packetId == 0x2B) return nullptr; // EntityS2CPacket carries only the entity id
     auto it = entityStates_.find(entityId);
 
-    if (packetId == 0x56) { // EntityPosition: absolute position/rotation.
+    if (packetId == 0x56) {
         RemoteEntityState state = it != entityStates_.end() ? it->second : RemoteEntityState{};
         state.x = buf.readDouble();
         state.y = buf.readDouble();
         state.z = buf.readDouble();
-        const std::int8_t yaw = buf.readByte();
-        const std::int8_t pitch = buf.readByte();
-        state.yaw = javaAngleToDegrees(yaw);
-        state.pitch = javaAngleToDegrees(pitch);
+        state.yaw = javaAngleToDegrees(buf.readByte());
+        state.pitch = javaAngleToDegrees(buf.readByte());
         state.onGround = buf.readBoolean();
         state.dimension = currentDimension_;
         entityStates_[entityId] = state;
         it = entityStates_.find(entityId);
     } else {
         if (it == entityStates_.end()) {
-            // Keep the buffer consumed even when the entity was not spawned
-            // through this translator (unsupported type or pre-tracker move).
-            if (packetId == 0x28) {
-                buf.readShort(); buf.readShort(); buf.readShort(); buf.readBoolean();
-            } else if (packetId == 0x29) {
-                buf.readShort(); buf.readShort(); buf.readShort();
-                buf.readByte(); buf.readByte(); buf.readBoolean();
-            } else if (packetId == 0x2A) {
-                buf.readByte(); buf.readByte(); buf.readBoolean();
-            } else {
-                return nullptr;
-            }
+            if (packetId == 0x28) { buf.readShort(); buf.readShort(); buf.readShort(); buf.readBoolean(); }
+            else if (packetId == 0x29) { buf.readShort(); buf.readShort(); buf.readShort(); buf.readByte(); buf.readByte(); buf.readBoolean(); }
+            else if (packetId == 0x2A) { buf.readByte(); buf.readByte(); buf.readBoolean(); }
+            else return nullptr;
             return nullptr;
         }
-
         auto& state = it->second;
-        switch (packetId) {
-            case 0x28: { // MoveRelative
-                const std::int16_t dx = buf.readShort();
-                const std::int16_t dy = buf.readShort();
-                const std::int16_t dz = buf.readShort();
-                state.onGround = buf.readBoolean();
-                state.x += static_cast<double>(dx) / 4096.0;
-                state.y += static_cast<double>(dy) / 4096.0;
-                state.z += static_cast<double>(dz) / 4096.0;
-                break;
-            }
-            case 0x29: { // RotateAndMoveRelative
-                const std::int16_t dx = buf.readShort();
-                const std::int16_t dy = buf.readShort();
-                const std::int16_t dz = buf.readShort();
-                const std::int8_t yaw = buf.readByte();
-                const std::int8_t pitch = buf.readByte();
-                state.onGround = buf.readBoolean();
-                state.x += static_cast<double>(dx) / 4096.0;
-                state.y += static_cast<double>(dy) / 4096.0;
-                state.z += static_cast<double>(dz) / 4096.0;
-                state.yaw = javaAngleToDegrees(yaw);
-                state.pitch = javaAngleToDegrees(pitch);
-                break;
-            }
-            case 0x2A: { // Rotate
-                const std::int8_t yaw = buf.readByte();
-                const std::int8_t pitch = buf.readByte();
-                state.onGround = buf.readBoolean();
-                state.yaw = javaAngleToDegrees(yaw);
-                state.pitch = javaAngleToDegrees(pitch);
-                break;
-            }
-            default:
-                return nullptr;
+        if (packetId == 0x28 || packetId == 0x29) {
+            const std::int16_t dx = buf.readShort();
+            const std::int16_t dy = buf.readShort();
+            const std::int16_t dz = buf.readShort();
+            state.x += dx / 4096.0;
+            state.y += dy / 4096.0;
+            state.z += dz / 4096.0;
         }
+        if (packetId == 0x29 || packetId == 0x2A) {
+            state.yaw = javaAngleToDegrees(buf.readByte());
+            state.pitch = javaAngleToDegrees(buf.readByte());
+        }
+        state.onGround = buf.readBoolean();
+        state.dimension = currentDimension_;
     }
 
+    it = entityStates_.find(entityId);
+    if (it == entityStates_.end()) return nullptr;
     const auto& state = it->second;
-    if (state.isItem) {
-        if (state.itemId <= 0 || state.count <= 0) return nullptr;
-        auto packet = std::make_unique<packet::s2c::play::DroppedItemSpawnS2CPacket>();
-        packet->entityId = entityId;
-        packet->itemId = state.itemId;
-        packet->count = state.count;
-        packet->x = state.x;
-        packet->y = state.y;
-        packet->z = state.z;
-        packet->dimension = state.dimension;
-        return packet;
-    }
-
     auto packet = std::make_unique<packet::s2c::play::EntityPositionS2CPacket>();
     packet->id = entityId;
     packet->x = state.x;
@@ -1188,6 +1637,21 @@ std::unique_ptr<Packet> JavaClientTranslator::decodeEntityMovePacket(
 
 std::unique_ptr<Packet> JavaClientTranslator::decodePlayPacket(std::int32_t packetId, PacketByteBuf& buf) {
     switch (packetId) {
+        case 0x01: { // Experience Orb Spawn
+            auto packet = std::make_unique<packet::s2c::play::ExperienceOrbSpawnS2CPacket>();
+            packet->entityId = buf.readVarInt();
+            packet->x = buf.readDouble();
+            packet->y = buf.readDouble();
+            packet->z = buf.readDouble();
+            packet->xpValue = buf.readShort();
+            RemoteEntityState state;
+            state.x = packet->x;
+            state.y = packet->y;
+            state.z = packet->z;
+            state.dimension = currentDimension_;
+            entityStates_[packet->entityId] = state;
+            return packet;
+        }
         case 0x00: { // Entity Spawn (non-living entities)
             auto packet = std::make_unique<packet::s2c::play::EntitySpawnS2CPacket>();
             packet->id = buf.readVarInt();
@@ -1230,7 +1694,7 @@ std::unique_ptr<Packet> JavaClientTranslator::decodePlayPacket(std::int32_t pack
             packet->dimension = currentDimension_;
             return packet;
         }
-        case 0x05: { // Player Spawn
+        case 0x04: { // Player Spawn
             auto packet = std::make_unique<packet::s2c::play::RemotePlayerSpawnS2CPacket>();
             packet->entityId = buf.readVarInt();
             packet->uuidHex = buf.readUuidHex();
@@ -1239,7 +1703,6 @@ std::unique_ptr<Packet> JavaClientTranslator::decodePlayPacket(std::int32_t pack
             packet->z = buf.readDouble();
             packet->yaw = javaAngleToDegrees(buf.readByte());
             packet->pitch = javaAngleToDegrees(buf.readByte());
-            skipTrackedData(buf); // entity metadata (skin parts etc.)
             packet->dimension = currentDimension_;
 
             RemoteEntityState state;
@@ -1253,7 +1716,7 @@ std::unique_ptr<Packet> JavaClientTranslator::decodePlayPacket(std::int32_t pack
             entityStates_[packet->entityId] = state;
             return packet;
         }
-        case 0x07: { // Statistics (reply to ClientStatus REQUEST_STATS)
+        case 0x06: { // Statistics (reply to ClientStatus REQUEST_STATS)
             // Java StatisticsS2CPacket: VarInt count, then per entry
             // VarInt statTypeId, VarInt registryValueId, VarInt count.
             // StatType registry order = Stats.java declaration order:
@@ -1303,7 +1766,7 @@ std::unique_ptr<Packet> JavaClientTranslator::decodePlayPacket(std::int32_t pack
             }
             return packet;
         }
-        case 0x03: { // Mob Spawn
+        case 0x02: { // Mob Spawn
             auto packet = std::make_unique<packet::s2c::play::EntitySpawnS2CPacket>();
             packet->id = buf.readVarInt();
             buf.readLong();
@@ -1340,35 +1803,90 @@ std::unique_ptr<Packet> JavaClientTranslator::decodePlayPacket(std::int32_t pack
             packet->dimension = currentDimension_;
             return packet;
         }
-        case 0x28: // Entity MoveRelative
-        case 0x29: // Entity RotateAndMoveRelative
+        case 0x2C: { // Vehicle Move (x,y,z doubles + yaw,pitch floats, no entity id)
+            buf.readerIndex(buf.writerIndex());
+            return nullptr;
+        }
+        case 0x24: { // Light Update
+            (void)buf.readVarInt(); // chunk X
+            (void)buf.readVarInt(); // chunk Z
+            (void)buf.readBoolean();
+            const std::int32_t skyMask = buf.readVarInt();
+            const std::int32_t blockMask = buf.readVarInt();
+            (void)buf.readVarInt(); // filled sky mask
+            (void)buf.readVarInt(); // filled block mask
+            for (int i = 0; i < 18; ++i) {
+                if (skyMask & (1 << i)) {
+                    const int length = buf.readVarInt();
+                    if (length < 0 || length > 2048) throw std::runtime_error("Invalid light update byte array");
+                    skipBytes(buf, static_cast<std::size_t>(length));
+                }
+            }
+            for (int i = 0; i < 18; ++i) {
+                if (blockMask & (1 << i)) {
+                    const int length = buf.readVarInt();
+                    if (length < 0 || length > 2048) throw std::runtime_error("Invalid light update byte array");
+                    skipBytes(buf, static_cast<std::size_t>(length));
+                }
+            }
+            return nullptr;
+        }
+        case 0x28: // Entity Move Relative
+        case 0x29: // Entity Rotate and Move Relative
         case 0x2A: // Entity Rotate
-        case 0x56: // EntityPosition
+        case 0x2B: // Entity (id only)
+        case 0x56: // Entity Position (absolute)
             return decodeEntityMovePacket(packetId, buf);
-        case 0x43: // EntityTrackerUpdate
+        case 0x44: // Entity Tracker Update
             return decodeEntityTrackerUpdate(buf);
+        case 0x26: { // Map Update
+            auto packet = std::make_unique<packet::s2c::play::MapUpdateS2CPacket>();
+            packet->read(buf);
+            return packet;
+        }
         case 0x25: { // Game Join
             auto packet = std::make_unique<packet::s2c::play::GameJoinS2CPacket>();
             packet->entityId = buf.readInt();
             const std::uint32_t modeByte = buf.readUnsignedByte();
             packet->gameMode = static_cast<std::int32_t>(modeByte & 0x07);
-            const std::int32_t dimensionRaw = buf.readInt();
-            setDimensionFromJavaRawId(dimensionRaw);
-            packet->dimensionType = world::dimensionName(static_cast<world::Dimension>(currentDimension_));
+            buf.readUnsignedByte(); // previous game mode
+            const std::int32_t dimensionCount = buf.readVarInt();
+            if (dimensionCount < 0 || dimensionCount > 64)
+                throw std::runtime_error("Invalid dimension list in Game Join");
+            for (std::int32_t i = 0; i < dimensionCount; ++i) buf.readString(32767);
+            skipNbtTag(buf); // RegistryTracker.Modifiable.CODEC
+            packet->dimensionType = buf.readString(32767);
+            const std::string dimensionIdentifier = buf.readString(32767);
+            setDimensionFromJavaIdentifier(dimensionIdentifier);
             packet->dimension = currentDimension_;
+            packet->worldSeed = buf.readLong();
             packet->maxPlayers = static_cast<std::int8_t>(buf.readUnsignedByte());
-            packet->levelType = buf.readString(16);
             packet->viewDistance = buf.readVarInt();
             packet->reducedDebugInfo = buf.readBoolean();
-            packet->enableRespawnScreen = true;
-            packet->worldSeed = 0;
+            packet->enableRespawnScreen = buf.readBoolean();
+            buf.readBoolean(); // debug world
+            buf.readBoolean(); // flat world
             packet->spawnX = 0.0;
-            packet->spawnY = 80.0;
+            packet->spawnY = 64.0;
             packet->spawnZ = 0.0;
-            packet->levelName.clear();
+            packet->levelName = dimensionIdentifier;
             return packet;
         }
+        case 0x36: { // Unlock Recipes - consume safely
+            buf.readerIndex(buf.writerIndex());
+            return nullptr;
+        }
+        case 0x38: { // Remove Entity Status Effect
+            (void)buf.readVarInt();
+            (void)buf.readUnsignedByte();
+            return nullptr;
+        }
+        case 0x3E: { // Set Camera Entity
+            (void)buf.readVarInt();
+            return nullptr;
+        }
         case 0x35: { // Player Position and Look
+            util::Logger::debug("Net", "1.16.1 PlayerPositionLook packet received");
             auto packet = std::make_unique<packet::s2c::play::PlayerPositionLookS2CPacket>();
             packet->x = buf.readDouble();
             packet->y = buf.readDouble();
@@ -1395,6 +1913,7 @@ std::unique_ptr<Packet> JavaClientTranslator::decodePlayPacket(std::int32_t pack
                 packet->message = raw;
             }
             packet->type = static_cast<std::int32_t>(buf.readByte());
+            (void)buf.readUuidHex(); // sender UUID, zero or player UUID in 1.16.1
             return packet;
         }
         case 0x10: { // Command Suggestions
@@ -1436,7 +1955,11 @@ std::unique_ptr<Packet> JavaClientTranslator::decodePlayPacket(std::int32_t pack
         }
         case 0x11: // Declare Commands (command tree for local suggestions)
             return decodeCommandTree(buf);
-        case 0x2E: { // Open Container -> chest-style GUI
+        case 0x2D: { // Open Written Book
+            (void)buf.readVarInt(); // Hand enum
+            return nullptr;
+        }
+        case 0x2E: { // Open Screen -> chest-style GUI
             auto packet = std::make_unique<packet::s2c::play::OpenChestS2CPacket>();
             packet->syncId = buf.readVarInt();
             const int containerType = buf.readVarInt();
@@ -1513,12 +2036,16 @@ std::unique_ptr<Packet> JavaClientTranslator::decodePlayPacket(std::int32_t pack
             packet->read(buf);
             return packet;
         }
+        case 0x3A: { // Player Respawn
+            buf.readerIndex(buf.writerIndex());
+            return nullptr;
+        }
         case 0x3B: { // Entity Set Head Yaw
             auto packet = std::make_unique<packet::s2c::play::EntitySetHeadYawS2CPacket>();
             packet->read(buf);
             return packet;
         }
-        case 0x45: { // Entity Velocity Update
+        case 0x46: { // Entity Velocity Update
             auto packet = std::make_unique<packet::s2c::play::EntityVelocityS2CPacket>();
             packet->read(buf);
             return packet;
@@ -1536,7 +2063,32 @@ std::unique_ptr<Packet> JavaClientTranslator::decodePlayPacket(std::int32_t pack
             return packet;
         }
         case 0x21: // Chunk Data
-            return decodeChunkData(buf, currentDimension_, chunkBlocks_);
+            try {
+                auto chunk = decodeChunkData(buf, currentDimension_, chunkBlocks_);
+                // util::Logger::debug("Net", "1.16.1 ChunkData decoded successfully");
+                return chunk;
+            } catch (const std::exception& e) {
+                util::Logger::warn("Net", std::string("1.16.1 ChunkData decode failed: ") + e.what());
+                throw;
+            }
+        case 0x09: { // Block Entity Update
+            (void)buf.readLong(); // BlockPos
+            (void)buf.readUnsignedByte(); // block entity type
+            skipCompoundTag(buf);
+            return nullptr;
+        }
+        case 0x0F: { // Chunk Delta Update
+            (void)buf.readInt(); // chunk X
+            (void)buf.readInt(); // chunk Z
+            const int recordCount = buf.readVarInt();
+            if (recordCount < 0 || recordCount > 4096)
+                throw std::runtime_error("Invalid chunk delta record count");
+            for (int i = 0; i < recordCount; ++i) {
+                (void)buf.readShort(); // local block position
+                (void)buf.readVarInt(); // block state id
+            }
+            return nullptr;
+        }
         case 0x0B: { // Block Update
             auto packet = std::make_unique<packet::s2c::play::BlockUpdateS2CPacket>();
             const Math::BlockPos pos = Math::BlockPos::fromLong(buf.readLong());
@@ -1547,23 +2099,18 @@ std::unique_ptr<Packet> JavaClientTranslator::decodePlayPacket(std::int32_t pack
             packet->dimension = currentDimension_;
             return packet;
         }
-        case 0x46: { // Entity Equipment Update
-            auto packet = std::make_unique<packet::s2c::play::EntityEquipmentS2CPacket>();
-            packet->entityId = buf.readVarInt();
-            packet->slot = buf.readVarInt(); // EquipmentSlot ordinal
-            int tint = -1;
-            packet->stack = readJavaItemStack(buf, &tint);
-            packet->tintColor = tint;
-            return packet;
+        case 0x47: { // Entity Equipment Update - consume remaining
+            buf.readerIndex(buf.writerIndex());
+            return nullptr;
         }
-        case 0x47: { // Experience Bar Update
+        case 0x48: { // Experience Bar Update
             auto packet = std::make_unique<packet::s2c::play::ExperienceBarUpdateS2CPacket>();
             packet->barProgress = buf.readFloat();
             packet->totalExperience = buf.readVarInt();
             packet->experienceLevel = buf.readVarInt();
             return packet;
         }
-        case 0x48: { // Health Update
+        case 0x49: { // Health Update
             auto packet = std::make_unique<packet::s2c::play::HealthUpdateS2CPacket>();
             packet->health = buf.readFloat();
             packet->food = buf.readVarInt();
@@ -1571,29 +2118,30 @@ std::unique_ptr<Packet> JavaClientTranslator::decodePlayPacket(std::int32_t pack
             packet->air = 300;
             return packet;
         }
-        case 0x42: { // Display Scoreboard
+        case 0x43: { // Display Scoreboard
             auto packet = std::make_unique<packet::s2c::play::ScoreboardDisplayS2CPacket>();
+            if (buf.readableBytes() < 2) return nullptr;
             packet->position = buf.readUnsignedByte();
-            packet->objectiveName = buf.readString(16);
-            return packet;
-        }
-        case 0x49: { // Scoreboard Objective
-            auto packet = std::make_unique<packet::s2c::play::ScoreboardObjectiveS2CPacket>();
-            packet->name = buf.readString(16);
-            packet->action = buf.readUnsignedByte();
-            if (packet->action != packet::s2c::play::ScoreboardObjectiveS2CPacket::ACTION_REMOVE) {
-                packet->displayTextJson = buf.readString(262144);
-                packet->type = buf.readVarInt();
+            const std::size_t mark = buf.readerIndex();
+            try {
+                packet->objectiveName = buf.readString(16);
+            } catch (const std::exception&) {
+                buf.readerIndex(mark);
+                return nullptr;
             }
             return packet;
         }
-        case 0x4B: { // Teams
+        case 0x4A: { // Scoreboard Objective - consume remaining
+            buf.readerIndex(buf.writerIndex());
+            return nullptr;
+        }
+        case 0x4C: { // Teams
             auto packet = std::make_unique<packet::s2c::play::TeamsS2CPacket>();
             packet->teamName = buf.readString(16);
             packet->action = buf.readUnsignedByte();
             if (packet->action == packet::s2c::play::TeamsS2CPacket::ACTION_CREATE ||
                 packet->action == packet::s2c::play::TeamsS2CPacket::ACTION_UPDATE) {
-                // 1.14.4 order: displayName, flags, visibility, collisionRule,
+                // 1.16.1 order: displayName, flags, visibility, collisionRule,
                 // color, prefix, suffix. Text components are JSON strings.
                 packet->displayNameJson = buf.readString(262144);
                 packet->flags = buf.readUnsignedByte();
@@ -1619,16 +2167,19 @@ std::unique_ptr<Packet> JavaClientTranslator::decodePlayPacket(std::int32_t pack
             }
             return packet;
         }
-        case 0x4C: { // Update Score
-            auto packet = std::make_unique<packet::s2c::play::ScoreboardScoreS2CPacket>();
-            packet->entityName = buf.readString(40);
-            packet->action = buf.readUnsignedByte();
-            packet->objectiveName = buf.readString(16);
-            if (packet->action != packet::s2c::play::ScoreboardScoreS2CPacket::ACTION_REMOVE) {
-                packet->value = buf.readVarInt();
-                packet->hasValue = true;
+        case 0x4D: { // Scoreboard Player Update - consume remaining
+            buf.readerIndex(buf.writerIndex());
+            return nullptr;
+        }
+        case 0x4F: { // Title
+            const int action = buf.readVarInt();
+            if (action >= 0 && action <= 2) (void)buf.readString(262144);
+            if (action == 3) {
+                (void)buf.readInt();
+                (void)buf.readInt();
+                (void)buf.readInt();
             }
-            return packet;
+            return nullptr;
         }
         case 0x4E: { // World Time Update
             auto packet = std::make_unique<packet::s2c::play::WorldTimeUpdateS2CPacket>();
@@ -1636,80 +2187,99 @@ std::unique_ptr<Packet> JavaClientTranslator::decodePlayPacket(std::int32_t pack
             packet->timeOfDay = buf.readLong();
             return packet;
         }
-        case 0x57: { // Update Advancements
-            auto packet = std::make_unique<packet::s2c::play::AdvancementsS2CPacket>();
-            packet->clearCurrent = buf.readBoolean();
-            const std::int32_t addCount = buf.readVarInt();
-            packet->toAdd.reserve(static_cast<std::size_t>(addCount));
-            for (std::int32_t i = 0; i < addCount; ++i) {
-                const std::string id = buf.readString(32767);
-                packet::s2c::play::AdvancementDefinition def;
-                if (buf.readBoolean()) def.parentId = buf.readString(32767);
-                def.hasDisplay = buf.readBoolean();
-                if (def.hasDisplay) {
-                    auto& display = def.display;
-                    display.titleJson = buf.readString(262144);
-                    display.descriptionJson = buf.readString(262144);
-                    display.icon = readJavaItemStack(buf);
-                    display.frame = buf.readVarInt();
-                    const std::int32_t flags = buf.readInt();
-                    display.hasBackground = (flags & 1) != 0;
-                    display.showToast = (flags & 2) != 0;
-                    display.hidden = (flags & 4) != 0;
-                    if (display.hasBackground)
-                        display.background = buf.readString(32767);
-                    display.x = buf.readFloat();
-                    display.y = buf.readFloat();
+        case 0x58: { // Entity Attributes
+            (void)buf.readVarInt();
+            const int count = buf.readInt();
+            if (count < 0 || count > 4096) throw std::runtime_error("Invalid entity attribute count");
+            for (int i = 0; i < count; ++i) {
+                (void)buf.readString(32767);
+                (void)buf.readDouble();
+                const int modifiers = buf.readVarInt();
+                if (modifiers < 0 || modifiers > 4096) throw std::runtime_error("Invalid attribute modifier count");
+                for (int j = 0; j < modifiers; ++j) {
+                    (void)buf.readUuidHex();
+                    (void)buf.readDouble();
+                    (void)buf.readUnsignedByte();
                 }
-                const std::int32_t criteriaCount = buf.readVarInt();
-                def.criteria.reserve(static_cast<std::size_t>(criteriaCount));
-                for (std::int32_t j = 0; j < criteriaCount; ++j)
-                    def.criteria.push_back(buf.readString(32767));
-                const std::int32_t requirementCount = buf.readVarInt();
-                def.requirements.reserve(static_cast<std::size_t>(requirementCount));
-                for (std::int32_t j = 0; j < requirementCount; ++j) {
-                    const std::int32_t rowSize = buf.readVarInt();
-                    std::vector<std::string> row;
-                    row.reserve(static_cast<std::size_t>(rowSize));
-                    for (std::int32_t k = 0; k < rowSize; ++k)
-                        row.push_back(buf.readString(32767));
-                    def.requirements.push_back(std::move(row));
-                }
-                packet->toAdd.emplace_back(std::move(id), std::move(def));
             }
-            const std::int32_t removeCount = buf.readVarInt();
-            packet->toRemove.reserve(static_cast<std::size_t>(removeCount));
-            for (std::int32_t i = 0; i < removeCount; ++i)
-                packet->toRemove.push_back(buf.readString(32767));
-            const std::int32_t progressCount = buf.readVarInt();
-            packet->progress.reserve(static_cast<std::size_t>(progressCount));
-            for (std::int32_t i = 0; i < progressCount; ++i) {
-                const std::string id = buf.readString(32767);
-                const std::int32_t criterionCount = buf.readVarInt();
-                std::vector<std::pair<std::string, packet::s2c::play::AdvancementCriterionProgress>> entries;
-                entries.reserve(static_cast<std::size_t>(criterionCount));
-                for (std::int32_t j = 0; j < criterionCount; ++j) {
-                    const std::string criterion = buf.readString(32767);
-                    packet::s2c::play::AdvancementCriterionProgress criterionProgress;
-                    criterionProgress.obtained = buf.readBoolean();
-                    if (criterionProgress.obtained)
-                        criterionProgress.obtainedAt = buf.readLong();
-                    entries.emplace_back(std::move(criterion), criterionProgress);
-                }
-                packet->progress.emplace_back(std::move(id), std::move(entries));
+            return nullptr;
+        }
+        case 0x59: // Entity Status Effect
+            (void)buf.readVarInt();
+            (void)buf.readUnsignedByte();
+            (void)buf.readUnsignedByte();
+            (void)buf.readVarInt();
+            (void)buf.readUnsignedByte();
+            return nullptr;
+        case 0x05: { // Entity Animation
+            (void)buf.readVarInt();
+            (void)buf.readUnsignedByte();
+            return nullptr;
+        }
+        case 0x08: { // Block Breaking Progress
+            (void)buf.readVarInt();
+            (void)buf.readLong();
+            (void)buf.readUnsignedByte();
+            return nullptr;
+        }
+        case 0x0D: { // Difficulty
+            (void)buf.readUnsignedByte();
+            (void)buf.readBoolean();
+            return nullptr;
+        }
+        case 0x18: { // Custom Payload
+            (void)buf.readString(32767);
+            return nullptr;
+        }
+        case 0x31: { // Player Abilities
+            (void)buf.readUnsignedByte();
+            (void)buf.readFloat();
+            (void)buf.readFloat();
+            return nullptr;
+        }
+        case 0x34: { // Look At - consume remaining
+            buf.readerIndex(buf.writerIndex());
+            return nullptr;
+        }
+        case 0x3D: { // World Border
+            const int action = buf.readVarInt();
+            if (action == 0) (void)buf.readDouble();
+            else if (action == 1) { (void)buf.readDouble(); (void)buf.readDouble(); (void)buf.readLong(); }
+            else if (action == 2) { (void)buf.readDouble(); (void)buf.readDouble(); }
+            else if (action == 3 || action == 4) (void)buf.readVarInt();
+            else if (action == 5) {
+                (void)buf.readDouble(); (void)buf.readDouble(); (void)buf.readDouble();
+                (void)buf.readDouble(); (void)buf.readLong(); (void)buf.readVarInt();
+                (void)buf.readVarInt(); (void)buf.readVarInt();
             }
-            return packet;
+            return nullptr;
         }
-        case 0x3C: { // Select Advancement Tab
-            auto packet = std::make_unique<packet::s2c::play::SelectAdvancementTabS2CPacket>();
-            packet->hasTab = buf.readBoolean();
-            if (packet->hasTab) packet->tabId = buf.readString(32767);
-            return packet;
+        case 0x40: // Chunk Render Distance Center
+        case 0x41: { // Chunk Load Distance - consume remaining
+            buf.readerIndex(buf.writerIndex());
+            return nullptr;
         }
-        case 0x26: { // Map Update
-            auto packet = std::make_unique<packet::s2c::play::MapUpdateS2CPacket>();
-            packet->read(buf);
-            return packet;
+        case 0x45: { // Entity Attach
+            (void)buf.readVarInt();
+            (void)buf.readVarInt();
+            return nullptr;
+        }
+        case 0x42: { // Player Spawn Position
+            (void)buf.readLong();
+            return nullptr;
+        }
+        case 0x50: // Play Sound From Entity
+        case 0x51: { // Play Sound - consume remaining
+            buf.readerIndex(buf.writerIndex());
+            return nullptr;
+        }
+        case 0x52: { // Stop Sound - consume remaining
+            buf.readerIndex(buf.writerIndex());
+            return nullptr;
+        }
+        case 0x53: { // Player List Header/Footer - consume remaining
+            buf.readerIndex(buf.writerIndex());
+            return nullptr;
         }
         case 0x39: { // Resource Pack Send
             auto packet = std::make_unique<packet::s2c::play::ResourcePackSendS2CPacket>();
@@ -1717,15 +2287,14 @@ std::unique_ptr<Packet> JavaClientTranslator::decodePlayPacket(std::int32_t pack
             packet->hash = buf.readString(40);
             return packet;
         }
-        case 0x3A: { // Player Respawn -> dimension change (+ game mode)
-            const std::int32_t dimensionRaw = buf.readInt();
-            setDimensionFromJavaRawId(dimensionRaw);
-            const std::uint32_t gameModeByte = buf.readUnsignedByte();
-            buf.readString(16);     // level type
-            auto packet = std::make_unique<packet::s2c::play::DimensionChangeS2CPacket>();
-            packet->dimension = world::dimensionName(static_cast<world::Dimension>(currentDimension_));
-            packet->gameMode = static_cast<std::int32_t>(gameModeByte & 0x07);
-            return packet;
+        case 0x5A: { // Synchronize Recipes
+            const int count = buf.readVarInt();
+            if (count >= 0 && count < 100000)
+                for (int i = 0; i < count; ++i) (void)buf.readString(32767);
+            return nullptr;
+        }
+        case 0x5B: { // Synchronize Tags
+            return nullptr;
         }
         default:
             util::Logger::debug("Net", "Unhandled Java play packet id=" +
@@ -1735,11 +2304,11 @@ std::unique_ptr<Packet> JavaClientTranslator::decodePlayPacket(std::int32_t pack
     }
 }
 
-void JavaClientTranslator::setDimensionFromJavaRawId(std::int32_t rawId) {
-    // Java DimensionType raw ids: 0=overworld, -1=nether, 1=end.
+void JavaClientTranslator::setDimensionFromJavaIdentifier(const std::string& identifier) {
+    // Minecraft 1.16.1 sends registry identifiers rather than raw dimension ids.
     int next = 0;
-    if (rawId == -1) next = 1;
-    else if (rawId == 1) next = 2;
+    if (identifier == "minecraft:the_nether") next = 1;
+    else if (identifier == "minecraft:the_end") next = 2;
     if (next != currentDimension_) {
         currentDimension_ = next;
         chunkBlocks_.clear();
@@ -1750,7 +2319,24 @@ void JavaClientTranslator::setDimensionFromJavaRawId(std::int32_t rawId) {
 std::vector<std::uint8_t> JavaClientTranslator::encodeServerboundPacket(const Packet& packet) {
     PacketByteBuf body;
 
-    if (const auto* chat =
+    if (const auto* loginHello =
+            dynamic_cast<const packet::c2s::login::LoginHelloC2SPacket*>(&packet)) {
+        // Java LoginHelloC2SPacket (login serverbound 0x00): writeString(name).
+        body.writeVarInt(0x00);
+        body.writeString(loginHello->playerName);
+    } else if (const auto* loginQuery =
+            dynamic_cast<const packet::c2s::login::LoginQueryResponseC2SPacket*>(&packet)) {
+        // Java LoginQueryResponseC2SPacket (login serverbound 0x02):
+        // varint queryId + boolean success (false -> no payload).
+        body.writeVarInt(loginQuery->getId());
+        body.writeVarInt(loginQuery->queryId);
+        body.writeBoolean(false);
+    } else if (const auto* customPayload =
+                   dynamic_cast<const packet::c2s::play::CustomPayloadC2SPacket*>(&packet)) {
+        body.writeVarInt(0x0B);
+        body.writeString(customPayload->channel, 32767);
+        body.writeBytes(customPayload->data.data(), customPayload->data.size());
+    } else if (const auto* chat =
             dynamic_cast<const packet::c2s::play::ChatMessageC2SPacket*>(&packet)) {
         body.writeVarInt(chat->getId());
         body.writeString(truncateUtf8ToUtf16Length(chat->chatMessage, 256));
@@ -1763,6 +2349,26 @@ std::vector<std::uint8_t> JavaClientTranslator::encodeServerboundPacket(const Pa
         body.writeBoolean(settings->chatColors);
         body.writeUnsignedByte(settings->playerModelBitMask);
         body.writeVarInt(settings->mainArm);
+    } else if (const auto* interactItem =
+                   dynamic_cast<const packet::c2s::play::PlayerInteractItemC2SPacket*>(&packet)) {
+        body.writeVarInt(0x2E); // PlayerInteractItem
+        body.writeVarInt(interactItem->hand);
+    } else if (const auto* interactBlock =
+                   dynamic_cast<const packet::c2s::play::PlayerInteractBlockC2CPacket*>(&packet)) {
+        body.writeVarInt(0x2D); // PlayerInteractBlock
+        body.writeVarInt(interactBlock->hand);
+        body.writeLong(Math::BlockPos::asLong(interactBlock->blockX,
+                                               interactBlock->blockY,
+                                               interactBlock->blockZ));
+        body.writeVarInt(interactBlock->face);
+        body.writeFloat(interactBlock->hitX);
+        body.writeFloat(interactBlock->hitY);
+        body.writeFloat(interactBlock->hitZ);
+        body.writeBoolean(interactBlock->insideBlock);
+    } else if (const auto* handSwing =
+                   dynamic_cast<const packet::c2s::play::HandSwingC2SPacket*>(&packet)) {
+        body.writeVarInt(0x2B); // HandSwing
+        body.writeVarInt(handSwing->hand);
     } else if (const auto* interactEntity =
             dynamic_cast<const packet::c2s::play::PlayerInteractEntityC2SPacket*>(&packet)) {
         body.writeVarInt(interactEntity->getId());
@@ -1778,6 +2384,7 @@ std::vector<std::uint8_t> JavaClientTranslator::encodeServerboundPacket(const Pa
             interactEntity->type == InteractionType::INTERACT_AT) {
             body.writeVarInt(interactEntity->hand);
         }
+        body.writeBoolean(interactEntity->sneaking);
     } else if (const auto* clientCommand =
                    dynamic_cast<const packet::c2s::play::ClientCommandC2SPacket*>(&packet)) {
         using Mode = packet::c2s::play::ClientCommandC2SPacket::Mode;
@@ -1792,7 +2399,7 @@ std::vector<std::uint8_t> JavaClientTranslator::encodeServerboundPacket(const Pa
                 static_cast<std::int32_t>(Mode::START_FALL_FLYING)) {
                 return {};
             }
-            body.writeVarInt(clientCommand->getId());
+            body.writeVarInt(0x1C); // ClientCommand
             body.writeVarInt(clientCommand->entityId);
             body.writeVarInt(static_cast<std::int32_t>(clientCommand->mode));
             body.writeVarInt(clientCommand->mountJumpHeight);
@@ -1811,9 +2418,31 @@ std::vector<std::uint8_t> JavaClientTranslator::encodeServerboundPacket(const Pa
         body.writeShort(click->transactionId);
         body.writeVarInt(static_cast<std::int32_t>(click->actionType));
         writeJavaItemStack(body, click->stack);
-    } else if (dynamic_cast<const packet::c2s::play::CloseContainerC2SPacket*>(&packet)) {
-        body.writeVarInt(0x0A); // GuiClose (window id ignored by the server)
-        body.writeByte(0);
+    } else if (const auto* closeContainer =
+                   dynamic_cast<const packet::c2s::play::CloseContainerC2SPacket*>(&packet)) {
+        // Java GuiCloseC2SPacket (0x0A): single byte = screen-handler sync id.
+        body.writeVarInt(0x0A);
+        body.writeByte(static_cast<std::int8_t>(closeContainer->syncId));
+    } else if (const auto* bookUpdate =
+                   dynamic_cast<const packet::c2s::play::BookUpdateC2SPacket*>(&packet)) {
+        // Java BookUpdateC2SPacket (0x0C): item stack + signed flag + hand.
+        body.writeVarInt(0x0C);
+        writeJavaItemStack(body, bookUpdate->book);
+        body.writeBoolean(bookUpdate->signedBook);
+        body.writeVarInt(bookUpdate->hand);
+    } else if (const auto* abilities =
+                   dynamic_cast<const packet::c2s::play::UpdatePlayerAbilitiesC2SPacket*>(&packet)) {
+        // Java UpdatePlayerAbilitiesC2SPacket (0x1A): a single byte whose
+        // bit 1 (value 2) is the flying flag — nothing else is sent.
+        body.writeVarInt(0x1A);
+        body.writeByte(abilities->flying ? 2 : 0);
+    } else if (const auto* selectedSlot =
+                   dynamic_cast<const packet::c2s::play::UpdateSelectedSlotC2SPacket*>(&packet)) {
+        // Java UpdateSelectedSlotC2SPacket (0x24): short hotbar slot index.
+        // Handled explicitly because its private getId() (0x21) collides
+        // with SelectVillagerTradeC2SPacket in the fallback remap.
+        body.writeVarInt(0x24);
+        body.writeShort(static_cast<std::int16_t>(selectedSlot->selectedSlot));
     } else if (const auto* confirm =
                    dynamic_cast<const packet::c2s::play::ConfirmGuiActionC2SPacket*>(&packet)) {
         body.writeVarInt(0x07); // ConfirmGuiAction
@@ -1824,14 +2453,79 @@ std::vector<std::uint8_t> JavaClientTranslator::encodeServerboundPacket(const Pa
                    dynamic_cast<const packet::c2s::play::SetInventorySlotC2SPacket*>(&packet)) {
         const int javaSlot = java::internalPlayerSlotToJava(setSlot->slot);
         if (javaSlot < 0) return {};
-        body.writeVarInt(0x26); // CreativeInventoryAction
+        body.writeVarInt(0x27); // CreativeInventoryAction
         body.writeShort(static_cast<std::int16_t>(javaSlot));
         writeJavaItemStack(body, setSlot->stack);
+    } else if (const auto* positionOnly =
+                   dynamic_cast<const packet::c2s::play::PlayerMoveC2SPacket_PositionOnly*>(&packet)) {
+        body.writeVarInt(0x12); // PlayerMoveC2SPacket.PositionOnly
+        body.writeDouble(positionOnly->x);
+        body.writeDouble(positionOnly->y);
+        body.writeDouble(positionOnly->z);
+        body.writeByte(positionOnly->onGround ? 1 : 0);
+        util::Logger::debug("Net", "1.16.1 PlayerMove 0x11 " +
+            std::to_string(positionOnly->x) + " " + std::to_string(positionOnly->y) + " " +
+            std::to_string(positionOnly->z) + " onGround=" + std::to_string(positionOnly->onGround));
+    } else if (const auto* both =
+                   dynamic_cast<const packet::c2s::play::PlayerMoveC2SPacket_Both*>(&packet)) {
+        body.writeVarInt(0x13); // PlayerMoveC2SPacket.Both
+        body.writeDouble(both->x);
+        body.writeDouble(both->y);
+        body.writeDouble(both->z);
+        body.writeFloat(both->yaw);
+        body.writeFloat(both->pitch);
+        body.writeByte(both->onGround ? 1 : 0);
+    } else if (const auto* lookOnly =
+                   dynamic_cast<const packet::c2s::play::PlayerMoveC2SPacket_LookOnly*>(&packet)) {
+        body.writeVarInt(0x14); // PlayerMoveC2SPacket.LookOnly
+        body.writeFloat(lookOnly->yaw);
+        body.writeFloat(lookOnly->pitch);
+        body.writeByte(lookOnly->onGround ? 1 : 0);
+    } else if (const auto* move =
+                   dynamic_cast<const packet::c2s::play::PlayerMoveC2SPacket*>(&packet)) {
+        // Java PlayerMoveC2SPacket base (0x15): writes whichever of
+        // position/rotation changed, then the on-ground flag.
+        body.writeVarInt(0x15);
+        if (move->changePosition) {
+            body.writeDouble(move->x);
+            body.writeDouble(move->y);
+            body.writeDouble(move->z);
+        }
+        if (move->changeLook) {
+            body.writeFloat(move->yaw);
+            body.writeFloat(move->pitch);
+        }
+        body.writeByte(move->onGround ? 1 : 0);
     } else {
-        // Java 1.14.4 play state has serverbound ids 0x00-0x2D. Private
-        // JavaStone packet ids (>= 0x7C) must never be sent to a Java server.
-        if (packet.getId() < 0 || packet.getId() > 0x2D) return {};
-        body.writeVarInt(packet.getId());
+        // Remaining packets whose private write() already emits the exact
+        // Java 1.16.1 body; only the packet id needs remapping.
+        int javaPacketId = -1;
+        switch (packet.getId()) {
+            case 0x00: javaPacketId = 0x00; break; // Handshake / TeleportConfirm / status QueryRequest
+            case 0x01: javaPacketId = 0x01; break; // QueryBlockNbt / status QueryPing
+            case 0x08: javaPacketId = 0x08; break; // ButtonClick
+            case 0x0D: javaPacketId = 0x0D; break; // QueryEntityNbt
+            case 0x0F: javaPacketId = 0x10; break; // KeepAlive
+            case 0x15: javaPacketId = 0x16; break; // VehicleMove
+            case 0x16: javaPacketId = 0x17; break; // BoatPaddleState
+            case 0x17: javaPacketId = 0x18; break; // PickFromInventory
+            case 0x18: javaPacketId = 0x19; break; // CraftRequest
+            case 0x1A: javaPacketId = 0x1B; break; // PlayerAction
+            case 0x1C: javaPacketId = 0x1D; break; // PlayerInput
+            case 0x1D: javaPacketId = 0x1E; break; // RecipeBookData
+            case 0x1E: javaPacketId = 0x1F; break; // RenameItem
+            case 0x1F: javaPacketId = 0x20; break; // ResourcePackStatus
+            case 0x20: javaPacketId = 0x21; break; // AdvancementTab
+            case 0x21: javaPacketId = 0x22; break; // SelectVillagerTrade
+            case 0x22: javaPacketId = 0x23; break; // UpdateBeacon
+            case 0x29: javaPacketId = 0x2A; break; // UpdateSign
+            case 0x2B: javaPacketId = 0x2C; break; // SpectatorTeleport
+            default: break;
+        }
+        // Private JavaStone packet ids (>= 0x7E) and unmapped ids have no
+        // Java 1.16.1 serverbound equivalent — drop them.
+        if (javaPacketId < 0 || javaPacketId > 0x2E) return {};
+        body.writeVarInt(javaPacketId);
         packet.write(body);
     }
 

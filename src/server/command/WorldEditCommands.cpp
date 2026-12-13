@@ -98,11 +98,14 @@ bool IntegratedServer::setBlockForCommand(int x, int y, int z,
         std::lock_guard<std::mutex> lock(playerStateMutex_);
         dim = playerDimension_;
     }
+    // Debug worlds reject the write — loot only drops for blocks that
+    // were actually replaced (Java FillMode.destroy runs afterBreak
+    // only on a successful removeBlock).
+    if (!serverWorld_->setBlock(x, y, z, newState)) return false;
     if (mode == 1 && oldState != airId) {
         // Java FillMode.destroy: the replaced block drops its loot.
         dropBlockLoot(oldState, x + 0.5, y + 0.5, z + 0.5);
     }
-    if (!serverWorld_->setBlock(x, y, z, newState)) return false;
     sendBlockUpdate(x, y, z, newState, dim);
     return true;
 }

@@ -97,13 +97,18 @@ public:
     //   mirror      : Java BlockMirror as int (0=NONE, 1=LEFT_RIGHT,
     //                 2=FRONT_BACK) applied to local offsets and facing
     //                 props before rotation, like method_15168.
+    //   integrity   : Java BlockRotStructureProcessor — each non-air entry
+    //                 survives with probability `integrity`, decided by a
+    //                 per-world-position Random (MathHelper.hashCode) so
+    //                 results are identical when neighbouring chunks
+    //                 regenerate the same piece. 1.0f disables it.
     void placeAnchored(StructureContext& context,
                        int anchorX, int baseY, int anchorZ,
                        int rotation, int paletteIndex,
                        bool carveAir,
                        const std::function<void(int, int, int, int,
                            const std::string&)>& onMetadata = {},
-                       int mirror = 0) const;
+                       int mirror = 0, float integrity = 1.0f) const;
 };
 
 } // namespace world::structure

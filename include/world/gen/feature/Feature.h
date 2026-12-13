@@ -66,17 +66,20 @@ struct EmeraldOreFeatureConfig : FeatureConfig {
 
 // Java TreeFeatureConfig flattened: trunk/leaves providers become block
 // ids; trunk placer = StraightTrunkPlacer(baseHeight, randA, randB);
-// foliage = BlobFoliagePlacer(height, radius, radiusRand, offset,
-// offsetRand) for kind 0 or a conical pine for kind 1; minimumSize =
-// TwoLayersFeatureSize(limit, lowerSize, upperSize).
+// foliage = BlobFoliagePlacer (kind 0), SpruceFoliagePlacer (kind 1) or
+// PineFoliagePlacer (kind 2); minimumSize = TwoLayersFeatureSize(limit,
+// lowerSize, upperSize). dynFoliageA/dynFoliageB carry the conifer
+// placers' extra params: spruce trunk_height/random_trunk_height,
+// pine height/random_height.
 struct TreeFeatureConfig : FeatureConfig {
     std::uint16_t trunk = 0;
     std::uint16_t leaves = 0;
-    int kind = 0;             // 0 = blob foliage, 1 = pine cone
+    int kind = 0;             // 0 = blob, 1 = spruce, 2 = pine
     int baseHeight = 0, randA = 0, randB = 0;
     int foliageHeight = 0;
     int radius = 0, radiusRand = 0;
     int offset = 0, offsetRand = 0;
+    int dynFoliageA = 0, dynFoliageB = 0;
     int limit = 1, lowerSize = 0, upperSize = 1;
     int maxWaterDepth = 0;
 };

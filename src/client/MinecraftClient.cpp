@@ -1,4 +1,6 @@
 #include "client/MinecraftClient.h"
+#include "client/remote/RemoteControl.h"
+#include "client/remote/RemoteControlServer.h"
 #include "util/JavastonePak.h"
 #include "util/Logger.h"
 #include "client/IntegratedClient.h"
@@ -23,7 +25,9 @@
 #include "world/RecipeManager.h"
 #include "world/WorldGenProgress.h"
 #include "server/advancement/AdvancementManager.h"
+#include "server/command/GameRule.h"
 #include "world/WorldSaveHandler.h"
+#include "world/ChestLoot.h"
 #include "world/gen/BiomeRegistry.h"
 #include "world/ChunkSerializer.h"
 
@@ -222,6 +226,94 @@ SafeSpawnPoint findSafeSpawnPointStreaming(
     return result;
 }
 
+// Java BonusChestFeature + MinecraftServer.setupSpawn: on world creation
+// with the bonus-chest option, one chest ringed by torches is placed at a
+// shuffled column inside the spawn chunk, carrying the
+// chests/spawn_bonus_chest loot table. Runs against the just-generated
+// spawn chunk's saved region data so the chest persists with the world.
+void placeSpawnBonusChest(world::WorldSaveHandler& saveHandler,
+                          int chunkX, int chunkZ, world::Dimension dimension) {
+    network::WorldSnapshot snap;
+    snap.originX = chunkX * 16;
+    snap.originZ = chunkZ * 16;
+    snap.minY = 0;
+    snap.width = 16;
+    snap.depth = 16;
+    snap.height = 256;
+    snap.blocks.assign(static_cast<std::size_t>(16) * 16 * 256, 0);
+    snap.biomes.assign(256, 0);
+    snap.loadedChunks.assign(1, 0);
+    if (!saveHandler.loadChunk(snap, chunkX, chunkZ, dimension)) return;
+
+    const auto cellAt = [&](int lx, int y, int lz) -> std::uint16_t {
+        return snap.blocks[(static_cast<std::size_t>(y) * 16 + lz) * 16 + lx];
+    };
+    const auto isAir = [](std::uint16_t id) { return id == 0; };
+    // MOTION_BLOCKING_NO_LEAVES: solid or fluid, not leaves.
+    const auto isMbnl = [](std::uint16_t id) {
+        const auto& def = block::Blocks::fromRawId(id);
+        return (def.solid || def.fluid) &&
+               def.name.find("_leaves") == std::string::npos;
+    };
+    const auto isSolid = [](std::uint16_t id) {
+        const auto& def = block::Blocks::fromRawId(id);
+        return def.solid && !def.fluid;
+    };
+
+    // Java shuffles the 16x16 column order, then takes the first column
+    // whose heightmap cell can hold the chest.
+    int xs[16], zs[16];
+    for (int i = 0; i < 16; ++i) { xs[i] = i; zs[i] = i; }
+    Random rng(static_cast<std::int64_t>(
+        static_cast<std::int64_t>(chunkX) * 341873128712LL +
+        static_cast<std::int64_t>(chunkZ) * 132897987541LL +
+        static_cast<std::uint32_t>(chunkX >> 8)));
+    for (int i = 15; i > 0; --i) {
+        const int j = rng.nextInt(i + 1);
+        std::swap(xs[i], xs[j]);
+        std::swap(zs[i], zs[j]);
+    }
+    static const int kDX[4] = {1, -1, 0, 0};
+    static const int kDZ[4] = {0, 0, 1, -1};
+    const std::uint16_t chestId = static_cast<std::uint16_t>(
+        block::Blocks::stateId("minecraft:chest", {}));
+    const std::uint16_t torchId = static_cast<std::uint16_t>(
+        block::Blocks::stateId("minecraft:torch", {{"facing", "up"}}));
+
+    bool placed = false;
+    for (int xi = 0; xi < 16 && !placed; ++xi) {
+        for (int zi = 0; zi < 16 && !placed; ++zi) {
+            const int lx = xs[xi], lz = zs[zi];
+            int topSolid = -1;
+            for (int y = 255; y >= 0; --y) {
+                if (isMbnl(cellAt(lx, y, lz))) { topSolid = y; break; }
+            }
+            if (topSolid < 0 || topSolid + 1 >= 256) continue;
+            const int y = topSolid + 1;
+            // Java: skip when the placement cell is a solid non-air block.
+            if (!isAir(cellAt(lx, y, lz)) && isSolid(cellAt(lx, y, lz)))
+                continue;
+            snap.blocks[(static_cast<std::size_t>(y) * 16 + lz) * 16 + lx] = chestId;
+            for (int d = 0; d < 4; ++d) {
+                const int tx = lx + kDX[d], tz = lz + kDZ[d];
+                if (tx < 0 || tx >= 16 || tz < 0 || tz >= 16) continue;
+                if (isAir(cellAt(tx, y, tz)) && isSolid(cellAt(tx, y - 1, tz)))
+                    snap.blocks[(static_cast<std::size_t>(y) * 16 + tz) * 16 + tx] = torchId;
+            }
+            const int wx = chunkX * 16 + lx;
+            const int wz = chunkZ * 16 + lz;
+            world::ChestLoot::record(static_cast<int>(dimension), wx, y, wz,
+                                     "chests/spawn_bonus_chest");
+            placed = true;
+        }
+    }
+    if (!placed) return;
+    snap.loadedChunks[0] = 1;
+    if (!saveHandler.saveChunks(snap, 0, dimension)) {
+        ::util::Logger::warn("World", "Failed to save bonus chest chunk");
+    }
+}
+
 }
 
 MinecraftClient::MinecraftClient(MainArguments arguments) 
@@ -267,6 +359,29 @@ void MinecraftClient::run() {
 	Render::Renderer renderer;
 
 	initialize();
+
+	remoteQuitHook_ = [&window] { window.requestClose(); };
+
+	// --remote-control: open the localhost script/agent channel before any
+	// world loads so controllers can connect at any point (title screen,
+	// singleplayer, multiplayer). Commands only take effect inside
+	// InGameScreen::tick.
+	if (arguments_.remoteControl) {
+		remoteControl_ = std::make_unique<client::remote::RemoteControlServer>();
+		if (remoteControl_->start(arguments_.remoteControlPort)) {
+			client::remote::installServer(remoteControl_.get());
+			::util::Logger::info("RemoteControl",
+				"script control listening on 127.0.0.1:" +
+				std::to_string(remoteControl_->port()));
+		} else {
+			::util::Logger::warn("RemoteControl",
+				"failed to bind 127.0.0.1:" +
+				std::to_string(arguments_.remoteControlPort) +
+				" — continuing without remote control");
+			remoteControl_.reset();
+		}
+	}
+
 	const auto jsDir = util::javastoneDir(arguments_.gameDirectory);
 	std::filesystem::path assetRoot;
 	if (arguments_.assetsDirectory) assetRoot = *arguments_.assetsDirectory;
@@ -526,6 +641,9 @@ void MinecraftClient::initialize() {
 
 void MinecraftClient::tick() {
 	if (currentScreen_) currentScreen_->tick();
+	// When no world is loaded, service() never runs — pump the remote queue
+	// here so ping/help/quit still answer and stale inputs get released.
+	if (remoteControl_) remoteControl_->serviceMenu(remoteQuitHook_);
 	// Non-pausing screens (inventory) keep the world simulating behind them.
 	if (const auto inGame = activeInGameScreen_.lock()) {
 		if (currentScreen_.get() != inGame.get() &&
@@ -592,6 +710,11 @@ void MinecraftClient::render() {
 }
 
 void MinecraftClient::shutdown() {
+    if (remoteControl_) {
+        client::remote::uninstallServer();
+        remoteControl_->stop();
+        remoteControl_.reset();
+    }
     // Save game options before exit
     try {
         gameOptions_.save();
@@ -684,44 +807,50 @@ void MinecraftClient::showTitleScreen(Render::Window& window) {
 					// Open screen handler - open a new screen
 					openScreen(screen);
 				},
-				[this, &window](const std::string& worldName, const std::string& seed, const std::string& gameMode, bool cheatsEnabled) {
+				[this, &window](const world::WorldCreationOptions& creation) {
 					// New world creation: deferred for the same reason as above.
-					::util::Logger::info("World", "Creating world: " + worldName + " (seed: " + seed + ", mode: " + gameMode + ")");
-					// Match Java CreateWorldScreen.createLevel() seed logic exactly:
+					::util::Logger::info("World", "Creating world: " + creation.levelName
+						+ " (seed: \"" + creation.seedText + "\", mode: " + creation.gameMode + ")");
+					// Java CreateWorldScreen.createLevel() seed logic:
 					//   blank      → new Random().nextLong() (truly random)
-					//   valid long → parsed directly
-					//   other text → string.hashCode() equivalent (djb2-style Java hash)
+					//   valid long → parsed directly ("0" is a real seed)
+					//   other text → String.hashCode() equivalent on parse failure
 					std::int64_t seedVal;
-					if (seed.empty()) {
+					if (creation.seedText.empty()) {
 						Random rng;
 						seedVal = rng.nextLong();
 					} else {
+						// Java MoreOptionsDialog.getGeneratorOptions: a parsed
+						// long is used only when non-zero; "0" and unparseable
+						// text both fall back to String.hashCode().
+						bool parsedSeed = false;
 						try {
 							std::size_t parsedLength = 0;
-							seedVal = std::stoll(seed, &parsedLength);
-							if (parsedLength != seed.size()) throw std::invalid_argument("trailing seed characters");
-							if (seedVal == 0) {
-								Random rng;
-								seedVal = rng.nextLong();
-							}
+							seedVal = std::stoll(creation.seedText, &parsedLength);
+							parsedSeed = parsedLength == creation.seedText.size() && seedVal != 0;
 						} catch (...) {
-							// Non-numeric: use Java String.hashCode() equivalent
-							// Java: s[0]*31^(n-1) + s[1]*31^(n-2) + ... (signed 32-bit overflow)
+							parsedSeed = false;
+						}
+						if (!parsedSeed) {
+							// Non-numeric/overflow/"0": Java String.hashCode() —
+							// s[0]*31^(n-1) + ... (signed 32-bit overflow).
 							std::int32_t hash = 0;
-							for (unsigned char c : seed) {
+							for (unsigned char c : creation.seedText) {
 								hash = hash * 31 + static_cast<std::int32_t>(c);
 							}
 							seedVal = static_cast<std::int64_t>(hash);
 						}
 					}
-					scheduleScreen([this, &window, seedVal, worldName, gameMode]() {
+					world::WorldCreationOptions options = creation;
+					scheduleScreen([this, &window, seedVal, options]() mutable {
 						// Same async world-entry flow as loading an existing
 						// world: prep on a worker, progress on the screen.
 						auto tracker = std::make_shared<world::WorldGenProgressTracker>();
 						std::shared_future<PreparedWorldJoin> future =
-							std::async(std::launch::async, [this, &window, seedVal, worldName, gameMode, tracker]() {
+							std::async(std::launch::async, [this, &window, seedVal, options, tracker]() mutable {
 								return prepareWorldJoin(seedVal, 0.0, 80.0, 0.0,
-								                        worldName, gameMode, "", tracker.get());
+								                        options.levelName, options.gameMode, "", tracker.get(),
+								                        &options);
 							}).share();
 						auto loadingScreen = std::make_shared<Gui::LevelLoadingScreen>(
 							[this, &window, future]() {
@@ -733,8 +862,8 @@ void MinecraftClient::showTitleScreen(Render::Window& window) {
 								showPreparedWorldScreen(window, std::move(prepared));
 							},
 							Gui::LevelLoadingScreen::Reason::NEW_WORLD,
-							worldName,
-							gameMode,
+							options.levelName,
+							options.gameMode,
 							seedVal,
 							tracker,
 							[future]() {
@@ -810,7 +939,8 @@ PreparedWorldJoin MinecraftClient::prepareWorldJoin(
         std::int64_t worldSeed, double spawnX, double spawnY, double spawnZ,
         const std::string& worldName, const std::string& gameMode,
         const std::string& saveId,
-        world::WorldGenProgressTracker* progress) {
+        world::WorldGenProgressTracker* progress,
+        const world::WorldCreationOptions* creation) {
     PreparedWorldJoin prepared;
     // Java startIntegratedServer: the world directory comes from the level
     // id (folder name), the display name from LevelInfo.
@@ -819,6 +949,9 @@ PreparedWorldJoin MinecraftClient::prepareWorldJoin(
     std::string selectedGameMode = gameMode;
     prepared.worldDir = util::javastoneDir(arguments_.gameDirectory) / "saves" / saveName;
 	auto saveHandler = std::make_shared<world::WorldSaveHandler>(prepared.worldDir.string(), nullptr, nullptr);
+	// Java LevelStorageAccess creation checks the session lock before the
+	// world is touched (SessionLock.isLocked -> AlreadyLockedException).
+	saveHandler->checkSessionLock();
 	world::SavedWorldMetadata savedWorld;
 	const bool hasWorldMetadata = saveHandler->loadWorldMetadata(savedWorld);
 	if (hasWorldMetadata) {
@@ -828,6 +961,24 @@ PreparedWorldJoin MinecraftClient::prepareWorldJoin(
 		spawnX = savedWorld.spawnX;
 		spawnY = savedWorld.spawnY;
 		spawnZ = savedWorld.spawnZ;
+	}
+	// Java CreateWorldScreen.createLevel -> LevelInfo + GeneratorOptions:
+	// creation options become the pending level.dat metadata so worldgen,
+	// the first save and later autosaves all see the same properties.
+	world::SavedWorldMetadata creationMeta;
+	if (creation && !hasWorldMetadata) {
+		creationMeta.levelName = creation->levelName;
+		creationMeta.gameMode = creation->gameMode;
+		creationMeta.difficulty = creation->difficulty;
+		creationMeta.hardcore = creation->hardcore;
+		creationMeta.allowCommands = creation->allowCommands;
+		creationMeta.structures = creation->structures;
+		creationMeta.bonusChest = creation->bonusChest;
+		creationMeta.generatorType = creation->generatorType;
+		creationMeta.flatOptions = creation->flat;
+		creationMeta.buffetOptions = creation->buffet;
+		creationMeta.serverBrands = {"vanilla"};
+		saveHandler->setPendingWorldGen(creationMeta);
 	}
 	// Generator settings stored in level.dat (or pending creation values)
 	// drive chunk generation for this world — Java LevelProperties.
@@ -952,11 +1103,39 @@ PreparedWorldJoin MinecraftClient::prepareWorldJoin(
 				std::chrono::steady_clock::now() - spawnPrepStart).count()) + " ms");
 	}
 
+	// Java MinecraftServer.setupSpawn: a new world created with the bonus
+	// chest option gets one loot chest next to the spawn point (overworld
+	// only; unavailable in hardcore, which the screen already enforces).
+	if (creation && creation->bonusChest && !hasWorldMetadata &&
+		playerDimension == world::Dimension::Overworld) {
+		placeSpawnBonusChest(*saveHandler,
+			static_cast<int>(std::floor(spawnX / 16.0)),
+			static_cast<int>(std::floor(spawnZ / 16.0)),
+			playerDimension);
+	}
+
 	if (hasWorldMetadata || !std::filesystem::exists(prepared.worldDir / "level.dat")) {
+		// Java CreateWorldScreen.createLevel(): a debug world is written
+		// with every game rule at its default except doDaylightCycle,
+		// which is forced off.
+		world::SavedWorldRuntimeState debugRuntime;
+		const world::SavedWorldRuntimeState* runtimeState = nullptr;
+		if (creation && creation->debugWorld && !hasWorldMetadata) {
+			for (const auto& [name, value, type] : ::server::command::GameRule::defaults())
+				debugRuntime.gameRules[name] = value;
+			debugRuntime.gameRules["doDaylightCycle"] = "false";
+			debugRuntime.initialized = true;
+			runtimeState = &debugRuntime;
+		}
 		saveHandler->saveWorld(worldSeed, selectedGameMode, levelName,
 						   static_cast<int>(std::floor(spawnX)),
 						   static_cast<int>(std::floor(spawnY)),
-						   static_cast<int>(std::floor(spawnZ)));
+						   static_cast<int>(std::floor(spawnZ)),
+						   {}, nullptr,
+						   // Java LevelInfo.difficulty for a new world;
+						   // -1 preserves level.dat for existing ones.
+						   hasWorldMetadata ? -1 : prepared.difficulty,
+						   runtimeState);
 	} else {
 		::util::Logger::warn("World", "World seed unavailable in legacy save metadata; preserving existing level.dat");
 	}
@@ -975,9 +1154,14 @@ PreparedWorldJoin MinecraftClient::prepareWorldJoin(
 	if (hasSavedPosition) prepared.savedPosition = std::make_shared<world::SavedPlayerPosition>(savedPosition);
 	prepared.playerDimension = playerDimension;
 	prepared.clientViewDistance = clientViewDistance;
-	prepared.difficulty = savedWorld.difficulty;
-	prepared.hardcore = hasWorldMetadata && savedWorld.hardcore;
+	// Java LevelInfo: creation options supply difficulty/hardcore for a new
+	// world; existing worlds keep what level.dat stores.
+	prepared.difficulty = hasWorldMetadata ? savedWorld.difficulty
+		: (creation ? creation->difficulty : savedWorld.difficulty);
+	prepared.hardcore = hasWorldMetadata ? savedWorld.hardcore
+		: (creation ? creation->hardcore : false);
 	prepared.hasWorldMetadata = hasWorldMetadata;
+	prepared.savedMeta = hasWorldMetadata ? savedWorld : creationMeta;
 	return prepared;
 }
 
@@ -999,7 +1183,8 @@ void MinecraftClient::showPreparedWorldScreen(Render::Window& window, PreparedWo
 		static_cast<int>(std::floor(prepared.worldSpawnZ)),
 		prepared.playerX, prepared.playerY, prepared.playerZ, prepared.playerYaw, prepared.playerPitch,
 		prepared.savedPosition.get(),
-		prepared.playerDimension, prepared.difficulty);
+		prepared.playerDimension, prepared.difficulty,
+		&prepared.savedMeta);
 
     // 4. Open the in-game screen
     auto inGameScreen = std::make_shared<Gui::InGameScreen>(

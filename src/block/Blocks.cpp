@@ -467,6 +467,46 @@ std::string Blocks::stateKeyOf(BlockId id) {
     return it == g_stateKeys.end() ? std::string{} : it->second;
 }
 
+std::vector<std::uint16_t> Blocks::allStateIds() {
+    std::vector<std::uint16_t> out;
+    std::unordered_set<std::uint16_t> seen;
+    std::unordered_set<std::string> seenNames;
+    // Java iterates Registry.BLOCK in registration order; our registry is
+    // sorted by resource name, which is a stable equivalent ordering.
+    for (const auto& entry : registry().entries()) {
+        const std::string& name = entry.value.name;
+        if (!seenNames.insert(name).second) continue; // variant dupes
+        const block::BlockClass* cls = block::blockClassFor(name);
+        const auto& props = cls->properties();
+        if (props.empty()) {
+            const std::uint16_t id =
+                static_cast<std::uint16_t>(stateId(name, {}));
+            if (id != 0 && seen.insert(id).second) out.push_back(id);
+            continue;
+        }
+        // Cartesian product over every declared property domain — Java's
+        // StateManager holds exactly these combinations.
+        std::vector<block::Properties> combos(1);
+        for (const auto& [pname, values] : props) {
+            std::vector<block::Properties> next;
+            next.reserve(combos.size() * values.size());
+            for (const auto& combo : combos)
+                for (const auto& v : values) {
+                    block::Properties p = combo;
+                    p.emplace(pname, v);
+                    next.push_back(std::move(p));
+                }
+            combos = std::move(next);
+        }
+        for (const auto& combo : combos) {
+            const std::uint16_t id =
+                static_cast<std::uint16_t>(stateId(name, combo));
+            if (id != 0 && seen.insert(id).second) out.push_back(id);
+        }
+    }
+    return out;
+}
+
 bool Blocks::isDoorOpen(std::uint16_t id) {
     const auto& def = fromRawId(id);
     if (def.name.size() < 5 ||

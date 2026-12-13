@@ -550,7 +550,7 @@ void PassiveAnimalRenderer::render(const std::array<float, 16>& viewProjection,
         } else if (!animal->isDead() &&
                    type->identifier == "minecraft:mooshroom") {
             heldWeapons.push_back({animal.get(),
-                "minecraft:textures/item/golden_sword.png"});
+                "minecraft/textures/item/golden_sword.png"});
         }
     }
     for (const auto& animal : animals) {
@@ -1417,7 +1417,11 @@ void PassiveAnimalRenderer::renderHeldWeapons(
     for (const auto& [texture, vertices] : byTexture) {
         if (vertices.empty()) continue;
         if (!textures_->getTexture(texture)) {
-            textures_->loadTexture(texture);
+            try {
+                textures_->loadTexture(texture);
+            } catch (...) {
+                continue; // missing sprite — skip the quad, never crash
+            }
             if (!textures_->getTexture(texture)) continue;
         }
         glBindBuffer(GL_ARRAY_BUFFER, dragonVertexBuffer_);

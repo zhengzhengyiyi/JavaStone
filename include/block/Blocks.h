@@ -266,6 +266,12 @@ public:
     // Canonical state key ("k=v;k=v") for a state-variant id, "" for
     // base blocks / unknown ids.
     static std::string stateKeyOf(BlockId id);
+    // Java DebugChunkGenerator.BLOCK_STATES: every block state id,
+    // flattened in registry order. Stateful blocks contribute their full
+    // property-domain cartesian product (materialized via stateId());
+    // stateless blocks contribute their base id. Ids are deduplicated
+    // and AIR is excluded. Bounded by the 12-bit id range.
+    static std::vector<std::uint16_t> allStateIds();
     // True for door state variants whose open property is true; open
     // doors have no collision shape (Java DoorBlock.getOutlineShape).
     static bool isDoorOpen(std::uint16_t id);

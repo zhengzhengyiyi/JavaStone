@@ -1,5 +1,6 @@
 #include "world/WorldGenSettings.h"
 
+#include <atomic>
 #include <cctype>
 #include <mutex>
 
@@ -8,16 +9,57 @@ namespace world {
 namespace {
 WorldGenSettings g_activeSettings;
 std::mutex g_activeSettingsMutex;
+// Mirrors g_activeSettings.type for lock-free hot-path checks.
+std::atomic<int> g_activeType{0};
 } // namespace
 
 void setActiveWorldGenSettings(const WorldGenSettings& settings) {
     std::lock_guard<std::mutex> lock(g_activeSettingsMutex);
     g_activeSettings = settings;
+    g_activeType.store(static_cast<int>(settings.type));
 }
 
 WorldGenSettings activeWorldGenSettings() {
     std::lock_guard<std::mutex> lock(g_activeSettingsMutex);
     return g_activeSettings;
+}
+
+std::string activeFlatWorldBiome() {
+    if (g_activeType.load() != static_cast<int>(WorldGeneratorType::Flat))
+        return {};
+    std::lock_guard<std::mutex> lock(g_activeSettingsMutex);
+    return g_activeSettings.type == WorldGeneratorType::Flat
+        ? g_activeSettings.flat.biome : std::string();
+}
+
+bool activeIsFlatWorld() {
+    return g_activeType.load() == static_cast<int>(WorldGeneratorType::Flat);
+}
+
+bool activeIsDebugWorld() {
+    return g_activeType.load() ==
+        static_cast<int>(WorldGeneratorType::DebugAllBlockStates);
+}
+
+std::string activeForcedWorldBiome() {
+    const int type = g_activeType.load();
+    if (type != static_cast<int>(WorldGeneratorType::Flat) &&
+        !isBuffetGeneratorType(static_cast<WorldGeneratorType>(type)))
+        return {};
+    std::lock_guard<std::mutex> lock(g_activeSettingsMutex);
+    if (g_activeSettings.type == WorldGeneratorType::Flat)
+        return g_activeSettings.flat.biome;
+    if (isBuffetGeneratorType(g_activeSettings.type) &&
+        !g_activeSettings.buffet.biomes.empty())
+        return g_activeSettings.buffet.biomes.front();
+    return {};
+}
+
+bool isBuffetGeneratorType(WorldGeneratorType type) {
+    return type == WorldGeneratorType::Buffet ||
+           type == WorldGeneratorType::SingleBiomeSurface ||
+           type == WorldGeneratorType::SingleBiomeCaves ||
+           type == WorldGeneratorType::SingleBiomeFloatingIslands;
 }
 
 namespace {
@@ -31,6 +73,11 @@ constexpr GeneratorTypeInfo kTypes[] = {
     {WorldGeneratorType::Buffet,             "buffet",             "buffet",             0, true,  false, false, true},
     {WorldGeneratorType::DebugAllBlockStates,"debug_all_block_states","debug_all_block_states",0,true,false,false,false},
     {WorldGeneratorType::Default11,          "default_1_1",        "default_1_1",        0, false, false, false, false},
+    // Java 1.16.1 GeneratorType entries (VALUES order continues after
+    // debug_all_block_states is skipped unless shift is held).
+    {WorldGeneratorType::SingleBiomeSurface, "single_biome_surface","single_biome_surface",0,true,false,false,true},
+    {WorldGeneratorType::SingleBiomeCaves,   "single_biome_caves", "single_biome_caves",  0,true,false,false,true},
+    {WorldGeneratorType::SingleBiomeFloatingIslands,"single_biome_floating_islands","single_biome_floating_islands",0,true,false,false,true},
 };
 
 } // namespace

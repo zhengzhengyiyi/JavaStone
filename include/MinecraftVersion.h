@@ -1,16 +1,17 @@
-#include <iostream>
+#include <string>
 
-using namespace std;
-
-namespace Verison {
+namespace Version {
     class MinecraftVersion {
         public:
-            MinecraftVersion static create();
+            static MinecraftVersion create();
 
             MinecraftVersion();
             ~MinecraftVersion();
 
-            string id();
-            string getName();
+            std::string id() const;
+            std::string getName() const;
+
+        private:
+            std::string id_;
     };
 }

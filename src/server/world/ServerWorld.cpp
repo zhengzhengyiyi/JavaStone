@@ -2,6 +2,7 @@
 #include "block/BlockClass.h"
 #include "block/Blocks.h"
 #include "world/ChunkSerializer.h"
+#include "world/WorldGenSettings.h"
 
 #include <algorithm>
 #include <cmath>
@@ -101,6 +102,10 @@ std::vector<ServerWorld::BlockChange> ServerWorld::drainBlockChanges() {
 }
 
 bool ServerWorld::setBlock(int x, int y, int z, std::uint16_t blockId) {
+    // Java World.setBlockState: in a debug world every server-side block
+    // write is rejected — the grid is recomputed on read, so broken
+    // blocks "instantly" reappear no matter what tried to change them.
+    if (::world::activeIsDebugWorld()) return false;
     const bool changed = chunkManager_->setBlockRaw(x, y, z, blockId);
     if (changed) {
         {
@@ -210,6 +215,9 @@ bool ServerWorld::portalPlaneIntact(int px, int py, int pz, char axis) {
 }
 
 void ServerWorld::clearPortalPlane(const PortalPlaneBounds& bounds, char axis) {
+    // Java routes this through World.setBlockState too — rejected in
+    // debug worlds along with every other server-side write.
+    if (::world::activeIsDebugWorld()) return;
     for (int w = bounds.wMin; w <= bounds.wMax; ++w) {
         for (int y = bounds.yMin; y <= bounds.yMax; ++y) {
             int x, yy, z;

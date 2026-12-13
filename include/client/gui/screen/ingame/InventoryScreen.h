@@ -38,11 +38,16 @@ protected:
                       const inventory::ItemStack& stack) override;
     void quickMoveSlot(int slotIndex) override;
     bool mouseClicked(double mouseX, double mouseY, int button) override;
+    bool keyPressed(int key) override;
 
 private:
     // Private-protocol crafting: consumes the 2x2 grid locally and puts the
     // result on the cursor (grid slots sync via onSlotChanged_).
     void craft();
+    // Number-key on the result slot crafts into that hotbar slot
+    // (Java ResultSlot.onSwapCraft) — the generic SWAP path would copy
+    // the result without consuming the grid.
+    void craftToSlot(int slotIndex);
 
     CraftState* craftState_ = nullptr;
     CraftDoneCallback onCraftDone_;

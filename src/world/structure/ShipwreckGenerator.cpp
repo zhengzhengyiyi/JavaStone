@@ -56,7 +56,7 @@ bool isBeachedBiome(const std::string& name) {
 void ShipwreckGenerator::generate(StructureContext& context) {
     TemplateFeature::forEachStart(
         context,
-        /*spacing*/ 16, /*separation*/ 8, /*seedModifier*/ 165745295,
+        /*spacing*/ 24, /*separation*/ 4, /*seedModifier*/ 165745295,
         /*scanChunks*/ 3,
         [&](int wx, int wz) {
             return isShipwreckBiome(context.biomeAt(wx, wz).name);

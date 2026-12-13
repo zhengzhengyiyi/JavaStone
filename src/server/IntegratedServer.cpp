@@ -51,6 +51,7 @@
 #include "world/structure/StructureBootstrap.h"
 #include "world/structure/StructureManager.h"
 #include "world/gen/BiomeRegistry.h"
+#include "world/WorldGenSettings.h"
 #include "world/structure/VillageGenerator.h"
 #include "server/command/GameRule.h"
 #include "block/Blocks.h"
@@ -115,6 +116,11 @@ IntegratedServer::~IntegratedServer() {
         animalJoinMs;
     ::util::Logger::info("Server", "teardown: saving world data");
     saveBasicData();
+    // Java SessionLock.close(): release the world lock after the final save.
+    {
+        std::lock_guard<std::mutex> lock(autosaveMutex_);
+        if (saveHandler_) saveHandler_->releaseSessionLock();
+    }
     const auto saveMs = std::chrono::duration_cast<
         std::chrono::milliseconds>(
             std::chrono::steady_clock::now() - teardownStart).count() -
@@ -222,7 +228,11 @@ void IntegratedServer::configureChunkManager(world::ServerWorld* world,
         // Natural spawning is per-dimension like Java's biome spawn
         // entries: passive animals in the Overworld, monsters in the Nether.
         std::vector<entity::PassiveAnimalSpawn> mobSpawns;
-        if (::server::command::GameRule::getBool("doMobSpawning", true)) {
+        // Java ServerChunkManager.tickChunks: natural spawning is skipped
+        // entirely in debug worlds (isDebugWorld guard around the whole
+        // spawn-count block).
+        if (::server::command::GameRule::getBool("doMobSpawning", true) &&
+            !::world::activeIsDebugWorld()) {
             if (dimension == ::world::Dimension::Overworld) {
                 mobSpawns = entity::generatePassiveAnimalSpawns(
                     worldSeed_, chunkX, chunkZ, chunkBlocks, &chunkBiomes);
@@ -611,7 +621,8 @@ void IntegratedServer::attachHandler(std::shared_ptr<::server::network::ServerPl
 void IntegratedServer::configureAutosave(std::shared_ptr<::world::WorldSaveHandler> saveHandler,
                                           std::string playerUuid, std::string gameMode,
                                           std::string levelName, int spawnX, int spawnY, int spawnZ,
-                                          int difficulty) {
+                                          int difficulty,
+                                          const ::world::SavedWorldMetadata* worldMeta) {
     difficulty_.store(std::clamp(difficulty, 0, 3));
     {
         std::lock_guard<std::mutex> lock(autosaveMutex_);
@@ -626,6 +637,25 @@ void IntegratedServer::configureAutosave(std::shared_ptr<::world::WorldSaveHandl
         saveSpawnZ_ = spawnZ;
         if (autosaveRunning_ || !saveHandler_) return;
         autosaveRunning_ = true;
+    }
+    // Java LevelStorageAccess creation: take the session lock for the
+    // world directory (released in the destructor).
+    if (saveHandler_) saveHandler_->writeSessionLock();
+    // Java LevelProperties: restore the mutable world state level.dat
+    // carries — world age/day time, weather and the gamerule set. Rules are
+    // per-world in Java; reset first so values never leak between worlds.
+    if (worldMeta) {
+        worldAgeTicks_.store(worldMeta->worldAge);
+        overworldTimeOfDay_.store(worldMeta->dayTime);
+        weatherRaining_ = worldMeta->raining;
+        weatherThundering_ = worldMeta->thundering;
+        weatherClearTick_ = worldMeta->clearWeatherTime > 0
+            ? worldMeta->worldAge + worldMeta->clearWeatherTime
+            : -1;
+        difficultyLocked_.store(worldMeta->difficultyLocked);
+        ::server::command::GameRule::loadAll(worldMeta->gameRules);
+    } else {
+        ::server::command::GameRule::resetToDefaults();
     }
     {
         std::lock_guard<std::mutex> lock(playerStateMutex_);

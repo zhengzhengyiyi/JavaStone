@@ -7,11 +7,14 @@
 #include "world/gen/feature/FeatureWorld.h"
 #include "world/gen/feature/VanillaFeatures.h"
 #include "world/Heightmap.h"
+#include "world/WorldGenSettings.h"
 #include "world/gen/BiomeRegistry.h"
 #include "world/gen/NetherBiomeRegistry.h"
 #include "world/structure/StructureManager.h"
 #include "world/structure/NetherFortressGenerator.h"
 #include "world/structure/BastionRemnantGenerator.h"
+#include "world/structure/NetherFossilGenerator.h"
+#include "world/structure/RuinedPortalGenerator.h"
 #include "world/structure/TemplateFeature.h"
 #include "world/structure/StructureTemplate.h"
 #include "world/ChestLoot.h"
@@ -125,6 +128,279 @@ struct TerrainSamplers {
     }
 };
 
+const gen::BiomeDefinition& biomeAtNoiseGen(std::int64_t seed, int x, int z);
+
+// ============================================================
+// Java 1.16 SurfaceChunkGenerator + ChunkGeneratorType.Preset
+// noise configs (ChunkGeneratorType.Preset.createCavesType /
+// createIslandsType / createOverworldType). The single-biome
+// buffet generators run this NoiseConfig-driven pipeline; only
+// the parameters differ. Values are exact ports of the Java
+// preset tables.
+// ============================================================
+struct SurfacePreset {
+    int height;                 // NoiseConfig.height (gen ceiling)
+    int sizeH, sizeV;           // NoiseConfig sizes → res = size*4
+    double xzScale, yScale;     // NoiseSamplingConfig scales
+    double xzFactor, yFactor;   // NoiseSamplingConfig factors
+    int topTarget, topSize; double topOffset;    // SlideConfig(target,size,offset)
+    int botTarget, botSize; double botOffset;
+    double densityFactor, densityOffset;
+    bool simplexSurface, randomDensityOffset;
+    int bedrockCeilingY, bedrockFloorY;
+    int seaLevel;
+};
+
+// Preset.OVERWORLD (used by single_biome_surface)
+const SurfacePreset kPresetSurface = {
+    256, 1, 2,
+    0.9999999814507745, 0.9999999814507745, 80.0, 160.0,
+    -10, 3, 0.0,  -30, 0, 0.0,
+    1.0, -0.46875,
+    true, true,
+    -10, 0, 63
+};
+// Preset.CAVES (single_biome_caves)
+const SurfacePreset kPresetCaves = {
+    128, 1, 2,
+    1.0, 3.0, 80.0, 60.0,
+    120, 3, 0.0,  320, 4, -1.0,
+    0.0, 0.019921875,
+    false, false,
+    0, 0, 32
+};
+// Preset.FLOATING_ISLANDS (single_biome_floating_islands)
+const SurfacePreset kPresetIslands = {
+    128, 2, 1,
+    2.0, 1.0, 80.0, 160.0,
+    -3000, 64, -46.0,  -30, 7, 1.0,
+    0.0, 0.0,
+    true, false,
+    -10, -10, 0
+};
+
+const SurfacePreset* surfacePresetForType(WorldGeneratorType type) {
+    switch (type) {
+        case WorldGeneratorType::SingleBiomeSurface:        return &kPresetSurface;
+        case WorldGeneratorType::SingleBiomeCaves:           return &kPresetCaves;
+        case WorldGeneratorType::SingleBiomeFloatingIslands: return &kPresetIslands;
+        default: return nullptr;
+    }
+}
+
+struct ResolvedSurfacePreset {
+    const SurfacePreset* p;
+    int horizRes, vertRes;      // horizontalNoiseResolution / verticalNoiseResolution
+    int noiseSizeX, noiseSizeY, noiseSizeZ;
+};
+
+ResolvedSurfacePreset resolveSurfacePreset(const SurfacePreset& p) {
+    const int hr = p.sizeH * 4, vr = p.sizeV * 4;
+    return {&p, hr, vr, 16 / hr, p.height / vr, 16 / hr};
+}
+
+// SurfaceChunkGenerator noise fields, seeded exactly like the Java
+// constructor: ChunkRandom(seed) → lower(16) → upper(16) →
+// interpolation(8) → surfaceDepthNoise(simplex or perlin, 4) →
+// consume(2620) → field_24776(16, random-density-offset sampler).
+struct SurfaceNoiseSamplers {
+    Random rng;
+    OPN lower, upper, interp;
+    std::unique_ptr<util::noise::OctaveSimplexNoiseSampler> surfDepthX;
+    std::unique_ptr<OPN> surfDepthP;
+    std::unique_ptr<OPN> densityField;
+
+    explicit SurfaceNoiseSamplers(std::int64_t seed, bool simplexSurface)
+        : rng(seed), lower(rng, 16), upper(rng, 16), interp(rng, 8) {
+        if (simplexSurface)
+            surfDepthX = std::make_unique<util::noise::OctaveSimplexNoiseSampler>(rng, 4);
+        else
+            surfDepthP = std::make_unique<OPN>(rng, 4);
+        for (int i = 0; i < 2620; ++i) rng.next(1);   // random.consume(2620)
+        densityField = std::make_unique<OPN>(rng, 16);
+    }
+
+    // Java NoiseSampler.sample(x, y, z, w) 4-arg used by buildSurface.
+    double surfDepth(double x, double y, double z, double w) const {
+        if (surfDepthX) return surfDepthX->sample(x, y, z, w);
+        return surfDepthP->sample(x, y, z, 0.0, w, false);
+    }
+};
+
+// SurfaceChunkGenerator.sampleNoise — 16-octave lerp of the three
+// interpolated noise fields with preset sampling scales.
+static double presetSampleNoise(OPN& lower, OPN& upper, OPN& interp,
+                                int x, int y, int z,
+                                double hScale, double vScale,
+                                double hStretch, double vStretch) {
+    double d = 0.0, e = 0.0, f = 0.0, g = 1.0;
+    for (int i = 0; i < 16; ++i) {
+        const double h = OPN::maintainPrecision(x * hScale * g);
+        const double j = OPN::maintainPrecision(y * vScale * g);
+        const double k = OPN::maintainPrecision(z * hScale * g);
+        const double l = vScale * g;
+        if (auto* o = lower.getOctave(i))   d += o->sample(h, j, k, l, y * l) / g;
+        if (auto* o = upper.getOctave(i))   e += o->sample(h, j, k, l, y * l) / g;
+        if (i < 8) {
+            if (auto* o = interp.getOctave(i)) f += o->sample(
+                OPN::maintainPrecision(x * hStretch * g),
+                OPN::maintainPrecision(y * vStretch * g),
+                OPN::maintainPrecision(z * hStretch * g),
+                vStretch * g, y * vStretch * g) / g;
+        }
+        g /= 2.0;
+    }
+    return clampedLerp(d / 512.0, e / 512.0, (f / 10.0 + 1.0) / 2.0);
+}
+
+// SurfaceChunkGenerator.method_28553 — random density offset used by
+// presets with randomDensityOffset (the single-biome surface preset).
+static double presetDensityOffset(OPN& density, int x, int z) {
+    const double d = density.sample(x * 200.0, 10.0, z * 200.0, 1.0, 0.0, true);
+    const double e = d < 0.0 ? -d * 0.3 : d;
+    const double f = e * 24.575625 - 2.0;
+    if (f < 0.0) return f * 0.009486607142857142;
+    return std::min(f, 1.0) * 0.006640625;
+}
+
+// SurfaceChunkGenerator.sampleNoiseColumn — fills buf[0..noiseSizeY]
+// with pre-interpolation density values for one noise column.
+static void presetSampleNoiseColumn(double* buf, int x, int z,
+                                    const ResolvedSurfacePreset& R,
+                                    SurfaceNoiseSamplers& ts,
+                                    std::int64_t seed) {
+    const SurfacePreset& P = *R.p;
+    // Biome depth/scale weights (sampleNoiseColumn's 5x5 gather).
+    float f = 0.0f, g = 0.0f, h = 0.0f;
+    const float centerDepth = biomeAtNoiseGen(seed, x, z).baseHeight;
+    for (int l = -2; l <= 2; ++l) {
+        for (int m = -2; m <= 2; ++m) {
+            const gen::BiomeDefinition& b = biomeAtNoiseGen(seed, x + l, z + m);
+            const float n = b.baseHeight;      // Biome.getDepth()
+            const float o = b.heightVariation; // Biome.getScale()
+            const float p = n, q = o;          // amplified=false for our presets
+            const float r = n > centerDepth ? 0.5f : 1.0f;
+            const float s = r * BIOME_WEIGHTS[(l + 2) + (m + 2) * 5] / (p + 2.0f);
+            f += q * s;
+            g += p * s;
+            h += s;
+        }
+    }
+    const float t = g / h;
+    const float u = f / h;
+    const double d = static_cast<double>(t * 0.5f - 0.125f) * 0.265625;
+    const double e = 96.0 / (static_cast<double>(u) * 0.9 + 0.1);
+
+    const double ah = P.randomDensityOffset ? presetDensityOffset(*ts.densityField, x, z) : 0.0;
+    const double yScale  = 684.412 * P.xzScale;
+    const double vScale  = 684.412 * P.yScale;
+    const double hStretch = yScale / P.xzFactor;
+    const double vStretch = vScale / P.yFactor;
+
+    for (int ak = 0; ak <= R.noiseSizeY; ++ak) {
+        double al = presetSampleNoise(ts.lower, ts.upper, ts.interp,
+                                      x, ak, z, yScale, vScale, hStretch, vStretch);
+        const double am = 1.0 - static_cast<double>(ak) * 2.0 / R.noiseSizeY + ah;
+        const double an = am * P.densityFactor + P.densityOffset;
+        const double ao = (an + d) * e;
+        al = ao > 0.0 ? al + ao * 4.0 : al + ao;
+        if (P.topSize > 0) {
+            const double ap = (static_cast<double>(R.noiseSizeY - ak) - P.topOffset) / P.topSize;
+            al = clampedLerp(static_cast<double>(P.topTarget), al, ap);
+        }
+        if (P.botSize > 0) {
+            const double ap = (static_cast<double>(ak) - P.botOffset) / P.botSize;
+            al = clampedLerp(static_cast<double>(P.botTarget), al, ap);
+        }
+        buf[ak] = al;
+    }
+}
+
+// Density → block state (SurfaceChunkGenerator.getBlockState):
+// density > 0 → defaultBlock (stone); y < seaLevel → defaultFluid
+// (water); else air. Returns 0 for air.
+inline std::uint16_t presetBlockForDensity(double density, int worldY,
+                                           const SurfacePreset& P) {
+    if (density > 0.0)
+        return static_cast<std::uint16_t>(block::BlockId::STONE);
+    if (worldY < P.seaLevel)
+        return static_cast<std::uint16_t>(block::BlockId::WATER);
+    return 0;
+}
+
+// Trilinear-smoothed density at a noise cell corner set — the same
+// clamp+smooth SurfaceChunkGenerator.populateNoise applies per block.
+// c?? point at the column's cellY / cellY+1 samples.
+inline double presetDensityAt(const double* c00, const double* c10,
+                              const double* c01, const double* c11,
+                              double tx, double ty, double tz, int cellY) {
+    const double d000 = c00[cellY],     d100 = c10[cellY];
+    const double d010 = c01[cellY],     d110 = c11[cellY];
+    const double d001 = c00[cellY + 1], d101 = c10[cellY + 1];
+    const double d011 = c01[cellY + 1], d111 = c11[cellY + 1];
+    const double aq =
+        d000 * (1 - tx) * (1 - ty) * (1 - tz) + d100 *  tx  * (1 - ty) * (1 - tz) +
+        d010 * (1 - tx) * (1 - ty) *  tz   + d110 *  tx  * (1 - ty) *  tz   +
+        d001 * (1 - tx) *  ty  * (1 - tz) + d101 *  tx  *  ty  * (1 - tz) +
+        d011 * (1 - tx) *  ty  *  tz   + d111 *  tx  *  ty  *  tz;
+    double an = clamp(aq / 200.0, -1.0, 1.0);
+    return an / 2.0 - an * an * an / 24.0;
+}
+
+// Java SurfaceChunkGenerator.buildBedrock — randomized 5-layer windows
+// at the floor and ceiling Y from the preset's bedrock config. Runs
+// per 16x16 chunk like Java: ChunkRandom.setTerrainSeed(cx, cz) seeds
+// one Random consumed column-by-column in BlockPos.iterate order
+// (x fastest, z outermost).
+void presetBuildBedrock(std::vector<std::uint16_t>& blocks, int originX, int originZ,
+                        int W, int D, int minY, int H,
+                        const SurfacePreset& P) {
+    const int k = P.bedrockFloorY;
+    const int l = P.height - 1 - P.bedrockCeilingY;
+    const bool blCeil = l + 4 >= 0 && l < P.height;
+    const bool blFloor = k + 4 >= 0 && k < P.height;
+    if (!blCeil && !blFloor) return;
+    const std::uint16_t bedrock =
+        static_cast<std::uint16_t>(block::BlockId::BEDROCK);
+    auto floorDiv = [](int v) { return v >= 0 ? v / 16 : (v - 15) / 16; };
+    const int cx0 = floorDiv(originX), cx1 = floorDiv(originX + W - 1);
+    const int cz0 = floorDiv(originZ), cz1 = floorDiv(originZ + D - 1);
+    for (int cz = cz0; cz <= cz1; ++cz) {
+        for (int cx = cx0; cx <= cx1; ++cx) {
+            const std::int64_t chunkSeed = static_cast<std::int64_t>(
+                static_cast<std::uint64_t>(static_cast<std::uint64_t>(
+                    static_cast<std::uint32_t>(cx)) * 341873128712ULL) +
+                static_cast<std::uint64_t>(static_cast<std::uint32_t>(cz)) *
+                    132897987541ULL);
+            Random rng(chunkSeed);
+            for (int lz = 0; lz < 16; ++lz) {          // z outermost (Java iterate)
+                for (int lx = 0; lx < 16; ++lx) {      // x fastest
+                    const int wx = cx * 16 + lx, wz = cz * 16 + lz;
+                    const int vx = wx - originX, vz = wz - originZ;
+                    if (vx < 0 || vx >= W || vz < 0 || vz >= D) continue;
+                    auto set = [&](int wy) {
+                        if (wy < minY || wy >= minY + H) return;
+                        blocks[(static_cast<std::size_t>(wy - minY) * D + vz) * W + vx] =
+                            bedrock;
+                    };
+                    if (blCeil) {
+                        for (int n = 0; n < 5; ++n) {
+                            if (n > rng.nextInt(5)) continue;
+                            set(l - n);
+                        }
+                    }
+                    if (blFloor) {
+                        for (int n = 4; n >= 0; --n) {
+                            if (n > rng.nextInt(5)) continue;
+                            set(k + n);
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 // ============================================================
 // Biome lookup — Java 1.14.4 VanillaLayeredBiomeSource.
 // Two samplers like Java's BiomeLayerSampler[0]/[1]:
@@ -143,11 +419,138 @@ const gen::BiomeDefinition& biomeDefForId(int id) {
     return gen::BiomeRegistry::fromRawId(0);
 }
 
+// ---- Flat worlds (Java FlatChunkGenerator + FixedBiomeSource) ----
+// When the active generator type is Flat every column uses the configured
+// biome and the layer stack instead of noise terrain. The biome name is
+// resolved once per settings change; the definition reference is stable
+// (BiomeRegistry is a static table).
+const gen::BiomeDefinition* flatWorldBiome() {
+    // Flat worlds force the preset biome; the single-biome buffet
+    // generators force their fixed biome the same way (Java
+    // FixedBiomeSource). Debug worlds use FixedBiomeSource(PLAINS).
+    const std::string name = ::world::activeForcedWorldBiome();
+    if (name.empty()) {
+        if (!::world::activeIsDebugWorld()) return nullptr;
+        static const gen::BiomeDefinition* debugPlains = nullptr;
+        if (!debugPlains)
+            debugPlains = &gen::BiomeRegistry::fromName("minecraft:plains");
+        return debugPlains;
+    }
+    static std::mutex mu;
+    static std::string cachedName;
+    static const gen::BiomeDefinition* cached = nullptr;
+    {
+        std::lock_guard<std::mutex> lock(mu);
+        if (cached && cachedName == name) return cached;
+    }
+    const gen::BiomeDefinition& def = gen::BiomeRegistry::fromName(name);
+    {
+        std::lock_guard<std::mutex> lock(mu);
+        cachedName = name;
+        cached = &def;
+    }
+    return cached;
+}
+
+// Topmost non-air cell of the flat layer stack — the flat world's
+// heightmap answer (Java WORLD_SURFACE_WG / OCEAN_FLOOR_WG coincide on a
+// flat column). Returns -2 when the active generator isn't flat (cheap
+// atomic check first — this runs per structure anchor), -1 when every
+// layer is air (e.g. the "the_void" preset).
+int flatColumnTopY() {
+    if (!::world::activeIsFlatWorld()) return -2;
+    const world::WorldGenSettings settings = ::world::activeWorldGenSettings();
+    int y = 0;
+    int top = -1;
+    for (const world::FlatLayer& layer : settings.flat.layers) {
+        // Java FlatChunkGeneratorLayer stores a full blockstate string;
+        // "name[prop=..]" resolves to the base block's default state.
+        const std::size_t bracket = layer.block.find('[');
+        const std::string name = bracket == std::string::npos
+            ? layer.block : layer.block.substr(0, bracket);
+        const std::uint16_t id = block::Blocks::contains(name)
+            ? static_cast<std::uint16_t>(block::Blocks::stateId(name, {})) : 0;
+        for (int i = 0; i < layer.height && y + i < 256; ++i)
+            if (id != 0) top = y + i;
+        y += layer.height;
+    }
+    return top;
+}
+
+// Java FlatChunkGenerator.populateNoise: fill the volume bottom-up with
+// the configured layer stack; everything above the last layer stays air.
+// Bedrock only exists when a preset layer names it (unlike the noise
+// path, which forces y=0 bedrock in the surface pass).
+void fillFlatChunkLayers(std::vector<std::uint16_t>& blocks, int W, int D,
+                         int minY, int H,
+                         const std::vector<world::FlatLayer>& layers) {
+    int y = minY;
+    for (const world::FlatLayer& layer : layers) {
+        const std::size_t bracket = layer.block.find('[');
+        const std::string name = bracket == std::string::npos
+            ? layer.block : layer.block.substr(0, bracket);
+        const std::uint16_t id = block::Blocks::contains(name)
+            ? static_cast<std::uint16_t>(block::Blocks::stateId(name, {})) : 0;
+        for (int dy = 0; dy < layer.height && y + dy < minY + H; ++dy) {
+            if (y + dy < minY) continue;
+            const int by = y + dy;
+            for (int bz = 0; bz < D; ++bz)
+                for (int bx = 0; bx < W; ++bx)
+                    blocks[(static_cast<std::size_t>(by - minY) * D + bz) * W + bx] = id;
+        }
+        y += layer.height;
+    }
+}
+
+// ---- Debug world (Java DebugChunkGenerator) ----
+// Every column gets a barrier at y=60; columns with positive odd
+// world X/Z show one block state at y=70 from the debug grid
+// (x/2 * X_SIDE + z/2 into the all-states list). Everything else is
+// air — no noise, caves, surface, structures or decorations.
+void fillDebugChunkBlocks(std::vector<std::uint16_t>& blocks, int originX, int originZ,
+                          int W, int D, int minY, int H) {
+    // Snapshot the state list once — the registry gains runtime state
+    // variants during play, but Java's BLOCK_STATES is fixed at load.
+    // allStateIds() materializes every block's full property domain,
+    // the analogue of Java's StateManager.getStates() flattening.
+    static const std::vector<std::uint16_t> states = [] {
+        return block::Blocks::allStateIds();
+    }();
+    const int n = static_cast<int>(states.size());
+    const int xSide = static_cast<int>(std::ceil(std::sqrt(static_cast<double>(n))));
+    const int zSide = static_cast<int>(std::ceil(static_cast<double>(n) / xSide));
+    const std::uint16_t barrierId = [] {
+        if (block::Blocks::contains("minecraft:barrier"))
+            return static_cast<std::uint16_t>(
+                block::Blocks::fromName("minecraft:barrier").id);
+        return static_cast<std::uint16_t>(block::BlockId::BEDROCK);
+    }();
+    auto set = [&](int wx, int wy, int wz, std::uint16_t id) {
+        if (wy < minY || wy >= minY + H) return;
+        const int lx = wx - originX, lz = wz - originZ;
+        if (lx < 0 || lx >= W || lz < 0 || lz >= D) return;
+        blocks[(static_cast<std::size_t>(wy - minY) * D + lz) * W + lx] = id;
+    };
+    for (int lz = 0; lz < D; ++lz) {
+        for (int lx = 0; lx < W; ++lx) {
+            const int wx = originX + lx, wz = originZ + lz;
+            set(wx, 60, wz, barrierId);
+            if (wx <= 0 || wz <= 0 || wx % 2 == 0 || wz % 2 == 0) continue;
+            const int x = wx / 2, z = wz / 2;
+            if (x > xSide || z > zSide) continue;
+            const int i = std::abs(x * xSide + z);
+            if (i < n) set(wx, 70, wz, states[static_cast<std::size_t>(i)]);
+        }
+    }
+}
+
 const gen::BiomeDefinition& biomeAtNoiseGen(std::int64_t seed, int x, int z) {
+    if (const gen::BiomeDefinition* flat = flatWorldBiome()) return *flat;
     return biomeDefForId(gen::layeredBiomes(seed).noiseGen(x, z));
 }
 
 const gen::BiomeDefinition& biomeAtCell(std::int64_t seed, int x, int z) {
+    if (const gen::BiomeDefinition* flat = flatWorldBiome()) return *flat;
     return biomeDefForId(gen::layeredBiomes(seed).cell(x, z));
 }
 
@@ -764,7 +1167,7 @@ TCfg treeCfg(const std::string& n) {
 void placeTrees(BlockVol& blocks,
                 const std::vector<int>& floorMap,
                 int originX, int originZ, int W, int D, int minY, int H,
-                std::int64_t seed) {
+                std::int64_t seed, int seaLevel) {
 
     // ---------------------------------------------------------------
     // Trees must be seeded per FIXED 16×16 chunk, not per snapshot.
@@ -821,7 +1224,7 @@ void placeTrees(BlockVol& blocks,
                 if (lx < 0 || lx >= W || lz < 0 || lz >= D) continue;
 
                 const int surf = Heightmap::getSurface(floorMap, lx, lz, W);
-                if (surf < SEA_LEVEL || surf + 10 >= minY + H) continue;
+                if (surf < seaLevel || surf + 10 >= minY + H) continue;
 
                 const std::size_t aIdx = (static_cast<std::size_t>(surf+1-minY)*D+lz)*W+lx;
                 if (blocks[aIdx] != 0) continue;
@@ -1077,7 +1480,7 @@ void placeDecorations(BlockVol& blocks,
                       const std::vector<int>& worldSurf,
                       const std::vector<int>& oceanFloor,
                       int originX, int originZ, int W, int D,
-                      int minY, int H, std::int64_t seed) {
+                      int minY, int H, std::int64_t seed, int seaLevel) {
     if (!gD.loaded) { loadDecorIds(); gPools.load(); }
 
     constexpr int CHUNK = 16;
@@ -1335,7 +1738,7 @@ void placeDecorations(BlockVol& blocks,
                 // Topmost water cell with a solid block below.
                 const int top =
                     Heightmap::getSurface(worldSurf, lx, lz, W);
-                for (int y = top; y > SEA_LEVEL - 8 && y > minY; --y) {
+                for (int y = top; y > seaLevel - 8 && y > minY; --y) {
                     if (at(lx, y, lz) != gD.water) break;
                     if (isStoneFamily(at(lx, y - 1, lz)) ||
                         isGrassGround(at(lx, y - 1, lz)) ||
@@ -1414,9 +1817,10 @@ public:
                        int W, int D, int minY, int H,
                        int originX, int originZ, std::int64_t seed,
                        const std::vector<int>& worldSurface,
-                       const std::vector<int>& oceanFloor)
+                       const std::vector<int>& oceanFloor, int seaLevel)
         : blocks_(blocks), W_(W), D_(D), minY_(minY), H_(H),
-          originX_(originX), originZ_(originZ), seed_(seed) {
+          originX_(originX), originZ_(originZ), seed_(seed),
+          seaLevel_(seaLevel) {
         maps_[0] = worldSurface;
         maps_[1] = oceanFloor;
         maps_[2] = Heightmap::build(blocks_, W_, D_, H_, minY_,
@@ -1458,7 +1862,7 @@ public:
         return surf < minY_ ? minY_ : surf + 1;
     }
 
-    int seaLevel() const override { return SEA_LEVEL; }
+    int seaLevel() const override { return seaLevel_; }
     int maxY() const override { return minY_ + H_; }
     int minY() const override { return minY_; }
 
@@ -1487,6 +1891,7 @@ private:
     int W_, D_, minY_, H_;
     int originX_, originZ_;
     std::int64_t seed_;
+    int seaLevel_ = 63;
     std::array<std::vector<int>, 4> maps_;
 };
 
@@ -1520,6 +1925,95 @@ std::vector<std::uint16_t> ChunkSerializer::generateBlockVolume(
     };
     auto tPhase = std::chrono::steady_clock::now();
     auto tAll = tPhase;
+
+    // Java LevelGeneratorType: a Flat world swaps noise terrain for the
+    // configured layer stack and a fixed biome (FixedBiomeSource). Caves,
+    // the surface pass and forced bedrock don't apply; heightmaps,
+    // structures and biome features still run on the flat column.
+    const world::WorldGenSettings activeGen = world::activeWorldGenSettings();
+    const bool flatWorld = activeGen.type == world::WorldGeneratorType::Flat;
+    const bool debugWorld =
+        activeGen.type == world::WorldGeneratorType::DebugAllBlockStates;
+    const SurfacePreset* preset = surfacePresetForType(activeGen.type);
+    const int seaLvl = preset ? preset->seaLevel : SEA_LEVEL;
+    std::unique_ptr<SurfaceNoiseSamplers> pts;
+    std::vector<std::uint16_t> blocks(static_cast<std::size_t>(W)*D*H, 0u);
+
+    if (flatWorld) {
+        fillFlatChunkLayers(blocks, W, D, minY, H, activeGen.flat.layers);
+        profMark("flat-layers", tPhase);
+    } else if (debugWorld) {
+        // Java DebugChunkGenerator: barrier row + block-state grid only.
+        fillDebugChunkBlocks(blocks, originX, originZ, W, D, minY, H);
+        profMark("debug-blocks", tPhase);
+    } else if (preset) {
+
+    // ---- Java 1.16 SurfaceChunkGenerator.populateNoise ----
+    // NoiseConfig-parameterized pipeline shared by the single-biome
+    // buffet generators (surface/caves/floating_islands presets).
+    const ResolvedSurfacePreset R = resolveSurfacePreset(*preset);
+    pts = std::make_unique<SurfaceNoiseSamplers>(seed, preset->simplexSurface);
+    SurfaceNoiseSamplers& ptsRef = *pts;
+
+    auto fdiv = [](int v, int d) {
+        const int q = v / d;
+        return (v % d != 0 && (v < 0) != (d < 0)) ? q - 1 : q;
+    };
+    const int nx0 = fdiv(originX, R.horizRes), nz0 = fdiv(originZ, R.horizRes);
+    const int nx1 = fdiv(originX + W - 1, R.horizRes) + 1;
+    const int nz1 = fdiv(originZ + D - 1, R.horizRes) + 1;
+    const int ncx = nx1 - nx0 + 1, ncz = nz1 - nz0 + 1;
+    const int colLen = R.noiseSizeY + 1;
+    std::vector<double> pgrid(static_cast<std::size_t>(ncx) * ncz * colLen);
+    auto PI = [&](int cx, int cz, int cy) -> std::size_t {
+        return (static_cast<std::size_t>(cx) * ncz + cz) * colLen + cy;
+    };
+    for (int cx = 0; cx < ncx; ++cx) {
+        for (int cz = 0; cz < ncz; ++cz) {
+            presetSampleNoiseColumn(&pgrid[PI(cx, cz, 0)], nx0 + cx, nz0 + cz,
+                                    R, ptsRef, seed);
+        }
+    }
+    profMark("preset-noise-columns", tPhase);
+
+    // Trilinear fill — Java iterates cells then blocks; density>0 →
+    // stone, y<seaLevel → water, else air (blocks pre-zeroed = air).
+    for (int bz = 0; bz < D; ++bz) {
+        const int wz = originZ + bz;
+        const int cellZ = fdiv(wz, R.horizRes);
+        const int gz = cellZ - nz0;
+        const double tz = static_cast<double>(wz - cellZ * R.horizRes) / R.horizRes;
+        for (int bx = 0; bx < W; ++bx) {
+            const int wx = originX + bx;
+            const int cellX = fdiv(wx, R.horizRes);
+            const int gx = cellX - nx0;
+            const double tx = static_cast<double>(wx - cellX * R.horizRes) / R.horizRes;
+            const double* c00 = &pgrid[PI(gx,     gz,     0)];
+            const double* c10 = &pgrid[PI(gx + 1, gz,     0)];
+            const double* c01 = &pgrid[PI(gx,     gz + 1, 0)];
+            const double* c11 = &pgrid[PI(gx + 1, gz + 1, 0)];
+            for (int by = 0; by < H; ++by) {
+                const int wy = minY + by;
+                if (wy < 0 || wy >= preset->height) continue;
+                const int cellY = wy / R.vertRes;
+                const double ty = static_cast<double>(wy - cellY * R.vertRes) / R.vertRes;
+                const double dens = presetDensityAt(c00, c10, c01, c11,
+                                                    tx, ty, tz, cellY);
+                const std::uint16_t id = presetBlockForDensity(dens, wy, *preset);
+                if (id != 0)
+                    blocks[(static_cast<std::size_t>(by) * D + bz) * W + bx] = id;
+            }
+        }
+    }
+    profMark("preset-trilinear", tPhase);
+
+    presetBuildBedrock(blocks, originX, originZ, W, D, minY, H, *preset);
+    profMark("preset-bedrock", tPhase);
+
+    carveCaves(blocks, originX, originZ, W, D, minY, H, seed);
+    profMark("cave-carving", tPhase);
+
+    } else {
 
     // ---- Build noise columns ----
     // For a volume of width W × depth D, we need noise columns at
@@ -1558,7 +2052,6 @@ std::vector<std::uint16_t> ChunkSerializer::generateBlockVolume(
     // ---- Trilinear interpolation → populate blocks ----
     // Java populateNoise: iterates noiseSizeX × noiseSizeZ × noiseSizeY cells,
     // each cell is HRES×HRES×VRES blocks.
-    std::vector<std::uint16_t> blocks(static_cast<std::size_t>(W)*D*H, 0u);
 
     for (int cx = 0; cx < nCX - 1; ++cx) {
         for (int cz = 0; cz < nCZ - 1; ++cz) {
@@ -1622,6 +2115,8 @@ std::vector<std::uint16_t> ChunkSerializer::generateBlockVolume(
     carveCaves(blocks, originX, originZ, W, D, minY, H, seed);
     profMark("cave-carving", tPhase);
 
+    } // terrain fill (flat / debug / preset / legacy noise)
+
     // ---- Heightmaps ----
     const std::vector<int> worldSurface =
         Heightmap::build(blocks, W, D, H, minY, Heightmap::Type::WORLD_SURFACE_WG);
@@ -1629,6 +2124,11 @@ std::vector<std::uint16_t> ChunkSerializer::generateBlockVolume(
         Heightmap::build(blocks, W, D, H, minY, Heightmap::Type::OCEAN_FLOOR_WG);
 
     // ---- buildSurface  (biome surface layering) ----
+    // Flat worlds skip this: the layer stack already placed every block
+    // and bedrock only exists when a preset layer names it. Debug
+    // worlds skip it too (Java DebugChunkGenerator.buildSurface is a
+    // no-op). Preset worlds use their own surfaceDepthNoise + sea level.
+    if (!flatWorld && !debugWorld)
     // surfaceDepthNoise sampled at scale 0.0625 like Java
     for (int bz = 0; bz < D; ++bz) {
         for (int bx = 0; bx < W; ++bx) {
@@ -1639,35 +2139,59 @@ std::vector<std::uint16_t> ChunkSerializer::generateBlockVolume(
             if (surfY < minY) continue;
 
             // surfaceDepthNoise for this column (4-octave at 0.0625 scale)
-            const double depthNoise = surfDepth.sample(wx * 0.0625, wz * 0.0625, 0.0625,
-                                                        0.0625 * bx);
+            const double depthNoise = preset
+                ? pts->surfDepth(wx * 0.0625, wz * 0.0625, 0.0625, 0.0625 * bx)
+                : surfDepth.sample(wx * 0.0625, wz * 0.0625, 0.0625,
+                                   0.0625 * bx);
             // Typical surface builder: fill = (int)(depthNoise/3 + 3 + rand*0.25)
             // We use a fixed 4 layers (simplified) — matches Java's 1 surface + 3 dirt
             const int fillDepth = static_cast<int>(depthNoise / 3.0 + 3.0);
             const int clampedFill = std::max(1, std::min(fillDepth, 5));
 
+            // Java DefaultSurfaceBuilder thresholds: the surface block is
+            // topBlock at/above seaLevel-1, underwaterBlock (gravel etc.)
+            // only on deep floors below seaLevel-7-fillDepth, and
+            // underBlock (dirt) in between. Deep floors get plain stone
+            // filler below the single underwater-material layer.
+            const int j = clampedFill;
+            bool deepFloor = false;
             int layers = 0;
             bool entered = false;
-            for (int by = surfY; by >= minY && layers <= clampedFill; --by) {
+            for (int by = surfY; by >= minY && layers <= j; --by) {
                 const std::size_t idx = (static_cast<std::size_t>(by-minY)*D+bz)*W+bx;
                 const std::uint16_t cur = blocks[idx];
                 if (cur == 0) { entered = false; layers = 0; continue; }
-                if (static_cast<block::BlockId>(cur) != block::BlockId::STONE) break;
+                // Java skips non-stone cells (water, ore veins) without
+                // ending the scan — the first stone below still receives
+                // the surface material.
+                if (static_cast<block::BlockId>(cur) != block::BlockId::STONE)
+                    continue;
                 if (!entered) { entered = true; layers = 0; }
-                if (layers == 0)
+                if (layers == 0) {
+                    if (by >= seaLvl - 1)
+                        blocks[idx] = static_cast<std::uint16_t>(biome.surfaceBlock);
+                    else if (by < seaLvl - 7 - j) {
+                        blocks[idx] = static_cast<std::uint16_t>(biome.underwaterBlock);
+                        deepFloor = true;
+                    } else
+                        blocks[idx] = static_cast<std::uint16_t>(biome.subsurfaceBlock);
+                } else {
                     blocks[idx] = static_cast<std::uint16_t>(
-                        by < SEA_LEVEL ? biome.underwaterBlock : biome.surfaceBlock);
-                else
-                    blocks[idx] = static_cast<std::uint16_t>(biome.subsurfaceBlock);
+                        deepFloor ? block::BlockId::STONE : biome.subsurfaceBlock);
+                }
                 ++layers;
             }
-            // Bedrock at y=0 (minY)
-            blocks[static_cast<std::size_t>(0*D+bz)*W+bx] =
-                static_cast<std::uint16_t>(block::BlockId::BEDROCK);
+            // Bedrock at y=0 (minY). Preset worlds already ran Java's
+            // buildBedrock (randomized floor/ceiling windows).
+            if (!preset)
+                blocks[static_cast<std::size_t>(0*D+bz)*W+bx] =
+                    static_cast<std::uint16_t>(block::BlockId::BEDROCK);
         }
     }
 
     profMark("heightmaps+surface", tPhase);
+
+    if (!debugWorld) {
 
     // ---- Structure starts and pieces ----
     structure::StructureContext structureContext{
@@ -1688,7 +2212,7 @@ std::vector<std::uint16_t> ChunkSerializer::generateBlockVolume(
     {
         VolumeFeatureWorld featureWorld(
             blocks, W, D, minY, H, originX, originZ, seed,
-            worldSurface, oceanFloor);
+            worldSurface, oceanFloor, seaLvl);
         // Java runs generateFeatures per 16x16 chunk — each chunk seeds
         // its own ChunkRandom, so multi-chunk volumes need one pass per
         // chunk column (single-chunk callers just do one iteration).
@@ -1711,7 +2235,7 @@ std::vector<std::uint16_t> ChunkSerializer::generateBlockVolume(
     loadTreeIds();
     if (gT.loaded)
         placeTrees(blocks, oceanFloor,
-                   originX, originZ, W, D, minY, H, seed);
+                   originX, originZ, W, D, minY, H, seed, seaLvl);
     profMark("trees", tPhase);
 
     // ---- Decoration pass (Java DefaultBiomeFeatures: vegetation,
@@ -1719,8 +2243,10 @@ std::vector<std::uint16_t> ChunkSerializer::generateBlockVolume(
     loadDecorIds();
     gPools.load();
     placeDecorations(blocks, worldSurface, oceanFloor,
-                     originX, originZ, W, D, minY, H, seed);
+                     originX, originZ, W, D, minY, H, seed, seaLvl);
     profMark("decorations", tPhase);
+
+    } // !debugWorld
     profMark("TOTAL", tAll);
 
     return blocks;
@@ -2156,6 +2682,8 @@ std::vector<std::uint16_t> ChunkSerializer::generateNetherBlockVolume(
         };
         structure::NetherFortressGenerator::generate(fortressContext);
         structure::BastionRemnantGenerator::generate(fortressContext);
+        structure::NetherFossilGenerator::generate(fortressContext);
+        structure::RuinedPortalGenerator::generateNether(fortressContext);
     }
 
     return blocks;
@@ -2459,38 +2987,43 @@ struct EndCityPiece {
     int x = 0, y = 0, z = 0;
     int rot = 0;    // 0..3 (NONE, CW90, CW180, CCW90)
     bool carve = true; // Java ignoreAir -> write template air
+    int length = 0;    // Java StructurePiece.length (createPart group id)
+    std::string tpl;
+    std::shared_ptr<world::structure::StructureTemplate> tplObj;
+    int sx = 0, sy = 0, sz = 0;
+
+    // Java Structure.calculateBoundingBox -> method_27267 with
+    // position=ORIGIN and mirror=NONE: the anchor is the template
+    // origin, so rotated pieces extend into negative axes.
+    void box(int& x0, int& y0, int& z0, int& x1, int& y1, int& z1) const {
+        const bool swap = rot == 1 || rot == 3;
+        const int k = (swap ? sz : sx) - 1;
+        const int l = sy - 1;
+        const int m = (swap ? sx : sz) - 1;
+        int bx0, by0, bz0, bx1, by1, bz1;
+        switch (((rot % 4) + 4) % 4) {
+            case 1: bx0 = -k; by0 = 0; bz0 = 0; bx1 = 0; by1 = l; bz1 = m; break;
+            case 2: bx0 = -k; by0 = 0; bz0 = -m; bx1 = 0; by1 = l; bz1 = 0; break;
+            case 3: bx0 = 0; by0 = 0; bz0 = -m; bx1 = k; by1 = l; bz1 = 0; break;
+            default: bx0 = 0; by0 = 0; bz0 = 0; bx1 = k; by1 = l; bz1 = m; break;
+        }
+        x0 = x + bx0; y0 = y + by0; z0 = z + bz0;
+        x1 = x + bx1; y1 = y + by1; z1 = z + bz1;
+    }
+    bool intersects(const EndCityPiece& o) const {
+        int ax0, ay0, az0, ax1, ay1, az1;
+        int bx0, by0, bz0, bx1, by1, bz1;
+        box(ax0, ay0, az0, ax1, ay1, az1);
+        o.box(bx0, by0, bz0, bx1, by1, bz1);
+        return ax0 <= bx1 && ax1 >= bx0 && ay0 <= by1 && ay1 >= by0 &&
+               az0 <= bz1 && az1 >= bz0;
+    }
 };
 
 using EndCityMetaFn =
     std::function<void(int, int, int, int, const std::string&)>;
 
-void endCityStampPiece(world::structure::StructureContext& ctx,
-                       const EndCityPiece& p, const char* tpl,
-                       const EndCityMetaFn& meta) {
-    auto t = world::structure::TemplateFeature::loadTemplate(
-        std::string("end_city/") + tpl + ".nbt");
-    if (!t) return;
-    t->placeAnchored(ctx, p.x, p.y, p.z, p.rot, 0, p.carve, meta);
-}
-
-// Java createPiece: the new anchor is last.pos + rotate(relPos,
-// lastPiece.rotation); the template's own rotation is tplRot.
-EndCityPiece endCityCreatePiece(world::structure::StructureContext& ctx,
-                                const EndCityPiece& last,
-                                int rx, int ry, int rz, int tplRot,
-                                bool carve, const char* tpl,
-                                const EndCityMetaFn& meta) {
-    int ox = rx, oz = rz;
-    switch (((last.rot % 4) + 4) % 4) {
-        case 1: { const int t = -oz; oz = ox; ox = t; break; }
-        case 2: ox = -ox; oz = -oz; break;
-        case 3: { const int t = oz; oz = -ox; ox = t; break; }
-        default: break;
-    }
-    EndCityPiece p{last.x + ox, last.y + ry, last.z + oz, tplRot, carve};
-    endCityStampPiece(ctx, p, tpl, meta);
-    return p;
-}
+enum class EndCityPart { Building, SmallTower, Bridge, FatTower };
 
 struct EndCityGen {
     world::structure::StructureContext& ctx;
@@ -2498,59 +3031,146 @@ struct EndCityGen {
     bool shipGenerated = false; // Java BRIDGE_PIECE.shipGenerated
     const EndCityMetaFn& meta;
 
-    void building(const EndCityPiece& root, int depth,
-                  int rx, int ry, int rz);
-    void smallTower(const EndCityPiece& root, int depth);
-    void bridge(const EndCityPiece& root, int depth);
-    void fatTower(const EndCityPiece& root, int depth);
+    // Java createPiece: new anchor = last.pos + rotate(relPos,
+    // last.rot); the template's own rotation is tplRot. No stamping —
+    // pieces are written only after the whole graph is accepted
+    // (Java commits children to the start's piece list).
+    EndCityPiece makePiece(const EndCityPiece& last,
+                           int rx, int ry, int rz, int tplRot,
+                           bool carve, const char* tpl);
+    static void addPiece(std::vector<EndCityPiece>& out, EndCityPiece p) {
+        out.push_back(std::move(p));
+    }
+
+    // Java createPart: run the part into a fresh candidate list, then
+    // overlap-check every candidate against `out` (first overlapper
+    // must share parent.length), stamp nothing yet — accepted pieces
+    // are appended to `out` in creation order.
+    bool createPart(EndCityPart kind, int depth, const EndCityPiece& parent,
+                    int rx, int ry, int rz,
+                    std::vector<EndCityPiece>& out);
+
+    bool building(int depth, const EndCityPiece& root,
+                  int rx, int ry, int rz, std::vector<EndCityPiece>& out);
+    bool smallTower(int depth, const EndCityPiece& root,
+                    std::vector<EndCityPiece>& out);
+    bool bridge(int depth, const EndCityPiece& root,
+                std::vector<EndCityPiece>& out);
+    bool fatTower(int depth, const EndCityPiece& root,
+                  std::vector<EndCityPiece>& out);
 };
 
-void EndCityGen::building(const EndCityPiece& root, int depth,
-                          int rx, int ry, int rz) {
-    // Java BUILDING part: base_floor then a random upper-storey
-    // variant; `rx/ry/rz` is the attach offset (null -> 0,0,0 unused
-    // callers pass real offsets only from BRIDGE_PIECE).
-    if (depth > 8) return;
-    const int rot = root.rot;
-    auto piece = endCityCreatePiece(ctx, root, rx, ry, rz, rot, true,
-                                    "base_floor", meta);
-    const int i = rng.nextInt(3);
-    if (i == 0) {
-        endCityCreatePiece(ctx, piece, -1, 4, -1, rot, true,
-                           "base_roof", meta);
-    } else if (i == 1) {
-        piece = endCityCreatePiece(ctx, piece, -1, 0, -1, rot, false,
-                                   "second_floor_2", meta);
-        piece = endCityCreatePiece(ctx, piece, -1, 8, -1, rot, false,
-                                   "second_roof", meta);
-        smallTower(piece, depth + 1);
-    } else if (i == 2) {
-        piece = endCityCreatePiece(ctx, piece, -1, 0, -1, rot, false,
-                                   "second_floor_2", meta);
-        piece = endCityCreatePiece(ctx, piece, -1, 4, -1, rot, false,
-                                   "third_floor_2", meta);
-        piece = endCityCreatePiece(ctx, piece, -1, 8, -1, rot, true,
-                                   "third_roof", meta);
-        smallTower(piece, depth + 1);
+EndCityPiece EndCityGen::makePiece(const EndCityPiece& last,
+                                   int rx, int ry, int rz, int tplRot,
+                                   bool carve, const char* tpl) {
+    int ox = rx, oz = rz;
+    switch (((last.rot % 4) + 4) % 4) {
+        case 1: { const int t = -oz; oz = ox; ox = t; break; }
+        case 2: ox = -ox; oz = -oz; break;
+        case 3: { const int t = oz; oz = -ox; ox = t; break; }
+        default: break;
     }
+    EndCityPiece p;
+    p.x = last.x + ox;
+    p.y = last.y + ry;
+    p.z = last.z + oz;
+    p.rot = tplRot;
+    p.carve = carve;
+    p.tpl = tpl;
+    p.tplObj = world::structure::TemplateFeature::loadTemplate(
+        std::string("end_city/") + tpl + ".nbt");
+    if (p.tplObj) {
+        p.sx = p.tplObj->sizeX;
+        p.sy = p.tplObj->sizeY;
+        p.sz = p.tplObj->sizeZ;
+    }
+    return p;
 }
 
-void EndCityGen::smallTower(const EndCityPiece& root, int depth) {
-    // Java SMALL_TOWER part. createPart gates every part type at
-    // depth > 8 — not just BUILDING.
-    if (depth > 8) return;
+bool EndCityGen::createPart(EndCityPart kind, int depth,
+                            const EndCityPiece& parent,
+                            int rx, int ry, int rz,
+                            std::vector<EndCityPiece>& out) {
+    // Java: depth > 8 -> false before the part runs.
+    if (depth > 8) return false;
+    std::vector<EndCityPiece> list;
+    bool ok = false;
+    switch (kind) {
+        case EndCityPart::Building:
+            ok = building(depth, parent, rx, ry, rz, list); break;
+        case EndCityPart::SmallTower:
+            ok = smallTower(depth, parent, list); break;
+        case EndCityPart::Bridge:
+            ok = bridge(depth, parent, list); break;
+        case EndCityPart::FatTower:
+            ok = fatTower(depth, parent, list); break;
+    }
+    if (!ok) return false;
+
+    // Java: int i = random.nextInt() — one full-range draw per accepted
+    // part; every candidate (including nested commits) shares it.
+    const int i = static_cast<int>(rng.nextInt());
+    for (auto& p : list) {
+        p.length = i;
+        for (const auto& q : out) {
+            if (!p.intersects(q)) continue;
+            // Only the FIRST overlapping piece matters (Java
+            // getOverlappingPiece); same length as the parent is the
+            // "same branch" allowance.
+            if (q.length != parent.length) return false;
+            break;
+        }
+    }
+    for (auto& p : list) out.push_back(std::move(p));
+    return true;
+}
+
+bool EndCityGen::building(int depth, const EndCityPiece& root,
+                          int rx, int ry, int rz,
+                          std::vector<EndCityPiece>& out) {
+    // Java BUILDING part. createPart gates depth > 8 already; the
+    // part's own check is kept for parity (unreachable in Java too).
+    if (depth > 8) return false;
     const int rot = root.rot;
-    auto piece = endCityCreatePiece(ctx, root, 3 + rng.nextInt(2), -3,
-                                    3 + rng.nextInt(2), rot, true,
-                                    "tower_base", meta);
-    piece = endCityCreatePiece(ctx, piece, 0, 7, 0, rot, true,
-                               "tower_piece", meta);
+    auto piece = makePiece(root, rx, ry, rz, rot, true, "base_floor");
+    addPiece(out, piece);
+    const int i = rng.nextInt(3);
+    if (i == 0) {
+        piece = makePiece(piece, -1, 4, -1, rot, true, "base_roof");
+        addPiece(out, piece);
+    } else if (i == 1) {
+        piece = makePiece(piece, -1, 0, -1, rot, false, "second_floor_2");
+        addPiece(out, piece);
+        piece = makePiece(piece, -1, 8, -1, rot, false, "second_roof");
+        addPiece(out, piece);
+        createPart(EndCityPart::SmallTower, depth + 1, piece, 0, 0, 0, out);
+    } else if (i == 2) {
+        piece = makePiece(piece, -1, 0, -1, rot, false, "second_floor_2");
+        addPiece(out, piece);
+        piece = makePiece(piece, -1, 4, -1, rot, false, "third_floor_2");
+        addPiece(out, piece);
+        piece = makePiece(piece, -1, 8, -1, rot, true, "third_roof");
+        addPiece(out, piece);
+        createPart(EndCityPart::SmallTower, depth + 1, piece, 0, 0, 0, out);
+    }
+    return true;
+}
+
+bool EndCityGen::smallTower(int depth, const EndCityPiece& root,
+                            std::vector<EndCityPiece>& out) {
+    // Java SMALL_TOWER part.
+    const int rot = root.rot;
+    auto piece = makePiece(root, 3 + rng.nextInt(2), -3,
+                           3 + rng.nextInt(2), rot, true, "tower_base");
+    addPiece(out, piece);
+    piece = makePiece(piece, 0, 7, 0, rot, true, "tower_piece");
+    addPiece(out, piece);
     EndCityPiece mid = piece;
     bool hasMid = rng.nextInt(3) == 0;
     const int i = 1 + rng.nextInt(3);
     for (int j = 0; j < i; ++j) {
-        piece = endCityCreatePiece(ctx, piece, 0, 4, 0, rot, true,
-                                   "tower_piece", meta);
+        piece = makePiece(piece, 0, 4, 0, rot, true, "tower_piece");
+        addPiece(out, piece);
         if (j >= i - 1 || !rng.nextBoolean()) continue;
         mid = piece;
         hasMid = true;
@@ -2562,79 +3182,92 @@ void EndCityGen::smallTower(const EndCityPiece& root, int depth) {
         for (const auto& a : kAttach) {
             if (!rng.nextBoolean()) continue;
             const int arot = (rot + a[0]) % 4;
-            auto piece3 = endCityCreatePiece(ctx, mid, a[1], a[2], a[3],
-                                             arot, true, "bridge_end", meta);
-            bridge(piece3, depth + 1);
+            auto piece3 = makePiece(mid, a[1], a[2], a[3], arot, true,
+                                    "bridge_end");
+            addPiece(out, piece3);
+            createPart(EndCityPart::Bridge, depth + 1, piece3, 0, 0, 0, out);
         }
-        endCityCreatePiece(ctx, piece, -1, 4, -1, rot, true,
-                           "tower_top", meta);
+        piece = makePiece(piece, -1, 4, -1, rot, true, "tower_top");
+        addPiece(out, piece);
     } else if (depth == 7) {
-        endCityCreatePiece(ctx, piece, -1, 4, -1, rot, true,
-                           "tower_top", meta);
+        piece = makePiece(piece, -1, 4, -1, rot, true, "tower_top");
+        addPiece(out, piece);
     } else {
-        fatTower(piece, depth + 1);
+        return createPart(EndCityPart::FatTower, depth + 1, piece, 0, 0, 0,
+                          out);
     }
+    return true;
 }
 
-void EndCityGen::bridge(const EndCityPiece& root, int depth) {
-    // Java BRIDGE_PIECE part (createPart depth gate).
-    if (depth > 8) return;
+bool EndCityGen::bridge(int depth, const EndCityPiece& root,
+                        std::vector<EndCityPiece>& out) {
+    // Java BRIDGE_PIECE part.
     const int rot = root.rot;
     const int i = rng.nextInt(4) + 1;
-    auto piece = endCityCreatePiece(ctx, root, 0, 0, -4, rot, true,
-                                    "bridge_piece", meta);
+    auto piece = makePiece(root, 0, 0, -4, rot, true, "bridge_piece");
+    piece.length = -1; // Java marker (overwritten at commit; still read
+                       // by nested overlap checks during creation)
+    addPiece(out, piece);
     int j = 0;
     for (int k = 0; k < i; ++k) {
         if (rng.nextBoolean()) {
-            piece = endCityCreatePiece(ctx, piece, 0, j, -4, rot, true,
-                                       "bridge_piece", meta);
+            piece = makePiece(piece, 0, j, -4, rot, true, "bridge_piece");
+            addPiece(out, piece);
             j = 0;
             continue;
         }
         if (rng.nextBoolean())
-            piece = endCityCreatePiece(ctx, piece, 0, j, -4, rot, true,
-                                       "bridge_steep_stairs", meta);
+            piece = makePiece(piece, 0, j, -4, rot, true,
+                              "bridge_steep_stairs");
         else
-            piece = endCityCreatePiece(ctx, piece, 0, j, -8, rot, true,
-                                       "bridge_gentle_stairs", meta);
+            piece = makePiece(piece, 0, j, -8, rot, true,
+                              "bridge_gentle_stairs");
+        addPiece(out, piece);
         j = 4;
     }
     // Java: ship only when !shipGenerated && nextInt(10-depth)==0 —
     // the nextInt is skipped entirely once a ship exists (short-circuit).
     if (!shipGenerated && rng.nextInt(10 - depth) == 0) {
-        endCityCreatePiece(ctx, piece, -8 + rng.nextInt(8), j,
-                           -70 + rng.nextInt(10), rot, true, "ship", meta);
+        piece = makePiece(piece, -8 + rng.nextInt(8), j,
+                          -70 + rng.nextInt(10), rot, true, "ship");
+        addPiece(out, piece);
         shipGenerated = true;
     } else {
-        building(piece, depth + 1, -3, j + 1, -11);
+        if (!createPart(EndCityPart::Building, depth + 1, piece,
+                        -3, j + 1, -11, out))
+            return false;
     }
-    endCityCreatePiece(ctx, piece, 4, j, 0, (rot + 2) % 4, true,
-                       "bridge_end", meta);
+    piece = makePiece(piece, 4, j, 0, (rot + 2) % 4, true, "bridge_end");
+    piece.length = -1;
+    addPiece(out, piece);
+    return true;
 }
 
-void EndCityGen::fatTower(const EndCityPiece& root, int depth) {
-    // Java FAT_TOWER part (createPart depth gate).
-    if (depth > 8) return;
+bool EndCityGen::fatTower(int depth, const EndCityPiece& root,
+                          std::vector<EndCityPiece>& out) {
+    // Java FAT_TOWER part.
     const int rot = root.rot;
-    auto piece = endCityCreatePiece(ctx, root, -3, 4, -3, rot, true,
-                                    "fat_tower_base", meta);
-    piece = endCityCreatePiece(ctx, piece, 0, 4, 0, rot, true,
-                               "fat_tower_middle", meta);
+    auto piece = makePiece(root, -3, 4, -3, rot, true, "fat_tower_base");
+    addPiece(out, piece);
+    piece = makePiece(piece, 0, 4, 0, rot, true, "fat_tower_middle");
+    addPiece(out, piece);
     static const int kAttach[4][4] = {
         {0, 4, -1, 0}, {1, 12, -1, 4}, {3, 0, -1, 8}, {2, 8, -1, 12}};
     for (int i = 0; i < 2 && rng.nextInt(3) != 0; ++i) {
-        piece = endCityCreatePiece(ctx, piece, 0, 8, 0, rot, true,
-                                   "fat_tower_middle", meta);
+        piece = makePiece(piece, 0, 8, 0, rot, true, "fat_tower_middle");
+        addPiece(out, piece);
         for (const auto& a : kAttach) {
             if (!rng.nextBoolean()) continue;
             const int arot = (rot + a[0]) % 4;
-            auto piece2 = endCityCreatePiece(ctx, piece, a[1], a[2], a[3],
-                                             arot, true, "bridge_end", meta);
-            bridge(piece2, depth + 1);
+            auto piece2 = makePiece(piece, a[1], a[2], a[3], arot, true,
+                                    "bridge_end");
+            addPiece(out, piece2);
+            createPart(EndCityPart::Bridge, depth + 1, piece2, 0, 0, 0, out);
         }
     }
-    endCityCreatePiece(ctx, piece, -2, 8, -2, rot, true,
-                       "fat_tower_top", meta);
+    piece = makePiece(piece, -2, 8, -2, rot, true, "fat_tower_top");
+    addPiece(out, piece);
+    return true;
 }
 
 // Java shouldStartAt biome gate: THE_END main island excluded
@@ -2730,19 +3363,45 @@ void generateEndCities(std::int64_t seed, int originX, int originZ,
             const int cityRot = rng.nextInt(4);
 
             EndCityGen gen{ctx, rng, false, meta};
-            // Java addPieces.
+            // Java addPieces: the four root pieces are committed
+            // directly (length 0), then ONE top-level createPart builds
+            // the whole city subtree — overlap-rejected as a unit.
             // Java: new BlockPos(x*16+8, i, z*16+8) — the template
             // anchor sits at the chunk centre.
-            const EndCityPiece base{startWorldX + 8, h,
-                                    startWorldZ + 8, cityRot, true};
-            endCityStampPiece(ctx, base, "base_floor", meta);
-            auto p = endCityCreatePiece(ctx, base, -1, 0, -1, cityRot,
-                                        false, "second_floor_1", meta);
-            p = endCityCreatePiece(ctx, p, -1, 4, -1, cityRot, false,
-                                   "third_floor_1", meta);
-            p = endCityCreatePiece(ctx, p, -1, 8, -1, cityRot, true,
-                                   "third_roof", meta);
-            gen.smallTower(p, 1);
+            std::vector<EndCityPiece> pieces;
+            EndCityPiece base;
+            base.x = startWorldX + 8;
+            base.y = h;
+            base.z = startWorldZ + 8;
+            base.rot = cityRot;
+            base.carve = true;
+            base.tpl = "base_floor";
+            base.tplObj = world::structure::TemplateFeature::loadTemplate(
+                "end_city/base_floor.nbt");
+            if (base.tplObj) {
+                base.sx = base.tplObj->sizeX;
+                base.sy = base.tplObj->sizeY;
+                base.sz = base.tplObj->sizeZ;
+            }
+            EndCityGen::addPiece(pieces, base);
+            auto p = gen.makePiece(pieces.back(), -1, 0, -1, cityRot,
+                                   false, "second_floor_1");
+            EndCityGen::addPiece(pieces, p);
+            p = gen.makePiece(p, -1, 4, -1, cityRot, false,
+                              "third_floor_1");
+            EndCityGen::addPiece(pieces, p);
+            p = gen.makePiece(p, -1, 8, -1, cityRot, true, "third_roof");
+            EndCityGen::addPiece(pieces, p);
+            gen.createPart(EndCityPart::SmallTower, 1, pieces.back(),
+                           0, 0, 0, pieces);
+            // Java writes pieces in children order; stamping is clipped
+            // per chunk so multi-chunk cities assemble identically.
+            for (const auto& piece : pieces) {
+                if (piece.tplObj)
+                    piece.tplObj->placeAnchored(ctx, piece.x, piece.y,
+                                                piece.z, piece.rot, 0,
+                                                piece.carve, meta);
+            }
             // fn re-runs for every chunk the city overlaps; log once,
             // from the start chunk's own volume.
             if (chunkX == (ctx.originX >> 4) && chunkZ == (ctx.originZ >> 4))
@@ -3063,7 +3722,64 @@ int surfaceYImpl(std::int64_t seed, int wx, int wz) {
     return -1;
 }
 
+// Same contract as surfaceYImpl but for the NoiseConfig presets
+// (single-biome surface/caves/floating_islands): trilinear over the
+// preset noise grid, topmost density>0 block, world Y in [0,height).
+int surfaceYImplPreset(std::int64_t seed, int wx, int wz,
+                       const SurfacePreset& P, const ResolvedSurfacePreset& R) {
+    auto floorDiv = [](int v, int d) {
+        int q = v / d;
+        if (v % d < 0) --q;
+        return q;
+    };
+    SurfaceNoiseSamplers ts(seed, P.simplexSurface);
+    const int cx = floorDiv(wx, R.horizRes);
+    const int cz = floorDiv(wz, R.horizRes);
+
+    std::vector<double> c00(R.noiseSizeY + 1), c10(R.noiseSizeY + 1),
+                            c01(R.noiseSizeY + 1), c11(R.noiseSizeY + 1);
+    presetSampleNoiseColumn(c00.data(), cx,   cz,   R, ts, seed);
+    presetSampleNoiseColumn(c10.data(), cx+1, cz,   R, ts, seed);
+    presetSampleNoiseColumn(c01.data(), cx,   cz+1, R, ts, seed);
+    presetSampleNoiseColumn(c11.data(), cx+1, cz+1, R, ts, seed);
+
+    const double tx = static_cast<double>(wx - cx * R.horizRes) / R.horizRes;
+    const double tz = static_cast<double>(wz - cz * R.horizRes) / R.horizRes;
+
+    for (int wy = P.height - 1; wy >= 0; --wy) {
+        const int cy = wy / R.vertRes;
+        const double ty = static_cast<double>(wy - cy * R.vertRes) / R.vertRes;
+        if (presetDensityAt(c00.data(), c10.data(), c01.data(), c11.data(),
+                            tx, ty, tz, cy) > 0.0)
+            return wy;
+    }
+    return -1;
+}
+
 int cachedSurfaceY(std::int64_t seed, int wx, int wz) {
+    // Flat worlds: every column tops out at the layer stack (Java
+    // heightmap on a FixedBiomeSource/FlatChunkGenerator column).
+    const int flatTop = flatColumnTopY();
+    if (flatTop != -2) return flatTop;
+    // NoiseConfig-preset worlds sample the same pipeline the chunk
+    // volume used (cached per thread like the legacy path).
+    if (const SurfacePreset* sp = surfacePresetForType(
+            world::activeWorldGenSettings().type)) {
+        const ResolvedSurfacePreset R = resolveSurfacePreset(*sp);
+        static thread_local std::unordered_map<std::uint64_t, int> presetCache;
+        static thread_local const SurfacePreset* presetCacheTag = nullptr;
+        if (presetCacheTag != sp) { presetCache.clear(); presetCacheTag = sp; }
+        const std::uint64_t key =
+            static_cast<std::uint64_t>(seed) * 0x9E3779B97F4A7C15ULL
+            ^ (static_cast<std::uint64_t>(static_cast<std::uint32_t>(wx)) << 32)
+            ^ static_cast<std::uint64_t>(static_cast<std::uint32_t>(wz));
+        if (auto it = presetCache.find(key); it != presetCache.end())
+            return it->second;
+        if (presetCache.size() > 16384) presetCache.clear();
+        const int result = surfaceYImplPreset(seed, wx, wz, *sp, R);
+        presetCache.emplace(key, result);
+        return result;
+    }
     // Results are cached per thread; structure anchors are queried once
     // per candidate chunk and reused by every overlapping chunk.
     static thread_local std::unordered_map<std::uint64_t, int> cache;
@@ -3084,6 +3800,7 @@ int cachedSurfaceY(std::int64_t seed, int wx, int wz) {
 struct PostCarveSurfaces {
     std::array<std::int16_t, 256> nonAir;
     std::array<std::int16_t, 256> solid;
+    std::array<std::int16_t, 256> mbnl; // MOTION_BLOCKING_NO_LEAVES
 };
 
 std::unordered_map<std::uint64_t, PostCarveSurfaces>& postCarveSurfaceCache() {
@@ -3105,6 +3822,7 @@ void recordPostCarveSurfaces(CarveVolume& vol, int cx, int cz, std::int64_t seed
     PostCarveSurfaces s;
     s.nonAir.fill(-1);
     s.solid.fill(-1);
+    s.mbnl.fill(-1);
     for (int rz = 0; rz < 16; ++rz) {
         for (int rx = 0; rx < 16; ++rx) {
             const int wx = cx * 16 + rx, wz = cz * 16 + rz;
@@ -3116,7 +3834,15 @@ void recordPostCarveSurfaces(CarveVolume& vol, int cx, int cz, std::int64_t seed
                 if (s.nonAir[ci] < 0) s.nonAir[ci] = static_cast<std::int16_t>(wy);
                 if (id != vol.water && id != lavaBlockId() && s.solid[ci] < 0)
                     s.solid[ci] = static_cast<std::int16_t>(wy);
-                if (s.nonAir[ci] >= 0 && s.solid[ci] >= 0) break;
+                {
+                    // MOTION_BLOCKING_NO_LEAVES: solid or fluid, not leaves.
+                    const auto& def = block::Blocks::fromRawId(id);
+                    if ((def.solid || def.fluid) && s.mbnl[ci] < 0 &&
+                        def.name.find("_leaves") == std::string::npos)
+                        s.mbnl[ci] = static_cast<std::int16_t>(wy);
+                }
+                if (s.nonAir[ci] >= 0 && s.solid[ci] >= 0 && s.mbnl[ci] >= 0)
+                    break;
             }
         }
     }
@@ -3124,6 +3850,9 @@ void recordPostCarveSurfaces(CarveVolume& vol, int cx, int cz, std::int64_t seed
 }
 
 int postCarveSurfaceY(std::int64_t seed, int wx, int wz, bool solid) {
+    // Flat worlds never carve — the layer stack is the post-carve surface.
+    const int flatTop = flatColumnTopY();
+    if (flatTop != -2) return flatTop;
     auto floorDiv = [](int v, int d) {
         int q = v / d;
         if (v % d < 0) --q;
@@ -3140,6 +3869,24 @@ int postCarveSurfaceY(std::int64_t seed, int wx, int wz, bool solid) {
     return y < 0 ? cachedSurfaceY(seed, wx, wz) : static_cast<int>(y);
 }
 
+int postCarveMbnlY(std::int64_t seed, int wx, int wz) {
+    const int flatTop = flatColumnTopY();
+    if (flatTop != -2) return flatTop;
+    auto floorDiv = [](int v, int d) {
+        int q = v / d;
+        if (v % d < 0) --q;
+        return q;
+    };
+    const int cx = floorDiv(wx, 16), cz = floorDiv(wz, 16);
+    const auto it = postCarveSurfaceCache().find(chunkSurfaceKey(seed, cx, cz));
+    if (it == postCarveSurfaceCache().end()) {
+        return cachedSurfaceY(seed, wx, wz);
+    }
+    const std::size_t ci = static_cast<std::size_t>(wz - cz * 16) * 16 + (wx - cx * 16);
+    const std::int16_t y = it->second.mbnl[ci];
+    return y < 0 ? cachedSurfaceY(seed, wx, wz) : static_cast<int>(y);
+}
+
 } // namespace
 
 int ChunkSerializer::terrainSurfaceY(std::int64_t seed, int wx, int wz) {
@@ -3152,6 +3899,11 @@ int ChunkSerializer::surfaceYAfterCaves(std::int64_t seed, int wx, int wz) {
 
 int ChunkSerializer::surfaceYAfterCavesSolid(std::int64_t seed, int wx, int wz) {
     return postCarveSurfaceY(seed, wx, wz, true);
+}
+
+int ChunkSerializer::motionBlockingNoLeavesY(std::int64_t worldSeed,
+                                             int worldX, int worldZ) {
+    return postCarveMbnlY(worldSeed, worldX, worldZ);
 }
 
 int ChunkSerializer::endSurfaceY(std::int64_t seed, int wx, int wz) {

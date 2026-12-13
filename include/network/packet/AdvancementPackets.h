@@ -27,7 +27,7 @@ struct AdvancementDisplayData {
 };
 
 // One entry of the packet's advancement mapping (Java Advancement.Task).
-// criteria are names only — 1.14.4 does not serialize their conditions.
+// criteria are names only — 1.16.1 does not serialize their conditions.
 struct AdvancementDefinition {
     std::string parentId;            // empty = root advancement
     bool hasDisplay = false;
@@ -41,7 +41,7 @@ struct AdvancementCriterionProgress {
     std::int64_t obtainedAt = 0;     // epoch millis when obtained
 };
 
-// Java ClientboundUpdateAdvancementsPacket (1.14.4 id 0x57).
+// Java ClientboundUpdateAdvancementsPacket (1.16.1 id 0x54).
 class AdvancementsS2CPacket final : public Packet {
 public:
     bool clearCurrent = false;
@@ -53,10 +53,10 @@ public:
 
     void read(PacketByteBuf& buf) override;
     void write(PacketByteBuf& buf) const override;
-    int getId() const override { return 0x57; }
+    int getId() const override { return 0x54; }
 };
 
-// Java ClientboundSelectAdvancementTabPacket (1.14.4 id 0x3C): server picks
+// Java ClientboundSelectAdvancementTabPacket (1.16.1 id 0x39): server picks
 // which advancement tab the screen should show (hasTab=false clears it).
 class SelectAdvancementTabS2CPacket final : public Packet {
 public:
@@ -65,7 +65,7 @@ public:
 
     void read(PacketByteBuf& buf) override;
     void write(PacketByteBuf& buf) const override;
-    int getId() const override { return 0x3C; }
+    int getId() const override { return 0x39; }
 };
 
 } // namespace network::packet::s2c::play

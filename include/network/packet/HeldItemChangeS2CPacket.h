@@ -16,7 +16,7 @@ public:
 
     void read(PacketByteBuf& buf) override;
     void write(PacketByteBuf& buf) const override;
-    int getId() const override { return 0x3F; }
+    int getId() const override { return 0x3C; }
 };
 
 } // namespace network::packet::s2c::play

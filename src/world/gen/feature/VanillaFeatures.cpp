@@ -209,6 +209,51 @@ void addOneTree(Table& t, const TreeFeatureConfig& tcfg, int count) {
                        cfg<decorator::CountDecoratorConfig>(count)));
 }
 
+// Java DefaultBiomeFeatures.SPRUCE_TREE_CONFIG / PINE_TREE_CONFIG:
+// SpruceFoliagePlacer(2,1,0,2,1,1) / PineFoliagePlacer(1,0,1,0,3,1)
+// over StraightTrunkPlacer + TwoLayersFeatureSize(2,0,2).
+TreeFeatureConfig spruceTree() {
+    TreeFeatureConfig c =
+        treeCfg("minecraft:spruce_log", "minecraft:spruce_leaves",
+                1, 5, 2, 1, 0, 2, 1, 0, 2);
+    c.dynFoliageA = 1;  // SpruceFoliagePlacer trunk_height
+    c.dynFoliageB = 1;  // random_trunk_height
+    c.limit = 2; c.lowerSize = 0; c.upperSize = 2;
+    return c;
+}
+TreeFeatureConfig pineTree() {
+    TreeFeatureConfig c =
+        treeCfg("minecraft:spruce_log", "minecraft:spruce_leaves",
+                2, 6, 4, 0, 0, 1, 0, 1, 0);
+    c.dynFoliageA = 3;  // PineFoliagePlacer height
+    c.dynFoliageB = 1;  // random_height
+    c.limit = 2; c.lowerSize = 0; c.upperSize = 2;
+    return c;
+}
+
+// Undecorated tree ConfiguredFeature for selector entries.
+ConfiguredFeature treeOnly(const TreeFeatureConfig& tcfg) {
+    return ConfiguredFeature{featureByName("tree"),
+                             cfg<TreeFeatureConfig>(tcfg)};
+}
+
+// Java Feature.RANDOM_SELECTOR + COUNT_EXTRA_HEIGHTMAP tree mixes.
+void addTreeSelector(
+    Table& t,
+    std::initializer_list<std::pair<float, TreeFeatureConfig>> entries,
+    const TreeFeatureConfig& fallback, int count) {
+    RandomFeatureConfig sel;
+    for (const auto& e : entries)
+        sel.features.push_back({e.first, treeOnly(e.second)});
+    sel.defaultFeature = treeOnly(fallback);
+    push(t[static_cast<std::size_t>(Step::VEGETAL_DECORATION)],
+         makeDecorated("random_selector",
+                       cfg<RandomFeatureConfig>(sel),
+                       "count_extra_heightmap",
+                       cfg<decorator::CountExtraChanceDecoratorConfig>(
+                           count, 0.1f, 1)));
+}
+
 // Java trees use Decorator.COUNT_EXTRA_HEIGHTMAP with
 // CountExtraChanceDecoratorConfig(count, 0.1, 1) — sparse extra trees.
 void addTreeExtra(Table& t, const TreeFeatureConfig& tcfg, int count,
@@ -374,10 +419,10 @@ void addVegetation(Table& t, const std::string& biome) {
         addTreeExtra(t, treeCfg("minecraft:oak_log", "minecraft:oak_leaves",
                                 0, 4, 2, 0, 3, 2, 1, 1, 1), 2);
     } else if (taiga) {
-        // addTaigaTrees / snowy spruce / giant variants — spruce-dominant.
-        addTreeExtra(t, treeCfg("minecraft:spruce_log",
-                                "minecraft:spruce_leaves",
-                                1, 8, 2, 1, 6, 2, 0, 1, 0), 10);
+        // addTaigaTrees: RandomSelector[PINE 1/3] else SPRUCE.
+        // (Giant taiga also rolls MEGA_SPRUCE in Java — approximated by
+        // the same pine/spruce mix until GiantTrunkPlacer is ported.)
+        addTreeSelector(t, {{0.33333334f, pineTree()}}, spruceTree(), 10);
     } else if (jungle) {
         // JungleBiome count 50 / edge variants count 2.
         addTreeExtra(t, treeCfg("minecraft:jungle_log",
@@ -400,10 +445,13 @@ void addVegetation(Table& t, const std::string& biome) {
     } else if (biome == "mountains" || biome == "mountain_edge" ||
                biome == "wooded_mountains" || biome == "gravelly_mountains" ||
                biome == "modified_gravelly_mountains") {
-        // Mountain biomes: spruce-dominant selector.
-        addTreeExtra(t, treeCfg("minecraft:spruce_log",
-                                "minecraft:spruce_leaves",
-                                1, 5, 2, 1, 6, 2, 0, 1, 0), 0);
+        // Mountain biomes: RandomSelector[SPRUCE 0.666, OAK 0.1]
+        // else OAK (Java also rolls FANCY 0.1 — approximated by oak).
+        const TreeFeatureConfig oak =
+            treeCfg("minecraft:oak_log", "minecraft:oak_leaves",
+                    0, 4, 2, 0, 3, 2, 1, 1, 1);
+        addTreeSelector(t, {{0.666f, spruceTree()}, {0.1f, oak}},
+                        oak, 0);
     } else if (biome == "mushroom_field_shore") {
         addTreeExtra(t, treeCfg("minecraft:oak_log", "minecraft:oak_leaves",
                                 0, 4, 2, 0, 3, 2, 1, 1, 1), 5);

@@ -5,6 +5,7 @@
 #include "network/ClientConnection.h"
 
 #include <atomic>
+#include <chrono>
 #include <memory>
 #include <string>
 
@@ -73,6 +74,9 @@ private:
     std::atomic<bool> transitioned_{false};
     MultiplayerJoinData join_;
     std::string connectError_;
+    std::chrono::steady_clock::time_point joinStart_;
+    std::chrono::steady_clock::time_point gameJoinReceived_;
+    bool transitioningTimeout_ = false;
 };
 
 } // namespace Client::Gui

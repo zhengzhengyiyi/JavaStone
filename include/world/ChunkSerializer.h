@@ -34,6 +34,11 @@ public:
     // Like surfaceYAfterCaves but returns the topmost non-fluid block, i.e.
     // the seabed/ground under water (Java OCEAN_FLOOR_WG semantics).
     static int surfaceYAfterCavesSolid(std::int64_t worldSeed, int worldX, int worldZ);
+    // Topmost motion-blocking (solid or fluid) block excluding leaves —
+    // Java MOTION_BLOCKING_NO_LEAVES semantics. Used by structure pieces
+    // that snap to the ground (swamp hut, jungle temple). Returns the
+    // block's own Y (Java heightmap value is one higher).
+    static int motionBlockingNoLeavesY(std::int64_t worldSeed, int worldX, int worldZ);
     // Nether terrain (simplified Java NetherChunkGenerator): netherrack
     // highlands over a lava sea, bedrock floor/ceiling, 3-D cave carving,
     // glowstone and nether quartz ore. Biome map is uniformly "nether".

@@ -20,7 +20,7 @@ class PlayerEntity;
 class CompoundTag;
 class MinecraftServer;
 class StructureManager;
-class LevelProperties;
+namespace world::level { class LevelProperties; }
 namespace network { struct WorldSnapshot; }
 
 namespace world {
@@ -195,6 +195,36 @@ struct SavedWorldMetadata {
     bool bonusChest = false;
     FlatWorldOptions flatOptions;
     BuffetWorldOptions buffetOptions;
+    // ---- Runtime world state (Java LevelProperties time/weather fields) ----
+    std::int64_t worldAge = 0;      // level.dat "Time"
+    std::int64_t dayTime = 0;       // level.dat "DayTime"
+    int clearWeatherTime = 0;
+    int rainTime = 0;
+    bool raining = false;
+    int thunderTime = 0;
+    bool thundering = false;
+    bool difficultyLocked = false;
+    bool initialized = true;
+    // level.dat "GameRules" compound: rule name -> serialized value.
+    std::map<std::string, std::string> gameRules;
+    // level.dat "ServerBrands" string list.
+    std::vector<std::string> serverBrands;
+};
+
+// Live server state snapshotted into level.dat on save — the fields that
+// change while a world is running (Java LevelProperties setters). Pass
+// nullptr to preserve whatever level.dat already stores.
+struct SavedWorldRuntimeState {
+    std::int64_t worldAge = 0;
+    std::int64_t dayTime = 0;
+    int clearWeatherTime = 0;
+    int rainTime = 0;
+    bool raining = false;
+    int thunderTime = 0;
+    bool thundering = false;
+    bool difficultyLocked = false;
+    bool initialized = true;
+    std::map<std::string, std::string> gameRules;
 };
 
 std::string resolvePlayerUuid(const std::string& username, const std::string& suppliedUuid = {});
@@ -211,13 +241,16 @@ public:
     WorldSaveHandler(const std::string& worldName, MinecraftServer* server, DataFixer* dataFixer);
 
     // World save/load methods
-    void saveWorld(LevelProperties* levelProperties, CompoundTag* compoundTag);
-    void saveWorld(LevelProperties* levelProperties);
+    void saveWorld(level::LevelProperties* levelProperties, CompoundTag* compoundTag);
+    void saveWorld(level::LevelProperties* levelProperties);
     bool saveWorld(std::int64_t worldSeed, const std::string& gameMode,
                    const std::string& levelName, int spawnX, int spawnY, int spawnZ,
                    const std::string& playerUuid = {}, const SavedPlayerPosition* player = nullptr,
                    // -1 preserves whatever Difficulty level.dat already has.
-                   int difficulty = -1);
+                   int difficulty = -1,
+                   // nullptr preserves whatever level.dat already stores for
+                   // time/weather/gamerules (Java LevelProperties fields).
+                   const SavedWorldRuntimeState* runtime = nullptr);
     // Chunk storage is per-dimension like Java's LevelStorage: the
     // overworld uses <world>/region, the Nether <world>/DIM-1/region.
     bool saveChunks(const network::WorldSnapshot& snapshot, std::int64_t lastUpdate = 0,
@@ -258,12 +291,18 @@ public:
     bool saveBrewingStands(::world::Dimension dimension, const std::vector<SavedBrewingStand>& stands);
     std::vector<SavedBrewingStand> loadBrewingStands(::world::Dimension dimension) const;
 
-    // Session lock methods
+    // Session lock methods (Java SessionLock: <world>/session.lock holds a
+    // timestamp written on open; a mismatched lock means another live
+    // process owns the world).
     void writeSessionLock();
     void checkSessionLock();
+    void releaseSessionLock();
 
-    // Properties read
-    LevelProperties* readProperties();
+    // Properties read — Java LevelStorage.readLevelProperties: parses
+    // level.dat (falling back to level.dat_old) into a LevelProperties.
+    // Returns nullptr when neither file exists; throws
+    // level::storage::LevelStorageException on corrupt data.
+    level::LevelProperties* readProperties();
 
     // Player data methods
     bool savePlayerData(const std::string& playerUuid, const SavedPlayerPosition& position);

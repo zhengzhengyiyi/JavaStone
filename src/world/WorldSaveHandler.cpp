@@ -5,6 +5,9 @@
 #include "world/ChunkSerializer.h"
 #include "world/ChunkDistance.h"
 #include "world/WorldGenProgress.h"
+#include "world/level/LevelProperties.h"
+#include "world/level/storage/LevelStorageException.h"
+#include "server/command/GameRule.h"
 
 #include <algorithm>
 #include <array>
@@ -31,7 +34,6 @@ class PlayerEntity;
 class CompoundTag;
 class MinecraftServer;
 class StructureManager;
-class LevelProperties;
 
 namespace world {
 namespace {
@@ -169,6 +171,128 @@ void writeBuffetGeneratorOptions(NbtWriter& writer, const BuffetWorldOptions& bu
     writer.endCompound();
 }
 
+// Java LevelProperties.updateProperties — serialize a LevelProperties model
+// into the level.dat "Data" compound (the root "" compound is opened by the
+// caller). Player data is not part of this tag; it goes through
+// savePlayerData like vanilla's playerdata/*.dat.
+void writeLevelPropertiesData(NbtWriter& writer, const level::LevelProperties& props) {
+    writer.tag(10, "Data");
+    writer.tag(1, "WasModded");
+    writer.byte(props.modded ? 1 : 0);
+    writer.tag(10, "Version");
+    writer.tag(8, "Name");
+    writer.string("1.14.4");
+    writer.tag(3, "Id");
+    writer.intValue(JAVA_1_14_4_DATA_VERSION);
+    writer.tag(1, "Snapshot");
+    writer.byte(0);
+    writer.endCompound();
+    writer.tag(3, "DataVersion");
+    writer.intValue(props.dataVersion >= 0 ? props.dataVersion : JAVA_1_14_4_DATA_VERSION);
+    writer.tag(4, "RandomSeed");
+    writer.longValue(static_cast<std::uint64_t>(props.seed));
+    writer.tag(8, "generatorName");
+    writer.string(generatorTypeStoredName(props.generatorType));
+    writer.tag(3, "generatorVersion");
+    writer.intValue(props.generatorVersion);
+    if (props.generatorType == WorldGeneratorType::Flat &&
+        !props.flatOptions.layers.empty()) {
+        writeFlatGeneratorOptions(writer, props.flatOptions);
+    } else if (isBuffetGeneratorType(props.generatorType)) {
+        writeBuffetGeneratorOptions(writer, props.buffetOptions);
+    }
+    writer.tag(9, "ServerBrands");
+    writer.stringList(props.serverBrands.empty()
+                          ? std::vector<std::string>{"vanilla"}
+                          : props.serverBrands);
+    const level::LevelInfo& info = props.levelInfo();
+    writer.tag(3, "GameType");
+    writer.intValue(info.gameMode);
+    writer.tag(1, "MapFeatures");
+    writer.byte(info.structures ? 1 : 0);
+    writer.tag(3, "SpawnX");
+    writer.intValue(props.spawnX);
+    writer.tag(3, "SpawnY");
+    writer.intValue(props.spawnY);
+    writer.tag(3, "SpawnZ");
+    writer.intValue(props.spawnZ);
+    writer.tag(4, "Time");
+    writer.longValue(static_cast<std::uint64_t>(props.time));
+    writer.tag(4, "DayTime");
+    writer.longValue(static_cast<std::uint64_t>(props.timeOfDay));
+    writer.tag(4, "LastPlayed");
+    writer.longValue(std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::system_clock::now().time_since_epoch()).count());
+    writer.tag(8, "LevelName");
+    writer.string(info.levelName);
+    writer.tag(3, "version");
+    writer.intValue(props.version);
+    writer.tag(3, "clearWeatherTime");
+    writer.intValue(props.clearWeatherTime);
+    writer.tag(3, "rainTime");
+    writer.intValue(props.rainTime);
+    writer.tag(1, "raining");
+    writer.byte(props.raining ? 1 : 0);
+    writer.tag(3, "thunderTime");
+    writer.intValue(props.thunderTime);
+    writer.tag(1, "thundering");
+    writer.byte(props.thundering ? 1 : 0);
+    writer.tag(1, "hardcore");
+    writer.byte(info.hardcore ? 1 : 0);
+    writer.tag(1, "allowCommands");
+    writer.byte(info.allowCommands ? 1 : 0);
+    writer.tag(1, "bonusChest");
+    writer.byte(props.bonusChest ? 1 : 0);
+    writer.tag(1, "initialized");
+    writer.byte(props.initialized ? 1 : 0);
+    const level::WorldBorderProperties& border = props.worldBorder;
+    writer.tag(6, "BorderCenterX");
+    writer.doubleValue(border.centerX);
+    writer.tag(6, "BorderCenterZ");
+    writer.doubleValue(border.centerZ);
+    writer.tag(6, "BorderSize");
+    writer.doubleValue(border.size);
+    writer.tag(4, "BorderSizeLerpTime");
+    writer.longValue(static_cast<std::uint64_t>(border.sizeLerpTime));
+    writer.tag(6, "BorderSafeZone");
+    writer.doubleValue(border.safeZone);
+    writer.tag(6, "BorderDamagePerBlock");
+    writer.doubleValue(border.damagePerBlock);
+    writer.tag(6, "BorderSizeLerpTarget");
+    writer.doubleValue(border.sizeLerpTarget);
+    writer.tag(6, "BorderWarningBlocks");
+    writer.doubleValue(border.warningBlocks);
+    writer.tag(6, "BorderWarningTime");
+    writer.doubleValue(border.warningTime);
+    writer.tag(1, "Difficulty");
+    writer.byte(static_cast<std::uint8_t>(std::clamp(info.difficulty, 0, 3)));
+    writer.tag(1, "DifficultyLocked");
+    writer.byte(props.difficultyLocked ? 1 : 0);
+    writer.tag(10, "GameRules");
+    for (const auto& [ruleName, ruleValue] : info.gameRules) {
+        writer.tag(8, ruleName);
+        writer.string(ruleValue);
+    }
+    writer.endCompound();
+    writer.tag(10, "DataPacks");
+    writer.tag(9, "Enabled");
+    writer.stringList(info.enabledDataPacks.empty()
+                          ? std::vector<std::string>{"vanilla"}
+                          : info.enabledDataPacks);
+    writer.tag(9, "Disabled");
+    writer.stringList(info.disabledDataPacks);
+    writer.endCompound();
+    writer.tag(9, "ScheduledEvents");
+    writer.byte(10);
+    writer.intValue(0);
+    writer.tag(3, "WanderingTraderSpawnDelay");
+    writer.intValue(props.wanderingTraderSpawnDelay);
+    writer.tag(3, "WanderingTraderSpawnChance");
+    writer.intValue(props.wanderingTraderSpawnChance);
+    writer.emptyCompound("DimensionData");
+    writer.endCompound();
+}
+
 std::vector<std::uint8_t> gzipCompress(const std::vector<std::uint8_t>& input) {
     z_stream stream{};
     if (deflateInit2(&stream, Z_DEFAULT_COMPRESSION, Z_DEFLATED, MAX_WBITS + 16,
@@ -216,6 +340,21 @@ public:
             std::string name;
             if (!readString(name)) return false;
             if (type == 10 && name == "Data") return readLevelData(metadata);
+            if (!skipPayload(type)) return false;
+        }
+        return false;
+    }
+
+    // Java LevelStorage.readLevelProperties: the gzip NBT document's
+    // "Data" compound into a LevelProperties model.
+    bool readLevelPropertiesDocument(level::LevelProperties& props) {
+        std::uint8_t type = 0;
+        std::string rootName;
+        if (!readByte(type) || type != 10 || !readString(rootName)) return false;
+        while (readByte(type) && type != 0) {
+            std::string name;
+            if (!readString(name)) return false;
+            if (type == 10 && name == "Data") return readLevelProperties(props);
             if (!skipPayload(type)) return false;
         }
         return false;
@@ -975,6 +1114,32 @@ private:
                 std::uint64_t value = 0;
                 if (!readLong(value)) return false;
                 metadata.lastPlayed = static_cast<long long>(value);
+            } else if (type == 4 && (name == "Time" || name == "DayTime")) {
+                std::uint64_t value = 0;
+                if (!readLong(value)) return false;
+                if (name == "Time") metadata.worldAge = static_cast<std::int64_t>(value);
+                else metadata.dayTime = static_cast<std::int64_t>(value);
+            } else if (type == 3 && (name == "clearWeatherTime" ||
+                                     name == "rainTime" || name == "thunderTime")) {
+                std::int32_t value = 0;
+                if (!readInt(value)) return false;
+                if (name == "clearWeatherTime") metadata.clearWeatherTime = value;
+                else if (name == "rainTime") metadata.rainTime = value;
+                else metadata.thunderTime = value;
+            } else if (type == 1 && (name == "raining" || name == "thundering" ||
+                                     name == "DifficultyLocked" || name == "initialized" ||
+                                     name == "WasModded")) {
+                std::uint8_t value = 0;
+                if (!readByte(value)) return false;
+                if (name == "raining") metadata.raining = value != 0;
+                else if (name == "thundering") metadata.thundering = value != 0;
+                else if (name == "DifficultyLocked") metadata.difficultyLocked = value != 0;
+                else if (name == "initialized") metadata.initialized = value != 0;
+                // WasModded is informational only; skip storing it.
+            } else if (type == 10 && name == "GameRules") {
+                if (!readCompoundStringMap(metadata.gameRules)) return false;
+            } else if (type == 9 && name == "ServerBrands") {
+                if (!readStringList(metadata.serverBrands)) return false;
             } else if (type == 8 && name == "LevelName") {
                 if (!readString(metadata.levelName)) return false;
             } else if (type == 1 && name == "hardcore") {
@@ -985,6 +1150,10 @@ private:
                 std::uint8_t value = 0;
                 if (!readByte(value)) return false;
                 metadata.allowCommands = value != 0;
+            } else if (type == 1 && name == "bonusChest") {
+                std::uint8_t value = 0;
+                if (!readByte(value)) return false;
+                metadata.bonusChest = value != 0;
             } else if (type == 1 && name == "Difficulty") {
                 std::uint8_t value = 0;
                 if (!readByte(value)) return false;
@@ -1006,7 +1175,8 @@ private:
                 if (!readByte(value)) return false;
                 metadata.structures = value != 0;
             } else if (type == 10 && name == "generatorOptions") {
-                if (!readGeneratorOptions(metadata)) return false;
+                if (!readGeneratorOptions(metadata.flatOptions, metadata.buffetOptions))
+                    return false;
             } else if (!skipPayload(type)) {
                 return false;
             }
@@ -1023,24 +1193,162 @@ private:
     // Java FlatChunkGeneratorConfig NBT: {layers:[{height,block}...],
     // biome, structures:{name:{key:value}}} plus buffet's
     // {biome_source,chunk_generator} compounds.
-    bool readGeneratorOptions(SavedWorldMetadata& metadata) {
+    bool readGeneratorOptions(FlatWorldOptions& flat, BuffetWorldOptions& buffet) {
         std::uint8_t type = 0;
         while (readByte(type) && type != 0) {
             std::string name;
             if (!readString(name)) return false;
             if (type == 9 && name == "layers") {
-                if (!readFlatLayers(metadata.flatOptions.layers)) return false;
+                if (!readFlatLayers(flat.layers)) return false;
             } else if (type == 8 && name == "biome") {
-                if (!readString(metadata.flatOptions.biome)) return false;
+                if (!readString(flat.biome)) return false;
             } else if (type == 10 && name == "structures") {
-                if (!readCompoundStringMapMap(metadata.flatOptions.structures)) return false;
+                if (!readCompoundStringMapMap(flat.structures)) return false;
             } else if (type == 10 && name == "biome_source") {
-                if (!readBuffetSection(metadata.buffetOptions, true)) return false;
+                if (!readBuffetSection(buffet, true)) return false;
             } else if (type == 10 && name == "chunk_generator") {
-                if (!readBuffetSection(metadata.buffetOptions, false)) return false;
+                if (!readBuffetSection(buffet, false)) return false;
             } else if (!skipPayload(type)) {
                 return false;
             }
+        }
+        return true;
+    }
+
+    // Java LevelProperties.method_29029 — the full level.dat "Data"
+    // compound into a LevelProperties model (LevelStorage.readLevelProperties).
+    bool readLevelProperties(level::LevelProperties& props) {
+        bool hasSeed = false;
+        std::uint8_t type = 0;
+        while (readByte(type) && type != 0) {
+            std::string name;
+            if (!readString(name)) return false;
+            if (type == 4 && name == "RandomSeed") {
+                std::uint64_t value = 0;
+                if (!readLong(value)) return false;
+                props.seed = static_cast<std::int64_t>(value);
+                hasSeed = true;
+            } else if (type == 3 && (name == "SpawnX" || name == "SpawnY" ||
+                                     name == "SpawnZ" || name == "GameType" ||
+                                     name == "Difficulty" || name == "DataVersion" ||
+                                     name == "version" || name == "generatorVersion" ||
+                                     name == "clearWeatherTime" || name == "rainTime" ||
+                                     name == "thunderTime" ||
+                                     name == "WanderingTraderSpawnDelay" ||
+                                     name == "WanderingTraderSpawnChance")) {
+                std::int32_t value = 0;
+                if (!readInt(value)) return false;
+                if (name == "SpawnX") props.spawnX = value;
+                else if (name == "SpawnY") props.spawnY = value;
+                else if (name == "SpawnZ") props.spawnZ = value;
+                else if (name == "GameType") props.levelInfo().gameMode = value;
+                else if (name == "Difficulty") props.levelInfo().difficulty = std::clamp(value, 0, 3);
+                else if (name == "DataVersion") props.dataVersion = value;
+                else if (name == "version") props.version = value;
+                else if (name == "generatorVersion") props.generatorVersion = value;
+                else if (name == "clearWeatherTime") props.clearWeatherTime = value;
+                else if (name == "rainTime") props.rainTime = value;
+                else if (name == "thunderTime") props.thunderTime = value;
+                else if (name == "WanderingTraderSpawnDelay") props.wanderingTraderSpawnDelay = value;
+                else props.wanderingTraderSpawnChance = value;
+            } else if (type == 4 && (name == "Time" || name == "DayTime" ||
+                                     name == "LastPlayed" ||
+                                     name == "BorderSizeLerpTime")) {
+                std::uint64_t value = 0;
+                if (!readLong(value)) return false;
+                if (name == "Time") props.time = static_cast<std::int64_t>(value);
+                else if (name == "DayTime") props.timeOfDay = static_cast<std::int64_t>(value);
+                else if (name == "BorderSizeLerpTime") props.worldBorder.sizeLerpTime = static_cast<std::int64_t>(value);
+                // LastPlayed is display-only metadata.
+            } else if (type == 6 && (name == "BorderCenterX" || name == "BorderCenterZ" ||
+                                     name == "BorderSize" || name == "BorderSizeLerpTarget" ||
+                                     name == "BorderSafeZone" || name == "BorderDamagePerBlock" ||
+                                     name == "BorderWarningBlocks" || name == "BorderWarningTime")) {
+                double value = 0.0;
+                if (!readDouble(value)) return false;
+                if (name == "BorderCenterX") props.worldBorder.centerX = value;
+                else if (name == "BorderCenterZ") props.worldBorder.centerZ = value;
+                else if (name == "BorderSize") props.worldBorder.size = value;
+                else if (name == "BorderSizeLerpTarget") props.worldBorder.sizeLerpTarget = value;
+                else if (name == "BorderSafeZone") props.worldBorder.safeZone = value;
+                else if (name == "BorderDamagePerBlock") props.worldBorder.damagePerBlock = value;
+                else if (name == "BorderWarningBlocks") props.worldBorder.warningBlocks = value;
+                else props.worldBorder.warningTime = value;
+            } else if (type == 1 && (name == "hardcore" || name == "allowCommands" ||
+                                     name == "MapFeatures" || name == "raining" ||
+                                     name == "thundering" || name == "initialized" ||
+                                     name == "DifficultyLocked" || name == "WasModded" ||
+                                     name == "bonusChest" || name == "Difficulty")) {
+                std::uint8_t value = 0;
+                if (!readByte(value)) return false;
+                if (name == "hardcore") props.levelInfo().hardcore = value != 0;
+                else if (name == "allowCommands") props.levelInfo().allowCommands = value != 0;
+                else if (name == "bonusChest") props.bonusChest = value != 0;
+                else if (name == "Difficulty") props.levelInfo().difficulty = std::clamp<int>(value, 0, 3);
+                else if (name == "MapFeatures") props.levelInfo().structures = value != 0;
+                else if (name == "raining") props.raining = value != 0;
+                else if (name == "thundering") props.thundering = value != 0;
+                else if (name == "initialized") props.initialized = value != 0;
+                else if (name == "DifficultyLocked") props.difficultyLocked = value != 0;
+                else props.modded = value != 0;
+            } else if (type == 8 && name == "LevelName") {
+                if (!readString(props.levelInfo().levelName)) return false;
+            } else if (type == 8 && name == "generatorName") {
+                std::string genName;
+                if (!readString(genName)) return false;
+                props.generatorType = generatorTypeFromName(genName);
+                if (props.generatorType == WorldGeneratorType::Default) {
+                    props.generatorType = generatorTypeFromStoredName(genName);
+                }
+            } else if (type == 10 && name == "generatorOptions") {
+                if (!readGeneratorOptions(props.flatOptions, props.buffetOptions))
+                    return false;
+            } else if (type == 10 && name == "GameRules") {
+                if (!readCompoundStringMap(props.levelInfo().gameRules)) return false;
+            } else if (type == 10 && name == "DataPacks") {
+                if (!readDataPacks(props.levelInfo())) return false;
+            } else if (type == 9 && name == "ServerBrands") {
+                if (!readStringList(props.serverBrands)) return false;
+            } else if (!skipPayload(type)) {
+                return false;
+            }
+        }
+        if (props.generatorType == WorldGeneratorType::Default &&
+            props.generatorVersion == 0) {
+            props.generatorType = WorldGeneratorType::Default11;
+        }
+        // Java LevelGeneratorType.getTypeForVersion equivalent: an
+        // unrecognized stored name already fell back to Default above.
+        return hasSeed;
+    }
+
+    bool readDataPacks(level::LevelInfo& info) {
+        std::uint8_t type = 0;
+        while (readByte(type) && type != 0) {
+            std::string name;
+            if (!readString(name)) return false;
+            if (type == 9 && name == "Enabled") {
+                if (!readStringList(info.enabledDataPacks)) return false;
+            } else if (type == 9 && name == "Disabled") {
+                if (!readStringList(info.disabledDataPacks)) return false;
+            } else if (!skipPayload(type)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    bool readStringList(std::vector<std::string>& out) {
+        std::uint8_t elementType = 0;
+        std::int32_t length = 0;
+        if (!readByte(elementType) || !readInt(length) ||
+            elementType != 8 || length < 0 || length > 4096) return false;
+        out.clear();
+        out.reserve(static_cast<std::size_t>(length));
+        for (int i = 0; i < length; ++i) {
+            std::string value;
+            if (!readString(value)) return false;
+            out.push_back(std::move(value));
         }
         return true;
     }
@@ -1695,31 +2003,80 @@ WorldSaveHandler::WorldSaveHandler(const std::string& worldName,
         // this.structureManager = new StructureManager(server, this.worldDir, dataFixer);
     }
 
-    // Write session lock to prevent concurrent access
+    // Session lock: check any pre-existing lock before overwriting it —
+    // Java LevelStorage.checkSessionLock runs before the lock is acquired.
+    checkSessionLock();
     writeSessionLock();
 }
 
 // World save/load methods
-void WorldSaveHandler::saveWorld(LevelProperties* levelProperties, CompoundTag* compoundTag) {
-    (void)levelProperties;
-    (void)compoundTag;
+namespace {
+bool writeLevelDatFile(const std::filesystem::path& worldDir,
+                       const std::vector<std::uint8_t>& nbtPayload);
+} // namespace
+
+void WorldSaveHandler::saveWorld(level::LevelProperties* levelProperties, CompoundTag* compoundTag) {
+    if (!levelProperties) return;
+    std::lock_guard<std::mutex> lock(ioMutex_);
+    NbtWriter writer;
+    writer.tag(10, "");
+    writeLevelPropertiesData(writer, *levelProperties);
+    writer.endCompound();
+    writeLevelDatFile(std::filesystem::path(worldName_), writer.data());
+    (void)compoundTag;  // player NBT goes through savePlayerData (playerdata/*.dat)
 }
 
-void WorldSaveHandler::saveWorld(LevelProperties* levelProperties) {
+void WorldSaveHandler::saveWorld(level::LevelProperties* levelProperties) {
     saveWorld(levelProperties, nullptr);
 }
+
+namespace {
+
+// Shared level.dat write used by both saveWorld overloads: atomic
+// level.dat_new -> level.dat_old -> level.dat rename like Java's
+// LevelStorage.writeLevelData.
+bool writeLevelDatFile(const std::filesystem::path& worldDir,
+                       const std::vector<std::uint8_t>& nbtPayload) {
+    const std::filesystem::path levelDat = worldDir / "level.dat";
+    const std::filesystem::path levelDatNew = worldDir / "level.dat_new";
+    const std::filesystem::path levelDatOld = worldDir / "level.dat_old";
+    if (!writeCompressedNbt(levelDatNew, nbtPayload)) return false;
+    std::error_code error;
+    if (std::filesystem::exists(levelDat)) {
+        std::filesystem::remove(levelDatOld, error);
+        error.clear();
+        std::filesystem::rename(levelDat, levelDatOld, error);
+        if (error) {
+            std::filesystem::remove(levelDatNew);
+            return false;
+        }
+    }
+    std::filesystem::rename(levelDatNew, levelDat, error);
+    if (error) {
+        std::filesystem::remove(levelDatNew);
+        return false;
+    }
+    return true;
+}
+
+} // namespace
 
 bool WorldSaveHandler::saveWorld(std::int64_t worldSeed, const std::string& gameMode,
                                  const std::string& levelName, int spawnX, int spawnY, int spawnZ,
                                  const std::string& playerUuid, const SavedPlayerPosition* player,
-                                 int difficulty) {
+                                 int difficulty, const SavedWorldRuntimeState* runtime) {
     std::lock_guard<std::mutex> lock(ioMutex_);
+    // One level.dat read up front: difficulty, generator settings and the
+    // runtime fields (time/weather/gamerules) all preserve whatever the
+    // file already stores when the caller doesn't supply fresher values —
+    // Java LevelProperties keeps them as mutable world state.
+    SavedWorldMetadata existing;
+    const bool hasExisting = loadWorldMetadata(existing);
     if (difficulty < 0 || difficulty > 3) {
         // Preserve the Difficulty already stored in level.dat (callers
         // that don't track it, e.g. the client's quit-save, shouldn't
         // reset a /difficulty change back to normal).
-        SavedWorldMetadata existing;
-        difficulty = loadWorldMetadata(existing) ? existing.difficulty : 2;
+        difficulty = hasExisting ? existing.difficulty : 2;
     }
     // World-generation settings: pending creation values win for the first
     // save; afterwards keep whatever level.dat already stores so autosaves
@@ -1728,9 +2085,31 @@ bool WorldSaveHandler::saveWorld(std::int64_t worldSeed, const std::string& game
     if (hasPendingWorldGen_) {
         genSettings = pendingWorldGen_;
         hasPendingWorldGen_ = false;
+    } else if (hasExisting) {
+        genSettings = existing;
+    }
+    // Runtime state: caller-supplied live values win; otherwise preserve
+    // the file (or Java defaults for a brand-new world).
+    SavedWorldRuntimeState resolved;
+    if (runtime) {
+        resolved = *runtime;
+    } else if (hasExisting) {
+        resolved.worldAge = existing.worldAge;
+        resolved.dayTime = existing.dayTime;
+        resolved.clearWeatherTime = existing.clearWeatherTime;
+        resolved.rainTime = existing.rainTime;
+        resolved.raining = existing.raining;
+        resolved.thunderTime = existing.thunderTime;
+        resolved.thundering = existing.thundering;
+        resolved.difficultyLocked = existing.difficultyLocked;
+        resolved.initialized = existing.initialized;
+        resolved.gameRules = existing.gameRules;
     } else {
-        SavedWorldMetadata existing;
-        if (loadWorldMetadata(existing)) genSettings = existing;
+        // New world: Java writes every registered rule at its default.
+        for (const auto& [name, value, type] : ::server::command::GameRule::defaults()) {
+            resolved.gameRules[name] = value;
+        }
+        resolved.initialized = true;
     }
     NbtWriter writer;
     writer.tag(10, "");
@@ -1755,7 +2134,7 @@ bool WorldSaveHandler::saveWorld(std::int64_t worldSeed, const std::string& game
     if (genSettings.generatorType == WorldGeneratorType::Flat &&
         !genSettings.flatOptions.layers.empty()) {
         writeFlatGeneratorOptions(writer, genSettings.flatOptions);
-    } else if (genSettings.generatorType == WorldGeneratorType::Buffet) {
+    } else if (isBuffetGeneratorType(genSettings.generatorType)) {
         writeBuffetGeneratorOptions(writer, genSettings.buffetOptions);
     }
     writer.tag(3, "GameType");
@@ -1769,9 +2148,9 @@ bool WorldSaveHandler::saveWorld(std::int64_t worldSeed, const std::string& game
     writer.tag(3, "SpawnZ");
     writer.intValue(spawnZ);
     writer.tag(4, "Time");
-    writer.longValue(0);
+    writer.longValue(static_cast<std::uint64_t>(resolved.worldAge));
     writer.tag(4, "DayTime");
-    writer.longValue(0);
+    writer.longValue(static_cast<std::uint64_t>(resolved.dayTime));
     writer.tag(4, "SizeOnDisk");
     writer.longValue(0);
     writer.tag(4, "LastPlayed");
@@ -1781,22 +2160,34 @@ bool WorldSaveHandler::saveWorld(std::int64_t worldSeed, const std::string& game
     writer.string(levelName);
     writer.tag(3, "version");
     writer.intValue(19133);
+    writer.tag(1, "WasModded");
+    writer.byte(0);
+    writer.tag(9, "ServerBrands");
+    if (genSettings.serverBrands.empty()) {
+        writer.stringList({"vanilla"});
+    } else {
+        writer.stringList(genSettings.serverBrands);
+    }
     writer.tag(3, "clearWeatherTime");
-    writer.intValue(0);
+    writer.intValue(resolved.clearWeatherTime);
     writer.tag(3, "rainTime");
-    writer.intValue(0);
+    writer.intValue(resolved.rainTime);
     writer.tag(1, "raining");
-    writer.byte(0);
+    writer.byte(resolved.raining ? 1 : 0);
     writer.tag(3, "thunderTime");
-    writer.intValue(0);
+    writer.intValue(resolved.thunderTime);
     writer.tag(1, "thundering");
-    writer.byte(0);
+    writer.byte(resolved.thundering ? 1 : 0);
+    // Java LevelInfo: hardcore + allowCommands are creation options stored
+    // in level.dat (not derived from the game mode).
     writer.tag(1, "hardcore");
-    writer.byte(0);
+    writer.byte(genSettings.hardcore ? 1 : 0);
     writer.tag(1, "allowCommands");
-    writer.byte(gameMode == "creative" ? 1 : 0);
+    writer.byte(genSettings.allowCommands ? 1 : 0);
+    writer.tag(1, "bonusChest");
+    writer.byte(genSettings.bonusChest ? 1 : 0);
     writer.tag(1, "initialized");
-    writer.byte(1);
+    writer.byte(resolved.initialized ? 1 : 0);
     writer.tag(6, "BorderCenterX");
     writer.doubleValue(0.0);
     writer.tag(6, "BorderCenterZ");
@@ -1818,8 +2209,14 @@ bool WorldSaveHandler::saveWorld(std::int64_t worldSeed, const std::string& game
     writer.tag(1, "Difficulty");
     writer.byte(static_cast<std::uint8_t>(std::clamp(difficulty, 0, 3)));
     writer.tag(1, "DifficultyLocked");
-    writer.byte(0);
-    writer.emptyCompound("GameRules");
+    writer.byte(resolved.difficultyLocked ? 1 : 0);
+    // Java GameRules.toNbt: every rule serialized as a string value.
+    writer.tag(10, "GameRules");
+    for (const auto& [ruleName, ruleValue] : resolved.gameRules) {
+        writer.tag(8, ruleName);
+        writer.string(ruleValue);
+    }
+    writer.endCompound();
     writer.emptyCompound("DimensionData");
     writer.tag(10, "DataPacks");
     writer.tag(9, "Enabled");
@@ -2602,7 +2999,7 @@ void WorldSaveHandler::checkSessionLock() {
     std::filesystem::path sessionLock = worldDir / "session.lock";
 
     if (!std::filesystem::exists(sessionLock)) {
-        ::util::Logger::warn("World", "Session lock file not found for world: " + worldName_);
+        // Java SessionLock.check: no lock file means the world is free.
         return;
     }
 
@@ -2625,27 +3022,38 @@ void WorldSaveHandler::checkSessionLock() {
     }
 }
 
-// Properties read
-LevelProperties* WorldSaveHandler::readProperties() {
-    // TODO: Requires NBT implementation
-    // Java reference:
-    // Try to read level.dat, fallback to level.dat_old
-    // return LevelStorage.readLevelProperties(file, this.dataFixer);
+void WorldSaveHandler::releaseSessionLock() {
+    std::error_code error;
+    std::filesystem::remove(std::filesystem::path(worldName_) / "session.lock", error);
+}
 
-    std::filesystem::path worldDir(worldName_);
-    std::filesystem::path levelDat = worldDir / "level.dat";
-
-    if (std::filesystem::exists(levelDat)) {
-        // Once NBT is implemented, parse and return LevelProperties
-        return nullptr;
+// Properties read — Java LevelStorage.readLevelProperties: level.dat with
+// level.dat_old fallback; nullptr when neither exists, LevelStorageException
+// on corrupt data.
+level::LevelProperties* WorldSaveHandler::readProperties() {
+    const std::filesystem::path worldDir(worldName_);
+    const std::array<std::filesystem::path, 2> paths = {
+        worldDir / "level.dat", worldDir / "level.dat_old"
+    };
+    for (const auto& path : paths) {
+        std::ifstream input(path, std::ios::binary);
+        if (!input) continue;
+        const std::vector<std::uint8_t> compressed(
+            (std::istreambuf_iterator<char>(input)),
+            std::istreambuf_iterator<char>());
+        std::vector<std::uint8_t> uncompressed;
+        if (!gzipDecompress(compressed, uncompressed)) {
+            throw level::storage::LevelStorageException(
+                "Invalid level.dat (failed to decompress): " + path.string());
+        }
+        auto props = std::make_unique<level::LevelProperties>();
+        NbtReader propsReader(uncompressed);
+        if (!propsReader.readLevelPropertiesDocument(*props)) {
+            throw level::storage::LevelStorageException(
+                "Invalid level.dat (missing Data compound): " + path.string());
+        }
+        return props.release();
     }
-
-    std::filesystem::path levelDatOld = worldDir / "level.dat_old";
-    if (std::filesystem::exists(levelDatOld)) {
-        // Once NBT is implemented, parse and return LevelProperties
-        return nullptr;
-    }
-
     return nullptr;
 }
 

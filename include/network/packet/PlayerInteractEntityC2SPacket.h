@@ -17,6 +17,9 @@ public:
     float hitPosX = 0.0f;
     float hitPosY = 0.0f;
     float hitPosZ = 0.0f;
+    // Java PlayerInteractEntityC2SPacket.playerSneaking — the server uses
+    // it to skip the sneak-activation check on interacted blocks.
+    bool sneaking = false;
 
     void read(PacketByteBuf& buf) override;
     void write(PacketByteBuf& buf) const override;

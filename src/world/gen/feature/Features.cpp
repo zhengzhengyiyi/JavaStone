@@ -892,7 +892,10 @@ private:
         const char* name = c.kind == 1
             ? "minecraft:brown_mushroom_block"
             : "minecraft:red_mushroom_block";
+        // Java cap states set UP/WEST/EAST/NORTH/SOUTH; DOWN keeps its
+        // default (true) — the bottom face always shows the outer skin.
         return mushroomState(name, {{"up", up ? "true" : "false"},
+                                    {"down", "true"},
                                     {"west", west ? "true" : "false"},
                                     {"east", east ? "true" : "false"},
                                     {"north", north ? "true" : "false"},
@@ -915,10 +918,12 @@ private:
                     if (block::Blocks::fromRawId(world.getBlock(bx, by, bz))
                             .solid)
                         continue;
-                    // Java HugeBrownMushroomFeature: WEST/EAST/NORTH/SOUTH
-                    // only — UP stays at its default (false).
+                    // Java HugeBrownMushroomFeature sets WEST/EAST/
+                    // NORTH/SOUTH only — UP keeps its default (true),
+                    // DOWN likewise. Passing up=false here rendered the
+                    // cap's top face with the inside texture.
                     world.setBlock(bx, by, bz,
-                        capState(c, false,
+                        capState(c, true,
                                  jl || (kEdge && j == 1 - cs),
                                  jh || (kEdge && j == cs - 1),
                                  kl || (jEdge && k == 1 - cs),
