@@ -152,6 +152,9 @@ public:
     void setGameJoinCallback(std::function<void(const ::network::packet::s2c::play::GameJoinS2CPacket&)> callback);
     void setBlockUpdateCallback(std::function<void(const ::network::packet::s2c::play::BlockUpdateS2CPacket&)> callback);
     void setGameModeCallback(std::function<void(int)> callback);
+    // Java GameStateChangeS2CPacket GAME_WON (reason 4): value 1.0 shows
+    // the end credits on first return to the Overworld, 0.0 does not.
+    void setGameWonCallback(std::function<void(float)> callback);
     void setEntityDamageCallback(std::function<void(const ::network::packet::s2c::play::EntityDamageS2CPacket&)> callback);
     void setCooldownUpdateCallback(std::function<void(int itemId, int cooldown)> callback);
     void setEntityPositionCallback(std::function<void(const ::network::packet::s2c::play::EntityPositionS2CPacket&)> callback);
@@ -248,6 +251,7 @@ private:
     std::function<void(const ::network::packet::s2c::play::GameJoinS2CPacket&)> gameJoinCallback_;
     std::function<void(const ::network::packet::s2c::play::BlockUpdateS2CPacket&)> blockUpdateCallback_;
     std::function<void(int)> gameModeCallback_;
+    std::function<void(float)> gameWonCallback_;
     std::function<void(const ::network::packet::s2c::play::EntityDamageS2CPacket&)> entityDamageCallback_;
     std::function<void(int itemId, int cooldown)> cooldownUpdateCallback_;
     std::function<void(const ::network::packet::s2c::play::EntityPositionS2CPacket&)> entityPositionCallback_;

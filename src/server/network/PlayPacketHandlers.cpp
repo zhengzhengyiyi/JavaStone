@@ -1102,9 +1102,10 @@ void IntegratedServer::updatePlayerPosition(double x, double y, double z,
     // around their feet into frosted ice (melt scheduled via block ticks).
     if (onGround && serverWorld_) applyFrostWalker(x, y, z);
 
-    // Update command source
+    // Update command source — /locate and friends resolve structures in
+    // the player's current dimension, which may carry its own seed.
     server::command::CommandSource source;
-    source.worldSeed = worldSeed_;
+    source.worldSeed = seedForDimension(playerDimension_);
     source.x = static_cast<int>(x);
     source.z = static_cast<int>(z);
     source.y = y;

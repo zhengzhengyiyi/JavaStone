@@ -439,8 +439,8 @@ ChunkManager::ChunkData ChunkManager::makeChunkData(int chunkX, int chunkZ) cons
         data.biomes = ::world::ChunkSerializer::generateEndBiomeMap(
             seed_, chunkX * 16, chunkZ * 16, 16, 16);
     } else {
-        data.blocks = ::world::ChunkSerializer::generateBlockVolume(
-            seed_, chunkX * 16, chunkZ * 16, 16, 16, 0, 256);
+        data.blocks = ::world::ChunkSerializer::generateOverworldChunkBlocks(
+            seed_, chunkX, chunkZ);
         data.biomes = ::world::ChunkSerializer::generateBiomeMap(
             seed_, chunkX * 16, chunkZ * 16, 16, 16);
     }

@@ -109,6 +109,10 @@ bool AnvilScreen::mouseClicked(double mouseX, double mouseY, int button) {
     return AbstractInventoryScreen::mouseClicked(mouseX, mouseY, button);
 }
 
+bool AnvilScreen::canDragInsertSlot(int slotIndex) const {
+    return slotIndex >= 0 && slotIndex != 2; // slot 2 = result, output only
+}
+
 bool AnvilScreen::mouseMoved(double mouseX, double mouseY) {
     lastMouseX_ = mouseX;
     lastMouseY_ = mouseY;

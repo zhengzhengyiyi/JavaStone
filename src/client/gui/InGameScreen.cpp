@@ -19,6 +19,7 @@
 #include "client/gui/SettingsScreen.h"
 #include "client/gui/ChatScreen.h"
 #include "client/gui/DeathScreen.h"
+#include "client/gui/CreditsScreen.h"
 #include "client/gui/ConfirmScreen.h"
 #include "util/text/TextPackage.h"
 #include "client/gui/screen/ingame/InventoryScreen.h"
@@ -129,7 +130,8 @@ InGameScreen::InGameScreen(Render::Window& window,
                            OpenScreenCallback openScreen,
                            const ::world::SavedPlayerPosition* savedPlayer,
                            std::filesystem::path worldIconPath,
-                           bool hardcore)
+                           bool hardcore,
+                           std::filesystem::path assetsRoot)
     : Screen("in_game")
     , window_(window)
     , gameRenderer_(std::move(gameRenderer))
@@ -147,6 +149,7 @@ InGameScreen::InGameScreen(Render::Window& window,
     , spawnZ_(static_cast<int>(std::floor(spawnZ)))
     , worldSeed_(worldSeed)
     , worldIconPath_(std::move(worldIconPath))
+    , assetsRoot_(std::move(assetsRoot))
     , worldSpawnX_(worldSpawnX)
     , worldSpawnY_(worldSpawnY)
     , worldSpawnZ_(worldSpawnZ)
@@ -410,6 +413,10 @@ InGameScreen::InGameScreen(Render::Window& window,
     integratedClient_->getNetworkHandler()->setGameModeCallback([chunkLoadQueue](int gameModeId) {
         std::lock_guard<std::mutex> lock(chunkLoadQueue->mutex);
         chunkLoadQueue->gameModeId = gameModeId;
+    });
+    integratedClient_->getNetworkHandler()->setGameWonCallback([chunkLoadQueue](float value) {
+        std::lock_guard<std::mutex> lock(chunkLoadQueue->mutex);
+        chunkLoadQueue->gameWonValues.push_back(value);
     });
     integratedClient_->getNetworkHandler()->setEntityDamageCallback([chunkLoadQueue](const auto& packet) {
         std::lock_guard<std::mutex> lock(chunkLoadQueue->mutex);
@@ -838,6 +845,7 @@ void InGameScreen::tick() {
     const bool uiOpen = !window_.isCursorLocked();
     applyPlayerPositionUpdate();
     applyGameModeUpdate();
+    applyGameWonUpdates();
     applyVitalsUpdate();
     applyExperienceUpdate();
 
@@ -1522,6 +1530,44 @@ void InGameScreen::applyGameModeUpdate() {
     //                      " (id=" + std::to_string(*gameModeId) + ")");
     gameMode_ = gameModes[*gameModeId];
     player_.setGameMode(*gameModeId);
+}
+
+void InGameScreen::applyGameWonUpdates() {
+    // Java ClientPlayNetworkHandler.onGameStateChange GAME_WON:
+    //   value 0 -> PERFORM_RESPAWN + downloading-terrain screen
+    //   value 1 -> CreditsScreen; its finish action sends PERFORM_RESPAWN
+    // seenCredits is gated server-side, so at most one credits roll
+    // ever arrives per player.
+    std::deque<float> values;
+    {
+        std::lock_guard<std::mutex> lock(chunkLoadQueue_->mutex);
+        values.swap(chunkLoadQueue_->gameWonValues);
+    }
+    const auto performRespawn = [this]() {
+        auto packet =
+            std::make_shared<network::packet::c2s::play::ClientCommandC2SPacket>();
+        packet->mode =
+            network::packet::c2s::play::ClientCommandC2SPacket::Mode::PERFORM_RESPAWN;
+        if (integratedClient_ && integratedClient_->getNetworkHandler())
+            integratedClient_->getNetworkHandler()->sendPacket(packet);
+    };
+    for (const float value : values) {
+        if (value == 0.0f) {
+            performRespawn();
+        } else if (value == 1.0f && openScreen_) {
+            auto self = shared_from_this();
+            auto onClose = [this, self, performRespawn]() {
+                performRespawn();
+                openScreen_(self);
+            };
+            const std::string playerName =
+                gameOptions_.playerName.empty()
+                    ? player_.getName() : gameOptions_.playerName;
+            openScreen_(std::make_shared<CreditsScreen>(
+                true, playerName, assetsRoot_, std::move(onClose)));
+        }
+        break;   // one game-won event per packet batch is enough
+    }
 }
 
 void InGameScreen::applyVitalsUpdate() {
@@ -2883,7 +2929,7 @@ void InGameScreen::openChestScreen(const ChunkLoadQueue::OpenChestUpdate& update
         // ContainerSlotUpdate/Inventory syncs.
         auto onSlotClick = [this](int windowSlot, int button, int actionType,
                                   const inventory::ItemStack& carried) {
-            if (!integratedClient_ || windowSlot < 0) return;
+            if (!integratedClient_ || windowSlot < -999) return;
             auto packet = std::make_shared<
                 network::packet::c2s::play::ClickWindowC2SPacket>();
             packet->syncId = containerSyncId_ >= 0 ? containerSyncId_ : 0;
@@ -3339,7 +3385,7 @@ void InGameScreen::openCraftingScreen(const ChunkLoadQueue::OpenCraftingUpdate& 
         integratedClient_->getNetworkHandler()->usesVanillaJavaProtocol()) {
         onCraftClick = [this](int windowSlot, int button, int actionType,
                               const inventory::ItemStack& carried) {
-            if (!integratedClient_ || windowSlot < 0) return;
+            if (!integratedClient_ || windowSlot < -999) return;
             auto packet = std::make_shared<
                 network::packet::c2s::play::ClickWindowC2SPacket>();
             packet->syncId = containerSyncId_ >= 0 ? containerSyncId_ : 0;
@@ -4911,8 +4957,10 @@ void InGameScreen::openInventoryScreen() {
     if (remoteJava) {
         onSlotClick = [this](int internalSlot, int button, int actionType,
                              const inventory::ItemStack& carried) {
-            const int javaSlot = network::java::internalPlayerSlotToJava(internalSlot);
-            if (!integratedClient_ || javaSlot < 0) return;
+            const int javaSlot = internalSlot == -999
+                ? -999
+                : network::java::internalPlayerSlotToJava(internalSlot);
+            if (!integratedClient_ || javaSlot < -999) return;
             auto packet = std::make_shared<
                 network::packet::c2s::play::ClickWindowC2SPacket>();
             packet->syncId = 0;

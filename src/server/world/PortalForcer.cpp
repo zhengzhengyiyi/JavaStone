@@ -27,6 +27,7 @@
 #include "network/packet/UpdateHealthS2CPacket.h"
 #include "network/packet/DroppedItemSpawnS2CPacket.h"
 #include "network/packet/DimensionChangeS2CPacket.h"
+#include "network/packet/GameStateChangeS2CPacket.h"
 #include "network/packet/BossBarS2CPacket.h"
 #include "network/packet/OpenChestS2CPacket.h"
 #include "network/packet/OpenCraftingTableS2CPacket.h"
@@ -377,6 +378,25 @@ void IntegratedServer::travelEndPortal() {
             packet->yaw = yaw; packet->pitch = pitch;
             packet->teleportId = armTeleportConfirm();
             networkHandler_->sendPacket(packet);
+
+            // Java ServerPlayerEntity.changeDimension: END -> OVERWORLD
+            // sends GAME_WON (reason 4) with 1.0 the first time (client
+            // shows the credits roll) and 0.0 afterwards; seenCredits
+            // persists in player NBT.
+            if (from == ::world::Dimension::End &&
+                to == ::world::Dimension::Overworld) {
+                float wonValue = 0.0f;
+                {
+                    std::lock_guard<std::mutex> lock(playerStateMutex_);
+                    wonValue = seenCredits_ ? 0.0f : 1.0f;
+                    seenCredits_ = true;
+                }
+                auto gameWon =
+                    std::make_shared<::network::packet::s2c::play::GameStateChangeS2CPacket>();
+                gameWon->reason = 4;   // GameStateChangeS2CPacket.GAME_WON
+                gameWon->value = wonValue;
+                networkHandler_->sendPacket(gameWon);
+            }
         }
     }
     portalCooldownTicks_ = 1;

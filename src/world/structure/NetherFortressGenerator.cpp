@@ -228,7 +228,7 @@ void addChest(Vol& v, const Piece& p, int x, int y, int z,
               const FB& fb) {
     addBlock(v, p, x, y, z, fb.chest);
     ChestLoot::record(v.c.dimension, applyX(p, x, z), applyY(p, y),
-                      applyZ(p, x, z), "chests/nether_bridge");
+                      applyZ(p, x, z), "chests/nether_bridge", v.c.worldSeed);
 }
 
 // ---- Piece.generate bodies (1:1 translations) --------------------------

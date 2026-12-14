@@ -39,6 +39,8 @@ private:
     static void onKey(GLFWwindow* window, int key, int scanCode, int action, int modifiers);
     static void onCharacter(GLFWwindow* window, unsigned int codepoint);
     static void onScroll(GLFWwindow* window, double xOffset, double yOffset);
+    static void onMouseButton(GLFWwindow* window, int button, int action, int modifiers);
+    static void onFocus(GLFWwindow* window, int focused);
 
     GLFWwindow* m_window;
     bool cursorLocked_ = false;
@@ -48,6 +50,10 @@ private:
     std::vector<int> keyPresses_;
     std::string characterInput_;
     double scrollDelta_ = 0.0;
+    // Modifier state from the most recent input event's bitmask. Unlike
+    // glfwGetKey's cached state, this stays accurate when the OS consumes
+    // a modifier release (e.g. macOS system shortcuts like Cmd+Shift+5).
+    int modifiers_ = 0;
 };
 
 }

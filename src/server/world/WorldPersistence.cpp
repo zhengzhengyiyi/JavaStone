@@ -558,6 +558,7 @@ void IntegratedServer::saveBasicData() {
         player.foodLevel = playerVitals_.foodLevel;
         player.saturation = playerVitals_.saturation;
         player.foodExhaustionLevel = exhaustionLevel_;
+        player.seenCredits = seenCredits_;
         player.activeEffects.reserve(playerEffects_.size());
         for (const auto& e : playerEffects_) {
             if (!effect::showsIcon(static_cast<effect::Id>(e.id))) continue;

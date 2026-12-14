@@ -78,7 +78,8 @@ public:
                  OpenScreenCallback openScreen,
                  const ::world::SavedPlayerPosition* savedPlayer = nullptr,
                  std::filesystem::path worldIconPath = {},
-                 bool hardcore = false);
+                 bool hardcore = false,
+                 std::filesystem::path assetsRoot = {});
     ~InGameScreen() override;
 
     void init(int width, int height) override;
@@ -404,6 +405,9 @@ private:
         // reasons, queued from the network thread and applied on tick.
         std::optional<double> worldTimeOfDay;
         std::deque<std::pair<int, float>> weatherUpdates;
+        // GameStateChangeS2CPacket GAME_WON values (End->Overworld exit);
+        // 1.0 opens the credits roll on the UI thread.
+        std::deque<float> gameWonValues;
     };
 
     struct ChatMessageQueue {
@@ -432,6 +436,9 @@ private:
     void applyChatMessages();
     void applyPlayerPositionUpdate();
     void applyGameModeUpdate();
+    // Java ClientPlayNetworkHandler GAME_WON: opens CreditsScreen on the
+    // first End->Overworld crossing (value 1.0).
+    void applyGameWonUpdates();
     void applyVitalsUpdate();
     void applyExperienceUpdate();
     void spawnPassiveAnimals();
@@ -593,6 +600,8 @@ private:
     float thunderLevel_ = 0.0f, thunderTarget_ = 0.0f;
     std::int32_t ownEntityId_ = -1;
     std::filesystem::path worldIconPath_;
+    // Asset root for texts/*.txt resources (credits roll).
+    std::filesystem::path assetsRoot_;
     bool worldIconPresent_ = false;
     int clientViewDistance_ = 12;
     // Fractional scroll-wheel accumulator for hotbar cycling (Java keeps the

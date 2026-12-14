@@ -56,6 +56,7 @@ public:
     // (Screen::resize routes through init(), so layout rebuilds automatically.)
     bool mouseClicked(double mouseX, double mouseY, int button) override;
     bool mouseMoved(double mouseX, double mouseY) override;
+    bool mouseReleased(double mouseX, double mouseY, int button) override;
     bool mouseScrolled(double amount) override;
     bool keyPressed(int key) override;
     bool pausesGame() const override { return false; }
@@ -136,6 +137,24 @@ protected:
     // synced; returns the leftover that did not fit.
     inventory::ItemStack moveStackToSlots(inventory::ItemStack stack,
                                           int begin, int end);
+    // Java HandledScreen quick-craft (drag) support: pressing a slot
+    // while the cursor holds a stack arms a drag; dragging over slots
+    // collects them and releasing distributes the carried stack —
+    // evenly for left-drag, one item per slot for right-drag.
+    // Whether this window slot may receive dragged items at all
+    // (Java Slot.canInsert): output/result slots return false.
+    virtual bool canDragInsertSlot(int slotIndex) const;
+    // Whether the slot can accept the current cursor stack (empty or a
+    // mergeable same-item stack) — checked while collecting drag slots.
+    bool canDragAcceptSlot(int slotIndex) const;
+    // Shared click pipeline used by mouseClicked and by the drag
+    // release fallback; forcePickup resolves the click as PICKUP even
+    // when Shift is held (Java ignores Shift while the cursor is full).
+    void performClick(int viewIndex, int button, bool forcePickup = false);
+    void dropFromCursor(int count);
+    void distributeDrag(const std::vector<int>& slotIndices, int mode);
+    // Java ArmorItem.getSlotType lookup shared with subclasses.
+    static int armorSlotForItemId(int itemId);
     // Closes the screen like Java's ContainerScreen.removed(): a stack held
     // on the cursor is dropped via onDropStack_ before onClose_ fires.
     void requestClose();
@@ -153,6 +172,10 @@ protected:
     DropStackCallback onDropStack_;
     bool creative_ = false;
     inventory::ItemStack cursorStack_;
+    // Quick-craft drag state (Java HandledScreen.isCursorDragging).
+    bool dragActive_ = false;
+    int dragButton_ = -1; // 0 = even split (left), 1 = one per slot (right)
+    std::vector<int> dragSlots_;
     std::vector<SlotRect> slots_;
     int hoveredViewIndex_ = -1;
 };

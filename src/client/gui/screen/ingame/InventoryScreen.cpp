@@ -103,6 +103,19 @@ bool InventoryScreen::mouseClicked(double mouseX, double mouseY, int button) {
     return AbstractInventoryScreen::mouseClicked(mouseX, mouseY, button);
 }
 
+bool InventoryScreen::canDragInsertSlot(int slotIndex) const {
+    if (slotIndex < 0 || slotIndex == CRAFT_RESULT_INDEX) return false;
+    // Armor slots only accept their matching armor piece — the same rule
+    // activateSlot enforces for single clicks.
+    const int armorIdx = slotIndex - inventory::PlayerInventory::ARMOR_BASE;
+    if (hasArmorSlots() && armorIdx >= 0 &&
+        armorIdx < inventory::PlayerInventory::ARMOR_SIZE &&
+        !cursorStack_.isEmpty()) {
+        return armorSlotForItemId(cursorStack_.item) == armorIdx;
+    }
+    return true;
+}
+
 void InventoryScreen::quickMoveSlot(int slotIndex) {
     if (!craftState_) return;
     // Armor/offhand equipment branches come first, like Java's

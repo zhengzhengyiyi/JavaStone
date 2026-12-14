@@ -8,15 +8,19 @@
 #include "network/packet/HandshakeC2SPacket.h"
 #include "server/DedicatedServer.h"
 #include "server/command/CommandSuggestion.h"
+#include "server/command/LocateCommand.h"
 #include "world/ChestLoot.h"
 #include "world/ChunkSerializer.h"
+#include "world/SpeedrunSeedSearch.h"
 #include "world/structure/StructureFeature.h"
 #include "world/structure/StructureManager.h"
 #include "world/structure/StructureRegistry.h"
 #include "world/WorldSaveHandler.h"
 #include "world/level/LevelProperties.h"
 #include "world/level/storage/LevelStorageException.h"
+#include "world/gen/BiomeLayers.h"
 #include "world/gen/BiomeRegistry.h"
+#include "world/gen/feature/VanillaFeatures.h"
 #include "block/Blocks.h"
 
 #include <csignal>
@@ -26,6 +30,7 @@
 #include <filesystem>
 #include <iostream>
 #include <optional>
+#include <random>
 #include <string>
 
 namespace {
@@ -226,7 +231,7 @@ int main(int argc, char* argv[]) {
                                 ++chests;
                                 if (!world::ChestLoot::lookup(
                                         0, chx * 16 + lx, ly, chz * 16 + lz)
-                                     .empty())
+                                     .table.empty())
                                     ++withLoot;
                             }
                         }
@@ -466,7 +471,8 @@ int main(int argc, char* argv[]) {
                 gs.buffet.biomes = {"minecraft:plains"};
                 gs.buffet.generatorType = c.chunkGen;
                 world::setActiveWorldGenSettings(gs);
-                long stone = 0, water = 0, air = 0, bedrock = 0, other = 0;
+                long stone = 0, water = 0, air = 0, bedrock = 0, other = 0,
+                     lava = 0;
                 int topY = -1;
                 for (int cx = -2; cx <= 2; ++cx)
                     for (int cz = -2; cz <= 2; ++cz) {
@@ -483,6 +489,7 @@ int main(int argc, char* argv[]) {
                                         if (def.name == "minecraft:stone") ++stone;
                                         else if (def.name == "minecraft:water") ++water;
                                         else if (def.name == "minecraft:bedrock") ++bedrock;
+                                        else if (def.name == "minecraft:lava") ++lava;
                                         else ++other;
                                         if (by > topY) topY = by;
                                     }
@@ -490,10 +497,405 @@ int main(int argc, char* argv[]) {
                         }
                     }
                 std::fprintf(stderr,
-                    "[preset] %-18s stone=%ld water=%ld bedrock=%ld other=%ld air=%ld topY=%d\n",
-                    c.name, stone, water, bedrock, other, air, topY);
+                    "[preset] %-18s stone=%ld water=%ld lava=%ld bedrock=%ld other=%ld air=%ld topY=%d\n",
+                    c.name, stone, water, lava, bedrock, other, air, topY);
             }
             world::setActiveWorldGenSettings(world::WorldGenSettings{});
+            return 0;
+        }
+        if (hasFlag(argc, argv, "locatefeature-test")) {
+            // Dev test: run the real /locatefeature command path against
+            // a seed — synthetic CommandSource at (x,z)=(0,0) or --x/--z.
+            std::filesystem::path bsDir;
+            if (auto v = argValue(argc, argv, "assetsDir"))
+                bsDir = std::filesystem::path(*v) / "minecraft" / "blockstates";
+            else if (std::filesystem::is_directory("javastone/assets/minecraft/blockstates"))
+                bsDir = "javastone/assets/minecraft/blockstates";
+            else
+                bsDir = "assets/minecraft/blockstates";
+            block::Blocks::initialize(bsDir);
+            const std::int64_t seed = argValue(argc, argv, "seed")
+                ? parseSeed(*argValue(argc, argv, "seed")) : 11;
+            const int px = argValue(argc, argv, "x")
+                ? std::atoi(argValue(argc, argv, "x")->c_str()) : 0;
+            const int pz = argValue(argc, argv, "z")
+                ? std::atoi(argValue(argc, argv, "z")->c_str()) : 0;
+            auto samplers = world::gen::layeredBiomes(seed);
+            server::command::CommandSource source;
+            source.worldSeed = seed;
+            source.x = px;
+            source.z = pz;
+            source.biomeAt = [samplers](int wx, int wz)
+                -> const world::gen::BiomeDefinition& {
+                return world::gen::BiomeRegistry::fromRawId(
+                    static_cast<std::uint8_t>(samplers->cell(wx, wz)));
+            };
+            const auto t0 = std::chrono::steady_clock::now();
+            const auto result = server::command::LocateCommand::executeFeature(
+                source, {"lava_lake"});
+            const double sec = std::chrono::duration<double>(
+                std::chrono::steady_clock::now() - t0).count();
+            std::fprintf(stderr, "[locatefeature] seed=%lld ok=%d (%.1fs) %s\n",
+                static_cast<long long>(seed), result.success ? 1 : 0, sec,
+                result.message.c_str());
+            return result.success ? 0 : 1;
+        }
+        if (hasFlag(argc, argv, "chunktest")) {
+            // Dev test: run the real padded live-chunk path for one chunk
+            // and report lava/water cell counts — verifies border-spanning
+            // features (lava lakes) survive the 16x16 crop.
+            std::filesystem::path bsDir;
+            if (auto v = argValue(argc, argv, "assetsDir"))
+                bsDir = std::filesystem::path(*v) / "minecraft" / "blockstates";
+            else if (std::filesystem::is_directory("javastone/assets/minecraft/blockstates"))
+                bsDir = "javastone/assets/minecraft/blockstates";
+            else
+                bsDir = "assets/minecraft/blockstates";
+            block::Blocks::initialize(bsDir);
+            const std::int64_t seed = argValue(argc, argv, "seed")
+                ? parseSeed(*argValue(argc, argv, "seed")) : 11;
+            const int cx = argValue(argc, argv, "cx")
+                ? std::atoi(argValue(argc, argv, "cx")->c_str()) : 0;
+            const int cz = argValue(argc, argv, "cz")
+                ? std::atoi(argValue(argc, argv, "cz")->c_str()) : 1;
+            const auto t0 = std::chrono::steady_clock::now();
+            const auto blocks =
+                world::ChunkSerializer::generateOverworldChunkBlocks(seed, cx, cz);
+            const double ms = std::chrono::duration<double, std::milli>(
+                std::chrono::steady_clock::now() - t0).count();
+            int lava = 0, water = 0, air = 0, solid = 0;
+            int minLX = 999, maxLX = -1, minLZ = 999, maxLZ = -1,
+                minLY = 999, maxLY = -1;
+            long long sx = 0, sz = 0; int sc = 0;
+            for (int y = 0; y < 256; ++y)
+                for (int z = 0; z < 16; ++z)
+                    for (int x = 0; x < 16; ++x) {
+                        const std::uint16_t id =
+                            blocks[(static_cast<std::size_t>(y) * 16 + z) * 16 + x];
+                        if (id == 0) { ++air; continue; }
+                        const auto& n = block::Blocks::fromRawId(id).name;
+                        if (n == "minecraft:lava") {
+                            ++lava;
+                            minLX = std::min(minLX, x); maxLX = std::max(maxLX, x);
+                            minLZ = std::min(minLZ, z); maxLZ = std::max(maxLZ, z);
+                            minLY = std::min(minLY, y); maxLY = std::max(maxLY, y);
+                            sx += cx * 16 + x; sz += cz * 16 + z; ++sc;
+                            if (lava <= 40)
+                                std::fprintf(stderr, "  lava at (%d,%d,%d)\n",
+                                    cx * 16 + x, y, cz * 16 + z);
+                        }
+                        else if (n == "minecraft:water") ++water;
+                        else if (block::Blocks::fromRawId(id).solid) ++solid;
+                    }
+            std::fprintf(stderr,
+                "[chunktest] seed=%lld chunk=(%d,%d) lava=%d water=%d solid=%d air=%d (%.0fms)\n",
+                static_cast<long long>(seed), cx, cz, lava, water, solid,
+                air, ms);
+            if (sc)
+                std::fprintf(stderr,
+                    "  lava bbox local x[%d..%d] y[%d..%d] z[%d..%d] world-centroid=(%lld,%lld)\n",
+                    minLX, maxLX, minLY, maxLY, minLZ, maxLZ,
+                    sx / sc, sz / sc);
+            return 0;
+        }
+        if (hasFlag(argc, argv, "lava-test")) {
+            // Dev test: generate the spawn volume for a seed and report
+            // every lava cell — world position, depth below the local
+            // surface, and distance from spawn. Distinguishes surface
+            // lava pools from deep cave/aquifer lava.
+            std::filesystem::path bsDir;
+            if (auto v = argValue(argc, argv, "assetsDir"))
+                bsDir = std::filesystem::path(*v) / "minecraft" / "blockstates";
+            else if (std::filesystem::is_directory("javastone/assets/minecraft/blockstates"))
+                bsDir = "javastone/assets/minecraft/blockstates";
+            else
+                bsDir = "assets/minecraft/blockstates";
+            block::Blocks::initialize(bsDir);
+            const std::int64_t seed = argValue(argc, argv, "seed")
+                ? parseSeed(*argValue(argc, argv, "seed")) : 42;
+            const int radius = argValue(argc, argv, "radius")
+                ? std::atoi(argValue(argc, argv, "radius")->c_str()) : 80;
+            const int size = radius * 2;
+            const auto blocks = world::ChunkSerializer::generateBlockVolume(
+                seed, -radius, -radius, size, size, 0, 256);
+            const int W = size, D = size, H = 256;
+            // Column top-solid Y for surface-depth reporting.
+            std::vector<int> topY(static_cast<std::size_t>(W) * D, -1);
+            for (int lz = 0; lz < D; ++lz)
+                for (int lx = 0; lx < W; ++lx) {
+                    for (int y = H - 1; y >= 0; --y) {
+                        const std::uint16_t id =
+                            blocks[(static_cast<std::size_t>(y) * D + lz) * W + lx];
+                        if (id != 0) { topY[static_cast<std::size_t>(lz) * W + lx] = y; break; }
+                    }
+                }
+            int total = 0, surface = 0, near = 0, open = 0, openNear = 0;
+            struct LavaCell { int x, y, z; };
+            std::vector<LavaCell> lavaCells;
+            for (int y = 0; y < H; ++y)
+                for (int lz = 0; lz < D; ++lz)
+                    for (int lx = 0; lx < W; ++lx) {
+                        const std::uint16_t id =
+                            blocks[(static_cast<std::size_t>(y) * D + lz) * W + lx];
+                        if (id == 0) continue;
+                        if (block::Blocks::fromRawId(id).name != "minecraft:lava")
+                            continue;
+                        ++total;
+                        const int wx = lx - radius, wz = lz - radius;
+                        lavaCells.push_back({wx, y, wz});
+                        const double dist = std::hypot(wx + 0.0, wz + 0.0);
+                        const int ty = topY[static_cast<std::size_t>(lz) * W + lx];
+                        const int depth = ty - y; // blocks below surface
+                        // "Exposed": no solid block anywhere in the
+                        // column above — same test the seed search uses.
+                        bool exposed = true;
+                        for (int ay = y + 1; ay < H; ++ay) {
+                            const std::uint16_t aid =
+                                blocks[(static_cast<std::size_t>(ay) * D + lz) * W + lx];
+                            if (aid != 0 && block::Blocks::fromRawId(aid).solid) {
+                                exposed = false;
+                                break;
+                            }
+                        }
+                        if (depth <= 6) ++surface;
+                        if (exposed) ++open;
+                        if (dist <= 64.0) ++near;
+                        if (exposed && dist <= 64.0) ++openNear;
+                        if (total <= 200 || depth <= 6 || (exposed && dist <= 64.0)) {
+                            std::fprintf(stderr,
+                                "[lava] (%d,%d,%d) dist=%.0f depth=%d%s%s\n",
+                                wx, y, wz, dist, depth,
+                                depth <= 6 ? " SURFACE" : "",
+                                exposed ? " EXPOSED" : "");
+                            if (exposed && dist <= 64.0) {
+                                // Dump the column above so we can see
+                                // whether the lava is open to the sky.
+                                std::fprintf(stderr, "       above:");
+                                for (int ay = y + 1; ay <= std::min(y + 8, H - 1); ++ay) {
+                                    const std::uint16_t aid =
+                                        blocks[(static_cast<std::size_t>(ay) * D + lz) * W + lx];
+                                    const char* an = aid == 0 ? "air" :
+                                        block::Blocks::fromRawId(aid).name.c_str();
+                                    std::fprintf(stderr, " %s", an);
+                                }
+                                std::fprintf(stderr, "\n");
+                                // 5x5 slice at lava level + one above:
+                                // L=lava .=air #=solid ?=other-fluid.
+                                for (int ay = y; ay <= y + 1 && ay < H; ++ay) {
+                                    std::fprintf(stderr, "       y=%d ", ay);
+                                    for (int dz = -2; dz <= 2; ++dz)
+                                        for (int dx = -2; dx <= 2; ++dx) {
+                                            const int sx = lx + dx, sz = lz + dz;
+                                            if (sx < 0 || sz < 0 || sx >= W || sz >= D) {
+                                                std::fprintf(stderr, "?"); continue;
+                                            }
+                                            const std::uint16_t sid =
+                                                blocks[(static_cast<std::size_t>(ay) * D + sz) * W + sx];
+                                            if (sid == 0) std::fprintf(stderr, ".");
+                                            else {
+                                                const auto& dn = block::Blocks::fromRawId(sid).name;
+                                                if (dn == "minecraft:lava") std::fprintf(stderr, "L");
+                                                else if (dn == "minecraft:water") std::fprintf(stderr, "w");
+                                                else std::fprintf(stderr, "#");
+                                            }
+                                        }
+                                    std::fprintf(stderr, "\n");
+                                }
+                            }
+                        }
+                    }
+            std::fprintf(stderr,
+                "[lava] seed=%lld radius=%d total=%d surfacePools=%d exposed=%d within64=%d exposedNear=%d\n",
+                static_cast<long long>(seed), radius, total, surface, open,
+                near, openNear);
+
+            // Cross-check: every lava_lake decorator position the
+            // replicated roll predicts vs. real lava in the volume.
+            // LakeFeature walks down from the anchor to the surface,
+            // steps down 4, then lays lava ~4 below that — so real lava
+            // should sit within ~20 blocks horizontally of the anchor
+            // at roughly terrainSurfaceY-4..-1.
+            auto samplers = world::gen::layeredBiomes(seed);
+            int predicted = 0, matched = 0, outOfVolume = 0;
+            const int chunkSpan = (radius + 15) / 16 + 1;
+            for (int cx = -chunkSpan; cx <= chunkSpan; ++cx) {
+                for (int cz = -chunkSpan; cz <= chunkSpan; ++cz) {
+                    const auto& biome = world::gen::BiomeRegistry::fromRawId(
+                        static_cast<std::uint8_t>(
+                            samplers->cell(cx * 16 + 8, cz * 16 + 8)));
+                    const auto positions =
+                        world::gen::feature::decoratedFeaturePositions(
+                            seed, cx, cz, biome.name, "lava_lake");
+                    for (const auto& pos : positions) {
+                        ++predicted;
+                        const int surf = world::ChunkSerializer::terrainSurfaceY(
+                            seed, pos.getX(), pos.getZ());
+                        bool inVol = std::abs(pos.getX()) <= radius &&
+                                     std::abs(pos.getZ()) <= radius;
+                        if (!inVol) { ++outOfVolume; continue; }
+                        // Same criteria as LocateCommand::verifyLake:
+                        // lava/water fluid inside the blob window near the
+                        // surface with a clear column above (no solid; for
+                        // lava also no water).
+                        bool found = false;
+                        LavaCell best{-9999, -9999, -9999};
+                        int bestDy = 1 << 30, visCount = 0;
+                        const int x0 = std::max(0, pos.getX() - 2 - (-radius));
+                        const int x1 = std::min(W - 1, pos.getX() + 18 - (-radius));
+                        const int z0 = std::max(0, pos.getZ() - 2 - (-radius));
+                        const int z1 = std::min(D - 1, pos.getZ() + 18 - (-radius));
+                        const int y0 = std::max(0, surf - 20);
+                        const int y1 = std::min(H - 1, surf + 5);
+                        for (int yy = y0; yy <= y1; ++yy)
+                            for (int zz = z0; zz <= z1; ++zz)
+                                for (int xx = x0; xx <= x1; ++xx) {
+                                    const std::uint16_t id = blocks[
+                                        (static_cast<std::size_t>(yy) * D + zz) * W + xx];
+                                    if (id == 0) continue;
+                                    const auto& dn = block::Blocks::fromRawId(id).name;
+                                    if (dn != "minecraft:lava") continue;
+                                    const int cwx = xx - radius, cwz = zz - radius;
+                                    found = true;
+                                    // Visibility: column above must have
+                                    // no solid; lava also rejects water.
+                                    bool visible = true;
+                                    for (int ay = yy + 1;
+                                         ay <= std::min(H - 1, surf + 5);
+                                         ++ay) {
+                                        const std::uint16_t aid = blocks[
+                                            (static_cast<std::size_t>(ay) * D + zz) * W + xx];
+                                        if (aid == 0) continue;
+                                        const auto& an =
+                                            block::Blocks::fromRawId(aid).name;
+                                        const bool aSolid =
+                                            block::Blocks::fromRawId(aid).solid;
+                                        if (an == "minecraft:lava" ||
+                                            an == "minecraft:water" ||
+                                            aSolid) {
+                                            if (aSolid ||
+                                                (dn == "minecraft:lava" &&
+                                                 an == "minecraft:water")) {
+                                                visible = false;
+                                                break;
+                                            }
+                                            continue;
+                                        }
+                                    }
+                                    if (visible) {
+                                        ++visCount;
+                                        const int dy = std::abs(yy - (surf - 4));
+                                        if (dy < bestDy) {
+                                            bestDy = dy;
+                                            best = {cwx, yy, cwz};
+                                        }
+                                    }
+                                }
+                        if (found) ++matched;
+                        std::fprintf(stderr,
+                            "[predict] (%d,%d,%d) surf=%d lava=%s vis=%d near=(%d,%d,%d)\n",
+                            pos.getX(), pos.getY(), pos.getZ(), surf,
+                            found ? "YES" : "NO", visCount,
+                            best.x, best.y, best.z);
+                    }
+                }
+            }
+            std::fprintf(stderr,
+                "[predict] total=%d matched=%d outOfVolume=%d\n",
+                predicted, matched, outOfVolume);
+            return 0;
+        }
+        if (hasFlag(argc, argv, "speedrun-test")) {
+            // Dev test for the Dimension Seeds "Auto Speedrun Seed"
+            // search: runs the real finder and reports the seed pair.
+            std::filesystem::path bsDir;
+            if (auto v = argValue(argc, argv, "assetsDir"))
+                bsDir = std::filesystem::path(*v) / "minecraft" / "blockstates";
+            else if (std::filesystem::is_directory("javastone/assets/minecraft/blockstates"))
+                bsDir = "javastone/assets/minecraft/blockstates";
+            else
+                bsDir = "assets/minecraft/blockstates";
+            block::Blocks::initialize(bsDir);
+            world::SpeedrunSeedResult result;
+            const auto t0 = std::chrono::steady_clock::now();
+            // --seconds=N aborts the search after N seconds (debug aid).
+            const double limit = argValue(argc, argv, "seconds")
+                ? std::atof(argValue(argc, argv, "seconds")->c_str()) : 0.0;
+            const bool ok = world::SpeedrunSeedSearch::find(
+                result,
+                [](std::int64_t tried) {
+                    if (tried % 256 == 0)
+                        std::fprintf(stderr, "[speedrun] %lld candidates\n",
+                                     static_cast<long long>(tried));
+                },
+                [&t0, limit] {
+                    return limit > 0.0 &&
+                        std::chrono::duration<double>(
+                            std::chrono::steady_clock::now() - t0)
+                                .count() > limit;
+                });
+            const auto t1 = std::chrono::steady_clock::now();
+            const double sec = std::chrono::duration<double>(t1 - t0).count();
+            if (ok) {
+                // Independent re-check of the reported pair.
+                const bool owOk = world::SpeedrunSeedSearch::overworldSeedMatches(result.overworldSeed);
+                const bool ntOk = world::SpeedrunSeedSearch::netherSeedMatches(result.netherSeed);
+                std::fprintf(stderr,
+                    "[speedrun] FOUND overworld=%lld nether=%lld (%.1fs) recheck ow=%d nether=%d\n",
+                    static_cast<long long>(result.overworldSeed),
+                    static_cast<long long>(result.netherSeed), sec,
+                    owOk ? 1 : 0, ntOk ? 1 : 0);
+            } else {
+                std::fprintf(stderr, "[speedrun] not found (%.1fs)\n", sec);
+            }
+            return ok ? 0 : 1;
+        }
+        if (hasFlag(argc, argv, "seedstats")) {
+            // Dev test: sample random seeds and report per-criterion
+            // pass rates so we can see which stage bottlenecks the
+            // speedrun search. --n= cheap overworld samples,
+            // --m= expensive (volume-scan) samples, --nether= nether.
+            const int nCheap = argValue(argc, argv, "n")
+                ? std::atoi(argValue(argc, argv, "n")->c_str()) : 2000;
+            const int nExp = argValue(argc, argv, "m")
+                ? std::atoi(argValue(argc, argv, "m")->c_str()) : 100;
+            const int nNether = argValue(argc, argv, "nether")
+                ? std::atoi(argValue(argc, argv, "nether")->c_str()) : 2000;
+            std::random_device rd;
+            std::mt19937_64 rng((static_cast<std::uint64_t>(rd()) << 32) ^ rd());
+            int cVillage = 0, cTemple = 0, cPortal = 0, cStrong = 0;
+            int eLava = 0, eChest = 0, eAll = 0, eCheapAll = 0;
+            int nFortress = 0, nBastion = 0, nBoth = 0;
+            for (int i = 0; i < nCheap; ++i) {
+                const auto s = static_cast<std::int64_t>(rng());
+                const auto st = world::SpeedrunSeedSearch::probeStages(s, 0, false);
+                cVillage += st.villageSmith; cTemple += st.desertTemple;
+                cPortal += st.ruinedPortal; cStrong += st.stronghold;
+                if (i < nExp) {
+                    const auto st2 = world::SpeedrunSeedSearch::probeStages(s, 0, true);
+                    eLava += st2.lavaPool; eChest += st2.ironChest;
+                    const bool cheapAll = st2.villageSmith && st2.desertTemple &&
+                        st2.ruinedPortal || (st2.villageSmith && st2.ruinedPortal);
+                    eCheapAll += cheapAll;
+                    eAll += st2.lavaPool && st2.ironChest &&
+                            (st2.desertTemple || st2.ruinedPortal || st2.villageSmith) &&
+                            st2.villageSmith && st2.stronghold;
+                }
+            }
+            for (int i = 0; i < nNether; ++i) {
+                const auto s = static_cast<std::int64_t>(rng());
+                const auto st = world::SpeedrunSeedSearch::probeStages(0, s, false);
+                nFortress += st.fortress; nBastion += st.bastion;
+                nBoth += st.fortress && st.bastion;
+            }
+            std::fprintf(stderr,
+                "[seedstats] overworld n=%d: village+smith=%d temple=%d portal=%d stronghold=%d\n",
+                nCheap, cVillage, cTemple, cPortal, cStrong);
+            std::fprintf(stderr,
+                "[seedstats] overworld expensive n=%d: lava=%d ironChest=%d jointCheap=%d jointExp=%d\n",
+                nExp, eLava, eChest, eCheapAll, eAll);
+            std::fprintf(stderr,
+                "[seedstats] nether n=%d: fortress=%d bastion=%d both=%d\n",
+                nNether, nFortress, nBastion, nBoth);
             return 0;
         }
         if (hasFlag(argc, argv, "bench-chunks")) {

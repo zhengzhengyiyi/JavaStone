@@ -92,6 +92,26 @@ struct SafeSpawnPoint {
     bool found = false;
 };
 
+// Java MoreOptionsDialog.getGeneratorOptions seed parsing, shared by the
+// Overworld and Nether seed fields:
+//   valid non-zero long → parsed directly
+//   anything else (incl. "0" and unparseable text) → String.hashCode()
+std::int64_t parseWorldSeedText(const std::string& text) {
+    try {
+        std::size_t parsedLength = 0;
+        const std::int64_t seedVal = std::stoll(text, &parsedLength);
+        if (parsedLength == text.size() && seedVal != 0) return seedVal;
+    } catch (...) {
+    }
+    // Non-numeric/overflow/"0": Java String.hashCode() —
+    // s[0]*31^(n-1) + ... (signed 32-bit overflow).
+    std::int32_t hash = 0;
+    for (unsigned char c : text) {
+        hash = hash * 31 + static_cast<std::int32_t>(c);
+    }
+    return static_cast<std::int64_t>(hash);
+}
+
 // Port of Java ServerWorld.init() + OverworldDimension.getTopSpawningBlockPosition:
 // scan columns in expanding rings around the spawn point for dry land whose
 // surface is natural ground, with two passable blocks above for the player's body.
@@ -232,7 +252,8 @@ SafeSpawnPoint findSafeSpawnPointStreaming(
 // chests/spawn_bonus_chest loot table. Runs against the just-generated
 // spawn chunk's saved region data so the chest persists with the world.
 void placeSpawnBonusChest(world::WorldSaveHandler& saveHandler,
-                          int chunkX, int chunkZ, world::Dimension dimension) {
+                          int chunkX, int chunkZ, world::Dimension dimension,
+                          std::int64_t worldSeed) {
     network::WorldSnapshot snap;
     snap.originX = chunkX * 16;
     snap.originZ = chunkZ * 16;
@@ -303,7 +324,7 @@ void placeSpawnBonusChest(world::WorldSaveHandler& saveHandler,
             const int wx = chunkX * 16 + lx;
             const int wz = chunkZ * 16 + lz;
             world::ChestLoot::record(static_cast<int>(dimension), wx, y, wz,
-                                     "chests/spawn_bonus_chest");
+                                     "chests/spawn_bonus_chest", worldSeed);
             placed = true;
         }
     }
@@ -820,26 +841,7 @@ void MinecraftClient::showTitleScreen(Render::Window& window) {
 						Random rng;
 						seedVal = rng.nextLong();
 					} else {
-						// Java MoreOptionsDialog.getGeneratorOptions: a parsed
-						// long is used only when non-zero; "0" and unparseable
-						// text both fall back to String.hashCode().
-						bool parsedSeed = false;
-						try {
-							std::size_t parsedLength = 0;
-							seedVal = std::stoll(creation.seedText, &parsedLength);
-							parsedSeed = parsedLength == creation.seedText.size() && seedVal != 0;
-						} catch (...) {
-							parsedSeed = false;
-						}
-						if (!parsedSeed) {
-							// Non-numeric/overflow/"0": Java String.hashCode() —
-							// s[0]*31^(n-1) + ... (signed 32-bit overflow).
-							std::int32_t hash = 0;
-							for (unsigned char c : creation.seedText) {
-								hash = hash * 31 + static_cast<std::int32_t>(c);
-							}
-							seedVal = static_cast<std::int64_t>(hash);
-						}
+						seedVal = parseWorldSeedText(creation.seedText);
 					}
 					world::WorldCreationOptions options = creation;
 					scheduleScreen([this, &window, seedVal, options]() mutable {
@@ -967,6 +969,10 @@ PreparedWorldJoin MinecraftClient::prepareWorldJoin(
 	// the first save and later autosaves all see the same properties.
 	world::SavedWorldMetadata creationMeta;
 	if (creation && !hasWorldMetadata) {
+		// Optional Nether-only seed: same text rules as the main seed
+		// (empty = Nether follows the Overworld seed).
+		if (!creation->netherSeedText.empty())
+			creationMeta.netherSeed = parseWorldSeedText(creation->netherSeedText);
 		creationMeta.levelName = creation->levelName;
 		creationMeta.gameMode = creation->gameMode;
 		creationMeta.difficulty = creation->difficulty;
@@ -1111,7 +1117,7 @@ PreparedWorldJoin MinecraftClient::prepareWorldJoin(
 		placeSpawnBonusChest(*saveHandler,
 			static_cast<int>(std::floor(spawnX / 16.0)),
 			static_cast<int>(std::floor(spawnZ / 16.0)),
-			playerDimension);
+			playerDimension, worldSeed);
 	}
 
 	if (hasWorldMetadata || !std::filesystem::exists(prepared.worldDir / "level.dat")) {
@@ -1216,7 +1222,8 @@ void MinecraftClient::showPreparedWorldScreen(Render::Window& window, PreparedWo
         // Java GameRenderer.updateWorldIcon writes <level>/icon.png for the
         // world-select thumbnail; multiplayer sessions leave this empty.
         prepared.worldDir / "icon.png",
-        prepared.hardcore
+        prepared.hardcore,
+        assetRoot_
     );
     activeInGameScreen_ = inGameScreen;
     openScreen(inGameScreen);
@@ -1319,7 +1326,8 @@ void MinecraftClient::showMultiplayerInGameScreen(Render::Window& window,
         },
         /* openScreen */ [this](std::shared_ptr<Gui::Screen> screen) {
             openScreen(screen);
-        }
+        },
+        nullptr, std::filesystem::path{}, false, assetRoot_
     );
     inGameScreen->setOwnEntityId(join.entityId);
     activeInGameScreen_ = inGameScreen;

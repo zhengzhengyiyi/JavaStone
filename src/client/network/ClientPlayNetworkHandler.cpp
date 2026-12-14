@@ -380,6 +380,11 @@ void ClientPlayNetworkHandler::onGameStateChange(
     if (packet.reason == 3 && gameModeCallback_) {
         gameModeCallback_(static_cast<int>(packet.value));
     }
+    // Java GameStateChangeS2CPacket.GAME_WON (reason 4): 1.0 = first
+    // return from the End -> credits roll; 0.0 = already seen.
+    if (packet.reason == 4 && gameWonCallback_) {
+        gameWonCallback_(packet.value);
+    }
     // Java ClientPlayNetworkHandler.onGameStateChange weather events:
     // 1=start raining, 2=stop raining, 7=rain gradient, 8=thunder gradient.
     if ((packet.reason == 1 || packet.reason == 2 || packet.reason == 7 ||
@@ -582,6 +587,10 @@ void ClientPlayNetworkHandler::setBlockUpdateCallback(
 
 void ClientPlayNetworkHandler::setGameModeCallback(std::function<void(int)> callback) {
     gameModeCallback_ = std::move(callback);
+}
+
+void ClientPlayNetworkHandler::setGameWonCallback(std::function<void(float)> callback) {
+    gameWonCallback_ = std::move(callback);
 }
 
 void ClientPlayNetworkHandler::setEntityDamageCallback(

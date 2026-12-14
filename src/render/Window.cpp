@@ -8,6 +8,7 @@ namespace Render {
 
 namespace {
 GLFWwindow* g_activeWindow = nullptr;
+Window* g_activeInstance = nullptr;
 }
 
 Window::Window(int width, int height, const char* title, bool fullscreen) : m_window(nullptr) {
@@ -37,12 +38,18 @@ Window::Window(int width, int height, const char* title, bool fullscreen) : m_wi
     glfwSetKeyCallback(m_window, &Window::onKey);
     glfwSetCharCallback(m_window, &Window::onCharacter);
     glfwSetScrollCallback(m_window, &Window::onScroll);
+    glfwSetMouseButtonCallback(m_window, &Window::onMouseButton);
+    glfwSetWindowFocusCallback(m_window, &Window::onFocus);
     g_activeWindow = m_window;
+    g_activeInstance = this;
 }
 
 Window::~Window() {
     if (m_window) {
-        if (g_activeWindow == m_window) g_activeWindow = nullptr;
+        if (g_activeWindow == m_window) {
+            g_activeWindow = nullptr;
+            g_activeInstance = nullptr;
+        }
         setCursorLocked(false);
         glfwDestroyWindow(m_window);
     }
@@ -50,6 +57,29 @@ Window::~Window() {
 }
 
 bool Window::isKeyDownGlobal(int key) {
+    if (!g_activeInstance) return false;
+    // Modifier keys are answered from the modifiers bitmask of the most
+    // recent input event: the OS computes it live per event, while
+    // glfwGetKey's cached state can stick "pressed" when a system-level
+    // shortcut (e.g. macOS Cmd+Shift+5 screen recording) consumes the
+    // release event. Left/right queries share the bit — callers only
+    // ever test "is the modifier held".
+    switch (key) {
+        case GLFW_KEY_LEFT_SHIFT:
+        case GLFW_KEY_RIGHT_SHIFT:
+            return (g_activeInstance->modifiers_ & GLFW_MOD_SHIFT) != 0;
+        case GLFW_KEY_LEFT_CONTROL:
+        case GLFW_KEY_RIGHT_CONTROL:
+            return (g_activeInstance->modifiers_ & GLFW_MOD_CONTROL) != 0;
+        case GLFW_KEY_LEFT_ALT:
+        case GLFW_KEY_RIGHT_ALT:
+            return (g_activeInstance->modifiers_ & GLFW_MOD_ALT) != 0;
+        case GLFW_KEY_LEFT_SUPER:
+        case GLFW_KEY_RIGHT_SUPER:
+            return (g_activeInstance->modifiers_ & GLFW_MOD_SUPER) != 0;
+        default:
+            break;
+    }
     return g_activeWindow && glfwGetKey(g_activeWindow, key) == GLFW_PRESS;
 }
 
@@ -157,9 +187,10 @@ void Window::pollEvents() {
     glfwPollEvents();
 }
 
-void Window::onKey(GLFWwindow* window, int key, int, int action, int) {
-    if (action != GLFW_PRESS) return;
+void Window::onKey(GLFWwindow* window, int key, int, int action, int modifiers) {
     auto* instance = static_cast<Window*>(glfwGetWindowUserPointer(window));
+    if (instance) instance->modifiers_ = modifiers;
+    if (action != GLFW_PRESS) return;
     if (instance) instance->keyPresses_.push_back(key);
 }
 
@@ -190,6 +221,19 @@ void Window::onCharacter(GLFWwindow* window, unsigned int codepoint) {
 void Window::onScroll(GLFWwindow* window, double, double yOffset) {
     auto* instance = static_cast<Window*>(glfwGetWindowUserPointer(window));
     if (instance) instance->scrollDelta_ += yOffset;
+}
+
+void Window::onMouseButton(GLFWwindow* window, int, int, int modifiers) {
+    auto* instance = static_cast<Window*>(glfwGetWindowUserPointer(window));
+    if (instance) instance->modifiers_ = modifiers;
+}
+
+void Window::onFocus(GLFWwindow* window, int focused) {
+    auto* instance = static_cast<Window*>(glfwGetWindowUserPointer(window));
+    // Focus loss can swallow key releases — drop the cached modifier
+    // state so a held modifier can't stick "down" (same class of bug as
+    // the system-shortcut case isKeyDownGlobal guards against).
+    if (instance && !focused) instance->modifiers_ = 0;
 }
 
 }

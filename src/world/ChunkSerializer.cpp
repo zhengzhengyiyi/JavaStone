@@ -546,12 +546,12 @@ void fillDebugChunkBlocks(std::vector<std::uint16_t>& blocks, int originX, int o
 
 const gen::BiomeDefinition& biomeAtNoiseGen(std::int64_t seed, int x, int z) {
     if (const gen::BiomeDefinition* flat = flatWorldBiome()) return *flat;
-    return biomeDefForId(gen::layeredBiomes(seed).noiseGen(x, z));
+    return biomeDefForId(gen::layeredBiomes(seed)->noiseGen(x, z));
 }
 
 const gen::BiomeDefinition& biomeAtCell(std::int64_t seed, int x, int z) {
     if (const gen::BiomeDefinition* flat = flatWorldBiome()) return *flat;
-    return biomeDefForId(gen::layeredBiomes(seed).cell(x, z));
+    return biomeDefForId(gen::layeredBiomes(seed)->cell(x, z));
 }
 
 // ============================================================
@@ -1895,10 +1895,38 @@ private:
     std::array<std::vector<int>, 4> maps_;
 };
 
+std::vector<std::uint16_t> ChunkSerializer::generateOverworldChunkBlocks(
+        std::int64_t seed, int chunkX, int chunkZ) {
+    // 1-chunk margin on every side: feature blobs (lava lakes reach +15
+    // from their anchor, neighbor features reach 15 back into this
+    // chunk) need the surrounding terrain for validation and writes.
+    constexpr int M = 16, CW = 16, W = CW + 2 * M, H = 256;
+    const int originX = chunkX * CW - M, originZ = chunkZ * CW - M;
+    std::vector<std::uint16_t> vol;
+    generateBlockVolumeInto(seed, originX, originZ, W, W, 0, H, vol);
+    std::vector<std::uint16_t> out(static_cast<std::size_t>(CW) * CW * H);
+    for (int y = 0; y < H; ++y)
+        for (int z = 0; z < CW; ++z)
+            for (int x = 0; x < CW; ++x)
+                out[(static_cast<std::size_t>(y) * CW + z) * CW + x] =
+                    vol[(static_cast<std::size_t>(y) * W + M + z) * W + M + x];
+    return out;
+}
+
 std::vector<std::uint16_t> ChunkSerializer::generateBlockVolume(
         std::int64_t seed,
         int originX, int originZ,
         int W, int D, int minY, int H) {
+    std::vector<std::uint16_t> blocks;
+    generateBlockVolumeInto(seed, originX, originZ, W, D, minY, H, blocks);
+    return blocks;
+}
+
+void ChunkSerializer::generateBlockVolumeInto(
+        std::int64_t seed,
+        int originX, int originZ,
+        int W, int D, int minY, int H,
+        std::vector<std::uint16_t>& blocks) {
 
     // ============================================================
     // Seed the samplers exactly as Java does.
@@ -1931,13 +1959,13 @@ std::vector<std::uint16_t> ChunkSerializer::generateBlockVolume(
     // the surface pass and forced bedrock don't apply; heightmaps,
     // structures and biome features still run on the flat column.
     const world::WorldGenSettings activeGen = world::activeWorldGenSettings();
+    blocks.assign(static_cast<std::size_t>(W) * D * H, 0u);
     const bool flatWorld = activeGen.type == world::WorldGeneratorType::Flat;
     const bool debugWorld =
         activeGen.type == world::WorldGeneratorType::DebugAllBlockStates;
     const SurfacePreset* preset = surfacePresetForType(activeGen.type);
     const int seaLvl = preset ? preset->seaLevel : SEA_LEVEL;
     std::unique_ptr<SurfaceNoiseSamplers> pts;
-    std::vector<std::uint16_t> blocks(static_cast<std::size_t>(W)*D*H, 0u);
 
     if (flatWorld) {
         fillFlatChunkLayers(blocks, W, D, minY, H, activeGen.flat.layers);
@@ -2248,8 +2276,6 @@ std::vector<std::uint16_t> ChunkSerializer::generateBlockVolume(
 
     } // !debugWorld
     profMark("TOTAL", tAll);
-
-    return blocks;
 }
 
 // ============================================================
@@ -3319,11 +3345,11 @@ void generateEndCities(std::int64_t seed, int originX, int originZ,
     // table. "Elytra" spawns an ItemFrameEntity holding an elytra at the
     // marker cell, facing rotation.rotate(SOUTH). "Sentry" spawns a
     // shulker — also recorded (the server drains both once per tick).
-    const EndCityMetaFn meta = [](int wx, int wy, int wz, int rot,
+    const EndCityMetaFn meta = [seed](int wx, int wy, int wz, int rot,
                                   const std::string& m) {
         if (m.rfind("Chest", 0) == 0) {
             world::ChestLoot::record(2, wx, wy - 1, wz,
-                                     "chests/end_city_treasure");
+                                     "chests/end_city_treasure", seed);
         } else if (m.rfind("Elytra", 0) == 0) {
             // Java: this.rotation.rotate(Direction.SOUTH) — piece rot
             // {0=NONE,1=CW90,2=CW180,3=CCW90} maps SOUTH to

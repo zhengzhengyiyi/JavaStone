@@ -28,7 +28,10 @@
 #include <array>
 #include <map>
 #include <memory>
+#include <mutex>
 #include <string>
+#include <unordered_map>
+#include <vector>
 
 namespace world::gen::feature {
 namespace {
@@ -886,6 +889,79 @@ void generateVanillaFeatures(FeatureWorld& world, std::int64_t worldSeed,
             ++index;
         }
     }
+}
+
+std::vector<Math::BlockPos> decoratedFeaturePositions(
+        std::int64_t worldSeed, int chunkX, int chunkZ,
+        const std::string& biomeName, const std::string& decoratorName) {
+    // Minimal FeatureWorld — the lava_lake decorator only reads
+    // maxY()/seaLevel(), matching the default overworld preset.
+    class ProbeWorld final : public FeatureWorld {
+    public:
+        std::uint16_t getBlock(int, int, int) const override { return 0; }
+        void setBlock(int, int, int, std::uint16_t) override {}
+        int topY(HeightmapKind, int, int) const override { return 0; }
+        int seaLevel() const override { return 63; }
+        int maxY() const override { return 256; }
+        int minY() const override { return 0; }
+        const gen::BiomeDefinition& biomeAt(int, int) const override {
+            return BiomeRegistry::fromName("plains");
+        }
+        int skyLight(int, int, int) const override { return 15; }
+    };
+    static ProbeWorld probe;
+
+    // Locate the named decorator's ConfiguredFeature (step, index) —
+    // the tables are static, so cache per (biome, decorator). Compare
+    // against the shared registry instance to identify the entry.
+    struct Loc {
+        int step = -1;
+        int index = -1;
+        const decorator::ConfiguredDecorator* deco = nullptr;
+    };
+    using CacheKey = std::pair<std::string, std::string>;
+    static std::mutex cacheMutex;
+    static std::map<CacheKey, Loc> cache;
+    const CacheKey key{biomeName, decoratorName};
+    Loc loc;
+    {
+        std::lock_guard<std::mutex> lock(cacheMutex);
+        auto it = cache.find(key);
+        if (it != cache.end()) {
+            loc = it->second;
+        } else {
+            const Table& table = tableForBiome(biomeName);
+            const auto* targetDeco =
+                decorator::configuredDecorator(decoratorName, {}).decorator;
+            for (int step = 0; step < 8 && loc.step < 0; ++step) {
+                int index = 0;
+                for (const auto& feature : table[
+                        static_cast<std::size_t>(step)]) {
+                    if (const auto* dcfg = dynamic_cast<
+                            const DecoratedFeatureConfig*>(
+                                feature.config.get());
+                        dcfg && dcfg->decorator.decorator == targetDeco) {
+                        loc.step = step;
+                        loc.index = index;
+                        loc.deco = &dcfg->decorator;
+                        break;
+                    }
+                    ++index;
+                }
+            }
+            cache.emplace(key, loc);
+        }
+    }
+    if (loc.step < 0 || !loc.deco) return {};
+
+    const int originX = chunkX * 16;
+    const int originZ = chunkZ * 16;
+    gen::ChunkRandom random;
+    const std::int64_t m = random.setSeed(worldSeed, originX, originZ);
+    random.setFeatureSeed(m, loc.index, loc.step);
+    return loc.deco->decorator->getPositions(
+        probe, random, *loc.deco->config,
+        Math::BlockPos(originX, 0, originZ));
 }
 
 } // namespace world::gen::feature

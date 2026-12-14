@@ -420,7 +420,7 @@ struct Gen {
             table = "chests/stronghold_corridor";
         else if (p.kind == SKind::Library)
             table = "chests/stronghold_library";
-        ChestLoot::record(v.c.dimension, wx, wy, wz, table);
+        ChestLoot::record(v.c.dimension, wx, wy, wz, table, v.c.worldSeed);
     }
     void entrance(const SPiece& p, Entrance type, int x, int y, int z) {
         switch (type) {

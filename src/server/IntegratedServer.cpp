@@ -235,7 +235,8 @@ void IntegratedServer::configureChunkManager(world::ServerWorld* world,
             !::world::activeIsDebugWorld()) {
             if (dimension == ::world::Dimension::Overworld) {
                 mobSpawns = entity::generatePassiveAnimalSpawns(
-                    worldSeed_, chunkX, chunkZ, chunkBlocks, &chunkBiomes);
+                    seedForDimension(dimension), chunkX, chunkZ, chunkBlocks,
+                    &chunkBiomes);
                 // Overworld monsters are NOT baked into chunk generation:
                 // Java spawns them via SpawnHelper around players with a
                 // light-level check, so they only appear at night or in
@@ -254,17 +255,18 @@ void IntegratedServer::configureChunkManager(world::ServerWorld* world,
                 }
                 if (villageBiome) {
                     auto villageSpawns = entity::generateVillageSpawns(
-                        worldSeed_, chunkX, chunkZ, chunkBlocks);
+                        seedForDimension(dimension), chunkX, chunkZ, chunkBlocks);
                     mobSpawns.insert(mobSpawns.end(),
                                      std::make_move_iterator(villageSpawns.begin()),
                                      std::make_move_iterator(villageSpawns.end()));
                 }
             } else if (dimension == ::world::Dimension::Nether) {
                 mobSpawns = entity::generateNetherMobSpawns(
-                    worldSeed_, chunkX, chunkZ, chunkBlocks, &chunkBiomes);
+                    seedForDimension(dimension), chunkX, chunkZ, chunkBlocks,
+                    &chunkBiomes);
             } else if (dimension == ::world::Dimension::End) {
                 mobSpawns = entity::generateEndMobSpawns(
-                    worldSeed_, chunkX, chunkZ, chunkBlocks);
+                    seedForDimension(dimension), chunkX, chunkZ, chunkBlocks);
             }
         }
         for (const auto& spawn : mobSpawns) {
@@ -358,6 +360,13 @@ void IntegratedServer::configureChunkManager(world::ServerWorld* world,
 }
 
 
+std::int64_t IntegratedServer::seedForDimension(::world::Dimension dimension) {
+    // Custom extension: an explicit Nether seed replaces the shared one;
+    // the End always follows the Overworld like vanilla.
+    if (dimension == ::world::Dimension::Nether && hasNetherSeed_) return netherSeed_;
+    return worldSeed_;
+}
+
 world::ServerWorld* IntegratedServer::worldFor(::world::Dimension dimension) {
     return ensureWorld(dimension);
 }
@@ -367,7 +376,8 @@ world::ServerWorld* IntegratedServer::ensureWorld(::world::Dimension dimension) 
     std::lock_guard<std::mutex> lock(worldsMutex_);
     if (dimension == ::world::Dimension::Nether) {
         if (!netherWorld_) {
-            netherWorld_ = std::make_unique<world::ServerWorld>(worldSeed_, dimension);
+            netherWorld_ = std::make_unique<world::ServerWorld>(
+                seedForDimension(dimension), dimension);
             netherWorld_->setDiskChunkLoader(
                 [this, dimension](int chunkX, int chunkZ,
                                   std::vector<std::uint16_t>& blocks,
@@ -645,6 +655,8 @@ void IntegratedServer::configureAutosave(std::shared_ptr<::world::WorldSaveHandl
     // carries — world age/day time, weather and the gamerule set. Rules are
     // per-world in Java; reset first so values never leak between worlds.
     if (worldMeta) {
+        hasNetherSeed_ = worldMeta->netherSeed.has_value();
+        netherSeed_ = worldMeta->netherSeed.value_or(worldSeed_);
         worldAgeTicks_.store(worldMeta->worldAge);
         overworldTimeOfDay_.store(worldMeta->dayTime);
         weatherRaining_ = worldMeta->raining;
@@ -655,6 +667,8 @@ void IntegratedServer::configureAutosave(std::shared_ptr<::world::WorldSaveHandl
         difficultyLocked_.store(worldMeta->difficultyLocked);
         ::server::command::GameRule::loadAll(worldMeta->gameRules);
     } else {
+        hasNetherSeed_ = false;
+        netherSeed_ = worldSeed_;
         ::server::command::GameRule::resetToDefaults();
     }
     {

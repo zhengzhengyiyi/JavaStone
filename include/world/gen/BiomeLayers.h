@@ -28,7 +28,15 @@ struct LayeredBiomeSamplers {
 LayeredBiomeSamplers buildLayeredBiomeSamplers(std::int64_t seed);
 
 // Returns the process-wide layered biome samplers for `seed`, building
-// them on first use. Thread-safe.
-const LayeredBiomeSamplers& layeredBiomes(std::int64_t seed);
+// them on first use. Thread-safe. The shared_ptr keeps the sampler set
+// alive for the caller even if clearLayeredBiomeCache() evicts it
+// mid-use (parallel seed searches clear the cache while other threads
+// are still sampling).
+std::shared_ptr<const LayeredBiomeSamplers> layeredBiomes(std::int64_t seed);
+
+// Drops every cached per-seed sampler set. Long-running batch jobs that
+// evaluate many seeds (e.g. the speedrun seed search) call this
+// periodically so the cache can't grow without bound.
+void clearLayeredBiomeCache();
 
 } // namespace world::gen

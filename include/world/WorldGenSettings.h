@@ -107,6 +107,10 @@ struct WorldCreationOptions {
     WorldGeneratorType generatorType = WorldGeneratorType::Default;
     FlatWorldOptions flat;
     BuffetWorldOptions buffet;
+    // Java has a single world seed for every dimension; this engine adds
+    // an optional Nether-only seed (the End always follows the
+    // Overworld). Empty text = Nether reuses the Overworld seed.
+    std::string netherSeedText;
     // Java debug_all_block_states world: spectator/peaceful, cheats on,
     // and the doDaylightCycle game rule forced off in level.dat.
     bool debugWorld = false;

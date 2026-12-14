@@ -37,6 +37,9 @@ protected:
     void setSlotStack(int slotIndex,
                       const inventory::ItemStack& stack) override;
     void quickMoveSlot(int slotIndex) override;
+    // Pseudo slot 41 is the 2x2 result; armor slots only accept their
+    // armor piece (same rule activateSlot enforces).
+    bool canDragInsertSlot(int slotIndex) const override;
     bool mouseClicked(double mouseX, double mouseY, int button) override;
     bool keyPressed(int key) override;
 

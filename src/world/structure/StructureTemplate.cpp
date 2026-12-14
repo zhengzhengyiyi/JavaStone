@@ -518,7 +518,8 @@ void StructureTemplate::place(StructureContext& context,
         context.blocks[(static_cast<std::size_t>(wy - context.minY) * context.depth + lz) *
                            context.width + lx] = id;
         if (!e.lootTable.empty()) {
-            ChestLoot::record(context.dimension, wx, wy, wz, e.lootTable);
+            ChestLoot::record(context.dimension, wx, wy, wz, e.lootTable,
+                context.worldSeed);
         }
     }
 }
@@ -635,7 +636,8 @@ void StructureTemplate::placeAnchored(
              (wz - context.originZ)) * context.width +
             (wx - context.originX)] = id;
         if (!e.lootTable.empty()) {
-            ChestLoot::record(context.dimension, wx, wy, wz, e.lootTable);
+            ChestLoot::record(context.dimension, wx, wy, wz, e.lootTable,
+                context.worldSeed);
         }
     }
 }

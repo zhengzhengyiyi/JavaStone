@@ -59,6 +59,7 @@ private:
     void openCustomizeScreen();
     void openFlatCustomize();
     void openBuffetCustomize();
+    void openDimensionSeeds();
     void setGeneratorType(world::WorldGeneratorType type);
     void updateSaveFolderName();
 
@@ -86,6 +87,9 @@ private:
     // field_24275: seed field text (parsed at create time, like Java's
     // MoreOptionsDialog.getGeneratorOptions).
     std::string seedText_ = "";
+    // Optional Nether-only seed (empty = Nether follows the Overworld
+    // seed). Edited via the Dimension Seeds dialog.
+    std::string netherSeedText_;
     bool structures_ = true;     // field_24278
     bool bonusChest_ = false;    // field_24279
     world::WorldGeneratorType generatorType_ = world::WorldGeneratorType::Default;
@@ -106,6 +110,7 @@ private:
     std::shared_ptr<ButtonWidget> mapTypeButton_;
     std::shared_ptr<ButtonWidget> customizeButton_;
     std::shared_ptr<ButtonWidget> bonusItemsButton_;
+    std::shared_ptr<ButtonWidget> dimensionSeedsButton_;
     std::shared_ptr<ButtonWidget> createButton_;
     std::shared_ptr<ButtonWidget> cancelButton_;
 

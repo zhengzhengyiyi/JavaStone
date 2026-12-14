@@ -100,7 +100,7 @@ void BuriedTreasureGenerator::generate(StructureContext& context) {
             setBlock(context, localX, y, localZ, chest);
             ChestLoot::record(context.dimension, context.originX + localX, y,
                               context.originZ + localZ,
-                              "chests/buried_treasure");
+                              "chests/buried_treasure", context.worldSeed);
         }
     }
 }

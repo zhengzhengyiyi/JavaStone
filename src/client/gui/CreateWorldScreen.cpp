@@ -2,6 +2,7 @@
 
 #include "client/gui/CustomizeBuffetLevelScreen.h"
 #include "client/gui/CustomizeFlatLevelScreen.h"
+#include "client/gui/DimensionSeedsScreen.h"
 #include "render/Window.h"
 #include "util/Logger.h"
 #include "util/text/TextPackage.h"
@@ -83,6 +84,7 @@ void CreateWorldScreen::recreateLevel(const world::WorldCreationOptions& options
     recreating_ = true;
     levelName_ = options.levelName;
     seedText_ = options.seedText;
+    netherSeedText_ = options.netherSeedText;
     difficultyChosen_ = difficultyShown_ = std::clamp(options.difficulty, 0, 3);
     cheatsEnabled_ = options.allowCommands;
     tweakedCheats_ = true;
@@ -173,9 +175,11 @@ void CreateWorldScreen::initWidgets() {
     const int cx = uiWidth_ / 2;
 
     // ---- Main view ----
+    // Label is drawn by this screen's render() — "" keeps the widget
+    // from drawing its own scale-1 label on top (double text).
     nameField_ = std::make_shared<TextFieldWidget>(
         S(cx - 100), S(60), S(200), S(20),
-        translated("selectWorld.enterName"), levelName_,
+        "", levelName_,
         [this](const std::string& value) {
             levelName_ = value;
             if (createButton_) createButton_->setActive(!value.empty());
@@ -214,6 +218,15 @@ void CreateWorldScreen::initWidgets() {
     moreOptionsButton_->setTextScale(textScale);
     addButton(moreOptionsButton_);
 
+    // Custom (non-Java) addition: per-dimension seed dialog — sits on the
+    // main view under the options column, left of "More World Options...".
+    dimensionSeedsButton_ = std::make_shared<ButtonWidget>(
+        S(cx - 155), S(185), S(150), S(20),
+        translated("selectWorld.dimensionSeeds"),
+        [this] { openDimensionSeeds(); });
+    dimensionSeedsButton_->setTextScale(textScale);
+    addButton(dimensionSeedsButton_);
+
     createButton_ = std::make_shared<ButtonWidget>(
         S(cx - 155), S(uiHeight_ - 28), S(150), S(20),
         translated("selectWorld.create"), [this] { createWorld(); });
@@ -230,7 +243,7 @@ void CreateWorldScreen::initWidgets() {
     // ---- More-options view (Java MoreOptionsDialog) ----
     seedField_ = std::make_shared<TextFieldWidget>(
         S(cx - 100), S(60), S(200), S(20),
-        translated("selectWorld.enterSeed"), seedText_,
+        "", seedText_,
         [this](const std::string& value) { seedText_ = value; });
     seedField_->setTextScale(textScale);
     addTextField(seedField_);
@@ -276,6 +289,7 @@ world::WorldCreationOptions CreateWorldScreen::getOptions() const {
     world::WorldCreationOptions options;
     options.levelName = levelName_;
     options.seedText = seedText_;
+    options.netherSeedText = netherSeedText_;
     options.gameMode = currentMode_ == GameMode::Creative ? "creative"
         : currentMode_ == GameMode::Hardcore ? "survival" : "survival";
     options.hardcore = hardcore_;
@@ -352,6 +366,7 @@ void CreateWorldScreen::setMoreOptionsOpen(bool open) {
     const bool debug = generatorType_ == world::WorldGeneratorType::DebugAllBlockStates;
     // Java setMoreOptionsOpen: main-view widgets hide, dialog widgets show.
     if (nameField_) nameField_->setVisible(!open);
+    if (dimensionSeedsButton_) dimensionSeedsButton_->setVisible(!open);
     if (gameModeButton_) {
         gameModeButton_->setVisible(!open);
         // Java: debug worlds lock the game mode button entirely.
@@ -542,6 +557,19 @@ void CreateWorldScreen::openFlatCustomize() {
             // Java method_29054 -> setGeneratorOptions keeps type Flat.
         });
     screen->setSelf(screen);
+    openScreen_(screen);
+}
+
+void CreateWorldScreen::openDimensionSeeds() {
+    auto self = self_.lock();
+    if (!self || !openScreen_) return;
+    auto screen = std::make_shared<DimensionSeedsScreen>(
+        self, openScreen_, seedText_, netherSeedText_,
+        [this](const std::string& overworld, const std::string& nether) {
+            seedText_ = overworld;
+            netherSeedText_ = nether;
+            if (seedField_) seedField_->setText(overworld);
+        });
     openScreen_(screen);
 }
 

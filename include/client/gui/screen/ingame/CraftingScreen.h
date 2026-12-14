@@ -59,6 +59,8 @@ protected:
     void setSlotStack(int slotIndex,
                       const inventory::ItemStack& stack) override;
     void quickMoveSlot(int slotIndex) override;
+    // Slot 0 is the crafting result — it only gives, never accepts drag.
+    bool canDragInsertSlot(int slotIndex) const override;
     bool mouseClicked(double mouseX, double mouseY, int button) override;
     bool keyPressed(int key) override;
 

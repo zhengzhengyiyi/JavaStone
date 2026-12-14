@@ -104,13 +104,14 @@ void EnderDragonBrain::buildNodes(const DragonFightHooks& hooks) {
     if (nodesBuilt_) return;
     nodesBuilt_ = true;
     // Three rings around the exit portal: radius 60 (12 nodes, 30 deg),
-    // 40 (8 nodes, 22.5 deg), 20 (4 nodes, 45 deg). Y offset grows per
-    // ring exactly like Java's j = 5 / 15 / 25.
+    // 40 (8 nodes, 22.5 deg), 20 (4 nodes, 45 deg). Java's per-node `j`
+    // is 5 for the outer ring, 5+10=15 for the middle ring and stays 5
+    // for the inner ring (the `j += 10` only runs in the middle branch).
     struct NodeRing { double angleStep; int count; double radius; int yOff; };
     static const NodeRing rings[3] = {
         {0.2617994, 12, 60.0, 5},
         {0.3926991, 8, 40.0, 15},
-        {0.7853982, 4, 20.0, 25},
+        {0.7853982, 4, 20.0, 5},
     };
     int i = 0;
     for (const auto& ring : rings) {
@@ -136,8 +137,11 @@ int EnderDragonBrain::nodeIndexAt(double x, double y, double z,
     // Java method_6822: nearest node by squared distance; when no
     // crystals are alive the scan starts at node 12 (inner rings only).
     buildNodes(hooks);
-    int lo = 0;
-    if (hooks.aliveEndCrystals && hooks.aliveEndCrystals() == 0) lo = 12;
+    // Java: j = 12 when fight == null OR aliveEndCrystals == 0 — with
+    // no fight (hook unset) only the inner rings are searchable.
+    const bool innerOnly = !hooks.aliveEndCrystals ||
+                           hooks.aliveEndCrystals() == 0;
+    int lo = innerOnly ? 12 : 0;
     int best = lo;
     float bestDist = std::numeric_limits<float>::max();
     const PathNode target{std::floor(x), std::floor(y), std::floor(z)};
@@ -163,15 +167,19 @@ std::vector<EnderDragonBrain::PathNode> EnderDragonBrain::findPath(
     const bool hasCustom = customEnd.has_value();
     const PathNode endNode = hasCustom ? *customEnd : nodes_[to];
 
+    // Java distanceToNearestTarget = PathNode.getDistance — EUCLIDEAN
+    // distance to the goal node (the g-score also sums Euclidean steps).
     auto distToEnd = [&](const PathNode& n) {
         const double dx = n.x - endNode.x;
         const double dy = n.y - endNode.y;
         const double dz = n.z - endNode.z;
-        return static_cast<float>(dx * dx + dy * dy + dz * dz);
+        return static_cast<float>(
+            std::sqrt(dx * dx + dy * dy + dz * dz));
     };
 
-    int lo = 0;
-    if (hooks.aliveEndCrystals && hooks.aliveEndCrystals() == 0) lo = 12;
+    const bool innerOnly = !hooks.aliveEndCrystals ||
+                           hooks.aliveEndCrystals() == 0;
+    const int lo = innerOnly ? 12 : 0;
 
     std::array<float, 24> g{};
     std::array<float, 24> h{};
@@ -427,8 +435,9 @@ void EnderDragonBrain::strafeAcquire(entity::PassiveAnimalEntity& dragon,
     // floor(pz)) where g is the hover offset.
     const int goal = nodeIndexAt(playerPos.x, playerPos.y, playerPos.z,
                                  hooks);
-    const double dx = playerPos.x - dragon.getX();
-    const double dz = playerPos.z - dragon.getZ();
+    // Java method_6862: d/e use floor(playerX/Z), not the raw position.
+    const double dx = std::floor(playerPos.x) - dragon.getX();
+    const double dz = std::floor(playerPos.z) - dragon.getZ();
     const double h = std::sqrt(dx * dx + dz * dz);
     const double g = std::min(0.4 + h / 80.0 - 1.0, 10.0);
     const double ty = playerPos.y + g;
@@ -675,13 +684,15 @@ void EnderDragonBrain::tickHoldingPattern(
             // Maybe strafe: PLAYERS_IN_RANGE_PREDICATE gates the roll —
             // the player must be within 64 blocks of the portal top.
             const Math::Vec3d portal = fountainTop(hooks);
+            // PLAYERS_IN_RANGE_PREDICATE measures from the raw block
+            // pos; the /512 term uses getSquaredDistance(center=true).
             const double portalCx = portal.x + 0.5;
             const double portalCy = portal.y + 0.5;
             const double portalCz = portal.z + 0.5;
             if (hooks.playerPos && hooks.playerInvulnerable) {
                 const auto player = hooks.playerPos();
                 if (player && !hooks.playerInvulnerable() &&
-                    dist2(portalCx, portalCy, portalCz,
+                    dist2(portal.x, portal.y, portal.z,
                           player->x, player->y, player->z) <= 64.0 * 64.0) {
                     const double d = dist2(portalCx, portalCy, portalCz,
                                            player->x, player->y,
@@ -722,8 +733,10 @@ void EnderDragonBrain::tickStrafePlayer(
     const double px = player->x, py = player->y, pz = player->z;
 
     // Path finished -> track a point above the player's head directly.
+    // Java only does this while field_7059 != null && isFinished(); a
+    // null path leaves target null so method_6860 retries findPath.
     if (!path_.empty() && pathFinished()) strafeOverheadMode_ = true;
-    if (strafeOverheadMode_ || path_.empty()) {
+    if (strafeOverheadMode_) {
         const double dx = px - dragon.getX();
         const double dz = pz - dragon.getZ();
         const double h = std::sqrt(dx * dx + dz * dz);
@@ -749,11 +762,10 @@ void EnderDragonBrain::tickStrafePlayer(
         strafeOverheadMode_ = false;
     }
 
-    // Dragon fireball: player within 64 blocks and visible, dragon
-    // roughly facing them — fire after >=5 aligned ticks (Java's
-    // field_7060 >= 5 && angle in [0,10)).
+    // Dragon fireball: Java field_7062.squaredDistanceTo(dragon) < 4096
+    // — plain entity positions, no head/body offsets.
     const double pdx = px - dragon.getX();
-    const double pdy = (py + 0.9) - (dragon.getY() + 3.0);
+    const double pdy = py - dragon.getY();
     const double pdz = pz - dragon.getZ();
     const double pd2 = pdx * pdx + pdy * pdy + pdz * pdz;
     if (pd2 < 4096.0) {
@@ -893,7 +905,9 @@ void EnderDragonBrain::tickTakeoff(entity::PassiveAnimalEntity& dragon,
                                    const DragonFightHooks& hooks) {
     // Java TakeoffPhase: pick a path away from the fountain once, then
     // resume the holding pattern once 10+ blocks from the portal top.
-    if (takeoffFirstTick_) {
+    // Java: `field_7056 || field_7054 == null` — a failed findPath
+    // (empty path_) retries method_6858 every tick until one succeeds.
+    if (takeoffFirstTick_ || path_.empty()) {
         takeoffFirstTick_ = false;
         // method_6858: node behind the dragon's facing at y=105.
         const Math::Vec3d fwd = forwardVec(dragon);
@@ -926,12 +940,13 @@ void EnderDragonBrain::tickSittingScanning(
     // Java SittingScanningPhase: track a player within 20 blocks (and
     // |dy| <= 10); after 25 ticks of sight -> SITTING_ATTACKING; after
     // 100 ticks alone -> TAKEOFF (+ CHARGING_PLAYER at a far player).
+    // Java CLOSE_PLAYER_PREDICATE: within 20 blocks and |dy| <= 10 of
+    // the dragon — no invulnerable/spectator exclusions in the
+    // predicate itself.
     ++sittingTicks_;
     Math::Vec3d closePlayer{};
     bool hasClose = false;
-    const bool invulnerable =
-        hooks.playerInvulnerable && hooks.playerInvulnerable();
-    if (hooks.playerPos && !invulnerable) {
+    if (hooks.playerPos) {
         const auto player = hooks.playerPos();
         if (player &&
             dist2(player->x, player->y, player->z,
@@ -946,16 +961,45 @@ void EnderDragonBrain::tickSittingScanning(
             setPhase(dragon, hooks, DragonPhase::kSittingAttacking);
             return;
         }
-        // Java rotates the dragon toward the player while scanning.
-        const double dx = closePlayer.x - dragon.getX();
-        const double dz = closePlayer.z - dragon.getZ();
-        const double desired = std::atan2(-dx, dz) * 180.0 / kPi;
-        const double diff = wrapDegrees(desired - dragon.getYaw()) * (kPi / 180.0);
-        const double turn = std::clamp(diff, -0.10, 0.10);
-        const float yaw = static_cast<float>(
-            wrapDegrees(dragon.getYaw() + turn * 180.0 / kPi));
-        dragon.setPosition(dragon.getX(), dragon.getY(), dragon.getZ(),
-                           yaw, dragon.getPitch());
+        // Java SittingScanningPhase yaw steering, verbatim: only steer
+        // when the player is outside the ~10° cone of the dragon's aim
+        // vector; the turn is an accumulated momentum (field_20865)
+        // scaled by 0.7/(clampedDist * rawDist), then yaw += momentum.
+        const double javaYawDeg = wrapDegrees(dragon.getYaw() + 180.0);
+        const double jx = std::sin(javaYawDeg * (kPi / 180.0));
+        const double jz = -std::cos(javaYawDeg * (kPi / 180.0));
+        // Cone test is against the dragon BODY position (Java
+        // vec3d uses dragon.getX/Z); only the steering offsets below
+        // use partHead.
+        const double cdx = closePlayer.x - dragon.getX();
+        const double cdz = closePlayer.z - dragon.getZ();
+        const double cp = std::sqrt(cdx * cdx + cdz * cdz);
+        if (cp > 1.0e-6) {
+            double dot = (jx * cdx + jz * cdz) / cp;
+            dot = std::clamp(dot, -1.0, 1.0);
+            const double cone = std::acos(dot) * 180.0 / kPi + 0.5;
+            if (cone < 0.0 || cone > 10.0) {
+                const Math::Vec3d head = headPos(dragon);
+                const double d = closePlayer.x - head.x;
+                const double e = closePlayer.z - head.z;
+                const double h = std::clamp(
+                    wrapDegrees(180.0 -
+                                std::atan2(d, e) * 180.0 / kPi -
+                                javaYawDeg),
+                    -100.0, 100.0);
+                yawMomentum_ *= 0.8f;
+                // Java: j = i = sqrt(d²+e²)+1 (unclamped), then i is
+                // capped at 40 — the divisor uses BOTH values.
+                const double raw = std::sqrt(d * d + e * e) + 1.0;
+                const double clamped = std::min(raw, 40.0);
+                yawMomentum_ = static_cast<float>(
+                    yawMomentum_ + h * (0.7 / clamped / raw));
+                const float yaw = static_cast<float>(wrapDegrees(
+                    dragon.getYaw() + yawMomentum_));
+                dragon.setPosition(dragon.getX(), dragon.getY(),
+                                   dragon.getZ(), yaw, dragon.getPitch());
+            }
+        }
         return;
     }
     if (sittingTicks_ >= 100) {
@@ -1033,7 +1077,11 @@ void EnderDragonBrain::tickChargingPlayer(
     }
     const double d2 = dist2(chargeTarget_.x, chargeTarget_.y, chargeTarget_.z,
                             dragon.getX(), dragon.getY(), dragon.getZ());
-    if (d2 < 100.0 || d2 > 22500.0) ++chargeStuckTicks_;
+    // Java also counts horizontalCollision/verticalCollision toward the
+    // abort counter; dragonCollides is our collision approximation.
+    if (d2 < 100.0 || d2 > 22500.0 || dragonCollides(dragon, hooks)) {
+        ++chargeStuckTicks_;
+    }
     target_ = chargeTarget_;
     hasTarget_ = true;
 
@@ -1237,11 +1285,13 @@ void EnderDragonBrain::crystalDestroyed(entity::PassiveAnimalEntity& dragon,
     }
     // Java: only HoldingPatternPhase.crystalDestroyed reacts — every
     // other phase inherits AbstractPhase's no-op. Never interrupts DYING.
+    // Java passes the crystal's attacker with no range check — only
+    // !invulnerable gates the strafe.
     if (phase_ != DragonPhase::kHoldingPattern) return;
     if (hooks.playerPos && hooks.playerInvulnerable) {
         const auto player = hooks.playerPos();
-        if (player && !hooks.playerInvulnerable() &&
-            dist2(x, y, z, player->x, player->y, player->z) <= 64.0 * 64.0) {
+        if (player && !hooks.playerInvulnerable()) {
+            (void)x; (void)y; (void)z;
             setPhase(dragon, hooks, DragonPhase::kStrafePlayer);
             strafeAcquire(dragon, *player, hooks);
         }

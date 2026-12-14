@@ -535,7 +535,10 @@ const server::DragonFightHooks& IntegratedServer::dragonHooks() {
         return true;
     };
     dragonHooks_.nodeSurfaceY = [this](int x, int z) -> int {
-        return ::world::ChunkSerializer::endSurfaceY(worldSeed_, x, z);
+        // Java getTopPosition(MOTION_BLOCKING_NO_LEAVES).getY() is the
+        // topmost solid block's y; endSurfaceY returns the first air
+        // cell above it (the raw heightmap value), so subtract one.
+        return ::world::ChunkSerializer::endSurfaceY(worldSeed_, x, z) - 1;
     };
     dragonHooks_.topMotionY = [this](int x, int z) -> int {
         // MOTION_BLOCKING_NO_LEAVES: highest solid non-leaves block in

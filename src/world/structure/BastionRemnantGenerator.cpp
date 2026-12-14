@@ -589,7 +589,8 @@ void stampPiece(const Piece& piece, StructureContext& context,
                             context.depth + lz) *
                            context.width + lx] = stateId;
         if (!e.lootTable.empty()) {
-            ChestLoot::record(context.dimension, wx, wy, wz, e.lootTable);
+            ChestLoot::record(context.dimension, wx, wy, wz, e.lootTable,
+                            context.worldSeed);
         }
     }
 

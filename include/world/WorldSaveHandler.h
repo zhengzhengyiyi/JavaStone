@@ -7,6 +7,7 @@
 #include <filesystem>
 #include <map>
 #include <mutex>
+#include <optional>
 #include <tuple>
 #include <utility>
 #include <vector>
@@ -77,6 +78,9 @@ struct SavedPlayerPosition {
     int foodLevel = 20;
     float saturation = 0.0f;
     float foodExhaustionLevel = 0.0f;
+    // Java player NBT seenCredits: set after the first End->Overworld
+    // portal crossing so the credits roll only plays once per player.
+    bool seenCredits = false;
     std::vector<SavedStatusEffect> activeEffects;
     std::vector<SavedInventoryItem> inventory;
 };
@@ -142,6 +146,7 @@ struct SavedChest {
     int y = 0;
     int z = 0;
     std::string lootTable;   // "chests/..." recorded at worldgen
+    std::int64_t lootSeed = 0; // Java LootTableSeed analogue
     bool lootRolled = false; // true once the table has been rolled
     std::vector<SavedChestItem> items;
 };
@@ -176,6 +181,9 @@ struct SavedBrewingStand {
 
 struct SavedWorldMetadata {
     std::int64_t seed = 0;
+    // Optional Nether-only world seed (custom extension — Java derives
+    // every dimension from one seed). Absent = Nether uses `seed`.
+    std::optional<std::int64_t> netherSeed;
     std::string gameMode = "survival";
     std::string levelName;
     int spawnX = 0;

@@ -96,6 +96,10 @@ void CraftingScreen::quickMoveSlot(int slotIndex) {
     }
 }
 
+bool CraftingScreen::canDragInsertSlot(int slotIndex) const {
+    return slotIndex >= 1; // slot 0 is the result — output only
+}
+
 void CraftingScreen::setSlotStack(int slotIndex,
                                   const inventory::ItemStack& stack) {
     if (slotIndex >= 1 && slotIndex <= 9) {
@@ -117,6 +121,7 @@ void CraftingScreen::setSlotStack(int slotIndex,
 }
 
 bool CraftingScreen::mouseClicked(double mouseX, double mouseY, int button) {
+    if (dragActive_) return true; // a quick-craft drag is armed
     const int viewIndex = slotAt(mouseX, mouseY);
     if (viewIndex >= 0 && viewIndex < static_cast<int>(slots_.size()) &&
         slots_[viewIndex].slotIndex == 0) {

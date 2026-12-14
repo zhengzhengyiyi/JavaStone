@@ -408,6 +408,8 @@ private:
     // each dimension owns a ServerWorld + ServerChunkManager; the player
     // switches between them when standing inside a lit nether portal.
     world::ServerWorld* worldFor(::world::Dimension dimension);
+    // Worldgen seed for a dimension — Nether may carry its own seed.
+    std::int64_t seedForDimension(::world::Dimension dimension);
     void configureChunkManager(world::ServerWorld* world,
                                world::ServerChunkManager* manager,
                                ::world::Dimension dimension);
@@ -499,6 +501,7 @@ private:
     // first open, like Java's LootTable block entities.
     struct ChestData {
         std::string lootTable;
+        std::int64_t lootSeed = 0;   // Java LootTableSeed analogue
         bool lootRolled = false;
         std::array<inventory::ItemStack, 27> items{};
     };
@@ -848,6 +851,10 @@ private:
     int netherSpawnY_ = -1;
     int netherSpawnZ_ = 0;
     std::int64_t worldSeed_ = 0;
+    // Optional Nether-only seed from level.dat (custom extension); when
+    // unset the Nether reuses worldSeed_ like Java's single-seed model.
+    std::int64_t netherSeed_ = 0;
+    bool hasNetherSeed_ = false;
     // Java ServerLevelData: total world age and the Overworld's
     // time-of-day (0..24000, 0 = 06:00). Advanced once per animalLoop
     // iteration (~20 TPS) and broadcast via WorldTimeUpdateS2CPacket.
@@ -1088,6 +1095,9 @@ private:
     // Java EnderDragonFight.previouslyKilled: first dragon kill drops
     // 12000 XP, respawned dragons only 500.
     bool dragonKilledBefore_ = false;
+    // Java ServerPlayerEntity.seenCredits (player NBT): the end-credits
+    // screen only plays on the first End->Overworld portal crossing.
+    bool seenCredits_ = false;
     // Java EnderDragonEntity.updatePostDeath: after health hits 0 the
     // dragon keeps ticking for 200 ticks — rising 0.1/tick, spinning 20°,
     // emitting explosion particles (180-200) and XP orbs (>150, every 5th

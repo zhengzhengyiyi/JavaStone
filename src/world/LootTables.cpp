@@ -6,6 +6,7 @@
 #include "world/RecipeManager.h"
 
 #include <fstream>
+#include <mutex>
 #include <random>
 #include <sstream>
 #include <unordered_map>
@@ -17,6 +18,11 @@ std::filesystem::path g_assetRoot;
 std::unordered_map<std::string, Texts::JsonValue> g_tables;
 bool g_loaded = false;
 std::mt19937 g_rng{std::random_device{}()};
+// rollSeeded() installs a per-call generator here so deterministic
+// (world-seeded) chest rolls never touch the shared stream — and stay
+// thread-safe against concurrent gameplay rolls.
+thread_local std::mt19937* tLootRng = nullptr;
+std::mt19937& lootRng() { return tLootRng ? *tLootRng : g_rng; }
 
 void loadTableFile(const std::filesystem::path& path,
                    const std::string& key) {
@@ -33,6 +39,10 @@ void loadTableFile(const std::filesystem::path& path,
 }
 
 void loadTables() {
+    // call_once: parallel seed-search workers can reach rollSeeded()
+    // simultaneously — the lazy load must not race on g_tables.
+    static std::once_flag once;
+    std::call_once(once, [] {
     if (g_loaded) return;
     g_loaded = true;
     const auto root = (g_assetRoot.empty() ? std::filesystem::path("assets") : g_assetRoot);
@@ -72,6 +82,7 @@ void loadTables() {
         }
     }
     }
+    });
 }
 
 int rollCount(const Texts::JsonValue& countJson, int fallback) {
@@ -81,7 +92,7 @@ int rollCount(const Texts::JsonValue& countJson, int fallback) {
         const int max = countJson.contains("max") ? static_cast<int>(countJson.at("max").asNumber()) : min;
         if (max <= min) return min;
         std::uniform_int_distribution<int> dist(min, max);
-        return dist(g_rng);
+        return dist(lootRng());
     }
     return fallback;
 }
@@ -124,7 +135,7 @@ bool singleConditionPass(const Texts::JsonValue& cond,
         const double p = cond.contains("chance") && cond.at("chance").isNumber()
                              ? cond.at("chance").asNumber()
                              : 0.0;
-        return std::uniform_real_distribution<double>(0.0, 1.0)(g_rng) < p;
+        return std::uniform_real_distribution<double>(0.0, 1.0)(lootRng()) < p;
     }
     if (type == "random_chance_with_looting") {
         const double p =
@@ -132,7 +143,7 @@ bool singleConditionPass(const Texts::JsonValue& cond,
                  ? cond.at("chance").asNumber()
                  : 0.0) +
             ctx.lootingLevel * 0.01;
-        return std::uniform_real_distribution<double>(0.0, 1.0)(g_rng) < p;
+        return std::uniform_real_distribution<double>(0.0, 1.0)(lootRng()) < p;
     }
     if (type == "table_bonus") return ctx.lootingLevel > 0;
     if (type == "inverted") {
@@ -236,7 +247,7 @@ void applyFunctions(const Texts::JsonValue& holder,
             // ctx.lootingLevel at 0, so this is a no-op for them.
             if (ctx.lootingLevel > 0) {
                 std::uniform_int_distribution<int> bonus(0, 2);
-                count += ctx.lootingLevel * bonus(g_rng);
+                count += ctx.lootingLevel * bonus(lootRng());
             }
         }
         // copy_name/copy_nbt/set_nbt/set_lore/set_name/set_contents/
@@ -284,7 +295,7 @@ void rollEntry(const Texts::JsonValue& entry, std::vector<LootDrop>& out,
                          ? child.at("weight").asNumber()
                          : 1.0;
         if (total <= 0.0) return;
-        double pick = std::uniform_real_distribution<double>(0.0, total)(g_rng);
+        double pick = std::uniform_real_distribution<double>(0.0, total)(lootRng());
         for (const auto& child : children) {
             pick -= child.isObject() && child.contains("weight") &&
                             child.at("weight").isNumber()
@@ -365,7 +376,7 @@ void rollEntries(const Texts::JsonValue& pool, std::vector<LootDrop>& out,
          ++i) {
         if (totalWeight <= 0.0 || entries.empty()) break;
         double pick =
-            std::uniform_real_distribution<double>(0.0, totalWeight)(g_rng);
+            std::uniform_real_distribution<double>(0.0, totalWeight)(lootRng());
         for (const auto& entry : entries) {
             pick -= entry.isObject() && entry.contains("weight") &&
                             entry.at("weight").isNumber()
@@ -399,6 +410,24 @@ std::vector<LootDrop> LootTables::roll(const std::string& tableName,
         if (!pool.isObject()) continue;
         rollEntries(pool, drops, ctx);
     }
+    return drops;
+}
+
+std::vector<LootDrop> LootTables::rollSeeded(const std::string& tableName,
+                                             std::int64_t seed,
+                                             const LootContext& ctx) {
+    // Fold the 64-bit loot seed into mt19937's 32-bit state via
+    // splitmix64 — same mixer ChestLoot::lootSeedFor uses.
+    std::uint64_t z = static_cast<std::uint64_t>(seed);
+    z ^= z >> 30;
+    z *= 0xBF58476D1CE4E5B9ULL;
+    z ^= z >> 27;
+    z *= 0x94D049BB133111EBULL;
+    z ^= z >> 31;
+    std::mt19937 local(static_cast<std::uint32_t>(z));
+    tLootRng = &local;
+    std::vector<LootDrop> drops = roll(tableName, ctx);
+    tLootRng = nullptr;
     return drops;
 }
 

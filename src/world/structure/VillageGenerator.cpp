@@ -8,6 +8,7 @@
 #include "world/structure/SnowyVillageData.h"
 #include "world/structure/TaigaVillageData.h"
 #include "world/structure/pool/StructurePoolBasedGenerator.h"
+#include "world/ChunkSerializer.h"
 #include "world/gen/feature/VillageFeatureConfig.h"
 #include "world/gen/ChunkRandom.h"
 #include "util/Random.h"
@@ -56,6 +57,100 @@ bool isVillageBiomeName(std::string_view biome) {
 		   biome == "snowy_tundra" || biome == "snowy_taiga" || biome == "snowy_taiga_hills";
 }
 
+std::vector<VillageGenerator::VillageStamp>
+VillageGenerator::planVillageStamp(std::int64_t worldSeed,
+                                   int startWorldX, int startWorldZ,
+                                   const std::string& biomeName) {
+    // Mirrors the selection sequence in generate() draw-for-draw — every
+    // RNG call happens in the same order so the plan matches what
+    // generation would stamp. groundY uses the same terrain query.
+    std::vector<VillageStamp> stamps;
+    const std::string folder = getVillageFolder(biomeName);
+    const int cx = startWorldX + 8;
+    const int cz = startWorldZ + 8;
+    const auto groundAt = [&](int wx, int wz) {
+        return world::ChunkSerializer::surfaceYAfterCavesSolid(worldSeed, wx, wz);
+    };
+
+    ::Random rng = TemplateFeature::structureRandom(
+        worldSeed, startWorldX, startWorldZ, 0x7A6E11);
+
+    // Town centre (meeting point / plaza with well).
+    const auto& centers =
+        TemplateFeature::listTemplates("village/" + folder + "/town_centers");
+    if (centers.empty()) return stamps;
+    const int centerRot = rng.nextInt(4);
+    const auto& centerPath =
+        centers[static_cast<std::size_t>(rng.nextInt(
+            static_cast<int>(centers.size())))];
+    if (!StructureTemplate::load(centerPath)) return stamps;
+    const int gy = groundAt(cx, cz);
+    if (gy < 0) return stamps;
+    stamps.push_back({centerPath, cx, gy + 1, cz, centerRot});
+
+    // Ring of houses.
+    const auto& houses =
+        TemplateFeature::listTemplates("village/" + folder + "/houses");
+    const auto& streets =
+        TemplateFeature::listTemplates("village/" + folder + "/streets");
+    const int houseCount = 6 + rng.nextInt(5);
+    for (int i = 0; i < houseCount; ++i) {
+        if (houses.empty()) break;
+        const double angle =
+            (i * 2.0 * 3.14159265358979 / houseCount) +
+            rng.nextFloat() * 0.7 - 0.35;
+        const int dist = 17 + rng.nextInt(10);
+        const int hx = cx + static_cast<int>(std::cos(angle) * dist);
+        const int hz = cz + static_cast<int>(std::sin(angle) * dist);
+
+        const auto& housePath =
+            houses[static_cast<std::size_t>(rng.nextInt(
+                static_cast<int>(houses.size())))];
+        if (!StructureTemplate::load(housePath)) continue;
+        const int hgy = groundAt(hx, hz);
+        if (hgy < 0) continue;
+        const int houseRot = rng.nextInt(4);
+        stamps.push_back({housePath, hx, hgy + 1, hz, houseRot});
+
+        // Street tile roughly between centre and house.
+        if (!streets.empty() && rng.nextInt(4) != 0) {
+            const int mx = (cx + hx) / 2 + rng.nextInt(5) - 2;
+            const int mz = (cz + hz) / 2 + rng.nextInt(5) - 2;
+            const auto& streetPath =
+                streets[static_cast<std::size_t>(rng.nextInt(
+                    static_cast<int>(streets.size())))];
+            if (StructureTemplate::load(streetPath)) {
+                const int mgy = groundAt(mx, mz);
+                if (mgy >= 0) {
+                    const int streetRot = rng.nextInt(4);
+                    stamps.push_back({streetPath, mx, mgy + 1, mz, streetRot});
+                }
+            }
+        }
+    }
+
+    // Occasional lamp post near the centre.
+    if (rng.nextInt(3) == 0) {
+        const auto& lamps = TemplateFeature::listTemplates(
+            "village/" + folder);
+        for (const auto& p : lamps) {
+            if (p.filename().string().find("lamp") != std::string::npos) {
+                if (StructureTemplate::load(p)) {
+                    const int lx = cx + rng.nextInt(9) - 4;
+                    const int lz = cz + rng.nextInt(9) - 4;
+                    const int lgy = groundAt(lx, lz);
+                    if (lgy >= 0) {
+                        const int lampRot = rng.nextInt(4);
+                        stamps.push_back({p, lx, lgy + 1, lz, lampRot});
+                    }
+                }
+                break;
+            }
+        }
+    }
+    return stamps;
+}
+
 void VillageGenerator::generate(StructureContext& context) {
 	// Initialize all village data pools (used by addPieces/PoolStructurePiece)
 	PlainsVillageData::initialize();
@@ -78,78 +173,13 @@ void VillageGenerator::generate(StructureContext& context) {
 			const int cx = startWorldX + 8;
 			const int cz = startWorldZ + 8;
 			const std::string biomeName = context.biomeAt(cx, cz).name;
-			const std::string folder = getVillageFolder(biomeName);
 
-			::Random rng = TemplateFeature::structureRandom(
-				context.worldSeed, startWorldX, startWorldZ, 0x7A6E11);
-
-			// Town centre (meeting point / plaza with well).
-			const auto& centers =
-				TemplateFeature::listTemplates("village/" + folder + "/town_centers");
-			if (centers.empty()) return;
-			const int centerRot = rng.nextInt(4);
-			auto center = StructureTemplate::load(
-				centers[static_cast<std::size_t>(rng.nextInt(
-					static_cast<int>(centers.size())))]);
-			if (!center) return;
-			const int gy = TemplateFeature::groundY(context, cx, cz);
-			if (gy < 0) return;
-			center->place(context, cx, gy + 1, cz, centerRot, 0, true);
-
-			// Ring of houses.
-			const auto& houses =
-				TemplateFeature::listTemplates("village/" + folder + "/houses");
-			const auto& streets =
-				TemplateFeature::listTemplates("village/" + folder + "/streets");
-			const int houseCount = 6 + rng.nextInt(5);
-			for (int i = 0; i < houseCount; ++i) {
-				if (houses.empty()) break;
-				const double angle =
-					(i * 2.0 * 3.14159265358979 / houseCount) +
-					rng.nextFloat() * 0.7 - 0.35;
-				const int dist = 17 + rng.nextInt(10);
-				const int hx = cx + static_cast<int>(std::cos(angle) * dist);
-				const int hz = cz + static_cast<int>(std::sin(angle) * dist);
-
-				auto house = StructureTemplate::load(
-					houses[static_cast<std::size_t>(rng.nextInt(
-						static_cast<int>(houses.size())))]);
-				if (!house) continue;
-				const int hgy = TemplateFeature::groundY(context, hx, hz);
-				if (hgy < 0) continue;
-				house->place(context, hx, hgy + 1, hz, rng.nextInt(4), 0, true);
-
-				// Street tile roughly between centre and house.
-				if (!streets.empty() && rng.nextInt(4) != 0) {
-					const int mx = (cx + hx) / 2 + rng.nextInt(5) - 2;
-					const int mz = (cz + hz) / 2 + rng.nextInt(5) - 2;
-					auto street = StructureTemplate::load(
-						streets[static_cast<std::size_t>(rng.nextInt(
-							static_cast<int>(streets.size())))]);
-					if (street) {
-						const int mgy = TemplateFeature::groundY(context, mx, mz);
-						if (mgy >= 0)
-							street->place(context, mx, mgy + 1, mz, rng.nextInt(4), 0, true);
-					}
-				}
-			}
-
-			// Occasional lamp post near the centre.
-			if (rng.nextInt(3) == 0) {
-				const auto& lamps = TemplateFeature::listTemplates(
-					"village/" + folder);
-				for (const auto& p : lamps) {
-					if (p.filename().string().find("lamp") != std::string::npos) {
-						if (auto lamp = StructureTemplate::load(p)) {
-							const int lx = cx + rng.nextInt(9) - 4;
-							const int lz = cz + rng.nextInt(9) - 4;
-							const int lgy = TemplateFeature::groundY(context, lx, lz);
-							if (lgy >= 0)
-								lamp->place(context, lx, lgy + 1, lz, rng.nextInt(4), 0, true);
-						}
-						break;
-					}
-				}
+			for (const auto& stamp :
+			     planVillageStamp(context.worldSeed, startWorldX, startWorldZ,
+			                      biomeName)) {
+				if (auto tpl = StructureTemplate::load(stamp.templatePath))
+					tpl->place(context, stamp.x, stamp.y, stamp.z,
+					           stamp.rotation, 0, true);
 			}
 		});
 }

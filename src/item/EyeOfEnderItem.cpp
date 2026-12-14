@@ -157,6 +157,23 @@ ActionResult EyeOfEnderItem::useOnBlock(ItemUsageContext& context) {
 }
 
 ActionResult EyeOfEnderItem::use(ItemUsageContext& context) {
+    // Java EnderEyeItem.use: rayTrace(FluidHandling.NONE) from the eyes —
+    // when the crosshair is on an end portal frame the click already went
+    // through useOnBlock, so use() passes instead of also throwing an eye.
+    // Our client sends interactItem after every interactBlock, so this
+    // guard is what prevents "place one, throw one" per click.
+    if (context.world) {
+        const double reach = context.creative ? 5.0 : 4.5;
+        const auto hit = context.world->raycastBlock(
+            context.playerX, context.playerY + 1.62, context.playerZ,
+            context.yaw, context.pitch, reach, false);
+        if (hit) {
+            const std::uint16_t hitId =
+                context.world->getBlock(hit->x, hit->y, hit->z);
+            if (defOf(hitId).name == "minecraft:end_portal_frame")
+                return ActionResult::PASS;
+        }
+    }
     // Java: throw the eye toward the nearest stronghold. The server-side
     // callback locates the structure, spawns the homing entity and reports
     // whether a stronghold was found (item is only consumed on success).

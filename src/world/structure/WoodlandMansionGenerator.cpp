@@ -1024,7 +1024,8 @@ void WoodlandMansionGenerator::generate(StructureContext& context) {
                         {{"facing", facingName(fd)}}));
                     setBlock(wx, wy, wz, chestId);
                     ChestLoot::record(context.dimension, wx, wy, wz,
-                                      "chests/woodland_mansion");
+                                      "chests/woodland_mansion",
+                                      context.worldSeed);
                     return;
                 }
                 const char* type = nullptr;

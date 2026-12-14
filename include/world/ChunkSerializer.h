@@ -21,6 +21,20 @@ public:
                             network::WorldSnapshot& snapshot);
     static std::vector<std::uint16_t> generateBlockVolume(std::int64_t worldSeed, int originX, int originZ,
                                                           int width, int depth, int minY, int height);
+    // Same generation, writing into a caller-owned buffer so hot callers
+    // (the speedrun seed search) can reuse one allocation across probes
+    // instead of faulting a fresh multi-MB vector every call.
+    static void generateBlockVolumeInto(std::int64_t worldSeed, int originX, int originZ,
+                                        int width, int depth, int minY, int height,
+                                        std::vector<std::uint16_t>& blocks);
+    // Generates one overworld chunk (16x16x256, layout y*16*16+z*16+x)
+    // with a full chunk of margin on every side, then crops the center.
+    // Java features read/write across chunk borders — lava lakes, for
+    // example, fail validation outright when the blob's boundary reads
+    // return air outside a bare 16x16 volume, so live chunks must be
+    // generated with neighbor context like the big probe volumes.
+    static std::vector<std::uint16_t> generateOverworldChunkBlocks(
+        std::int64_t worldSeed, int chunkX, int chunkZ);
     static std::vector<std::uint8_t> generateBiomeMap(std::int64_t worldSeed, int originX, int originZ,
                                                       int width, int depth);
     static int findSpawnHeight(std::int64_t worldSeed, int spawnX, int spawnZ);

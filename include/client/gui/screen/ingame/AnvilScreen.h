@@ -52,6 +52,8 @@ protected:
     void setSlotStack(int slotIndex,
                       const inventory::ItemStack& stack) override;
     void quickMoveSlot(int slotIndex) override;
+    // Slot 2 is the anvil result — output only, rejects drag inserts.
+    bool canDragInsertSlot(int slotIndex) const override;
     bool mouseClicked(double mouseX, double mouseY, int button) override;
     bool mouseMoved(double mouseX, double mouseY) override;
     bool keyPressed(int key) override;

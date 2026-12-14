@@ -126,7 +126,8 @@ void ShipwreckGenerator::generate(StructureContext& context) {
                 else if (meta == "treasure_chest") table = "chests/shipwreck_treasure";
                 else if (meta == "supply_chest") table = "chests/shipwreck_supply";
                 if (table)
-                    world::ChestLoot::record(context.dimension, wx, wy - 1, wz, table);
+                    world::ChestLoot::record(context.dimension, wx, wy - 1, wz, table,
+                                      context.worldSeed);
             });
         });
 }

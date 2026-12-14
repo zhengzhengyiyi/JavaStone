@@ -85,6 +85,10 @@ bool FurnaceScreen::mouseClicked(double mouseX, double mouseY, int button) {
     return AbstractInventoryScreen::mouseClicked(mouseX, mouseY, button);
 }
 
+bool FurnaceScreen::canDragInsertSlot(int slotIndex) const {
+    return slotIndex >= 0 && slotIndex != 2; // slot 2 = result, output only
+}
+
 void FurnaceScreen::quickMoveSlot(int slotIndex) {
     if (slotIndex < 0 || slotIndex >= 39) return;
     const inventory::ItemStack stack = getSlotStack(slotIndex);

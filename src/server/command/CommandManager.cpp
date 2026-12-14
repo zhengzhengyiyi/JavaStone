@@ -42,6 +42,13 @@ void CommandManager::init() {
         [](const std::string& command, int cursorPos, const CommandSource& source) {
             return LocateCommand::suggestBiome(command, cursorPos, source);
         }});
+    commands.push_back({"locatefeature", {}, "Finds the closest feature of a type",
+        [](const CommandSource& source, const std::vector<std::string>& arguments) {
+            return LocateCommand::executeFeature(source, arguments);
+        },
+        [](const std::string& command, int cursorPos, const CommandSource& source) {
+            return LocateCommand::suggestFeature(command, cursorPos, source);
+        }});
     commands.push_back({"tp", {"teleport"}, "Teleports the player",
         [](const CommandSource& source, const std::vector<std::string>& arguments) {
             return TeleportCommand::execute(source, arguments);

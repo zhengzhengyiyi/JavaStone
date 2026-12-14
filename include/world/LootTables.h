@@ -45,6 +45,13 @@ public:
     // e.g. "blocks/stone" or "entities/cow".
     static std::vector<LootDrop> roll(const std::string& tableName,
                                       const LootContext& ctx = {});
+    // Deterministic variant: rolls with an mt19937 seeded from `seed`
+    // (Java's per-container LootTableSeed). Used for worldgen chests so
+    // contents are fixed per world+position, and by the speedrun seed
+    // search to predict chest loot.
+    static std::vector<LootDrop> rollSeeded(const std::string& tableName,
+                                            std::int64_t seed,
+                                            const LootContext& ctx = {});
     // Convenience: roll "blocks/<blockName>" for a block state name.
     static std::vector<LootDrop> rollForBlock(const std::string& blockName,
                                               const LootContext& ctx = {});

@@ -87,13 +87,18 @@ void IntegratedServer::openChest(::world::Dimension dimension, int x, int y,
     {
         std::lock_guard<std::mutex> lock(chestMutex_);
         ChestData& data = chests_[key];
-        if (data.lootTable.empty())
-            data.lootTable = ::world::ChestLoot::lookup(dimInt, x, y, z);
+        if (data.lootTable.empty()) {
+            // Java LootTable + LootTableSeed recorded at worldgen.
+            const auto entry = ::world::ChestLoot::lookup(dimInt, x, y, z);
+            data.lootTable = entry.table;
+            data.lootSeed = entry.seed;
+        }
         // Java ChestBlockEntity.unpackLoot -> LootTable.supplyInventory:
         // roll once on first open, scatter each drop into a RANDOM free
         // slot (getFreeSlots collects empties, Collections.shuffle, then
         // setInvStack pops from the tail) — stacks are never merged and
-        // never packed from slot 0 upward.
+        // never packed from slot 0 upward. The loot seed makes both the
+        // table roll and the slot shuffle deterministic per world.
         if (!data.lootTable.empty() && !data.lootRolled) {
             data.lootRolled = true;
             std::vector<int> freeSlots;
@@ -103,10 +108,10 @@ void IntegratedServer::openChest(::world::Dimension dimension, int x, int y,
             std::shuffle(freeSlots.begin(), freeSlots.end(),
                          std::mt19937{
                              static_cast<std::uint32_t>(
-                                 std::chrono::steady_clock::now()
-                                     .time_since_epoch().count())});
+                                 data.lootSeed ^ (data.lootSeed >> 32))});
             for (const ::world::LootDrop& drop :
-                 ::world::LootTables::roll(data.lootTable)) {
+                 ::world::LootTables::rollSeeded(data.lootTable,
+                                                 data.lootSeed)) {
                 if (drop.itemId <= 0 || drop.count <= 0) continue;
                 if (freeSlots.empty()) {
                     // Java: "Tried to over-fill a container" — leftover
@@ -299,6 +304,7 @@ void IntegratedServer::savePersistedChests() {
                 saved.y = std::get<2>(key);
                 saved.z = std::get<3>(key);
                 saved.lootTable = data.lootTable;
+                saved.lootSeed = data.lootSeed;
                 saved.lootRolled = data.lootRolled;
                 for (std::size_t i = 0; i < data.items.size(); ++i) {
                     const auto& s = data.items[i];
@@ -344,6 +350,7 @@ void IntegratedServer::loadPersistedChests() {
             auto& data = chests_[std::make_tuple(
                 static_cast<int>(dimension), saved.x, saved.y, saved.z)];
             data.lootTable = saved.lootTable;
+            data.lootSeed = saved.lootSeed;
             data.lootRolled = saved.lootRolled;
             data.items.fill(inventory::ItemStack{});
             for (const auto& item : saved.items) {
@@ -398,8 +405,10 @@ server::command::CommandResult IntegratedServer::replaceBlockItemForCommand(
         std::lock_guard<std::mutex> lock(chestMutex_);
         ChestData& data = chests_[key];
         if (data.lootTable.empty()) {
-            data.lootTable = ::world::ChestLoot::lookup(
+            const auto entry = ::world::ChestLoot::lookup(
                 static_cast<int>(dim), x, y, z);
+            data.lootTable = entry.table;
+            data.lootSeed = entry.seed;
         }
         data.items[static_cast<std::size_t>(slot)] = stack;
         syncOpen = openChestKey_ && *openChestKey_ == key;

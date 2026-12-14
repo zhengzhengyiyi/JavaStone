@@ -286,6 +286,8 @@ void IntegratedServer::loadSavedInventory(const ::world::SavedPlayerPosition& sa
         exhaustionLevel_ = std::max(0.0f, saved.foodExhaustionLevel);
         playerFireTicks_ = std::max(0, saved.fireTicks);
         absorptionAmount_ = std::max(0.0f, saved.absorptionAmount);
+        // Java ServerPlayerEntity.seenCredits (player NBT).
+        seenCredits_ = saved.seenCredits;
         effect::clear(playerEffects_);
         for (const auto& e : saved.activeEffects) {
             const auto id = static_cast<effect::Id>(e.id);

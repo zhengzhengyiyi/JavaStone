@@ -301,15 +301,40 @@ LayeredBiomeSamplers buildLayeredBiomeSamplers(std::int64_t seed) {
 // Process-wide per-seed cache (Java builds one VanillaLayeredBiomeSource
 // per world; the layer caches make repeat sampling cheap).
 // ============================================================
-const LayeredBiomeSamplers& layeredBiomes(std::int64_t seed) {
-    static std::mutex mutex;
-    static std::unordered_map<std::int64_t, LayeredBiomeSamplers> cache;
-    std::lock_guard<std::mutex> lock(mutex);
-    auto it = cache.find(seed);
-    if (it == cache.end()) {
-        it = cache.emplace(seed, buildLayeredBiomeSamplers(seed)).first;
+namespace {
+std::mutex g_biomeCacheMutex;
+std::unordered_map<std::int64_t,
+                   std::shared_ptr<LayeredBiomeSamplers>> g_biomeCache;
+}
+
+std::shared_ptr<const LayeredBiomeSamplers> layeredBiomes(std::int64_t seed) {
+    // Fast path: callers sample thousands of cells per chunk volume with
+    // a constant seed — a thread-local last-seed cache turns the global
+    // mutex + hash lookup into a single compare. shared_ptr keeps the
+    // samplers alive even if the global cache is cleared underneath.
+    static thread_local std::int64_t tl_seed = INT64_MIN;
+    static thread_local std::shared_ptr<const LayeredBiomeSamplers> tl_ptr;
+    if (tl_seed == seed && tl_ptr) return tl_ptr;
+    std::shared_ptr<const LayeredBiomeSamplers> result;
+    {
+        std::lock_guard<std::mutex> lock(g_biomeCacheMutex);
+        auto it = g_biomeCache.find(seed);
+        if (it == g_biomeCache.end()) {
+            it = g_biomeCache
+                     .emplace(seed, std::make_shared<LayeredBiomeSamplers>(
+                                       buildLayeredBiomeSamplers(seed)))
+                     .first;
+        }
+        result = it->second;
     }
-    return it->second;
+    tl_seed = seed;
+    tl_ptr = result;
+    return result;
+}
+
+void clearLayeredBiomeCache() {
+    std::lock_guard<std::mutex> lock(g_biomeCacheMutex);
+    g_biomeCache.clear();
 }
 
 } // namespace world::gen

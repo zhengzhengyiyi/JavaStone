@@ -26,14 +26,6 @@ bool stacksEquivalent(const inventory::ItemStack& a,
     return inventory::itemStackDataEqual(a, b);
 }
 
-// Java ArmorItem.getSlotType: which armor slot (0-3) an item equips into.
-int armorSlotForItem(int itemId) {
-    if (const item::Item* itemObj = inventory::ItemRegistry::itemForId(itemId)) {
-        return itemObj->getArmorSlot();
-    }
-    return -1;
-}
-
 } // namespace
 
 AbstractInventoryScreen::AbstractInventoryScreen(
@@ -138,7 +130,7 @@ bool AbstractInventoryScreen::quickMoveEquipment(int slotIndex) {
     if (slotIndex >= inventory::PlayerInventory::ARMOR_BASE) return false;
     // Armor piece in the inventory -> its slot, but only when empty —
     // Java checks !slot.hasStack() before the equipment insert.
-    const int armorIdx = armorSlotForItem(stack.item);
+    const int armorIdx = armorSlotForItemId(stack.item);
     if (armorIdx < 0) return false;
     const int target = inventory::PlayerInventory::ARMOR_BASE + armorIdx;
     if (!getSlotStack(target).isEmpty()) return false;
@@ -210,7 +202,7 @@ void AbstractInventoryScreen::activateSlot(int viewIndex, int button) {
     const bool isArmorSlot = hasArmorSlots() && armorIdx >= 0 &&
         armorIdx < inventory::PlayerInventory::ARMOR_SIZE;
     if (isArmorSlot && !cursorStack_.isEmpty() &&
-        armorSlotForItem(cursorStack_.item) != armorIdx) {
+        armorSlotForItemId(cursorStack_.item) != armorIdx) {
         return;
     }
 
@@ -265,34 +257,48 @@ void AbstractInventoryScreen::activateSlot(int viewIndex, int button) {
     }
 }
 
-bool AbstractInventoryScreen::mouseClicked(double mouseX, double mouseY, int button) {
-    const int viewIndex = slotAt(mouseX, mouseY);
-    hoveredViewIndex_ = viewIndex;
-    // Java ScreenHandler slot -999: clicking anywhere outside a slot
-    // drops the carried stack — the whole stack on left click, a single
-    // item on right click. Private protocol only; the Java protocol
-    // path reports slot clicks through onSlotClick_ instead.
-    if (viewIndex < 0 && !cursorStack_.isEmpty() && !onSlotClick_ &&
-        onDropStack_ && (button == 0 || button == 1)) {
-        const int n = button == 0 ? cursorStack_.count : 1;
-        inventory::ItemStack drop = cursorStack_;
-        drop.count = n;
-        cursorStack_.count -= n;
-        if (cursorStack_.count <= 0) cursorStack_ = inventory::ItemStack();
-        onDropStack_(drop);
-        return true;
+// Java ArmorItem.getSlotType: which armor slot (0-3) an item equips into.
+int AbstractInventoryScreen::armorSlotForItemId(int itemId) {
+    if (const item::Item* itemObj = inventory::ItemRegistry::itemForId(itemId)) {
+        return itemObj->getArmorSlot();
     }
+    return -1;
+}
+
+bool AbstractInventoryScreen::canDragInsertSlot(int slotIndex) const {
+    return slotIndex >= 0;
+}
+
+bool AbstractInventoryScreen::canDragAcceptSlot(int slotIndex) const {
+    if (!canDragInsertSlot(slotIndex)) return false;
+    const inventory::ItemStack current = getSlotStack(slotIndex);
+    return current.isEmpty() || stacksEquivalent(current, cursorStack_);
+}
+
+void AbstractInventoryScreen::dropFromCursor(int count) {
+    if (cursorStack_.isEmpty() || count <= 0) return;
+    inventory::ItemStack drop = cursorStack_;
+    drop.count = std::min(count, cursorStack_.count);
+    cursorStack_.count -= drop.count;
+    if (cursorStack_.count <= 0) cursorStack_ = inventory::ItemStack();
+    if (onDropStack_) onDropStack_(drop);
+}
+
+void AbstractInventoryScreen::performClick(int viewIndex, int button,
+                                           bool forcePickup) {
     // Java ScreenHandler.onSlotClick mapping: middle-click clones (creative),
     // shift-click quick-moves, everything else is a pickup.
     int actionType = 0; // PICKUP
     int clickButton = button;
-    if (button == 2) {
-        actionType = 3; // CLONE
-        clickButton = 0;
-    } else if (Render::Window::isKeyDownGlobal(GLFW_KEY_LEFT_SHIFT) ||
-               Render::Window::isKeyDownGlobal(GLFW_KEY_RIGHT_SHIFT)) {
-        actionType = 1; // QUICK_MOVE
-        clickButton = 0;
+    if (!forcePickup) {
+        if (button == 2) {
+            actionType = 3; // CLONE
+            clickButton = 0;
+        } else if (Render::Window::isKeyDownGlobal(GLFW_KEY_LEFT_SHIFT) ||
+                   Render::Window::isKeyDownGlobal(GLFW_KEY_RIGHT_SHIFT)) {
+            actionType = 1; // QUICK_MOVE
+            clickButton = 0;
+        }
     }
     // Server-authoritative clicks (Java protocol) skip local prediction for
     // non-pickup actions — the server owns the result and corrects via slot
@@ -314,12 +320,133 @@ bool AbstractInventoryScreen::mouseClicked(double mouseX, double mouseY, int but
         // Java ClickWindowC2SPacket carries the CURSOR stack after the click.
         onSlotClick_(slots_[viewIndex].slotIndex, clickButton, actionType, cursorStack_);
     }
+}
+
+bool AbstractInventoryScreen::mouseClicked(double mouseX, double mouseY, int button) {
+    if (dragActive_) return true; // swallow presses while a drag is armed
+    const int viewIndex = slotAt(mouseX, mouseY);
+    hoveredViewIndex_ = viewIndex;
+    // Java ScreenHandler slot -999: clicking anywhere outside a slot
+    // drops the carried stack — the whole stack on left click, a single
+    // item on right click. Private protocol only; the Java protocol
+    // path reports slot clicks through onSlotClick_ instead.
+    if (viewIndex < 0 && !cursorStack_.isEmpty() && !onSlotClick_ &&
+        onDropStack_ && (button == 0 || button == 1)) {
+        dropFromCursor(button == 0 ? cursorStack_.count : 1);
+        return true;
+    }
+    // Java HandledScreen.mouseClicked: pressing a slot while the cursor
+    // holds a stack arms a quick-craft drag instead of clicking — the
+    // press resolves on release (normal PICKUP when no slot was dragged
+    // over, QUICK_CRAFT distribution otherwise).
+    if (!cursorStack_.isEmpty() && (button == 0 || button == 1) &&
+        viewIndex >= 0 && viewIndex < static_cast<int>(slots_.size()) &&
+        slots_[viewIndex].slotIndex >= 0) {
+        dragActive_ = true;
+        dragButton_ = button;
+        dragSlots_.clear();
+        return true;
+    }
+    performClick(viewIndex, button);
     return true;
 }
 
 bool AbstractInventoryScreen::mouseMoved(double mouseX, double mouseY) {
     hoveredViewIndex_ = slotAt(mouseX, mouseY);
+    // Java HandledScreen.mouseDragged: while a quick-craft drag is armed,
+    // every slot the cursor passes over that can accept the carried stack
+    // joins the distribution set (deduped, like Java's quickCraftSlots).
+    // The count check mirrors ScreenHandler: the cursor must hold more
+    // items than slots already collected so every slot gets at least one.
+    if (dragActive_ && hoveredViewIndex_ >= 0 &&
+        hoveredViewIndex_ < static_cast<int>(slots_.size())) {
+        const int slotIndex = slots_[hoveredViewIndex_].slotIndex;
+        if (slotIndex >= 0 && canDragAcceptSlot(slotIndex) &&
+            cursorStack_.count > static_cast<int>(dragSlots_.size()) &&
+            std::find(dragSlots_.begin(), dragSlots_.end(), slotIndex) ==
+                dragSlots_.end()) {
+            dragSlots_.push_back(slotIndex);
+        }
+    }
     return Screen::mouseMoved(mouseX, mouseY);
+}
+
+void AbstractInventoryScreen::distributeDrag(const std::vector<int>& slotIndices,
+                                             int mode) {
+    // Java ScreenHandler QUICK_CRAFT stage 2: mode 0 splits the carried
+    // stack evenly (floor share per slot, capped by slot max), mode 1
+    // places a single item per slot. Slots already holding the same item
+    // are topped up; the unplaceable remainder stays on the cursor.
+    const int count = static_cast<int>(slotIndices.size());
+    const inventory::ItemStack carried = cursorStack_;
+    int remaining = carried.count;
+    for (const int slotIndex : slotIndices) {
+        const inventory::ItemStack current = getSlotStack(slotIndex);
+        if (!current.isEmpty() && !stacksEquivalent(current, carried))
+            continue;
+        const int existing = current.isEmpty() ? 0 : current.count;
+        const int share = mode == 0 ? carried.count / count : 1;
+        const int placed =
+            std::min(share + existing, carried.getMaxCount());
+        remaining -= placed - existing;
+        inventory::ItemStack next = current.isEmpty() ? carried : current;
+        next.count = placed;
+        setSlotStack(slotIndex, next);
+        syncSlot(slotIndex);
+    }
+    inventory::ItemStack leftover = carried;
+    leftover.count = remaining;
+    cursorStack_ = remaining > 0 ? leftover : inventory::ItemStack();
+}
+
+bool AbstractInventoryScreen::mouseReleased(double mouseX, double mouseY, int button) {
+    if (dragActive_) {
+        if (button != dragButton_) {
+            // Java cancels the drag when a different button is released.
+            dragActive_ = false;
+            dragSlots_.clear();
+            return true;
+        }
+        dragActive_ = false;
+        const int mode = dragButton_;
+        const std::vector<int> dragged = std::move(dragSlots_);
+        dragSlots_.clear();
+        dragButton_ = -1;
+        if (dragged.empty()) {
+            // Press+release on a slot without dragging over others
+            // resolves as a normal click at the release position —
+            // Java always sends PICKUP here (Shift is ignored while
+            // the cursor holds a stack).
+            const int viewIndex = slotAt(mouseX, mouseY);
+            hoveredViewIndex_ = viewIndex;
+            if (viewIndex < 0) {
+                if (!cursorStack_.isEmpty() && !onSlotClick_ && onDropStack_ &&
+                    (button == 0 || button == 1)) {
+                    dropFromCursor(button == 0 ? cursorStack_.count : 1);
+                }
+            } else {
+                performClick(viewIndex, button, true);
+            }
+            return true;
+        }
+        if (onSlotClick_) {
+            // Java protocol: a real QUICK_CRAFT transaction — START,
+            // ADD_SLOT per dragged slot, END. The server distributes
+            // and resyncs; the client does not predict.
+            const int heldButtonType = mode;
+            const auto pack = [heldButtonType](int stage) {
+                return (stage & 3) | ((heldButtonType & 3) << 2);
+            };
+            onSlotClick_(-999, pack(0), 5, cursorStack_);
+            for (const int slotIndex : dragged)
+                onSlotClick_(slotIndex, pack(1), 5, cursorStack_);
+            onSlotClick_(-999, pack(2), 5, cursorStack_);
+        } else {
+            distributeDrag(dragged, mode);
+        }
+        return true;
+    }
+    return Screen::mouseReleased(mouseX, mouseY, button);
 }
 
 bool AbstractInventoryScreen::mouseScrolled(double amount) {

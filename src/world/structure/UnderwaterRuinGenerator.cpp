@@ -244,7 +244,8 @@ void placePiece(StructureContext& context, const PendingPiece& piece) {
             world::ChestLoot::record(
                 context.dimension, wx, wy, wz,
                 piece.large ? "chests/underwater_ruin_big"
-                            : "chests/underwater_ruin_small");
+                            : "chests/underwater_ruin_small",
+                context.worldSeed);
         } else if (metadata == "drowned") {
             world::PendingEntitySpawn spawn;
             spawn.dimension = context.dimension;

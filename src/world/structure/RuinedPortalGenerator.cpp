@@ -912,7 +912,7 @@ void runPortal(StructureContext& context, PortalPlan plan,
                     finalStateId(w.name, w.props, rotation, mirror));
             if (!w.lootTable.empty())
                 ChestLoot::record(context.dimension, w.x, w.y, w.z,
-                                  w.lootTable);
+                                  w.lootTable, context.worldSeed);
         }
     }
 

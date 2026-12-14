@@ -424,6 +424,10 @@ public:
                 if (!readFloat(position.saturation)) return false;
             } else if (type == 5 && name == "foodExhaustionLevel") {
                 if (!readFloat(position.foodExhaustionLevel)) return false;
+            } else if (type == 1 && name == "seenCredits") {
+                std::uint8_t value = 0;
+                if (!readByte(value)) return false;
+                position.seenCredits = value != 0;
             } else if (!skipPayload(type)) {
                 return false;
             }
@@ -801,6 +805,10 @@ public:
                             if (!readInt(chest.z)) return false;
                         } else if (childType == 8 && field == "LootTable") {
                             if (!readString(chest.lootTable)) return false;
+                        } else if (childType == 4 && field == "LootTableSeed") {
+                            std::uint64_t v = 0;
+                            if (!readLong(v)) return false;
+                            chest.lootSeed = static_cast<std::int64_t>(v);
                         } else if (childType == 1 && field == "LootRolled") {
                             std::uint8_t v = 0;
                             if (!readByte(v)) return false;
@@ -1098,6 +1106,10 @@ private:
                 if (!readLong(value)) return false;
                 metadata.seed = static_cast<std::int64_t>(value);
                 hasSeed = true;
+            } else if (type == 4 && name == "NetherSeed") {
+                std::uint64_t value = 0;
+                if (!readLong(value)) return false;
+                metadata.netherSeed = static_cast<std::int64_t>(value);
             } else if (type == 3 && name == "GameType") {
                 std::int32_t gameType = 0;
                 if (!readInt(gameType)) return false;
@@ -1870,6 +1882,9 @@ void writePlayerNbt(NbtWriter& writer, const std::string& playerUuid,
     writer.floatValue(position.saturation);
     writer.tag(5, "foodExhaustionLevel");
     writer.floatValue(position.foodExhaustionLevel);
+    // Java ServerPlayerEntity.seenCredits NBT tag.
+    writer.tag(1, "seenCredits");
+    writer.byte(position.seenCredits ? 1 : 0);
     // Java ActiveEffects: list of compounds {Id,Amplifier,Duration,
     // ShowParticles,ShowIcon}.
     writer.tag(9, "ActiveEffects");
@@ -2126,6 +2141,13 @@ bool WorldSaveHandler::saveWorld(std::int64_t worldSeed, const std::string& game
     writer.endCompound();
     writer.tag(4, "RandomSeed");
     writer.longValue(worldSeed);
+    // Custom extension: Nether-only seed when the world was created with
+    // separate dimension seeds. Abjava level.dat has no such field; the
+    // tag is ignored by vanilla and absent when Nether follows Overworld.
+    if (genSettings.netherSeed) {
+        writer.tag(4, "NetherSeed");
+        writer.longValue(*genSettings.netherSeed);
+    }
     writer.tag(8, "generatorName");
     writer.string(generatorTypeStoredName(genSettings.generatorType));
     writer.tag(3, "generatorVersion");
@@ -2462,6 +2484,7 @@ std::vector<std::uint8_t> writeChestsNbt(const std::vector<SavedChest>& chests) 
         nbt.tag(3, "y"); nbt.intValue(c.y);
         nbt.tag(3, "z"); nbt.intValue(c.z);
         nbt.tag(8, "LootTable"); nbt.string(c.lootTable);
+        nbt.tag(4, "LootTableSeed"); nbt.longValue(c.lootSeed);
         nbt.tag(1, "LootRolled"); nbt.byte(c.lootRolled ? 1 : 0);
         nbt.tag(9, "Items");
         nbt.byte(10);
@@ -2938,8 +2961,8 @@ bool WorldSaveHandler::loadOrGenerateChunks(network::WorldSnapshot& snapshot, st
                     chunkBiomes = ChunkSerializer::generateEndBiomeMap(
                         worldSeed, chunkX * 16, chunkZ * 16, 16, 16);
                 } else {
-                    chunkBlocks = ChunkSerializer::generateBlockVolume(
-                        worldSeed, chunkX * 16, chunkZ * 16, 16, 16, 0, 256);
+                    chunkBlocks = ChunkSerializer::generateOverworldChunkBlocks(
+                        worldSeed, chunkX, chunkZ);
                     chunkBiomes = ChunkSerializer::generateBiomeMap(
                         worldSeed, chunkX * 16, chunkZ * 16, 16, 16);
                 }

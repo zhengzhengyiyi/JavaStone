@@ -400,7 +400,7 @@ void addChest(View& v, const Box& clip, Piece& p, Random& rng,
     v.set(wx, wy, wz, rng.nextBoolean() ? b.railRandomA : b.railRandomB);
     v.set(wx, wy + 1, wz, b.chest);
     ChestLoot::record(v.c.dimension, wx, wy + 1, wz,
-                      "chests/abandoned_mineshaft");
+                      "chests/abandoned_mineshaft", v.c.worldSeed);
 }
 
 void generateCorridor(View& v, const Box& clip, Piece& p, Random& rng,

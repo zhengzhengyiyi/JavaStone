@@ -328,7 +328,7 @@ bool PieceGen::addChest(int x, int y, int z, const std::string& lootTable) {
         "minecraft:chest",
         {{"facing", kFacing[facing]}, {"waterlogged", "false"}}));
     addBlock(x, y, z, chest);
-    ChestLoot::record(c_.dimension, wx, wy, wz, lootTable);
+    ChestLoot::record(c_.dimension, wx, wy, wz, lootTable, c_.worldSeed);
     return true;
 }
 
@@ -348,7 +348,7 @@ bool PieceGen::addDispenser(int x, int y, int z, int facingDir,
         block::Blocks::stateId("minecraft:dispenser",
                                {{"facing", kFacing[facingDir & 7]}}));
     addBlock(x, y, z, disp);
-    ChestLoot::record(c_.dimension, wx, wy, wz, lootTable);
+    ChestLoot::record(c_.dimension, wx, wy, wz, lootTable, c_.worldSeed);
     return true;
 }
 
