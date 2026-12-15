@@ -16,6 +16,7 @@
 #include "network/packet/CloseContainerC2SPacket.h"
 #include "network/packet/SetCraftingSlotC2SPacket.h"
 #include "network/packet/CraftResultC2SPacket.h"
+#include "network/packet/ClickWindowC2SPacket.h"
 #include "network/packet/DropItemStackC2SPacket.h"
 #include "network/packet/RenameItemC2SPacket.h"
 #include "network/packet/BookUpdateC2SPacket.h"
@@ -26,6 +27,7 @@
 #include "network/packet/TeleportConfirmC2SPacket.h"
 #include "network/packet/VehicleMoveC2SPacket.h"
 #include "network/packet/PlayerInputC2SPacket.h"
+#include "network/packet/UpdatePlayerAbilitiesC2SPacket.h"
 #include "network/Packet.h"
 #include "inventory/ItemStack.h"
 #include "server/command/CommandManager.h"
@@ -58,6 +60,10 @@ public:
     using ChestSlotCallback = std::function<void(int, const inventory::ItemStack&)>;
     using CraftingSlotCallback = std::function<void(int, const inventory::ItemStack&)>;
     using CraftResultCallback = std::function<void(const inventory::ItemStack&, const std::string& recipeId)>;
+    // Java ClickWindowC2SPacket -> ServerPlayNetworkHandler.onClickWindow:
+    // (syncId, slot, button, actionType ordinal). The expected post-click
+    // stack in the packet is validated inside IntegratedServer.
+    using ClickWindowCallback = std::function<void(int, int, int, int)>;
     using CloseContainerCallback = std::function<void()>;
     using DropItemStackCallback = std::function<void(const inventory::ItemStack&)>;
     using RenameItemCallback = std::function<void(const std::string&)>;
@@ -90,6 +96,9 @@ public:
     using VehicleMoveCallback = std::function<void(double, double, double, float, float)>;
     using BoatPaddleCallback = std::function<void(bool, bool)>;
     using PlayerInputCallback = std::function<void(float, float, bool, bool)>;
+    // Java UpdatePlayerAbilitiesC2SPacket -> onPlayerAbilities: the flying
+    // flag byte (bit 1). Server clamps it against allowFlying.
+    using AbilitiesCallback = std::function<void(bool)>;
 
     explicit ServerPlayNetworkHandler(SendPacketCallback sendPacket);
 
@@ -113,6 +122,7 @@ public:
     void onSetChestSlot(const ::network::packet::c2s::play::SetChestSlotC2SPacket& packet);
     void onSetCraftingSlot(const ::network::packet::c2s::play::SetCraftingSlotC2SPacket& packet);
     void onCraftResult(const ::network::packet::c2s::play::CraftResultC2SPacket& packet);
+    void onClickWindow(const ::network::packet::c2s::play::ClickWindowC2SPacket& packet);
     void onCloseContainer(const ::network::packet::c2s::play::CloseContainerC2SPacket& packet);
     void onDropItemStack(const ::network::packet::c2s::play::DropItemStackC2SPacket& packet);
     void onRenameItem(const ::network::packet::c2s::play::RenameItemC2SPacket& packet);
@@ -121,6 +131,12 @@ public:
     void onEnchantItem(const ::network::packet::c2s::play::EnchantItemC2SPacket& packet);
     void onBookUpdate(const ::network::packet::c2s::play::BookUpdateC2SPacket& packet);
     void onAdvancementTab(const ::network::packet::c2s::play::AdvancementTabC2SPacket& packet);
+    void onVehicleMove(const ::network::packet::c2s::play::VehicleMoveC2SPacket& packet) override;
+    void onBoatPaddleState(const ::network::packet::c2s::play::BoatPaddleStateC2SPacket& packet) override;
+    void onPlayerInput(const ::network::packet::c2s::play::PlayerInputC2SPacket& packet) override;
+    void onUpdatePlayerAbilities(const ::network::packet::c2s::play::UpdatePlayerAbilitiesC2SPacket& packet);
+    void onKeepAlive(const ::network::packet::c2s::play::KeepAliveC2SPacket& packet) override;
+    void onDisconnected(const std::string& reason) override;
 
     // Outgoing: send messages to client
     void sendChatMessage(const std::string& message);
@@ -147,6 +163,7 @@ public:
     void setChestSlotCallback(ChestSlotCallback callback);
     void setCraftingSlotCallback(CraftingSlotCallback callback);
     void setCraftResultCallback(CraftResultCallback callback);
+    void setClickWindowCallback(ClickWindowCallback callback);
     void setCloseContainerCallback(CloseContainerCallback callback);
     void setDropItemStackCallback(DropItemStackCallback callback);
     void setRenameItemCallback(RenameItemCallback callback);
@@ -167,6 +184,7 @@ public:
     // Java sneak -> BoatEntity.interact returns false and the client
     // dismounts; the server mirrors it via START_SNEAKING while riding.
     void setSneakCallback(std::function<void(bool)> callback);
+    void setAbilitiesCallback(AbilitiesCallback callback);
     // Fired whenever the effective game mode changes (/gamemode or
     // setGameModeId) so IntegratedServer can keep saveGameMode_ in sync —
     // damage/gamemode checks read it, not this handler's gameModeId_.
@@ -187,6 +205,7 @@ private:
     ChestSlotCallback chestSlotCallback_;
     CraftingSlotCallback craftingSlotCallback_;
     CraftResultCallback craftResultCallback_;
+    ClickWindowCallback clickWindowCallback_;
     CloseContainerCallback closeContainerCallback_;
     DropItemStackCallback dropItemStackCallback_;
     RenameItemCallback renameItemCallback_;
@@ -206,6 +225,7 @@ private:
     ElytraWallHitCallback elytraWallHitCallback_;
     TeleportConfirmCallback teleportConfirmCallback_;
     std::function<void(int)> gameModeChangedCallback_;
+    AbilitiesCallback abilitiesCallback_;
     double playerX_ = 0.0;
     double playerY_ = 0.0;
     double playerZ_ = 0.0;

@@ -1,6 +1,8 @@
 #include "item/BowItem.h"
 
+#include "enchantment/Enchantment.h"
 #include "inventory/ItemRegistry.h"
+#include "inventory/ItemStack.h"
 #include "inventory/PlayerInventory.h"
 
 namespace item {
@@ -20,11 +22,15 @@ bool isBowProjectile(int itemId) {
 } // namespace
 
 ActionResult BowItem::use(ItemUsageContext& context) {
-    // Java BowItem.use: creative or a matching arrow in the inventory
-    // starts the draw; otherwise the interaction fails.
-    if (context.creative || !context.inventory)
-        return context.creative ? ActionResult::SUCCESS
-                                : ActionResult::FAIL;
+    // Java BowItem.use: creative, infinity-enchanted, or a matching
+    // arrow in the inventory starts the draw; otherwise it fails.
+    bool infinite = false;
+    if (context.stack) {
+        infinite = enchantment::effectiveLevel(
+            *context.stack, enchantment::INFINITY_ENCHANT) > 0;
+    }
+    if (context.creative || infinite) return ActionResult::SUCCESS;
+    if (!context.inventory) return ActionResult::FAIL;
     for (const auto& s : context.inventory->main)
         if (!s.isEmpty() && isBowProjectile(s.item))
             return ActionResult::SUCCESS;

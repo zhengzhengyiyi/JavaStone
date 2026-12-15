@@ -6,11 +6,11 @@ namespace network::packet::s2c::play {
 namespace {
 
 // Vanilla ParticleTypes registration order (net.minecraft.particle
-// .ParticleTypes, 1.14.4). Indices that carry parameters:
+// .ParticleTypes, 1.16.1 — 72 entries). Indices that carry parameters:
 //   3  block         -> varint block state id
 //   14 dust          -> 4 floats (r, g, b, scale)
 //   23 falling_dust  -> varint block state id
-//   32 item          -> varint item id + byte count (NBT ignored: only
+//   34 item          -> varint item id + byte count (NBT ignored: only
 //                       the icon matters for the particle visual).
 bool hasBlockStateParam(std::int32_t type) {
     return type == 3 || type == 23;
@@ -36,7 +36,7 @@ void ParticleS2CPacket::read(PacketByteBuf& buf) {
         params.dustG = buf.readFloat();
         params.dustB = buf.readFloat();
         params.dustScale = buf.readFloat();
-    } else if (particleType == 32) {
+    } else if (particleType == 34) {
         params.itemId = buf.readVarInt();
         params.itemCount = buf.readUnsignedByte();
     }
@@ -60,7 +60,7 @@ void ParticleS2CPacket::write(PacketByteBuf& buf) const {
         buf.writeFloat(params.dustG);
         buf.writeFloat(params.dustB);
         buf.writeFloat(params.dustScale);
-    } else if (particleType == 32) {
+    } else if (particleType == 34) {
         buf.writeVarInt(params.itemId);
         buf.writeUnsignedByte(static_cast<std::uint8_t>(params.itemCount));
     }

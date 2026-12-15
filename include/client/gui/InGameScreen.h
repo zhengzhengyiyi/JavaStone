@@ -47,6 +47,7 @@ namespace world { class WorldSaveHandler; struct SavedPlayerPosition; }
 namespace util { namespace math { class BlockPos; } }
 
 namespace client { class IntegratedClient; class ClientChunkManager; }
+namespace client::input { class KeyboardInput; }
 namespace Client::Gui {
 
 namespace Screens::InGame { class CraftingScreen; class ChestScreen; class FurnaceScreen; class AnvilScreen; class BrewingStandScreen; class HopperScreen; class MerchantScreen; class EnchantScreen; class AbstractInventoryScreen; }
@@ -214,6 +215,16 @@ private:
             float saturation = 5.0f;
             int air = 300;
         };
+        // Java PlayerAbilitiesS2CPacket fields, queued from the network
+        // thread and applied on the client tick.
+        struct AbilitiesUpdate {
+            bool invulnerable = false;
+            bool flying = false;
+            bool allowFlying = false;
+            bool creativeMode = false;
+            float flySpeed = 0.05f;
+            float walkSpeed = 0.1f;
+        };
         struct ExperienceUpdate {
             float progress = 0.0f;
             int level = 0;
@@ -226,6 +237,15 @@ private:
             float health = 1.0f;
             std::uint8_t color = 0;
             std::uint8_t style = 0;
+        };
+        // Java TitleS2CPacket: action ordinals 0=title 1=subtitle
+        // 2=actionbar 3=times 4=clear 5=reset.
+        struct TitleUpdate {
+            std::int32_t action = 0;
+            std::string title;      // §-formatted
+            std::int32_t fadeIn = -1;
+            std::int32_t stay = -1;
+            std::int32_t fadeOut = -1;
         };
         struct PlayerKnockbackUpdate {
             double xMovement = 0.0;
@@ -370,6 +390,7 @@ private:
         std::deque<ExperienceOrbSpawnUpdate> experienceOrbSpawns;
         std::deque<ItemFrameUpdate> itemFrameUpdates;
         std::deque<BossBarUpdate> bossBarUpdates;
+        std::deque<TitleUpdate> titleUpdates;
         std::deque<PlayerKnockbackUpdate> playerKnockbackUpdates;
         std::deque<ScoreboardDisplayUpdate> scoreboardDisplayUpdates;
         std::deque<ScoreboardObjectiveUpdate> scoreboardObjectiveUpdates;
@@ -400,6 +421,7 @@ private:
         std::optional<ExperienceUpdate> experience;
         std::optional<PlayerPositionUpdate> playerPosition;
         std::optional<int> gameModeId;
+        std::optional<AbilitiesUpdate> abilities;
         std::optional<int> heldItemSlot;
         // WorldTimeUpdateS2CPacket (latest wins) and GameStateChange weather
         // reasons, queued from the network thread and applied on tick.
@@ -436,6 +458,7 @@ private:
     void applyChatMessages();
     void applyPlayerPositionUpdate();
     void applyGameModeUpdate();
+    void applyAbilitiesUpdate();
     // Java ClientPlayNetworkHandler GAME_WON: opens CreditsScreen on the
     // first End->Overworld crossing (value 1.0).
     void applyGameWonUpdates();
@@ -464,6 +487,7 @@ private:
     void applyWorldTimeUpdate();
     void applyWeatherUpdates();
     void applyBossBarUpdates();
+    void applyTitleUpdates();
     void applyPlayerKnockbackUpdates();
     void applyScoreboardUpdates();
     // Applies queued ClientboundUpdateAdvancementsPacket payloads to
@@ -685,6 +709,9 @@ private:
     int statTicks_ = 0;
 
     GameOptions& gameOptions_;
+    // Java ClientPlayerEntity.input: KeyboardInput polls the GameOptions key
+    // bindings each tick (WASD/jump/sneak by default, rebindable).
+    std::unique_ptr<client::input::KeyboardInput> input_;
     int appliedMipmaps_ = -1;
 
     ReturnToTitleCallback returnToTitle_;

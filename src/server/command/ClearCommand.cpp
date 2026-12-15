@@ -1,4 +1,5 @@
 #include "server/command/ClearCommand.h"
+#include "server/command/CommandArgs.h"
 #include "inventory/ItemRegistry.h"
 
 #include <algorithm>
@@ -6,17 +7,13 @@
 
 namespace server::command {
 
-namespace {
-bool isSelfTarget(const std::string& target, const CommandSource& source) {
-    return target == "@s" || target == "@p" || target == "@a" || target == "@r" ||
-           (!source.playerName.empty() && target == source.playerName);
-}
-} // namespace
-
 CommandResult ClearCommand::execute(const CommandSource& source,
                                     const std::vector<std::string>& arguments) {
-    // Java grammar: clear [<targets>] [<item>] [<maxCount>]. Our parser
-    // also accepts the item directly without a target for convenience.
+    // Java grammar: clear [<targets>] [<item>] [<maxCount>]. Bare
+    // /clear targets the executor; any argument makes <targets>
+    // (EntityArgumentType.players()) mandatory — a bare word like "dirt"
+    // parses as a player name and fails with "No player was found",
+    // exactly like vanilla.
     if (arguments.size() > 3) {
         return {false, "Usage: /clear [<targets>] [<item>] [<maxCount>]"};
     }
@@ -25,11 +22,20 @@ CommandResult ClearCommand::execute(const CommandSource& source,
     }
 
     std::size_t index = 0;
-    if (index < arguments.size() && isSelfTarget(arguments[index], source)) {
-        ++index;
-    } else if (index < arguments.size() &&
-               arguments[index].rfind('@', 0) == 0) {
-        return {false, "No player was found"};
+    std::string targetName = source.playerName.empty()
+        ? "player" : source.playerName;
+    if (index < arguments.size()) {
+        const std::string& target = arguments[index++];
+        std::vector<SelectorEntity> targets;
+        std::string targetError;
+        if (!resolvePlayerTargets(source, target, targets, targetError)) {
+            return {false, targetError};
+        }
+        if (targets.size() == 1 && !targets.front().name.empty()) {
+            targetName = targets.front().name;
+        } else if (targets.size() > 1) {
+            targetName = std::to_string(targets.size()) + " players";
+        }
     }
 
     int itemId = -1;
@@ -81,8 +87,6 @@ CommandResult ClearCommand::execute(const CommandSource& source,
         if (source.sendInventorySlot) source.sendInventorySlot(slot, stack);
     }
 
-    const std::string targetName =
-        source.playerName.empty() ? "player" : source.playerName;
     std::ostringstream message;
     if (removed == 0) {
         message << "No items were cleared";
@@ -115,10 +119,11 @@ std::vector<std::string> ClearCommand::suggest(const std::string& command,
     };
     const std::string prefix = args.empty() ? "/clear" : args[0];
     if (args.size() == 1) {
+        // Java: the first argument is always the players() target.
         for (const char* target : {"@s", "@p", "@a", "@r"})
             suggestions.push_back(prefix + " " + target + " ");
-        for (const std::string& identifier : inventory::ItemRegistry::identifiers())
-            suggestions.push_back(prefix + " " + identifier);
+        if (!source.playerName.empty())
+            suggestions.push_back(prefix + " " + source.playerName + " ");
     } else if (args.size() == 2) {
         if (isTarget(args[1])) {
             for (const std::string& identifier : inventory::ItemRegistry::identifiers())

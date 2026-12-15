@@ -29,6 +29,14 @@ public:
      * Get the packet ID for this packet type
      */
     virtual int getId() const = 0;
+
+    /**
+     * Java Packet.isWritingErrorSkippable: when the encoder fails to write
+     * this packet, the failure may be skipped (logged) instead of fatal.
+     * Java default is false; ChatMessage/GameMessage, TagQueryResponse and
+     * CombatEvent(ENTITY_DIED) override it to true.
+     */
+    virtual bool isWritingErrorSkippable() const { return false; }
 };
 
 } // namespace network

@@ -47,7 +47,7 @@ std::vector<std::shared_ptr<StructurePoolElement>> StructurePool::getElementIndi
     return shuffled;
 }
 
-std::vector<std::shared_ptr<StructureProcessor>> StructurePool::getProcessorsForProjection(Projection projection) {
+std::vector<std::shared_ptr<processor::StructureProcessor>> StructurePool::getProcessorsForProjection(Projection projection) {
     // TODO: Fix inheritance relationship and return actual processors
     return {};
 }

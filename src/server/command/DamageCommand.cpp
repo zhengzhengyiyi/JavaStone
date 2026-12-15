@@ -27,26 +27,15 @@ CommandResult DamageCommand::execute(const CommandSource& source,
     }
 
     const std::string& target = arguments[0];
-    // Player selectors resolve to the executor (singleplayer has one
-    // player) — same rule as /kill.
-    const bool isSelf = target == "@s" || target == "me" ||
-        (!source.playerName.empty() && target == source.playerName);
-    const bool isPlayerSelector = isSelf || target == "@a" ||
-        target == "@p" || target == "@r";
-    if (isPlayerSelector) {
-        if (!source.damagePlayer) {
-            return {false, "Command not available"};
-        }
-        source.damagePlayer(amount);
-        return {true, "Applied " + std::to_string(amount) + " damage"};
-    }
-
+    // Java DamageCommand -> EntityArgumentType.entities(): the full
+    // selector grammar (@s/@a/@p/@r/name/@e[...]); the hook routes player
+    // matches to damagePlayer and the rest through the damage pipeline.
     if (!source.damageEntities) {
         return {false, "Command not available"};
     }
     const int damaged = source.damageEntities(target, amount);
     if (damaged < 0) {
-        return {false, "Unknown or unsupported target: " + target};
+        return {false, "Invalid entity selector: " + target};
     }
     if (damaged == 0) {
         return {false, "No entity was found"};

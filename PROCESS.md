@@ -1,31 +1,10 @@
 # Java to C++ Port Status — Remaining Work by Feature
 
-Only features with unfinished work are listed. COMPLETE and N/A files are omitted, except sections marked done below (e.g. Biomes — finished and verified against the 1.16.1 Java sources).
+Only features with unfinished work are listed. COMPLETE and N/A files are omitted.
 
 Features are ordered by how much the corresponding Java files changed between Minecraft 1.14.4 and 1.16.1 (per `minecraftsource/compare_ondemand.html`, most-changed first).
 
 Status legend: `PARTIAL` = ported with documented gaps (notes in parentheses), `NOT_STARTED` = no C++ counterpart yet.
-
----
-
-## Structures
-
-**12 files** (12 COMPLETE / 0 PARTIAL / 0 NOT_STARTED)
-
-| Component | C++ Header | C++ Source | Status |
-|-----------|------------|------------|--------|
-| Ocean Monument Generator | `world/structure/OceanMonumentGenerator.h` | `world/structure/OceanMonumentGenerator.cpp` | COMPLETE |
-| Ruined Portal Generator | `world/structure/RuinedPortalGenerator.h` | `world/structure/RuinedPortalGenerator.cpp + world/structure/StructureManager.cpp (overworld) + world/ChunkSerializer.cpp (nether) | COMPLETE |
-| Nether Fossil Generator | `world/structure/NetherFossilGenerator.h` | `world/structure/NetherFossilGenerator.cpp + world/ChunkSerializer.cpp` | COMPLETE |
-| Nether Fortress Generator | `-` | `world/structure/NetherFortressGenerator.h` | COMPLETE |
-| Woodland Mansion Generator | `world/structure/WoodlandMansionGenerator.h` | `world/structure/WoodlandMansionGenerator.cpp + world/structure/StructureTemplate.cpp (mirror) | COMPLETE |
-| Desert Temple Generator | `world/structure/DesertTempleGenerator.h` | `world/structure/DesertTempleGenerator.cpp + world/structure/PieceGen.{h,cpp}` | COMPLETE |
-| Jungle Temple Generator | `world/structure/JungleTempleGenerator.h` | `world/structure/JungleTempleGenerator.cpp + world/structure/PieceGen.{h,cpp}` | COMPLETE |
-| Swamp Hut Generator | `world/structure/SwampHutGenerator.h` | `world/structure/SwampHutGenerator.cpp + world/structure/PieceGen.{h,cpp}` | COMPLETE |
-| Structure Start | `-` | `world/structure/StructureFeature.cpp (getSpacedStartChunk) + per-generator start loops` | COMPLETE |
-| Ocean Ruin Generator | `-` | `world/structure/UnderwaterRuinGenerator.cpp + world/structure/StructureTemplate.cpp (placeAnchored integrity)` | COMPLETE |
-| Simple Structure Piece | `world/structure/StructureTemplate.h` | `world/structure/StructureTemplate.cpp (placeAnchored + BlockRot integrity + handleMetadata)` | COMPLETE |
-| End City Generator | `world/structure/EndCityGenerator.h` | `world/ChunkSerializer.cpp (createPart overlap rejection, ship/tower graph)` | COMPLETE |
 
 ---
 
@@ -50,35 +29,16 @@ Status legend: `PARTIAL` = ported with documented gaps (notes in parentheses), `
 |-----------|------------|------------|--------|
 | Server Player Entity | `-` | `-` | PARTIAL |
 | Server Player Interaction Manager | `-` | `-` | PARTIAL |
-| Server Item Cooldown Manager | `-` | `-` | PARTIAL |
-
----
-
-## World Storage
-
-**6 files** (6 COMPLETE / 0 PARTIAL)
-
-| Component | C++ Header | C++ Source | Status |
-|-----------|------------|------------|--------|
-| Level Properties | `world/level/LevelProperties.h` | `world/level/LevelProperties.cpp` + `world/WorldSaveHandler.cpp` | COMPLETE |
-| Level Storage | `-` (behavior in `world/WorldSaveHandler.h`) | `world/WorldSaveHandler.cpp` | COMPLETE |
-| Level Generator Type | `world/WorldGenSettings.h` | `world/WorldGenSettings.cpp` + `world/ChunkSerializer.cpp` | COMPLETE |
-| Unmodifiable Level Properties | `world/level/UnmodifiableLevelProperties.h` | `world/level/LevelProperties.cpp` | COMPLETE |
-| Level Info | `world/level/LevelInfo.h` | `world/level/LevelInfo.cpp` | COMPLETE |
-| Level Storage Exception | `world/level/storage/LevelStorageException.h` | `world/level/storage/LevelStorageException.cpp` | COMPLETE |
 
 ---
 
 ## GUI Screens
 
-**34 files** (31 PARTIAL / 3 COMPLETE)
+**31 files** (31 PARTIAL / 0 NOT_STARTED)
 
 | Component | C++ Header | C++ Source | Status |
 |-----------|------------|------------|--------|
 | Create World Screen | `client/gui/CreateWorldScreen.h` | `client/gui/CreateWorldScreen.cpp + client/gui/PresetsScreen.cpp + client/gui/CustomizeFlatLevelScreen.cpp + client/gui/CustomizeBuffetLevelScreen.cpp + client/gui/GuiListBox.cpp` | PARTIAL (Data Packs / Game Rules / Import Worldgen Settings buttons not implemented) |
-| Presets Screen | `client/gui/PresetsScreen.h` | `client/gui/PresetsScreen.cpp` | COMPLETE |
-| Customize Flat Level Screen | `client/gui/CustomizeFlatLevelScreen.h` | `client/gui/CustomizeFlatLevelScreen.cpp` | COMPLETE |
-| Customize Buffet Level Screen | `client/gui/CustomizeBuffetLevelScreen.h` | `client/gui/CustomizeBuffetLevelScreen.cpp` | COMPLETE |
 | Text Field Widget | `-` | `-` | PARTIAL |
 | Debug Hud | `-` | `-` | PARTIAL |
 | Chat Hud | `-` | `-` | PARTIAL |
@@ -445,93 +405,6 @@ Status legend: `PARTIAL` = ported with documented gaps (notes in parentheses), `
 
 ---
 
-## Biomes
-
-**78 files** (78 COMPLETE / 0 PARTIAL / 0 NOT_STARTED)
-
-| Component | C++ Header | C++ Source | Status |
-|-----------|------------|------------|--------|
-| Biome | `-` | `world/BiomeRegistry.cpp + world/gen/layer/BiomeMeta.cpp` | COMPLETE |
-| Default Biome Features | `-` | `world/gen/feature/VanillaFeatures.cpp` | COMPLETE |
-| The End Biome Source | `-` | `world/ChunkSerializer.cpp` | COMPLETE |
-| Deep Frozen Ocean Biome | `-` | `world/BiomeRegistry.cpp + world/gen/layer/BiomeMeta.cpp` | COMPLETE |
-| Frozen Ocean Biome | `-` | `world/BiomeRegistry.cpp + world/gen/layer/BiomeMeta.cpp` | COMPLETE |
-| Flower Forest Biome | `-` | `world/BiomeRegistry.cpp + world/gen/layer/BiomeMeta.cpp` | COMPLETE |
-| Bamboo Jungle Biome | `-` | `world/BiomeRegistry.cpp + world/gen/layer/BiomeMeta.cpp` | COMPLETE |
-| Bamboo Jungle Hills Biome | `-` | `world/BiomeRegistry.cpp + world/gen/layer/BiomeMeta.cpp` | COMPLETE |
-| Jungle Biome | `-` | `world/BiomeRegistry.cpp + world/gen/layer/BiomeMeta.cpp` | COMPLETE |
-| Warm Ocean Biome | `-` | `world/BiomeRegistry.cpp + world/gen/layer/BiomeMeta.cpp` | COMPLETE |
-| Plains Biome | `-` | `world/BiomeRegistry.cpp + world/gen/layer/BiomeMeta.cpp` | COMPLETE |
-| Dark Forest Biome | `-` | `world/BiomeRegistry.cpp + world/gen/layer/BiomeMeta.cpp` | COMPLETE |
-| Dark Forest Hills Biome | `-` | `world/BiomeRegistry.cpp + world/gen/layer/BiomeMeta.cpp` | COMPLETE |
-| Snowy Tundra Biome | `-` | `world/BiomeRegistry.cpp + world/gen/layer/BiomeMeta.cpp` | COMPLETE |
-| Swamp Biome | `-` | `world/BiomeRegistry.cpp + world/gen/layer/BiomeMeta.cpp` | COMPLETE |
-| Sunflower Plains Biome | `-` | `world/BiomeRegistry.cpp + world/gen/layer/BiomeMeta.cpp` | COMPLETE |
-| Taiga Biome | `-` | `world/BiomeRegistry.cpp + world/gen/layer/BiomeMeta.cpp` | COMPLETE |
-| Deep Lukewarm Ocean Biome | `-` | `world/BiomeRegistry.cpp + world/gen/layer/BiomeMeta.cpp` | COMPLETE |
-| Desert Biome | `-` | `world/BiomeRegistry.cpp + world/gen/layer/BiomeMeta.cpp` | COMPLETE |
-| Ocean Biome | `-` | `world/BiomeRegistry.cpp + world/gen/layer/BiomeMeta.cpp` | COMPLETE |
-| Jungle Hills Biome | `-` | `world/BiomeRegistry.cpp + world/gen/layer/BiomeMeta.cpp` | COMPLETE |
-| Savanna Biome | `-` | `world/BiomeRegistry.cpp + world/gen/layer/BiomeMeta.cpp` | COMPLETE |
-| Nether Biome | `-` | `world/BiomeRegistry.cpp + world/gen/layer/BiomeMeta.cpp` | COMPLETE |
-| Snowy Taiga Biome | `-` | `world/BiomeRegistry.cpp + world/gen/layer/BiomeMeta.cpp` | COMPLETE |
-| Deep Cold Ocean Biome | `-` | `world/BiomeRegistry.cpp + world/gen/layer/BiomeMeta.cpp` | COMPLETE |
-| Deep Ocean Biome | `-` | `world/BiomeRegistry.cpp + world/gen/layer/BiomeMeta.cpp` | COMPLETE |
-| Lukewarm Ocean Biome | `-` | `world/BiomeRegistry.cpp + world/gen/layer/BiomeMeta.cpp` | COMPLETE |
-| Giant Spruce Taiga Biome | `-` | `world/BiomeRegistry.cpp + world/gen/layer/BiomeMeta.cpp` | COMPLETE |
-| Giant Spruce Taiga Hills Biome | `-` | `world/BiomeRegistry.cpp + world/gen/layer/BiomeMeta.cpp` | COMPLETE |
-| Giant Tree Taiga Hills Biome | `-` | `world/BiomeRegistry.cpp + world/gen/layer/BiomeMeta.cpp` | COMPLETE |
-| Swamp Hills Biome | `-` | `world/BiomeRegistry.cpp + world/gen/layer/BiomeMeta.cpp` | COMPLETE |
-| Deep Warm Ocean Biome | `-` | `world/BiomeRegistry.cpp + world/gen/layer/BiomeMeta.cpp` | COMPLETE |
-| Giant Tree Taiga Biome | `-` | `world/BiomeRegistry.cpp + world/gen/layer/BiomeMeta.cpp` | COMPLETE |
-| Modified Jungle Biome | `-` | `world/BiomeRegistry.cpp + world/gen/layer/BiomeMeta.cpp` | COMPLETE |
-| Savanna Plateau Biome | `-` | `world/BiomeRegistry.cpp + world/gen/layer/BiomeMeta.cpp` | COMPLETE |
-| Snowy Taiga Hills Biome | `-` | `world/BiomeRegistry.cpp + world/gen/layer/BiomeMeta.cpp` | COMPLETE |
-| Snowy Taiga Mountains Biome | `-` | `world/BiomeRegistry.cpp + world/gen/layer/BiomeMeta.cpp` | COMPLETE |
-| Taiga Hills Biome | `-` | `world/BiomeRegistry.cpp + world/gen/layer/BiomeMeta.cpp` | COMPLETE |
-| Taiga Mountains Biome | `-` | `world/BiomeRegistry.cpp + world/gen/layer/BiomeMeta.cpp` | COMPLETE |
-| Birch Forest Biome | `-` | `world/BiomeRegistry.cpp + world/gen/layer/BiomeMeta.cpp` | COMPLETE |
-| Birch Forest Hills Biome | `-` | `world/BiomeRegistry.cpp + world/gen/layer/BiomeMeta.cpp` | COMPLETE |
-| Cold Ocean Biome | `-` | `world/BiomeRegistry.cpp + world/gen/layer/BiomeMeta.cpp` | COMPLETE |
-| Shattered Savanna Biome | `-` | `world/BiomeRegistry.cpp + world/gen/layer/BiomeMeta.cpp` | COMPLETE |
-| Shattered Savanna Plateau Biome | `-` | `world/BiomeRegistry.cpp + world/gen/layer/BiomeMeta.cpp` | COMPLETE |
-| Beach Biome | `-` | `world/BiomeRegistry.cpp + world/gen/layer/BiomeMeta.cpp` | COMPLETE |
-| Forest Biome | `-` | `world/BiomeRegistry.cpp + world/gen/layer/BiomeMeta.cpp` | COMPLETE |
-| Wooded Hills Biome | `-` | `world/BiomeRegistry.cpp + world/gen/layer/BiomeMeta.cpp` | COMPLETE |
-| Ice Spikes Biome | `-` | `world/BiomeRegistry.cpp + world/gen/layer/BiomeMeta.cpp` | COMPLETE |
-| Gravelly Mountains Biome | `-` | `world/BiomeRegistry.cpp + world/gen/layer/BiomeMeta.cpp` | COMPLETE |
-| Jungle Edge Biome | `-` | `world/BiomeRegistry.cpp + world/gen/layer/BiomeMeta.cpp` | COMPLETE |
-| Modified Gravelly Mountains Biome | `-` | `world/BiomeRegistry.cpp + world/gen/layer/BiomeMeta.cpp` | COMPLETE |
-| Modified Jungle Edge Biome | `-` | `world/BiomeRegistry.cpp + world/gen/layer/BiomeMeta.cpp` | COMPLETE |
-| Mountain Edge Biome | `-` | `world/BiomeRegistry.cpp + world/gen/layer/BiomeMeta.cpp` | COMPLETE |
-| Mountains Biome | `-` | `world/BiomeRegistry.cpp + world/gen/layer/BiomeMeta.cpp` | COMPLETE |
-| Wooded Mountains Biome | `-` | `world/BiomeRegistry.cpp + world/gen/layer/BiomeMeta.cpp` | COMPLETE |
-| Badlands Biome | `-` | `world/BiomeRegistry.cpp + world/gen/layer/BiomeMeta.cpp` | COMPLETE |
-| Badlands Plateau Biome | `-` | `world/BiomeRegistry.cpp + world/gen/layer/BiomeMeta.cpp` | COMPLETE |
-| Snowy Mountains Biome | `-` | `world/BiomeRegistry.cpp + world/gen/layer/BiomeMeta.cpp` | COMPLETE |
-| Tall Birch Forest Biome | `-` | `world/BiomeRegistry.cpp + world/gen/layer/BiomeMeta.cpp` | COMPLETE |
-| Tall Birch Hills Biome | `-` | `world/BiomeRegistry.cpp + world/gen/layer/BiomeMeta.cpp` | COMPLETE |
-| Desert Hills Biome | `-` | `world/BiomeRegistry.cpp + world/gen/layer/BiomeMeta.cpp` | COMPLETE |
-| River Biome | `-` | `world/BiomeRegistry.cpp + world/gen/layer/BiomeMeta.cpp` | COMPLETE |
-| Eroded Badlands Biome | `-` | `world/BiomeRegistry.cpp + world/gen/layer/BiomeMeta.cpp` | COMPLETE |
-| Modified Badlands Plateau Biome | `-` | `world/BiomeRegistry.cpp + world/gen/layer/BiomeMeta.cpp` | COMPLETE |
-| Modified Wooded Badlands Plateau Biome | `-` | `world/BiomeRegistry.cpp + world/gen/layer/BiomeMeta.cpp` | COMPLETE |
-| Wooded Badlands Plateau Biome | `-` | `world/BiomeRegistry.cpp + world/gen/layer/BiomeMeta.cpp` | COMPLETE |
-| Frozen River Biome | `-` | `world/BiomeRegistry.cpp + world/gen/layer/BiomeMeta.cpp` | COMPLETE |
-| Desert Lakes Biome | `-` | `world/BiomeRegistry.cpp + world/gen/layer/BiomeMeta.cpp` | COMPLETE |
-| Snowy Beach Biome | `-` | `world/BiomeRegistry.cpp + world/gen/layer/BiomeMeta.cpp` | COMPLETE |
-| Stone Shore Biome | `-` | `world/BiomeRegistry.cpp + world/gen/layer/BiomeMeta.cpp` | COMPLETE |
-| End Highlands Biome | `-` | `world/BiomeRegistry.cpp + world/gen/layer/BiomeMeta.cpp` | COMPLETE |
-| Mushroom Field Shore Biome | `-` | `world/BiomeRegistry.cpp + world/gen/layer/BiomeMeta.cpp` | COMPLETE |
-| Mushroom Fields Biome | `-` | `world/BiomeRegistry.cpp + world/gen/layer/BiomeMeta.cpp` | COMPLETE |
-| End Midlands Biome | `-` | `world/BiomeRegistry.cpp + world/gen/layer/BiomeMeta.cpp` | COMPLETE |
-| End Biome | `-` | `world/BiomeRegistry.cpp + world/gen/layer/BiomeMeta.cpp` | COMPLETE |
-| End Islands Small Biome | `-` | `world/BiomeRegistry.cpp + world/gen/layer/BiomeMeta.cpp` | COMPLETE |
-| End Barrens Biome | `-` | `world/BiomeRegistry.cpp + world/gen/layer/BiomeMeta.cpp` | COMPLETE |
-| Void Biome | `-` | `world/BiomeRegistry.cpp + world/gen/layer/BiomeMeta.cpp` | COMPLETE |
-
----
-
 ## World
 
 **17 files** (17 PARTIAL / 0 NOT_STARTED)
@@ -611,7 +484,7 @@ Status legend: `PARTIAL` = ported with documented gaps (notes in parentheses), `
 
 ## World Generation
 
-**74 files** (74 PARTIAL / 0 NOT_STARTED)
+**73 files** (73 PARTIAL / 0 NOT_STARTED)
 
 | Component | C++ Header | C++ Source | Status |
 |-----------|------------|------------|--------|
@@ -619,7 +492,6 @@ Status legend: `PARTIAL` = ported with documented gaps (notes in parentheses), `
 | Structure Feature | `world/structure/StructureFeature.h` | `world/structure/StructureFeature.cpp` | PARTIAL |
 | Abstract Tree Feature | `-` | `src/world/gen/feature/TreeFeature.cpp + src/world/gen/feature/VanillaFeatures.cpp` | PARTIAL |
 | Oak Tree Feature | `-` | `src/world/gen/feature/TreeFeature.cpp + src/world/gen/feature/VanillaFeatures.cpp` | PARTIAL |
-| Chunk Generator Type | `-` | `world/ChunkSerializer.cpp (NoiseConfig presets: single-biome surface/caves/floating_islands + DebugChunkGenerator)` | COMPLETE |
 | Dark Oak Tree Feature | `-` | `world/gen/feature/TreeFeature.cpp` | PARTIAL |
 | Swamp Tree Feature | `-` | `src/world/gen/feature/TreeFeature.cpp + src/world/gen/feature/VanillaFeatures.cpp` | PARTIAL |
 | Woodland Mansion Feature | `world/structure/WoodlandMansionGenerator.h` | `world/structure/WoodlandMansionGenerator.cpp + world/structure/StructureManager.cpp (locate) | PARTIAL |
@@ -1136,19 +1008,6 @@ Status legend: `PARTIAL` = ported with documented gaps (notes in parentheses), `
 
 ---
 
-## Commands
-
-**4 files** (4 PARTIAL / 0 NOT_STARTED)
-
-| Component | C++ Header | C++ Source | Status |
-|-----------|------------|------------|--------|
-| Entity Selector Reader | `-` | `-` | PARTIAL |
-| Entity Selector Options | `-` | `-` | PARTIAL |
-| Entity Selector | `-` | `-` | PARTIAL |
-| Float Range Argument | `-` | `-` | PARTIAL |
-
----
-
 ## Projectiles
 
 **9 files** (9 PARTIAL / 0 NOT_STARTED)
@@ -1223,38 +1082,19 @@ Status legend: `PARTIAL` = ported with documented gaps (notes in parentheses), `
 
 ---
 
-## NBT
-
-**2 files** (2 PARTIAL / 0 NOT_STARTED)
-
-| Component | C++ Header | C++ Source | Status |
-|-----------|------------|------------|--------|
-| Tag | `-` | `nbt/Tag.h` | PARTIAL |
-| Nbt Helper | `-` | `-` | PARTIAL |
-
----
-
 ## Server Commands
 
-**15 files** (15 PARTIAL / 0 NOT_STARTED)
+**5 files** (5 PARTIAL / 0 NOT_STARTED)
 
 | Component | C++ Header | C++ Source | Status |
 |-----------|------------|------------|--------|
-| Spread Players Command | `include/server/command/SpreadPlayersCommand.h` | `src/server/command/SpreadPlayersCommand.cpp + PlayPacketHandlers.cpp (spreadPlayersForCommand)` | PARTIAL |
 | Server Command Source | `server/command/CommandManager.h` | `server/command/CommandManager.cpp` | PARTIAL |
 | Loot Command | `include/server/command/ServerCommands.h` | `src/server/command/ServerCommands.cpp + PlayPacketHandlers.cpp (lootForCommand, LootTables::roll)` | PARTIAL |
-| Advancement Command | `include/server/command/ServerCommands.h` | `src/server/command/ServerCommands.cpp + PlayPacketHandlers.cpp (advancementForCommand, PlayerAdvancements::revoke)` | PARTIAL |
 | Command Source | `server/command/CommandManager.h` | `server/command/CommandManager.cpp` | PARTIAL |
-| Boss Bar Command | `include/server/command/ServerCommands.h` | `src/server/command/ServerCommands.cpp + PlayPacketHandlers.cpp (sendBossBarForCommand, commandBossBars_)` | PARTIAL |
-| Weather Command | `include/server/command/WorldCommands.h` | `src/server/command/WorldCommands.cpp + WorldTick.cpp (GameStateChangeS2CPacket reasons 1/2/7/8)` | PARTIAL |
-| Clone Command | `include/server/command/CloneCommand.h` | `src/server/command/CloneCommand.cpp + WorldEditCommands.cpp (cloneBlocksForCommand)` | PARTIAL |
-| Title Command | `include/server/command/WorldCommands.h` | `src/server/command/WorldCommands.cpp (chat fallback, no title packets)` | PARTIAL |
-| Replace Item Command | `include/server/command/ReplaceItemCommand.h` | `src/server/command/ReplaceItemCommand.cpp + ChestContainer.cpp (replaceBlockItemForCommand)` | PARTIAL |
 | Command Output | `server/command/CommandManager.h` | `server/command/CommandManager.cpp` | PARTIAL |
 | Recipe Command | `include/server/command/ServerCommands.h` | `src/server/command/ServerCommands.cpp + PlayPacketHandlers.cpp (recipeForCommand, unlockedAdvancementRecipes_)` | PARTIAL |
-| Tell Raw Command | `include/server/command/WorldCommands.h` | `src/server/command/WorldCommands.cpp (chat fallback, no raw-json packet)` | PARTIAL |
-| Set World Spawn Command | `include/server/command/WorldCommands.h` | `src/server/command/WorldCommands.cpp + PlayPacketHandlers.cpp (setSpawnPoint)` | PARTIAL |
-| Default Game Mode Command | `include/server/command/WorldCommands.h` | `src/server/command/WorldCommands.cpp + PlayPacketHandlers.cpp (setDefaultGameModeForCommand)` | PARTIAL |
+
+Remaining gaps: Loot is missing Java's `replace`/`fish`/`kill`/`mine`/`block`/`insert` subcommands (only `spawn`/`give` implemented); Recipe's `give|take *` cannot enumerate all recipes since `RecipeManager` has no recipe list. All other command entries were completed: full EntitySelector integration (`tp`/`kill`/`damage`/`effect`/`enchant`/`clear`/`give`/`xp`/`gamemode`/`advancement`/`loot`/`recipe`/`replaceitem`/`title`/`tellraw`/`spreadplayers`/`msg`/`me`/`say`), `/title` via real `TitleS2CPacket` (0x95) + `InGameHud` title rendering, `/tellraw` raw-JSON chat delivery, Java `/tp` grammar incl. rotation/facing, per-criterion advancement grant/revoke with Java's `through`/`from`/`until`/`only`/`everything` selection semantics, full `/bossbar` state machine (`commandBossBars_` registry + `BossBarS2CPacket` actions), `/weather` 6000-tick default duration, `/replaceitem` entity/block targets incl. furnace inventories, `/msg` whisper chat, `/me`/`/say` broadcast formats.
 
 ---
 
@@ -1405,10 +1245,9 @@ Status legend: `PARTIAL` = ported with documented gaps (notes in parentheses), `
 | Component | C++ Header | C++ Source | Status |
 |-----------|------------|------------|--------|
 | Player Respawn S2 C Packet | `-` | `DimensionChangeS2CPacket.h + GameJoinS2CPacket.h` | PARTIAL |
-| Update Player Abilities C2 S Packet | `network/packet/UpdatePlayerAbilitiesC2SPacket.h` | `network/packet/UpdatePlayerAbilitiesC2SPacket.cpp` | PARTIAL |
 | Entity S2 C Packet | `-` | `TeleportEntityS2CPacket.h + EntityVelocityS2CPacket.h` | PARTIAL |
 | Scoreboard Objective Update S2 C Packet | `-` | `network/packet/ScoreboardPackets.h` | PARTIAL |
-| Creative Inventory Action C2 S Packet | `-` | `network/packet/SetInventorySlotC2SPacket + JavaClientTranslator` | PARTIAL |
+| Creative Inventory Action C2 S Packet | `-` | `network/packet/SetInventorySlotC2SPacket + JavaClientTranslator (slot -1 = drop) + InGameScreen creative mirror + ServerPlayNetworkHandler.onSetInventorySlot` | PARTIAL |
 | Query Block Nbt C2 S Packet | `-` | `network/packet/QueryNbtC2SPacket.h` | PARTIAL |
 | Query Entity Nbt C2 S Packet | `-` | `network/packet/QueryNbtC2SPacket.h` | PARTIAL |
 | Vehicle Move C2 S Packet | `-` | `-` | PARTIAL |
@@ -1508,64 +1347,6 @@ Status legend: `PARTIAL` = ported with documented gaps (notes in parentheses), `
 
 ---
 
-## Player Entity
-
-**3 files** (3 PARTIAL / 0 NOT_STARTED)
-
-| Component | C++ Header | C++ Source | Status |
-|-----------|------------|------------|--------|
-| Hunger Manager | `-` | `-` | PARTIAL |
-| Item Cooldown Manager | `-` | `-` | PARTIAL |
-| Player Abilities | `-` | `-` | PARTIAL |
-
----
-
-## Particles
-
-**1 files** (1 PARTIAL / 0 NOT_STARTED)
-
-| Component | C++ Header | C++ Source | Status |
-|-----------|------------|------------|--------|
-| Particle Types | `-` | `client/ClientFx.cpp` (58-type registry table) | PARTIAL |
-
----
-
-## Inventory
-
-**2 files** (2 PARTIAL / 0 NOT_STARTED)
-
-| Component | C++ Header | C++ Source | Status |
-|-----------|------------|------------|--------|
-| Crafting Inventory | `-` | `-` | PARTIAL |
-| Crafting Result Inventory | `-` | `-` | PARTIAL |
-
----
-
-## Networking
-
-**4 files** (4 PARTIAL / 0 NOT_STARTED)
-
-| Component | C++ Header | C++ Source | Status |
-|-----------|------------|------------|--------|
-| Client Play Packet Listener | `-` | `network/listener/ClientPlayPacketListener.h` | PARTIAL |
-| Server Play Packet Listener | `-` | `network/listener/ServerPlayPacketListener.h` | PARTIAL |
-| Packet | `-` | `network/Packet.h` | PARTIAL |
-| Packet Listener | `-` | `network/listener/PacketListener.h` | PARTIAL |
-
----
-
-## Potions
-
-**3 files** (3 PARTIAL / 0 NOT_STARTED)
-
-| Component | C++ Header | C++ Source | Status |
-|-----------|------------|------------|--------|
-| Potion Util | `-` | `-` | PARTIAL |
-| Potion | `-` | `-` | PARTIAL |
-| Potions | `-` | `-` | PARTIAL |
-
----
-
 ## Recipes
 
 **22 files** (22 PARTIAL / 0 NOT_STARTED)
@@ -1595,88 +1376,3 @@ Status legend: `PARTIAL` = ported with documented gaps (notes in parentheses), `
 | Smoking Recipe | `-` | `-` | PARTIAL |
 | Special Crafting Recipe | `-` | `-` | PARTIAL |
 
----
-
-## Structure Processors
-
-**1 files** (1 PARTIAL / 0 NOT_STARTED)
-
-| Component | C++ Header | C++ Source | Status |
-|-----------|------------|------------|--------|
-| Structure Processor | `-` | `world/structure/processor/StructureProcessor.h` | PARTIAL |
-
----
-
-## Enchantments
-
-**15 files** (15 PARTIAL / 0 NOT_STARTED)
-
-| Component | C++ Header | C++ Source | Status |
-|-----------|------------|------------|--------|
-| Luck Enchantment | `enchantment/Enchantment.h` | `enchantment/Enchantment.cpp` | PARTIAL |
-| Channeling Enchantment | `enchantment/Enchantment.h` | `enchantment/Enchantment.cpp` | PARTIAL |
-| Infinity Enchantment | `enchantment/Enchantment.h` | `enchantment/Enchantment.cpp` | PARTIAL |
-| Loyalty Enchantment | `enchantment/Enchantment.h` | `enchantment/Enchantment.cpp` | PARTIAL |
-| Lure Enchantment | `enchantment/Enchantment.h` | `enchantment/Enchantment.cpp` | PARTIAL |
-| Multishot Enchantment | `enchantment/Enchantment.h` | `enchantment/Enchantment.cpp` | PARTIAL |
-| Piercing Enchantment | `enchantment/Enchantment.h` | `enchantment/Enchantment.cpp` | PARTIAL |
-| Riptide Enchantment | `enchantment/Enchantment.h` | `enchantment/Enchantment.cpp` | PARTIAL |
-| Impaling Enchantment | `enchantment/Enchantment.h` | `enchantment/Enchantment.cpp` | PARTIAL |
-| Power Enchantment | `enchantment/Enchantment.h` | `enchantment/Enchantment.cpp` | PARTIAL |
-| Punch Enchantment | `enchantment/Enchantment.h` | `enchantment/Enchantment.cpp` | PARTIAL |
-| Vanishing Curse Enchantment | `enchantment/Enchantment.h` | `enchantment/Enchantment.cpp` | PARTIAL |
-| Binding Curse Enchantment | `enchantment/Enchantment.h` | `enchantment/Enchantment.cpp` | PARTIAL |
-| Flame Enchantment | `enchantment/Enchantment.h` | `enchantment/Enchantment.cpp` | PARTIAL |
-| Quick Charge Enchantment | `enchantment/Enchantment.h` | `enchantment/Enchantment.cpp` | PARTIAL |
-
----
-
-## Structure Rules
-
-**1 files** (1 PARTIAL / 0 NOT_STARTED)
-
-| Component | C++ Header | C++ Source | Status |
-|-----------|------------|------------|--------|
-| Rule Test | `-` | `world/structure/rule/RuleTest.h` | PARTIAL |
-
----
-
-## Client Core
-
-**6 files** (6 PARTIAL / 0 NOT_STARTED)
-
-| Component | C++ Header | C++ Source | Status |
-|-----------|------------|------------|--------|
-| Run Args | `-` | `client/RunArgs.h` | PARTIAL |
-| Window Event Handler | `-` | `client/WindowEventHandler.h` | PARTIAL |
-| Client Game Session | `-` | `client/IntegratedGameSession.cpp` | PARTIAL (in-memory session; official-account auth deferred) |
-| Window Settings | `-` | `client/WindowSettings.h` | PARTIAL |
-| Chest Animation Progress | `-` | `client/ChestAnimationProgress.h` | PARTIAL |
-| Tooltip Context | `-` | `-` | PARTIAL |
-
----
-
-## Client Input
-
-**2 files** (2 PARTIAL / 0 NOT_STARTED)
-
-| Component | C++ Header | C++ Source | Status |
-|-----------|------------|------------|--------|
-| Keyboard Input | `-` | `-` | PARTIAL |
-| Input | `-` | `-` | PARTIAL |
-
----
-
-## Statistics
-
-**5 files** (5 PARTIAL / 0 NOT_STARTED)
-
-| Component | C++ Header | C++ Source | Status |
-|-----------|------------|------------|--------|
-| Stat Handler | `-` | `-` | PARTIAL |
-| Server Stat Handler | `-` | `-` | PARTIAL |
-| Stat | `-` | `-` | PARTIAL |
-| Stat Formatter | `-` | `-` | PARTIAL |
-| Stat Type | `-` | `-` | PARTIAL |
-
----

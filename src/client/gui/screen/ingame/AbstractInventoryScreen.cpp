@@ -3,6 +3,8 @@
 #include "client/ItemCooldowns.h"
 #include "inventory/ItemRegistry.h"
 #include "item/Item.h"
+#include "item/Potion.h"
+#include "item/PotionUtil.h"
 #include "enchantment/Enchantment.h"
 #include "util/text/TranslationStorage.h"
 #include "render/Window.h"
@@ -315,10 +317,16 @@ void AbstractInventoryScreen::performClick(int viewIndex, int button,
             activateSlot(viewIndex, button);
         }
     }
-    if (onSlotClick_ && viewIndex >= 0 && viewIndex < static_cast<int>(slots_.size()) &&
-        slots_[viewIndex].slotIndex >= 0) {
-        // Java ClickWindowC2SPacket carries the CURSOR stack after the click.
-        onSlotClick_(slots_[viewIndex].slotIndex, clickButton, actionType, cursorStack_);
+    if (onSlotClick_ && viewIndex < static_cast<int>(slots_.size())) {
+        // viewIndex == -1 is Java's slot -999: a click outside every slot
+        // drops the carried stack (PICKUP) — ClickWindow carries it too.
+        const int internalSlot = viewIndex < 0
+            ? -999
+            : slots_[static_cast<std::size_t>(viewIndex)].slotIndex;
+        if (internalSlot >= -999) {
+            // Java ClickWindowC2SPacket carries the CURSOR stack after the click.
+            onSlotClick_(internalSlot, clickButton, actionType, cursorStack_);
+        }
     }
 }
 
@@ -563,8 +571,26 @@ void AbstractInventoryScreen::drawItemIcon(const DrawContext& context, const inv
     } else if (icon.blockCube && context.blockItem) {
         context.blockItem(icon.block.top, icon.block.xSide, icon.block.zSide, x, y, size);
     } else if (!icon.sprite.empty() && context.image) {
-        context.image(icon.sprite, x, y, size, size,
-                      0, 0, 16, 16, 16, 16, 0xffffffffu);
+        // Java PotionItem's builtin renderer draws the bottle sprite then
+        // the potion_overlay sprite tinted with PotionUtil.getColor(stack).
+        const auto* pdef = inventory::ItemRegistry::byId(stack.item);
+        const std::string pid = pdef ? pdef->identifier : std::string();
+        if (pid == "minecraft:potion" || pid == "minecraft:splash_potion" ||
+            pid == "minecraft:lingering_potion") {
+            const char* bottle =
+                pid == "minecraft:splash_potion" ? "minecraft/textures/item/splash_potion.png"
+                : pid == "minecraft:lingering_potion" ? "minecraft/textures/item/lingering_potion.png"
+                                                     : "minecraft/textures/item/potion.png";
+            context.image(bottle, x, y, size, size,
+                          0, 0, 16, 16, 16, 16, 0xffffffffu);
+            const unsigned int tint = 0xff000000u | item::potionColor(stack);
+            context.image("minecraft/textures/item/potion_overlay.png",
+                          x, y, size, size,
+                          0, 0, 16, 16, 16, 16, tint);
+        } else {
+            context.image(icon.sprite, x, y, size, size,
+                          0, 0, 16, 16, 16, 16, 0xffffffffu);
+        }
     } else if (context.builtinItem) {
         // Java BuiltinModelItemRenderer: builtin/entity items (shield)
         // draw their entity model cuboids, not a sprite.
@@ -672,10 +698,34 @@ void AbstractInventoryScreen::drawItemGlint(const DrawContext& context,
 
 std::vector<std::pair<std::string, unsigned int>>
 AbstractInventoryScreen::tooltipLinesFor(const inventory::ItemStack& stack,
-                                         bool includeCount) {
+                                         bool includeCount,
+                                         const client::item::TooltipContext* context) {
+    // Java PotionItem.getName: potion-family items translate through
+    // "item.minecraft.<kind>.effect.<base>" using the Potion registry's
+    // baseName (long_/strong_ variants share the base potion's name).
+    std::string potionName;
+    const auto* stackDef = inventory::ItemRegistry::byId(stack.item);
+    const std::string stackId = stackDef ? stackDef->identifier : std::string();
+    const bool isPotionItem =
+        stackId == "minecraft:potion" ||
+        stackId == "minecraft:splash_potion" ||
+        stackId == "minecraft:lingering_potion";
+    if (isPotionItem && stack.customName.empty()) {
+        const item::Potion* potion = item::potionForStack(stack);
+        const std::string kind =
+            stackId == "minecraft:splash_potion" ? "splash_potion"
+            : stackId == "minecraft:lingering_potion" ? "lingering_potion"
+                                                     : "potion";
+        const std::string& base = potion->baseName().empty()
+            ? potion->name().substr(potion->name().find(':') + 1)
+            : potion->baseName();
+        const std::string key = "item.minecraft." + kind + ".effect." + base;
+        if (Texts::I18n::hasTranslation(key))
+            potionName = Texts::I18n::translate(key);
+    }
     const std::string baseName = !stack.customName.empty()
         ? stack.customName
-        : itemName(stack.item);
+        : !potionName.empty() ? potionName : itemName(stack.item);
     const std::string label = baseName +
         (includeCount && stack.count > 1
              ? " x" + std::to_string(stack.count) : "");
@@ -685,6 +735,10 @@ AbstractInventoryScreen::tooltipLinesFor(const inventory::ItemStack& stack,
     // appended unless level == 1 && maxLevel == 1.
     std::vector<std::pair<std::string, unsigned int>> lines;
     lines.emplace_back(label, 0xFFFFFFFFu);
+    // Java PotionUtil.buildTooltip: effect names + "When Applied:"
+    // attribute section for potion-family items.
+    if (isPotionItem)
+        item::appendPotionTooltipLines(stack, lines);
     auto addEnchants = [&](const std::vector<enchantment::Slot>& slots) {
         for (const auto& slot : slots) {
             if (slot.id < 0 || slot.id >= enchantment::COUNT) continue;
@@ -749,6 +803,40 @@ AbstractInventoryScreen::tooltipLinesFor(const inventory::ItemStack& stack,
                            "attribute.name.generic.attackSpeed")
                      : "Attack Speed"}),
             0xFF00AA00u);
+    }
+    // Java ItemStack.getTooltip advanced section (context.isAdvanced()):
+    // durability line, the registry id in dark gray, and the NBT tag count.
+    if (context && context->isAdvanced()) {
+        const int maxDamage = inventory::itemMaxDamage(stack.item);
+        if (maxDamage > 0 && stack.damage > 0) {
+            lines.emplace_back(
+                Texts::I18n::translate("item.durability",
+                    {std::to_string(maxDamage - stack.damage),
+                     std::to_string(maxDamage)}),
+                0xFFFFFFFFu);
+        }
+        if (stackDef)
+            lines.emplace_back(stackDef->identifier, 0xFF555555u);
+        // Java counts the root NBT compound's keys; our ItemStack extras
+        // (name/enchants/book/potion/firework) are the serialized tag, so
+        // count the populated groups as the approximation.
+        int tagCount = 0;
+        if (!stack.customName.empty()) ++tagCount;
+        if (!stack.enchantments.empty()) ++tagCount;
+        if (!stack.storedEnchantments.empty()) ++tagCount;
+        if (!stack.bookPages.empty() || !stack.bookTitle.empty() ||
+            !stack.bookAuthor.empty()) ++tagCount;
+        if (!stack.potionType.empty() || stack.customPotionColor >= 0 ||
+            !stack.customPotionEffects.empty()) ++tagCount;
+        if (!stack.fireworkExplosions.empty() || stack.fireworkFlight != 0) ++tagCount;
+        if (stack.mapId >= 0) ++tagCount;
+        if (stack.damage > 0) ++tagCount;
+        if (tagCount > 0) {
+            lines.emplace_back(
+                Texts::I18n::translate("item.nbt_tags",
+                    {std::to_string(tagCount)}),
+                0xFF555555u);
+        }
     }
     return lines;
 }
@@ -852,7 +940,7 @@ void AbstractInventoryScreen::render(const DrawContext& context, double mouseX, 
     // Hover tooltip.
     if (hovered >= 0 && !hoveredStack.isEmpty() && context.fill && context.text) {
         constexpr int tooltipScale = 2;
-        const auto lines = tooltipLinesFor(hoveredStack, true);
+        const auto lines = tooltipLinesFor(hoveredStack, true, tooltipContext_);
         int maxW = 0;
         for (const auto& line : lines)
             maxW = std::max(maxW, context.textWidth

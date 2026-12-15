@@ -2,6 +2,7 @@
 
 #include "util/math/Box.h"
 #include "world/Dimension.h"
+#include "inventory/ItemStack.h"
 
 #include <array>
 #include <cstdint>
@@ -138,6 +139,20 @@ struct AiContext {
     std::function<void(double, double, double, double, double, double,
                        const std::string&, ::world::Dimension)>
         splashPotion;
+    // Projectile-hit extras (Java PersistentProjectileEntity punch /
+    // ignite / per-group damage). animalGroup returns the victim's
+    // enchantment::MobGroup as int (0=default 1=undead 2=arthropod
+    // 3=aquatic); impulseAnimal/impulsePlayer apply the punch
+    // knockback velocity; ignite* set burn ticks on the victim;
+    // returnProjectileItem delivers a thrown trident's carried stack
+    // back to its owner (loyalty -> inventory, otherwise world drop).
+    std::function<int(std::int32_t)> animalGroup;
+    std::function<void(std::int32_t, double, double, double)> impulseAnimal;
+    std::function<void(double, double, double)> impulsePlayer;
+    std::function<void(int)> ignitePlayer;
+    std::function<void(std::int32_t, int)> igniteAnimal;
+    std::function<void(std::int32_t, const inventory::ItemStack&, int,
+                       double, double, double)> returnProjectileItem;
     // exposedToDaylight: true when the position is in the Overworld,
     // it's daytime, and no opaque block sits above (Java
     // Entity.isAffectedByDaylight). Drives zombie/skeleton burning.

@@ -80,15 +80,57 @@ namespace server {
 
 // ---- Crafting-table container ------------------------------------------
 
+namespace {
+
+// Snapshot helpers: RecipeManager matches on plain arrays, so the
+// CraftingInventory contents are copied out per call (Java's
+// RecipeFinder.provideRecipeInputs path does the equivalent traversal).
+std::array<inventory::ItemStack, 9> craftingGridArray(
+    const inventory::CraftingInventory& inv) {
+    std::array<inventory::ItemStack, 9> out{};
+    for (int i = 0; i < 9; ++i) out[static_cast<std::size_t>(i)] = inv.getStack(i);
+    return out;
+}
+
+std::array<inventory::ItemStack, 4> craftingGrid2Array(
+    const inventory::CraftingInventory& inv) {
+    std::array<inventory::ItemStack, 4> out{};
+    for (int i = 0; i < 4; ++i) out[static_cast<std::size_t>(i)] = inv.getStack(i);
+    return out;
+}
+
+} // namespace
+
+// Java CraftingTableContainer.slotsChanged -> updateResult: re-match the
+// grid and write the single result slot. Caller holds craftingMutex_.
+void IntegratedServer::onCraftingInputChanged() {
+    const ::world::CraftingMatch match =
+        ::world::RecipeManager::matchCrafting(craftingGridArray(craftingInput_));
+    craftingResult_.setStack(0, match.result);
+    craftingResult_.setLastRecipe(match.valid ? match.recipeId : "");
+}
+
+void IntegratedServer::onPlayerCraftInputChanged() {
+    const ::world::CraftingMatch match =
+        ::world::RecipeManager::matchCrafting2x2(
+            craftingGrid2Array(playerCraftInput_));
+    playerCraftResult_.setStack(0, match.result);
+    playerCraftResult_.setLastRecipe(match.valid ? match.recipeId : "");
+}
+
 void IntegratedServer::openCrafting(int x, int y, int z) {
     inventory::ItemStack result;
     {
         std::lock_guard<std::mutex> lock(craftingMutex_);
         craftingOpen_ = true;
         craftingX_ = x; craftingY_ = y; craftingZ_ = z;
-        craftingGrid_.fill(inventory::ItemStack{});
-        craftingResult_ = ::world::RecipeManager::matchCrafting(craftingGrid_).result;
-        result = craftingResult_;
+        // Java opens a fresh CraftingTableContainer per use — empty the
+        // persistent grid slot-by-slot (each setStack re-runs updateResult
+        // through onContentChanged, ending on the empty-grid result).
+        for (int i = 0; i < 9; ++i) {
+            craftingInput_.setStack(i, inventory::ItemStack{});
+        }
+        result = craftingResult_.getStack(0);
     }
 
     auto packet = std::make_shared<OpenCraftingTableS2CPacket>();
@@ -97,7 +139,7 @@ void IntegratedServer::openCrafting(int x, int y, int z) {
     packet->blockZ = z;
     {
         std::lock_guard<std::mutex> lock(craftingMutex_);
-        packet->grid = craftingGrid_;
+        packet->grid = craftingGridArray(craftingInput_);
     }
     packet->result = result;
     {
@@ -117,20 +159,14 @@ void IntegratedServer::handleSetCraftingSlot(int slot,
         // Slots 9-12 are the player inventory's 2x2 crafting grid — always
         // live (no open-screen gate, like Java's PlayerContainer).
         if (slot >= 9 && slot <= 12) {
-            playerCraftGrid_[static_cast<std::size_t>(slot - 9)] = stack;
-            const ::world::CraftingMatch match =
-                ::world::RecipeManager::matchCrafting2x2(playerCraftGrid_);
-            previous = playerCraftResult_;
-            playerCraftResult_ = match.result;
-            result = playerCraftResult_;
+            previous = playerCraftResult_.getStack(0);
+            playerCraftInput_.setStack(slot - 9, stack);
+            result = playerCraftResult_.getStack(0);
         } else {
             if (!craftingOpen_ || slot < 0 || slot >= 9) return;
-            craftingGrid_[static_cast<std::size_t>(slot)] = stack;
-            const ::world::CraftingMatch match =
-                ::world::RecipeManager::matchCrafting(craftingGrid_);
-            previous = craftingResult_;
-            craftingResult_ = match.result;
-            result = craftingResult_;
+            previous = craftingResult_.getStack(0);
+            craftingInput_.setStack(slot, stack);
+            result = craftingResult_.getStack(0);
         }
     }
 
@@ -161,28 +197,25 @@ void IntegratedServer::handleCraftResult(const inventory::ItemStack& carried,
         tableOpen = craftingOpen_;
         if (tableOpen) {
             const ::world::CraftingMatch match =
-                ::world::RecipeManager::matchCrafting(craftingGrid_);
+                ::world::RecipeManager::matchCrafting(
+                    craftingGridArray(craftingInput_));
             if (!match.valid) {
-                result = craftingResult_;
+                result = craftingResult_.getStack(0);
             } else {
-                // The item this craft produced — captured before
-                // craftingResult_ is recomputed from the remaining grid
-                // (which may be empty or yield a different recipe).
+                // The item this craft produced — captured before the
+                // grid consumption recomputes the result (which may be
+                // empty or yield a different recipe).
                 crafted = match.result;
                 craftedRecipeId = match.recipeId;
-                // Consume one item from each grid slot the recipe uses,
-                // then recompute the result for the remaining
-                // ingredients.
+                // Java CraftingResultSlot.onTake -> decrementRecipeInputs:
+                // removeStack(slot, amount) on each used grid slot; each
+                // removal fires onContentChanged -> updateResult, so the
+                // result slot is already recomputed when we read it.
                 for (int i = 0; i < 9; ++i) {
                     if (!match.consume[i]) continue;
-                    auto& grid = craftingGrid_[i];
-                    const int remaining = grid.count - match.consume[i];
-                    if (remaining > 0) grid.count = remaining;
-                    else grid = inventory::ItemStack{};
+                    craftingInput_.removeStack(i, match.consume[i]);
                 }
-                craftingResult_ =
-                    ::world::RecipeManager::matchCrafting(craftingGrid_).result;
-                result = craftingResult_;
+                result = craftingResult_.getStack(0);
             }
         } else {
             // Private-protocol 2x2 craft: the client predicted the whole

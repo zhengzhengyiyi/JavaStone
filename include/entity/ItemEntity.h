@@ -1,6 +1,7 @@
 #pragma once
 
 #include "entity/Entity.h"
+#include "inventory/ItemStack.h"
 #include "util/math/Box.h"
 
 #include <array>
@@ -77,9 +78,13 @@ public:
     // `potionType` is the stack's "Potion" NBT string; lingering potions
     // flag the cloud variant (applied once here — no persistent cloud).
     void signalThrownPotion(double vx, double vy, double vz,
-                            const std::string& potionType, bool lingering);
+                            const std::string& potionType, bool lingering,
+                            const std::vector<inventory::ItemStack::CustomPotionEffect>&
+                                customEffects = {});
     bool isThrownPotion() const { return thrownPotion_; }
     const std::string& getPotionType() const { return potionType_; }
+    const std::vector<inventory::ItemStack::CustomPotionEffect>&
+        getPotionCustomEffects() const { return customPotionEffects_; }
     bool isLingeringPotion() const { return lingeringPotion_; }
     // Thrown item (Java ThrownItemEntity subclasses: SnowballEntity,
     // ThrownEggEntity, ThrownExperienceBottleEntity): same projectile
@@ -147,6 +152,7 @@ private:
     bool lingeringPotion_ = false;
     bool inWater_ = false;
     std::string potionType_;
+    std::vector<inventory::ItemStack::CustomPotionEffect> customPotionEffects_;
     // Last position broadcast to clients (see consumeNetPositionUpdate).
     double netX_ = 0.0;
     double netY_ = 0.0;

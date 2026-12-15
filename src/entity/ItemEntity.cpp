@@ -177,12 +177,14 @@ bool ItemEntity::tickThrownPearl(
     return false;
 }
 
-void ItemEntity::signalThrownPotion(double vx, double vy, double vz,
-                                    const std::string& potionType,
-                                    bool lingering) {
+void ItemEntity::signalThrownPotion(
+    double vx, double vy, double vz,
+    const std::string& potionType, bool lingering,
+    const std::vector<inventory::ItemStack::CustomPotionEffect>& customEffects) {
     thrownPotion_ = true;
     lingeringPotion_ = lingering;
     potionType_ = potionType;
+    customPotionEffects_ = customEffects;
     pickupDelay_ = std::numeric_limits<int>::max();
     setVelocity(vx, vy, vz);
 }

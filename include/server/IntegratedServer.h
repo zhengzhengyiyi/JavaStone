@@ -9,10 +9,16 @@
 #include "world/WorldSaveHandler.h"
 #include "world/gen/BiomeRegistry.h"
 #include "inventory/PlayerInventory.h"
+#include "inventory/CraftingInventory.h"
+#include "inventory/CraftingResultInventory.h"
 #include "entity/PassiveAnimalEntity.h"
 #include "entity/ItemEntity.h"
+#include "entity/player/HungerManager.h"
+#include "entity/player/PlayerAbilities.h"
+#include "server/ServerItemCooldownManager.h"
 #include "server/DragonFight.h"
 #include "server/advancement/PlayerAdvancements.h"
+#include "server/command/EntitySelector.h"
 #include "server/redstone/RedstoneEngine.h"
 #include "item/Item.h"
 #include "village/VillagerData.h"
@@ -140,16 +146,19 @@ private:
     // creative/spectator).
     // outOfWorld mirrors DamageSource.isOutOfWorld — lethal void damage
     // kills outright instead of triggering the totem of undying.
+    // exhaustion mirrors DamageSource.getExhaustion (0.1 for attack/
+    // projectile/lava-style sources, 0 for bypassesArmor/unblockable
+    // environmental sources like fall/drown/starve).
     float damagePlayerLocked(float amount, bool useArmor = true,
                              bool useResistance = true,
                              PlayerDamageKind kind = PlayerDamageKind::kGeneric,
-                             bool outOfWorld = false);
+                             bool outOfWorld = false, float exhaustion = 0.0f);
     // Java LivingEntity.applyDamage: the mitigation pipeline itself,
     // called by damagePlayerLocked after the i-frame gate. Call with
     // playerStateMutex_ held.
     float applyDamageLocked(float amount, bool useArmor,
                             bool useResistance, PlayerDamageKind kind,
-                            bool outOfWorld);
+                            bool outOfWorld, float exhaustion = 0.0f);
     // Java LivingEntity.damage -> takeKnockback(attacker, 0.4, ...): sends
     // PlayerKnockbackS2CPacket so the client applies the velocity math
     // with its own simulated velocity. attackerX/Z is the attacker pos.
@@ -175,10 +184,17 @@ private:
     void trySleepBed(int x, int y, int z);
     void syncVitalsIfChanged();
     void sendVitalsUpdate();
+    // Mirrors hungerManager_ food state into playerVitals_ (the vitals
+    // packet/persistence copy). Call with playerStateMutex_ held after
+    // any hungerManager_ mutation.
+    void syncFoodVitalsLocked();
     // Java PlayerEntity experience: fractional bar progress + level +
     // total, guarded by playerStateMutex_. Awarded by mob kills, villager
     // trades, furnace smelting and XP bottles.
     void addExperience(float amount);
+    // Java PlayerEntity.addExperienceLevels: /xp add|set in level units
+    // adjusts experienceLevel directly (progress untouched).
+    void addExperienceLevels(int levels);
     void sendExperienceUpdate();
 
     // ---- Advancements (Java PlayerAdvancementTracker) ----
@@ -245,13 +261,21 @@ private:
     // scheduled auto-clear in tickWorldTime.
     bool weatherRaining_ = false;
     bool weatherThundering_ = false;
-    // /bossbar registry: command bar name -> stable uuid + display state.
+    // /bossbar registry: Java CommandBossBar state — command bar id ->
+    // uuid + display state. value/max are absolute ints (the packet
+    // carries the clamped fraction); hasPlayer tracks the single
+    // player's membership in the bar's player set; shown tracks
+    // whether the client currently has the bar (visible && member).
     struct CommandBossBar {
         std::int64_t uuid = 0;
         std::string title;
-        float health = 1.0f;
-        int color = 0;
-        int style = 0;
+        int value = 0;
+        int maxValue = 100;
+        bool visible = true;
+        int color = 6;   // Java CommandBossBar ctor default: WHITE
+        int style = 0;   // PROGRESS
+        bool hasPlayer = false;
+        bool shown = false;
     };
     std::unordered_map<std::string, CommandBossBar> commandBossBars_;
     std::int64_t nextCommandBossBarUuid_ = 0xB055000000000000LL;
@@ -274,10 +298,27 @@ private:
     // from the held item's attack speed, weapon/enchantment damage,
     // crits, knockback, sweep attacks and fire aspect, then applies it.
     bool handleAnimalAttack(int entityId);
-    // Java ItemCooldownManager: itemId -> steady-clock end time. Entries
-    // expire lazily; setItemCooldown pushes CooldownUpdateS2CPacket.
-    void setItemCooldown(int itemId, std::chrono::steady_clock::time_point end);
+    // Java ItemCooldownManager (ServerItemCooldownManager): itemId ->
+    // tick-based entry; set pushes CooldownUpdateS2CPacket, expiry sends
+    // cooldown 0. Guarded by cooldownMutex_.
+    void setItemCooldown(int itemId, int durationTicks);
     bool isItemOnCooldown(int itemId) const;
+    // Java ItemCooldownManager.update — advances the tick counter and
+    // fires expiry notifications. Called once per server tick.
+    void tickItemCooldowns();
+    // Java PlayerEntity.addExhaustion — gated by abilities.invulnerable
+    // (creative/spectator accumulate no exhaustion). Locks
+    // playerStateMutex_ internally; safe from any thread.
+    void addPlayerExhaustion(float exhaustion);
+    // Java PlayerAbilities + GameMode.setAbilities: derives the flags
+    // from a gamemode id (0 survival, 1 creative, 2 adventure, 3
+    // spectator) and pushes PlayerAbilitiesS2CPacket.
+    void applyGameModeAbilities(int gameModeId);
+    // Java ServerPlayNetworkHandler.onPlayerAbilities:
+    // abilities.flying = packet.isFlying() && abilities.allowFlying.
+    void onUpdatePlayerAbilities(bool flying);
+    // Java ServerPlayerEntity.sendAbilitiesUpdate.
+    void sendAbilitiesUpdate();
     void sendBlockUpdate(int x, int y, int z, std::uint16_t blockState,
                          ::world::Dimension dimension);
     // Java WorldEventS2CPacket (0x22): one-shot world events. Event 2001
@@ -348,6 +389,24 @@ private:
         double centerX, double centerZ, float spreadDistance,
         float maxRange, int maxHeight, bool respectTeams,
         const std::string& targets);
+    // Java EntityArgumentType resolution shared by the entity-targeting
+    // commands: parses the selector with EntitySelectorReader and
+    // evaluates it against a snapshot of the player, animals_ and
+    // droppedItems_. Matches come back as SelectorEntity copies — map
+    // them via (isPlayer, id): isPlayer -> the local player, id >=
+    // kDroppedItemIdBase -> a droppedItems_ entry, other ids -> animals_.
+    struct ResolvedSelector {
+        bool ok = false;
+        // CommandSyntaxException key/input/arg when ok == false.
+        std::string errorKey;
+        std::string errorInput;
+        std::string errorArg;
+        std::vector<server::command::SelectorEntity> entities;
+    };
+    // playersOnly routes through EntitySelector::getPlayers — Java's
+    // EntityArgumentType.players() vs entities() distinction.
+    ResolvedSelector resolveSelectorEntities(const std::string& selector,
+                                             bool playersOnly = false);
     // /replaceitem block — writes into a chest/trapped_chest container
     // slot (container.0-26). Returns the command result.
     server::command::CommandResult replaceBlockItemForCommand(
@@ -359,22 +418,30 @@ private:
     // /defaultgamemode — stored for the next world join; singleplayer
     // keeps one player so it is informational state only.
     void setDefaultGameModeForCommand(int gameModeId);
-    // /bossbar — owns the name->uuid registry and forwards
-    // BossBarS2CPacket actions to the client.
-    void sendBossBarForCommand(int action, const std::string& barId,
-                               const std::string& title, float health,
-                               int color, int style);
-    // /advancement grant|revoke|test <id|*> — returns the result.
+    // /bossbar — Java BossBarCommand state machine over commandBossBars_.
+    // op selects the operation (see bossBarForCommand); text/number/
+    // color/style/flag carry operands, players is the players()
+    // selector text for set-players. Returns the command result.
+    server::command::CommandResult bossBarForCommand(
+        int op, const std::string& barId, const std::string& text,
+        int number, int color, int style, bool flag,
+        const std::string& players);
+    // /advancement grant|revoke <targets> (only|from|until|through)
+    // <adv> [criterion] | everything — spec carries the mode+id text,
+    // criterion is non-empty only for `only <adv> <criterion>`.
     server::command::CommandResult advancementForCommand(
-        const std::string& action, const std::string& id);
-    // /loot spawn <pos> <table> | give <player> <table> — rolls
+        const std::string& action, const std::string& spec,
+        const std::string& criterion);
+    // /loot give <players()> <table> | spawn <pos> <table> — rolls
     // LootTables and drops the stacks / inserts into the inventory.
     server::command::CommandResult lootForCommand(
-        const std::string& mode, const std::string& table, double x,
-        double y, double z);
-    // /recipe give|take <ids...> — updates unlockedAdvancementRecipes_.
+        const std::string& mode, const std::string& target,
+        const std::string& table, double x, double y, double z);
+    // /recipe give|take <targets> <ids...> — updates
+    // unlockedAdvancementRecipes_.
     server::command::CommandResult recipeForCommand(
-        const std::string& action, const std::vector<std::string>& ids);
+        const std::string& action, const std::string& target,
+        const std::vector<std::string>& ids);
     // /save-all — flushes saveBasicData() on demand (mutex-guarded so it
     // can run alongside the autosave thread).
     server::command::CommandResult saveAllWorldForCommand();
@@ -511,6 +578,21 @@ private:
     // the same storage. Contents are session-only like anvils.
     void openHopper(::world::Dimension dimension, int x, int y, int z);
     void handleSetChestSlot(int slot, const inventory::ItemStack& stack);
+    // Java ScreenHandler.onSlotClick behind ClickWindowC2SPacket: runs the
+    // click against the authoritative container state (syncId 0 = player
+    // container, 1 = whichever container screen is open), then pushes the
+    // changed slots and cursor stack back through ContainerSlotUpdate
+    // packets (slot -1 = cursor, like Java's ScreenHandlerSlotUpdate(-1,-1)).
+    void handleClickWindow(int syncId, int slot, int button, int actionType);
+    // Java PlayerInventory.cursorStack — the stack held on the mouse
+    // cursor inside an open container. Guarded by inventoryMutex_.
+    inventory::ItemStack cursorStack_;
+    // Java ScreenHandler quick-craft drag state (QUICK_CRAFT action):
+    // stage = clickData & 3 (0 even, 1 single, 2 max-stack), button =
+    // clickData >> 2 & 3, slots = window indices collected mid-drag.
+    int quickCraftStage_ = -1;
+    int quickCraftButton_ = 0;
+    std::vector<int> quickCraftSlotIndices_;
     // Crafting-table container: a single 3x3 grid + result slot, like Java's
     // CraftingTableContainer. Grid contents return to the player on close.
     void openCrafting(int x, int y, int z);
@@ -533,11 +615,22 @@ private:
     // Open hopper GUI session (slots live in redstoneInvs_).
     std::optional<std::tuple<int, int, int, int>> openHopperKey_;
     // Crafting session state (single player: one open crafting table at a
-    // time). craftingResult_ mirrors world::RecipeManager::matchCrafting.
+    // time). Java CraftingTableContainer: a CraftingInventory(3,3) grid
+    // whose onContentChanged recomputes the CraftingResultInventory —
+    // the ScreenHandler.slotsChanged -> updateResult path. Both run
+    // under craftingMutex_.
     std::mutex craftingMutex_;
     bool craftingOpen_ = false;
-    std::array<inventory::ItemStack, 9> craftingGrid_{};
-    inventory::ItemStack craftingResult_;
+    inventory::CraftingInventory craftingInput_{
+        [this](const inventory::CraftingInventory&) {
+            onCraftingInputChanged();
+        }, 3, 3};
+    inventory::CraftingResultInventory craftingResult_;
+    // CraftingInventory.onContentChanged handlers (caller holds
+    // craftingMutex_): re-run RecipeManager and write the result slot,
+    // like Java CraftingTableContainer.slotsChanged -> updateResult.
+    void onCraftingInputChanged();
+    void onPlayerCraftInputChanged();
     // Enchanting-table container (Java EnchantingTableContainer +
     // EnchantingTableBlockEntity): two slots (item + lapis lazuli) and
     // three offers regenerated whenever the item changes. The seed is
@@ -567,10 +660,14 @@ private:
     int enchantLevel_[3] = {-1, -1, -1};
     int craftingX_ = 0, craftingY_ = 0, craftingZ_ = 0;
     // Player-inventory 2x2 crafting grid (always live, like Java's
-    // PlayerContainer.craftingInventory). SetCraftingSlot slots 9-12 map
-    // here; the result mirrors RecipeManager::matchCrafting2x2.
-    std::array<inventory::ItemStack, 4> playerCraftGrid_{};
-    inventory::ItemStack playerCraftResult_;
+    // PlayerContainer.craftingInventory — also a CraftingInventory, 2x2).
+    // SetCraftingSlot slots 9-12 map here; matchCrafting2x2 mirrors
+    // Java's PlayerContainer result update.
+    inventory::CraftingInventory playerCraftInput_{
+        [this](const inventory::CraftingInventory&) {
+            onPlayerCraftInputChanged();
+        }, 2, 2};
+    inventory::CraftingResultInventory playerCraftResult_;
     // Furnace-family block entities (furnace/blast_furnace/smoker),
     // keyed like chests_. Java AbstractFurnaceBlockEntity: slots
     // 0=input 1=fuel 2=output; lit/cook times drive the GUI arrows.
@@ -775,7 +872,9 @@ private:
     // player (own dimension) and animals within the splash radius.
     void applyPotionSplash(::world::Dimension dimension, double x,
                            double y, double z,
-                           const std::string& potionType, bool lingering);
+                           const std::string& potionType, bool lingering,
+                           const std::vector<inventory::ItemStack::CustomPotionEffect>&
+                               customEffects = {});
     // Java PortalForcer: find a lit portal near the target position, or
     // build a new obsidian frame portal when none exists.
     std::optional<std::array<int, 3>> findPortalNear(world::ServerWorld& world,
@@ -924,18 +1023,22 @@ private:
     // Java HungerManager state + world difficulty (level.dat Difficulty).
     // difficulty_: 0=peaceful 1=easy 2=normal 3=hard (atomic — the command
     // source lambda can run on the network thread while animalLoop ticks).
-    // exhaustionLevel_/foodStarvationTimer_/hunger positions are only
-    // touched inside tickPlayerVitals on the animal thread.
+    // hungerManager_/hunger positions are only touched inside
+    // tickPlayerVitals on the animal thread.
     std::atomic<int> difficulty_{2};
     // Java LevelProperties.difficultyLocked (level.dat DifficultyLocked).
     std::atomic<bool> difficultyLocked_{false};
     // Java Stats.TIME_SINCE_REST: ticks since the player last slept,
     // reset by trySleepBed. PhantomSpawner requires ~3 days awake.
     std::int64_t timeSinceRestTicks_ = 0;
-    float exhaustionLevel_ = 0.0f;
-    int foodStarvationTimer_ = 0;
+    // Java HungerManager: food/saturation/exhaustion/starvation timer.
+    // Guarded by playerStateMutex_ like the rest of playerVitals_.
+    entity::player::HungerManager hungerManager_;
+    // Java PlayerAbilities (abilities compound in player NBT).
+    entity::player::PlayerAbilities playerAbilities_;
     int peacefulTickCounter_ = 0;
     double hungerLastX_ = 0.0;
+    double hungerLastY_ = 0.0;
     double hungerLastZ_ = 0.0;
     bool hungerPosInit_ = false;
     // Item currently being "used" (eat/drink timer), like Java's
@@ -952,10 +1055,9 @@ private:
     // playerStateMutex_.
     std::chrono::steady_clock::time_point lastAttackTime_{};
     bool hasAttacked_ = false;
-    // Java ItemCooldownManager: item id -> cooldown end time (steady
-    // clock). Guarded by cooldownMutex_.
-    std::unordered_map<int, std::chrono::steady_clock::time_point>
-        itemCooldowns_;
+    // Java ServerItemCooldownManager: tick-based cooldown entries.
+    // Guarded by cooldownMutex_.
+    server::ServerItemCooldownManager cooldownManager_;
     mutable std::mutex cooldownMutex_;
     // Dropped item entities (loot). Entity ids start at kDroppedItemIdBase so
     // they never collide with animal ids; positions ride EntityPositionS2CPacket.
@@ -1071,6 +1173,18 @@ private:
         int effectAmplifier = 0;
         int effectDurationTicks = 0;
         std::int32_t ownerId = -1;
+        // Bow/trident enchant hooks (Java PersistentProjectileEntity):
+        // punch knockback level, flame ignite ticks on hit, extra damage
+        // vs aquatic victims (impaling), and the stack a thrown trident
+        // carries back (loyalty level decides inventory vs world drop).
+        int punch = 0;
+        int igniteTicks = 0;
+        // Extra damage vs each MobGroup (smite/bane/impaling) — Java
+        // recomputes EnchantmentHelper.getAttackDamage per victim.
+        float groupBonus[4] = {};
+        int loyaltyLevel = 0;
+        inventory::ItemStack returnItem;
+        bool hasReturnItem = false;
     };
     std::deque<PendingProjectile> pendingProjectiles_;
     // Explosions queued by AI goals (creeper fuse) while animalsMutex_ is

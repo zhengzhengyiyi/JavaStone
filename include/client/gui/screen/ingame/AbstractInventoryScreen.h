@@ -1,6 +1,7 @@
 #pragma once
 
 #include "client/gui/Screen.h"
+#include "client/item/TooltipContext.h"
 #include "inventory/PlayerInventory.h"
 #include "inventory/ItemStack.h"
 
@@ -87,7 +88,15 @@ public:
     // for curses, roman level suffix), written-book author/generation.
     // First line may carry " xN" when includeCount is set.
     static std::vector<std::pair<std::string, unsigned int>>
-    tooltipLinesFor(const inventory::ItemStack& stack, bool includeCount);
+    tooltipLinesFor(const inventory::ItemStack& stack, bool includeCount,
+                    const client::item::TooltipContext* context = nullptr);
+
+    // Java passes MinecraftClient.options.advancedItemTooltips into
+    // ItemStack.getTooltip as a TooltipContext; MinecraftClient::openScreen
+    // sets this on every inventory screen it opens.
+    void setTooltipContext(const client::item::TooltipContext* context) {
+        tooltipContext_ = context;
+    }
 
 protected:
     // Container-space slot layout; overridden by CreativeInventoryScreen.
@@ -166,6 +175,7 @@ protected:
     int scrollOffset_ = 0; // in rows
 
     std::shared_ptr<inventory::PlayerInventory> inventory_;
+    const client::item::TooltipContext* tooltipContext_ = nullptr;
     SlotChangedCallback onSlotChanged_;
     CloseCallback onClose_;
     SlotClickCallback onSlotClick_;

@@ -2,6 +2,7 @@
 
 #include "effect/StatusEffect.h"
 #include "inventory/ItemStack.h"
+#include "item/Potion.h"
 
 #include <optional>
 #include <string>
@@ -9,12 +10,8 @@
 
 namespace item {
 
-// One status effect granted by drinking a potion type.
-struct PotionEffectGrant {
-    effect::Id id;
-    int amplifier;      // 0-based
-    int durationTicks;  // -1 = infinite (never for potions)
-};
+// PotionEffectGrant is defined in item/Potion.h (shared with the
+// Potion registry).
 
 // Java Potion registry -> status effects. `potionType` is the NBT
 // "Potion" string (e.g. "minecraft:swiftness", "minecraft:strong_healing").

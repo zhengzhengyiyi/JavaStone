@@ -208,7 +208,13 @@ public:
     // Java LivingEntity.addStatusEffect on mobs — poison/wither DoT,
     // slowness etc. Ticked down in tickStatusEffects; damage applies
     // only where burnDamageEnabled_ (server-authoritative side).
-    void applyMobEffect(::effect::Id id, int amplifier, int durationTicks);
+    // addStatusEffect semantics: false when the existing entry is not
+    // weaker (Java canApplyStatusEffect); instant effects return false
+    // like Java's non-persistent path on this simplified model.
+    bool applyMobEffect(::effect::Id id, int amplifier, int durationTicks);
+    // Java LivingEntity.removeStatusEffect / clearStatusEffects.
+    bool removeMobEffect(::effect::Id id);
+    bool clearMobEffects();
     bool hasMobEffect(::effect::Id id) const;
     const std::vector<::effect::ActiveEffect>& getMobEffects() const {
         return mobEffects_;

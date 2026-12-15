@@ -26,6 +26,8 @@
 #include "network/packet/ClientSettingsC2SPacket.h"
 #include "network/packet/CommandSuggestionsS2CPacket.h"
 #include "network/packet/ContainerSlotUpdateS2CPacket.h"
+#include "network/packet/CooldownUpdateS2CPacket.h"
+#include "network/packet/PlayerAbilitiesS2CPacket.h"
 #include "network/packet/DimensionChangeS2CPacket.h"
 #include "network/packet/DisconnectS2CPacket.h"
 #include "network/packet/DroppedItemSpawnS2CPacket.h"
@@ -70,6 +72,8 @@
 #include "network/packet/ExperienceBarUpdateS2CPacket.h"
 #include "network/packet/ExperienceOrbSpawnS2CPacket.h"
 #include "network/packet/WorldTimeUpdateS2CPacket.h"
+#include "network/packet/s2c/play/ParticleS2CPacket.h"
+#include "network/packet/s2c/play/WorldEventS2CPacket.h"
 #include "network/packet/ScoreboardPackets.h"
 #include "network/packet/AdvancementPackets.h"
 #include "util/Logger.h"
@@ -401,6 +405,53 @@ void parseFireworksTag(PacketByteBuf& buf, inventory::ItemStack& stack, int dept
     }
 }
 
+// "CustomPotionEffects" ListTag of StatusEffectInstance compounds
+// ({Id byte, Amplifier byte, Duration int, Ambient byte,
+//   ShowParticles byte, ShowIcon byte}).
+void parseCustomPotionEffectsTag(PacketByteBuf& buf,
+                                 inventory::ItemStack& stack, int depth) {
+    const int elementType = buf.readUnsignedByte();
+    const std::int32_t count = buf.readInt();
+    if (elementType == 0) return;
+    if (count < 0 || count > 0x10000) throw std::runtime_error("NBT list too large");
+    if (elementType != 10) {
+        for (std::int32_t i = 0; i < count; ++i)
+            skipNbtPayload(buf, elementType, depth + 1);
+        return;
+    }
+    stack.customPotionEffects.clear();
+    stack.customPotionEffects.reserve(static_cast<std::size_t>(count));
+    for (std::int32_t i = 0; i < count; ++i) {
+        inventory::ItemStack::CustomPotionEffect e;
+        for (;;) {
+            if (buf.readableBytes() < 1)
+                throw std::runtime_error("NBT compound truncated");
+            const int t = buf.readUnsignedByte();
+            if (t == 0) break;
+            if (t < 1 || t > 12) throw std::runtime_error("NBT bad tag type");
+            const std::string field = readNbtUtf(buf);
+            if (field == "Id" && t == 1) {
+                const int id = buf.readByte();
+                if (id >= 1 && id <= 32)
+                    e.id = static_cast<effect::Id>(id);
+            } else if (field == "Amplifier" && t == 1) {
+                e.amplifier = buf.readByte();
+            } else if (field == "Duration" && t >= 1 && t <= 6) {
+                e.durationTicks = readNbtNumericInt(buf, t);
+            } else if (field == "ShowParticles" && t == 1) {
+                e.showParticles = buf.readByte() != 0;
+            } else if (field == "Ambient" && t == 1) {
+                buf.readByte();
+            } else if (field == "ShowIcon" && t == 1) {
+                buf.readByte();
+            } else {
+                skipNbtPayload(buf, t, depth + 1);
+            }
+        }
+        stack.customPotionEffects.push_back(e);
+    }
+}
+
 // "display" compound: Name (JSON text component) + leather "color".
 void parseDisplayTag(PacketByteBuf& buf, inventory::ItemStack& stack,
                      int* color, int depth) {
@@ -462,6 +513,10 @@ void parseJavaItemTag(PacketByteBuf& buf, inventory::ItemStack& stack, int* colo
             stack.bookGeneration = readNbtNumericInt(buf, t);
         } else if (name == "Potion" && t == 8) {
             stack.potionType = readNbtUtf(buf);
+        } else if (name == "CustomPotionColor" && t >= 1 && t <= 6) {
+            stack.customPotionColor = readNbtNumericInt(buf, t);
+        } else if (name == "CustomPotionEffects" && t == 9) {
+            parseCustomPotionEffectsTag(buf, stack, 1);
         } else if (name == "Fireworks" && t == 10) {
             parseFireworksTag(buf, stack, 1);
         } else if (name == "Explosion" && t == 10) {
@@ -758,7 +813,8 @@ void writeJavaItemTag(PacketByteBuf& buf, const inventory::ItemStack& stack) {
         hasValidEnchants(stack.storedEnchantments) ||
         !stack.bookPages.empty() || !stack.bookTitle.empty() ||
         !stack.bookAuthor.empty() || stack.bookGeneration != 0 ||
-        !stack.potionType.empty() ||
+        !stack.potionType.empty() || stack.customPotionColor >= 0 ||
+        !stack.customPotionEffects.empty() ||
         (isRocket && (stack.fireworkFlight != 0 || !stack.fireworkExplosions.empty())) ||
         (isStar && !stack.fireworkExplosions.empty()) ||
         stack.mapId >= 0;
@@ -794,6 +850,24 @@ void writeJavaItemTag(PacketByteBuf& buf, const inventory::ItemStack& stack) {
     if (stack.bookGeneration != 0) writeNbtIntEntry(buf, "generation", stack.bookGeneration);
 
     if (!stack.potionType.empty()) writeNbtStringEntry(buf, "Potion", stack.potionType);
+    if (stack.customPotionColor >= 0)
+        writeNbtIntEntry(buf, "CustomPotionColor", stack.customPotionColor);
+    if (!stack.customPotionEffects.empty()) {
+        writeNbtEntryHeader(buf, 9, "CustomPotionEffects");
+        buf.writeByte(10); // TAG_Compound elements
+        buf.writeInt(static_cast<std::int32_t>(stack.customPotionEffects.size()));
+        for (const auto& e : stack.customPotionEffects) {
+            writeNbtByteEntry(buf, "Id", static_cast<std::int8_t>(e.id));
+            writeNbtByteEntry(buf, "Amplifier",
+                              static_cast<std::int8_t>(e.amplifier));
+            writeNbtIntEntry(buf, "Duration", e.durationTicks);
+            writeNbtByteEntry(buf, "Ambient", 0);
+            writeNbtByteEntry(buf, "ShowParticles",
+                              static_cast<std::int8_t>(e.showParticles ? 1 : 0));
+            writeNbtByteEntry(buf, "ShowIcon", 1);
+            buf.writeByte(0); // TAG_End of the element compound
+        }
+    }
 
     if (isRocket && (stack.fireworkFlight != 0 || !stack.fireworkExplosions.empty())) {
         writeNbtEntryHeader(buf, 10, "Fireworks");
@@ -1807,6 +1881,64 @@ std::unique_ptr<Packet> JavaClientTranslator::decodePlayPacket(std::int32_t pack
             buf.readerIndex(buf.writerIndex());
             return nullptr;
         }
+        case 0x22: { // WorldEvent — int eventId, packed BlockPos long,
+                     // int data, bool global (wire format matches ours).
+            auto packet = std::make_unique<packet::s2c::play::WorldEventS2CPacket>();
+            packet->eventId = buf.readInt();
+            const std::int64_t pos = buf.readLong();
+            packet->x = static_cast<std::int32_t>((pos >> 38) & 0x3FFFFFF);
+            if (packet->x >= (1 << 25)) packet->x -= (1 << 26);
+            packet->z = static_cast<std::int32_t>((pos >> 12) & 0x3FFFFFF);
+            if (packet->z >= (1 << 25)) packet->z -= (1 << 26);
+            packet->y = static_cast<std::int32_t>(pos & 0xFFF);
+            if (packet->y >= (1 << 11)) packet->y -= (1 << 12);
+            const std::int32_t data = buf.readInt();
+            packet->global = buf.readBoolean();
+            // Event 2001 (block break) carries a Java block-state id.
+            packet->data = packet->eventId == 2001
+                ? static_cast<std::int32_t>(javaStateToBlockId(
+                      static_cast<std::uint32_t>(data)))
+                : data;
+            return packet;
+        }
+        case 0x23: { // Particle — Java ParticleS2CPacket: int type,
+                     // bool longDistance, 3 doubles, 3 floats, float
+                     // speed, int count, then per-type parameters.
+            auto packet = std::make_unique<packet::s2c::play::ParticleS2CPacket>();
+            packet->particleType = buf.readInt();
+            if (packet->particleType < 0 ||
+                packet->particleType >= 72) {
+                // Unknown registry id: Java falls back to BARRIER.
+                packet->particleType = 2;
+            }
+            packet->longDistance = buf.readBoolean();
+            packet->x = static_cast<float>(buf.readDouble());
+            packet->y = static_cast<float>(buf.readDouble());
+            packet->z = static_cast<float>(buf.readDouble());
+            packet->offsetX = buf.readFloat();
+            packet->offsetY = buf.readFloat();
+            packet->offsetZ = buf.readFloat();
+            packet->speed = buf.readFloat();
+            packet->count = buf.readInt();
+            if (packet->particleType == 3 || packet->particleType == 23) {
+                packet->params.blockStateId = static_cast<std::int32_t>(
+                    javaStateToBlockId(
+                        static_cast<std::uint32_t>(buf.readVarInt())));
+            } else if (packet->particleType == 14) {
+                packet->params.dustR = buf.readFloat();
+                packet->params.dustG = buf.readFloat();
+                packet->params.dustB = buf.readFloat();
+                packet->params.dustScale = buf.readFloat();
+            } else if (packet->particleType == 34) {
+                // ItemStackParticleEffect.write -> PacketByteBuf
+                // .writeItemStack: bool present, varint item id, byte
+                // count, compound tag.
+                const inventory::ItemStack stack = readJavaItemStack(buf);
+                packet->params.itemId = stack.item;
+                packet->params.itemCount = stack.count;
+            }
+            return packet;
+        }
         case 0x24: { // Light Update
             (void)buf.readVarInt(); // chunk X
             (void)buf.readVarInt(); // chunk Z
@@ -2231,11 +2363,29 @@ std::unique_ptr<Packet> JavaClientTranslator::decodePlayPacket(std::int32_t pack
             (void)buf.readString(32767);
             return nullptr;
         }
+        case 0x17: { // Cooldown Update — VarInt item registry id + ticks
+            auto packet = std::make_unique<packet::s2c::play::CooldownUpdateS2CPacket>();
+            const std::int32_t javaItemId = buf.readVarInt();
+            if (const auto* def = inventory::ItemRegistry::byIdentifier(
+                    std::string(java::javaItemName(
+                        static_cast<std::uint32_t>(javaItemId))))) {
+                packet->itemId = def->id;
+            } else {
+                packet->itemId = -1;
+            }
+            packet->cooldown = buf.readVarInt();
+            return packet;
+        }
         case 0x31: { // Player Abilities
-            (void)buf.readUnsignedByte();
-            (void)buf.readFloat();
-            (void)buf.readFloat();
-            return nullptr;
+            auto packet = std::make_unique<packet::s2c::play::PlayerAbilitiesS2CPacket>();
+            const std::int8_t flags = buf.readByte();
+            packet->invulnerable = (flags & 1) != 0;
+            packet->flying = (flags & 2) != 0;
+            packet->allowFlying = (flags & 4) != 0;
+            packet->creativeMode = (flags & 8) != 0;
+            packet->flySpeed = buf.readFloat();
+            packet->walkSpeed = buf.readFloat();
+            return packet;
         }
         case 0x34: { // Look At - consume remaining
             buf.readerIndex(buf.writerIndex());
@@ -2451,8 +2601,14 @@ std::vector<std::uint8_t> JavaClientTranslator::encodeServerboundPacket(const Pa
         body.writeByte(static_cast<std::int8_t>(confirm->accepted ? 1 : 0));
     } else if (const auto* setSlot =
                    dynamic_cast<const packet::c2s::play::SetInventorySlotC2SPacket*>(&packet)) {
-        const int javaSlot = java::internalPlayerSlotToJava(setSlot->slot);
-        if (javaSlot < 0) return {};
+        // Slot -1 is Java CreativeInventoryAction's drop marker
+        // (ServerPlayNetworkHandler.onCreativeInventoryAction: slot < 0
+        // -> player.dropItem). internalPlayerSlotToJava can't express it.
+        int javaSlot = -1;
+        if (setSlot->slot != -1) {
+            javaSlot = java::internalPlayerSlotToJava(setSlot->slot);
+            if (javaSlot < 0) return {};
+        }
         body.writeVarInt(0x27); // CreativeInventoryAction
         body.writeShort(static_cast<std::int16_t>(javaSlot));
         writeJavaItemStack(body, setSlot->stack);

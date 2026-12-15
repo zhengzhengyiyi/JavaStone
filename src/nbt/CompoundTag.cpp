@@ -1,234 +1,247 @@
 #include "nbt/CompoundTag.h"
+#include "nbt/ArrayTags.h"
+#include "nbt/DataStreams.h"
 #include "nbt/ListTag.h"
-#include <utility>
+#include "nbt/PositionTracker.h"
+#include "nbt/Tags.h"
+#include "TagReaderFns.h"
+#include <regex>
+#include <stdexcept>
 
 namespace nbt {
+namespace detail {
+
+// Java CompoundTag.READER
+std::shared_ptr<Tag> readCompoundTag(DataInput& in, int depth,
+                                     PositionTracker& t) {
+    t.add(384);
+    if (depth > 512) {
+        throw std::runtime_error(
+            "Tried to read NBT tag with too high complexity, depth > 512");
+    }
+    auto tag = std::make_shared<CompoundTag>();
+    for (;;) {
+        const std::int8_t type = in.readByte();
+        if (type == 0) break;
+        const std::string key = in.readUTF();
+        t.add(224 + 16 * static_cast<std::int64_t>(key.size()));
+        const TagReader& reader = TagReaders::of(type);
+        auto value = reader.read(in, depth + 1, t);
+        if (tag->put(key, value)) {
+            t.add(288);
+        }
+    }
+    return tag;
+}
+
+} // namespace detail
+
 namespace {
 
-class NumberTag : public Tag {
-public:
-    virtual std::int8_t getByte() const = 0;
-    virtual std::int16_t getShort() const = 0;
-    virtual std::int32_t getInt() const = 0;
-    virtual std::int64_t getLong() const = 0;
-    virtual float getFloat() const = 0;
-    virtual double getDouble() const = 0;
-};
-
-template <typename Value, int Type>
-class NumericTag final : public NumberTag {
-public:
-    explicit NumericTag(Value value) : value(value) {}
-
-    int getType() const override { return Type; }
-    std::shared_ptr<Tag> copy() const override {
-        return std::make_shared<NumericTag<Value, Type>>(value);
-    }
-    std::int8_t getByte() const override { return static_cast<std::int8_t>(value); }
-    std::int16_t getShort() const override { return static_cast<std::int16_t>(value); }
-    std::int32_t getInt() const override { return static_cast<std::int32_t>(value); }
-    std::int64_t getLong() const override { return static_cast<std::int64_t>(value); }
-    float getFloat() const override { return static_cast<float>(value); }
-    double getDouble() const override { return static_cast<double>(value); }
-
-private:
-    Value value;
-};
-
-class StringTag final : public Tag {
-public:
-    explicit StringTag(std::string value) : value(std::move(value)) {}
-
-    int getType() const override { return 8; }
-    std::shared_ptr<Tag> copy() const override {
-        return std::make_shared<StringTag>(value);
-    }
-    const std::string& getValue() const { return value; }
-
-private:
-    std::string value;
-};
-
-template <typename Value, int Type>
-class ArrayTag final : public Tag {
-public:
-    explicit ArrayTag(std::vector<Value> value) : value(std::move(value)) {}
-
-    int getType() const override { return Type; }
-    std::shared_ptr<Tag> copy() const override {
-        return std::make_shared<ArrayTag<Value, Type>>(value);
-    }
-    const std::vector<Value>& getValue() const { return value; }
-
-private:
-    std::vector<Value> value;
-};
+const std::regex& keyPattern() {
+    static const std::regex pattern("[A-Za-z0-9._+-]+");
+    return pattern;
+}
 
 } // namespace
 
 CompoundTag::CompoundTag() = default;
 
+void CompoundTag::write(DataOutput& output) const {
+    // Java CompoundTag.write + private write(key, tag, output): a type-0
+    // (EndTag) entry writes a bare 0 byte which terminates the compound.
+    for (const auto& [key, tag] : tags_) {
+        output.writeByte(static_cast<std::int8_t>(tag->getType()));
+        if (tag->getType() == 0) continue;  // acts as terminator
+        output.writeUTF(key);
+        tag->write(output);
+    }
+    output.writeByte(0);
+}
+
 std::shared_ptr<Tag> CompoundTag::copy() const {
     auto copy = std::make_shared<CompoundTag>();
-    for (const auto& [key, tag] : tags) {
-        copy->put(key, tag ? tag->copy() : nullptr);
+    for (const auto& [key, tag] : tags_) {
+        copy->tags_[key] = tag ? tag->copy() : nullptr;
     }
     return copy;
 }
 
+const TagReader& CompoundTag::getReader() const {
+    return TagReaders::of(10);
+}
+
+std::string CompoundTag::toString() const {
+    std::string out = "{";
+    bool first = true;
+    for (const auto& [key, tag] : tags_) {
+        if (!first) out += ',';
+        first = false;
+        out += escapeTagKey(key);
+        out += ':';
+        out += tag->toString();
+    }
+    return out + '}';
+}
+
+bool CompoundTag::equals(const Tag& other) const {
+    const auto* o = dynamic_cast<const CompoundTag*>(&other);
+    if (!o || o->tags_.size() != tags_.size()) return false;
+    for (const auto& [key, tag] : tags_) {
+        const auto it = o->tags_.find(key);
+        if (it == o->tags_.end()) return false;
+        if (!tag || !it->second) {
+            if (tag != it->second) return false;
+            continue;
+        }
+        if (!tag->equals(*it->second)) return false;
+    }
+    return true;
+}
+
+std::shared_ptr<Tag> CompoundTag::put(const std::string& key,
+                                      std::shared_ptr<Tag> tag) {
+    auto prev = tags_[key];
+    tags_[key] = std::move(tag);
+    return prev;
+}
+
 void CompoundTag::putByte(const std::string& key, std::int8_t value) {
-    put(key, std::make_shared<NumericTag<std::int8_t, 1>>(value));
+    put(key, ByteTag::of(value));
 }
-
 void CompoundTag::putShort(const std::string& key, std::int16_t value) {
-    put(key, std::make_shared<NumericTag<std::int16_t, 2>>(value));
+    put(key, ShortTag::of(value));
 }
-
 void CompoundTag::putInt(const std::string& key, std::int32_t value) {
-    put(key, std::make_shared<NumericTag<std::int32_t, 3>>(value));
+    put(key, IntTag::of(value));
 }
-
 void CompoundTag::putLong(const std::string& key, std::int64_t value) {
-    put(key, std::make_shared<NumericTag<std::int64_t, 4>>(value));
+    put(key, LongTag::of(value));
 }
-
 void CompoundTag::putUuid(const std::string& key, const Uuid& value) {
-    putLong(key + "Most", value.first);
-    putLong(key + "Least", value.second);
+    // Java NbtHelper.fromUuid → IntArrayTag of 4 ints.
+    const std::int64_t most = value.first;
+    const std::int64_t least = value.second;
+    put(key, IntArrayTag::of(std::vector<std::int32_t>{
+        static_cast<std::int32_t>(most >> 32),
+        static_cast<std::int32_t>(most),
+        static_cast<std::int32_t>(least >> 32),
+        static_cast<std::int32_t>(least)}));
 }
-
 void CompoundTag::putFloat(const std::string& key, float value) {
-    put(key, std::make_shared<NumericTag<float, 5>>(value));
+    put(key, FloatTag::of(value));
 }
-
 void CompoundTag::putDouble(const std::string& key, double value) {
-    put(key, std::make_shared<NumericTag<double, 6>>(value));
+    put(key, DoubleTag::of(value));
 }
-
 void CompoundTag::putString(const std::string& key, const std::string& value) {
-    put(key, std::make_shared<StringTag>(value));
+    put(key, StringTag::of(value));
 }
-
-void CompoundTag::putByteArray(const std::string& key, const std::vector<std::int8_t>& value) {
-    put(key, std::make_shared<ArrayTag<std::int8_t, 7>>(value));
+void CompoundTag::putByteArray(const std::string& key,
+                               const std::vector<std::int8_t>& value) {
+    put(key, ByteArrayTag::of(value));
 }
-
-void CompoundTag::putIntArray(const std::string& key, const std::vector<std::int32_t>& value) {
-    put(key, std::make_shared<ArrayTag<std::int32_t, 11>>(value));
+void CompoundTag::putIntArray(const std::string& key,
+                              const std::vector<std::int32_t>& value) {
+    put(key, IntArrayTag::of(value));
 }
-
-void CompoundTag::putLongArray(const std::string& key, const std::vector<std::int64_t>& value) {
-    put(key, std::make_shared<ArrayTag<std::int64_t, 12>>(value));
+void CompoundTag::putLongArray(const std::string& key,
+                               const std::vector<std::int64_t>& value) {
+    put(key, LongArrayTag::of(value));
 }
-
 void CompoundTag::putBoolean(const std::string& key, bool value) {
-    putByte(key, value ? 1 : 0);
+    put(key, ByteTag::of(value));
+}
+void CompoundTag::putCompound(const std::string& key,
+                              std::shared_ptr<CompoundTag> tag) {
+    put(key, std::move(tag));
+}
+void CompoundTag::putList(const std::string& key,
+                          std::shared_ptr<ListTag> tag) {
+    put(key, std::move(tag));
 }
 
-void CompoundTag::put(const std::string& key, std::shared_ptr<Tag> tag) {
-    tags[key] = tag;
+namespace {
+
+const AbstractNumberTag* asNumber(const Tag* tag) {
+    return dynamic_cast<const AbstractNumberTag*>(tag);
 }
+
+} // namespace
 
 std::int8_t CompoundTag::getByte(const std::string& key) const {
-    auto it = tags.find(key);
-    if (it != tags.end()) {
-        if (auto number = std::dynamic_pointer_cast<NumberTag>(it->second)) {
-            return number->getByte();
-        }
-    }
+    const auto& tag = get(key);
+    if (const auto* n = asNumber(tag.get())) return n->getByte();
     return 0;
 }
-
 std::int16_t CompoundTag::getShort(const std::string& key) const {
-    auto it = tags.find(key);
-    if (it != tags.end()) {
-        if (auto number = std::dynamic_pointer_cast<NumberTag>(it->second)) {
-            return number->getShort();
-        }
-    }
+    const auto& tag = get(key);
+    if (const auto* n = asNumber(tag.get())) return n->getShort();
     return 0;
 }
-
 std::int32_t CompoundTag::getInt(const std::string& key) const {
-    auto it = tags.find(key);
-    if (it != tags.end()) {
-        if (auto number = std::dynamic_pointer_cast<NumberTag>(it->second)) {
-            return number->getInt();
-        }
-    }
+    const auto& tag = get(key);
+    if (const auto* n = asNumber(tag.get())) return n->getInt();
     return 0;
 }
-
 std::int64_t CompoundTag::getLong(const std::string& key) const {
-    auto it = tags.find(key);
-    if (it != tags.end()) {
-        if (auto number = std::dynamic_pointer_cast<NumberTag>(it->second)) {
-            return number->getLong();
-        }
-    }
+    const auto& tag = get(key);
+    if (const auto* n = asNumber(tag.get())) return n->getLong();
     return 0;
 }
 
 CompoundTag::Uuid CompoundTag::getUuid(const std::string& key) const {
-    return {getLong(key + "Most"), getLong(key + "Least")};
+    // Java NbtHelper.toUuid: IntArrayTag[4] → two longs.
+    const auto values = getIntArray(key);
+    if (values.size() != 4) return {0, 0};
+    const std::int64_t most =
+        (static_cast<std::int64_t>(values[0]) << 32) |
+        (static_cast<std::int64_t>(values[1]) & 0xFFFFFFFFLL);
+    const std::int64_t least =
+        (static_cast<std::int64_t>(values[2]) << 32) |
+        (static_cast<std::int64_t>(values[3]) & 0xFFFFFFFFLL);
+    return {most, least};
 }
 
 float CompoundTag::getFloat(const std::string& key) const {
-    auto it = tags.find(key);
-    if (it != tags.end()) {
-        if (auto number = std::dynamic_pointer_cast<NumberTag>(it->second)) {
-            return number->getFloat();
-        }
-    }
+    const auto& tag = get(key);
+    if (const auto* n = asNumber(tag.get())) return n->getFloat();
     return 0.0f;
 }
-
 double CompoundTag::getDouble(const std::string& key) const {
-    auto it = tags.find(key);
-    if (it != tags.end()) {
-        if (auto number = std::dynamic_pointer_cast<NumberTag>(it->second)) {
-            return number->getDouble();
-        }
-    }
+    const auto& tag = get(key);
+    if (const auto* n = asNumber(tag.get())) return n->getDouble();
     return 0.0;
 }
 
 std::string CompoundTag::getString(const std::string& key) const {
-    auto it = tags.find(key);
-    if (it != tags.end()) {
-        if (auto string = std::dynamic_pointer_cast<StringTag>(it->second)) {
-            return string->getValue();
-        }
-    }
-    return "";
+    const auto& tag = get(key);
+    if (!tag) return "";
+    if (tag->getType() == 8) return tag->asString();
+    return tag->toString();
 }
 
-std::vector<std::int8_t> CompoundTag::getByteArray(const std::string& key) const {
-    auto it = tags.find(key);
-    if (it != tags.end()) {
-        if (auto array = std::dynamic_pointer_cast<ArrayTag<std::int8_t, 7>>(it->second)) {
-            return array->getValue();
-        }
+std::vector<std::int8_t> CompoundTag::getByteArray(
+    const std::string& key) const {
+    const auto& tag = get(key);
+    if (const auto* a = dynamic_cast<const ByteArrayTag*>(tag.get())) {
+        return a->getValue();
     }
     return {};
 }
-
-std::vector<std::int32_t> CompoundTag::getIntArray(const std::string& key) const {
-    auto it = tags.find(key);
-    if (it != tags.end()) {
-        if (auto array = std::dynamic_pointer_cast<ArrayTag<std::int32_t, 11>>(it->second)) {
-            return array->getValue();
-        }
+std::vector<std::int32_t> CompoundTag::getIntArray(
+    const std::string& key) const {
+    const auto& tag = get(key);
+    if (const auto* a = dynamic_cast<const IntArrayTag*>(tag.get())) {
+        return a->getValue();
     }
     return {};
 }
-
-std::vector<std::int64_t> CompoundTag::getLongArray(const std::string& key) const {
-    auto it = tags.find(key);
-    if (it != tags.end()) {
-        if (auto array = std::dynamic_pointer_cast<ArrayTag<std::int64_t, 12>>(it->second)) {
-            return array->getValue();
-        }
+std::vector<std::int64_t> CompoundTag::getLongArray(
+    const std::string& key) const {
+    const auto& tag = get(key);
+    if (const auto* a = dynamic_cast<const LongArrayTag*>(tag.get())) {
+        return a->getValue();
     }
     return {};
 }
@@ -237,67 +250,87 @@ bool CompoundTag::getBoolean(const std::string& key) const {
     return getByte(key) != 0;
 }
 
-std::shared_ptr<CompoundTag> CompoundTag::getCompound(const std::string& key) const {
-    auto it = tags.find(key);
-    if (it != tags.end()) {
-        if (auto compound = std::dynamic_pointer_cast<CompoundTag>(it->second)) {
-            return compound;
-        }
+std::shared_ptr<CompoundTag> CompoundTag::getCompound(
+    const std::string& key) const {
+    const auto& tag = get(key);
+    if (const auto* c = dynamic_cast<const CompoundTag*>(tag.get())) {
+        return std::dynamic_pointer_cast<CompoundTag>(tag);
     }
     return std::make_shared<CompoundTag>();
 }
 
-std::shared_ptr<ListTag> CompoundTag::getList(const std::string& key, int elementType) const {
-    auto it = tags.find(key);
-    if (it != tags.end()) {
-        if (auto list = std::dynamic_pointer_cast<ListTag>(it->second)) {
-            if (list->isEmpty() || list->getElementType() == elementType) {
-                return list;
-            }
+std::shared_ptr<ListTag> CompoundTag::getList(
+    const std::string& key, int elementType) const {
+    // Java getList(key, type): returns the live list when empty or the
+    // element type matches; a fresh empty list otherwise.
+    const auto& tag = get(key);
+    if (tag && tag->getType() == 9) {
+        const auto list = std::dynamic_pointer_cast<ListTag>(tag);
+        if (list->isEmpty() || list->getElementType() == elementType) {
+            return list;
         }
     }
     return std::make_shared<ListTag>();
 }
 
 std::shared_ptr<Tag> CompoundTag::get(const std::string& key) const {
-    auto it = tags.find(key);
-    if (it != tags.end()) {
-        return it->second;
-    }
-    return nullptr;
+    const auto it = tags_.find(key);
+    return it != tags_.end() ? it->second : nullptr;
 }
 
 bool CompoundTag::contains(const std::string& key) const {
-    return tags.find(key) != tags.end();
+    return tags_.find(key) != tags_.end();
 }
 
 bool CompoundTag::contains(const std::string& key, int type) const {
     const int tagType = getType(key);
-    if (tagType == type) {
-        return true;
-    }
+    if (tagType == type) return true;
     return type == 99 && tagType >= 1 && tagType <= 6;
 }
 
 bool CompoundTag::containsUuid(const std::string& key) const {
-    return contains(key + "Most", 99) && contains(key + "Least", 99);
+    // Java: IntArrayTag reader with 4 elements.
+    const auto& tag = get(key);
+    if (const auto* a = dynamic_cast<const IntArrayTag*>(tag.get())) {
+        return a->getValue().size() == 4;
+    }
+    return false;
 }
 
 int CompoundTag::getType(const std::string& key) const {
-    auto it = tags.find(key);
-    return it != tags.end() && it->second ? it->second->getType() : 0;
+    const auto& tag = get(key);
+    return tag ? tag->getType() : 0;
 }
 
-void CompoundTag::remove(const std::string& key) {
-    tags.erase(key);
-}
+void CompoundTag::remove(const std::string& key) { tags_.erase(key); }
 
 std::vector<std::string> CompoundTag::getKeys() const {
     std::vector<std::string> keys;
-    for (const auto& [key, tag] : tags) {
-        keys.push_back(key);
-    }
+    keys.reserve(tags_.size());
+    for (const auto& [key, tag] : tags_) keys.push_back(key);
     return keys;
+}
+
+CompoundTag& CompoundTag::copyFrom(const CompoundTag& source) {
+    for (const auto& [key, tag] : source.tags_) {
+        if (tag && tag->getType() == 10) {
+            if (contains(key, 10)) {
+                getCompound(key)->copyFrom(
+                    *dynamic_cast<const CompoundTag*>(tag.get()));
+                continue;
+            }
+            put(key, tag->copy());
+            continue;
+        }
+        put(key, tag ? tag->copy() : nullptr);
+    }
+    return *this;
+}
+
+std::string CompoundTag::escapeTagKey(const std::string& key) {
+    // Java PATTERN [A-Za-z0-9._+-]+ stays bare, else StringTag.escape.
+    if (std::regex_match(key, keyPattern())) return key;
+    return StringTag::escape(key);
 }
 
 } // namespace nbt

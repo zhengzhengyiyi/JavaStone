@@ -1,17 +1,14 @@
 #include "server/command/EffectCommand.h"
+#include "server/command/CommandArgs.h"
 #include "effect/StatusEffect.h"
 
 #include <algorithm>
 #include <cctype>
+#include <optional>
 #include <sstream>
 
 namespace server::command {
 namespace {
-
-bool isSelfTarget(const std::string& target, const CommandSource& source) {
-    return target == "@s" || target == "@p" || target == "@a" || target == "@r" ||
-           (!source.playerName.empty() && target == source.playerName);
-}
 
 // All registered effect identifiers for suggestions.
 std::vector<std::string> effectNames() {
@@ -40,70 +37,88 @@ std::string prettyName(effect::Id id) {
 CommandResult EffectCommand::execute(const CommandSource& source,
                                      const std::vector<std::string>& arguments) {
     // Java grammar: effect give <targets> <effect> [seconds] [amplifier]
-    //               effect clear <targets> [effect]
+    //                    [hideParticles]
+    //               effect clear [<targets>] [<effect>]
+    // targets is EntityArgumentType.entities() — players AND animals.
     if (arguments.empty()) {
         return {false,
-                "Usage: /effect give <targets> <effect> [seconds] [amplifier]"};
+                "Usage: /effect give <targets> <effect> [seconds] [amplifier] [hideParticles]\n"
+                "       /effect clear [<targets>] [<effect>]"};
     }
     const std::string& sub = arguments[0];
     if (sub != "give" && sub != "clear") {
         return {false, "Usage: /effect <give|clear> ..."};
     }
-    if (!source.applyStatusEffect || !source.clearStatusEffect) {
+    if (!source.giveEffectEntities || !source.clearEffectEntities) {
         return {false, "Status effects are unavailable"};
     }
 
     std::size_t index = 1;
-    if (index >= arguments.size() ||
-        (arguments[index].rfind('@', 0) != 0 &&
-         arguments[index] != source.playerName)) {
-        return {false, "Usage: /effect " + sub + " <targets> ..."};
-    }
-    const std::string target = arguments[index++];
-    if (!isSelfTarget(target, source)) {
-        return {false, "No player was found"};
-    }
-
     if (sub == "clear") {
-        if (index >= arguments.size()) {
-            // Java clear without an effect removes all of them.
-            const auto ids = effectNames();
-            int removed = 0;
-            for (const auto& name : ids) {
-                const auto id = effect::byName(name);
-                if (id && source.clearStatusEffect(*id)) ++removed;
-            }
-            if (removed == 0)
-                return {false, "Player does not have any effects"};
-            return {true, "Cleared all effects"};
+        // Java: bare `effect clear` targets the executor ("@s"); any
+        // first arg is the entities() target.
+        std::string target = "@s";
+        if (index < arguments.size()) target = arguments[index++];
+
+        std::optional<effect::Id> id;
+        if (index < arguments.size()) {
+            const auto parsed = effect::byName(arguments[index]);
+            if (!parsed) return {false, "Unknown effect: " + arguments[index]};
+            id = *parsed;
+            ++index;
         }
-        const auto id = effect::byName(arguments[index]);
-        if (!id) return {false, "Unknown effect: " + arguments[index]};
-        if (!source.clearStatusEffect(*id))
-            return {false, "Player does not have " + prettyName(*id)};
-        return {true, "Removed " + prettyName(*id)};
+        if (index != arguments.size()) {
+            return {false, "Usage: /effect clear [<targets>] [<effect>]"};
+        }
+
+        // Resolve once for messaging (single vs multiple targets).
+        std::vector<SelectorEntity> targets;
+        std::string targetError;
+        if (!resolveEntityTargets(source, target, targets, targetError)) {
+            return {false, targetError};
+        }
+        const int affected = source.clearEffectEntities(target, id);
+        if (affected <= 0) {
+            return {false, id.has_value()
+                ? "Could not remove effect " + prettyName(*id)
+                : "Could not remove every effect"};
+        }
+        const std::string who = targets.size() == 1
+            ? (targets.front().name.empty() ? "player" : targets.front().name)
+            : std::to_string(targets.size()) + " entities";
+        if (!id.has_value()) {
+            return {true, "Removed all effects from " + who};
+        }
+        return {true, "Removed " + prettyName(*id) + " from " + who};
     }
 
     // give
     if (index >= arguments.size()) {
         return {false,
-                "Usage: /effect give <targets> <effect> [seconds] [amplifier]"};
+                "Usage: /effect give <targets> <effect> [seconds] [amplifier] [hideParticles]"};
+    }
+    const std::string target = arguments[index++];
+    if (index >= arguments.size()) {
+        return {false,
+                "Usage: /effect give <targets> <effect> [seconds] [amplifier] [hideParticles]"};
     }
     const auto id = effect::byName(arguments[index++]);
     if (!id) return {false, "Unknown effect: " + arguments[index - 1]};
 
-    // Java: seconds 1..1000000, default 30; amplifier 0..255, default 0.
-    // Instant effects take the raw seconds value as ticks.
+    // Java: seconds 1..1000000 (required-position arg, default variant
+    // exists), amplifier 0..255 default 0, hideParticles bool default
+    // true->showParticles. Instant effects take raw seconds as ticks.
     int seconds = -1;
     int amplifier = 0;
+    bool showParticles = true;
     if (index < arguments.size()) {
         try {
             seconds = std::stoi(arguments[index]);
         } catch (const std::exception&) {
             return {false, "Invalid duration: " + arguments[index]};
         }
-        if (seconds < 0 || seconds > 1000000) {
-            return {false, "Duration must be between 0 and 1000000"};
+        if (seconds < 1 || seconds > 1000000) {
+            return {false, "Duration must be between 1 and 1000000"};
         }
         ++index;
     }
@@ -118,26 +133,46 @@ CommandResult EffectCommand::execute(const CommandSource& source,
         }
         ++index;
     }
+    if (index < arguments.size()) {
+        const std::string& hp = arguments[index];
+        if (hp == "true") showParticles = false;
+        else if (hp == "false") showParticles = true;
+        else return {false, "Invalid hideParticles: " + hp};
+        ++index;
+    }
     if (index != arguments.size()) {
         return {false,
-                "Usage: /effect give <targets> <effect> [seconds] [amplifier]"};
+                "Usage: /effect give <targets> <effect> [seconds] [amplifier] [hideParticles]"};
     }
+    (void)showParticles; // particles flag is cosmetic; our effect sync
+                          // always shows icons like Java's default.
 
     const int durationTicks = effect::isInstant(*id)
         ? (seconds >= 0 ? seconds : 1)
         : (seconds >= 0 ? seconds * 20 : 600);
-    std::string message;
-    if (!source.applyStatusEffect(*id, amplifier, durationTicks, message)) {
-        return {false, message.empty() ? "Failed to apply effect" : message};
+
+    // Resolve for messaging; the hook applies to every living match.
+    std::vector<SelectorEntity> targets;
+    std::string targetError;
+    if (!resolveEntityTargets(source, target, targets, targetError)) {
+        return {false, targetError};
     }
-    // Instant effects already produced a message inside applyPlayerEffect;
-    // timed effects report name + duration like Java's feedback.
-    if (effect::isInstant(*id)) return {true, message};
+    const int applied =
+        source.giveEffectEntities(target, *id, amplifier, durationTicks);
+    if (applied <= 0) {
+        return {false, "Could not apply effect " + prettyName(*id)};
+    }
+    const int shownSeconds = seconds >= 0 ? seconds : 30;
+    const std::string who = targets.size() == 1
+        ? (targets.front().name.empty() ? "entity" : targets.front().name)
+        : std::to_string(targets.size()) + " entities";
     const std::string level = amplifier > 0
         ? " " + std::to_string(amplifier + 1) : "";
-    const int shownSeconds = seconds >= 0 ? seconds : 30;
-    return {true, "Applied " + prettyName(*id) + level + " for " +
-                       std::to_string(shownSeconds) + "s"};
+    if (effect::isInstant(*id)) {
+        return {true, "Given " + prettyName(*id) + level + " to " + who};
+    }
+    return {true, "Given " + prettyName(*id) + level + " to " + who +
+                       " for " + std::to_string(shownSeconds) + "s"};
 }
 
 std::vector<std::string> EffectCommand::suggest(
@@ -157,7 +192,10 @@ std::vector<std::string> EffectCommand::suggest(
         return out;
     };
     const auto isTarget = [&](const std::string& v) {
-        return isSelfTarget(v, source);
+        // Suggestion-time approximation: '@' selectors and the executor's
+        // name count as already-typed targets.
+        return v.rfind('@', 0) == 0 ||
+               (!source.playerName.empty() && v == source.playerName);
     };
 
     if (args.size() == 1) {

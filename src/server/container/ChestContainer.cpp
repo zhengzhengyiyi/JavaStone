@@ -322,6 +322,10 @@ void IntegratedServer::savePersistedChests() {
                     savedItem.bookAuthor = s.bookAuthor;
                     savedItem.bookGeneration = s.bookGeneration;
                     savedItem.potionType = s.potionType;
+                    savedItem.customPotionColor = s.customPotionColor;
+                    savedItem.customPotionEffects =
+                        inventory::encodeCustomPotionEffects(
+                            s.customPotionEffects);
                     savedItem.fireworkFlight = s.fireworkFlight;
                     savedItem.fireworkExplosions =
                         inventory::encodeFireworkExplosions(s.fireworkExplosions);
@@ -363,6 +367,9 @@ void IntegratedServer::loadPersistedChests() {
                 stack.bookAuthor = item.bookAuthor;
                 stack.bookGeneration = item.bookGeneration;
                 stack.potionType = item.potionType;
+                stack.customPotionColor = item.customPotionColor;
+                stack.customPotionEffects =
+                    inventory::decodeCustomPotionEffects(item.customPotionEffects);
                 stack.fireworkFlight = item.fireworkFlight;
                 stack.fireworkExplosions =
                     inventory::decodeFireworkExplosions(item.fireworkExplosions);
@@ -393,12 +400,45 @@ server::command::CommandResult IntegratedServer::replaceBlockItemForCommand(
     }
     const std::string& blockName =
         block::Blocks::fromRawId(blockState).name;
+    const auto key = std::make_tuple(static_cast<int>(dim), x, y, z);
+
+    // Furnace family: Java AbstractFurnaceBlockEntity inventory — slots
+    // 0=input 1=fuel 2=output (container.0-2).
+    if (blockName == "minecraft:furnace" ||
+        blockName == "minecraft:blast_furnace" ||
+        blockName == "minecraft:smoker") {
+        if (slot < 0 || slot > 2) {
+            return {false, "Slot not applicable for block: container." +
+                              std::to_string(slot)};
+        }
+        inventory::ItemStack stack(itemId, count);
+        bool syncOpen = false;
+        {
+            std::lock_guard<std::mutex> lock(furnaceMutex_);
+            FurnaceData& data = furnaces_[key];
+            data.items[static_cast<std::size_t>(slot)] = stack;
+            syncOpen = openFurnaceKey_ && *openFurnaceKey_ == key;
+        }
+        if (syncOpen) {
+            auto packet =
+                std::make_shared<ContainerSlotUpdateS2CPacket>();
+            packet->syncId = 1;
+            packet->slot = slot;
+            packet->stack = stack;
+            std::lock_guard<std::mutex> sendLock(networkSendMutex_);
+            if (networkHandler_) networkHandler_->sendPacket(packet);
+        }
+        const auto* def = inventory::ItemRegistry::byId(itemId);
+        return {true, "Replaced a slot at " + std::to_string(x) + ", " +
+                          std::to_string(y) + ", " + std::to_string(z) +
+                          " with " + (def ? def->displayName : "?")};
+    }
+
     if (blockName != "minecraft:chest" &&
         blockName != "minecraft:trapped_chest") {
         return {false, "That position is not a chest"};
     }
 
-    const auto key = std::make_tuple(static_cast<int>(dim), x, y, z);
     inventory::ItemStack stack(itemId, count);
     bool syncOpen = false;
     {

@@ -12,6 +12,7 @@
 #include "client/gui/SingleplayerScreen.h"
 #include "client/gui/SplashScreen.h"
 #include "client/gui/screen/ConnectScreen.h"
+#include "client/gui/screen/ingame/AbstractInventoryScreen.h"
 #include "audio/AudioSystem.h"
 #include "network/PacketRegistry.h"
 #include "render/GameRenderer.h"
@@ -747,6 +748,14 @@ void MinecraftClient::shutdown() {
 
 void MinecraftClient::openScreen(std::shared_ptr<Gui::Screen> screen) {
 	if (currentScreen_) currentScreen_->removed();
+	// Java threads options.advancedItemTooltips into every
+	// ItemStack.getTooltip call as a TooltipContext; apply it to inventory
+	// screens as they open (F3+H / options toggle takes effect immediately).
+	if (auto inventoryScreen = std::dynamic_pointer_cast<
+	        Gui::Screens::InGame::AbstractInventoryScreen>(screen)) {
+		inventoryScreen->setTooltipContext(
+			&client::item::tooltipContextFor(gameOptions_.advancedItemTooltips));
+	}
 	currentScreen_ = std::move(screen);
 	if (currentScreen_) currentScreen_->init(screenWidth_, screenHeight_);
 }

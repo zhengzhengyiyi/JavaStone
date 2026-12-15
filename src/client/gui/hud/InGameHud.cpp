@@ -92,6 +92,10 @@ void InGameHud::render(const DrawContext& context, int screenWidth, int screenHe
     }
     // Java ToastManager — queued advancement-earned toasts, top-right.
     renderAdvancementToasts(context, screenWidth, screenHeight);
+    // Java InGameHud title/subtitle — center screen with fade.
+    renderTitleAndSubtitle(context, screenWidth, screenHeight);
+    // Java InGameHud overlayMessage — actionbar above the hotbar.
+    renderOverlayMessage(context, screenWidth, screenHeight);
     // Java InGameHud status-effect icons, top-right under the toasts.
     renderStatusEffects(context, screenWidth, screenHeight);
     // Java InGameHud.renderStatusBars — survival/adventure only.
@@ -392,6 +396,9 @@ void InGameHud::tick() {
         --heldItemTooltipFade_;
     }
     heldStack_ = held;
+    // Java InGameHud.tick: title total and overlay remaining count down.
+    if (titleTotalTicks_ > 0) --titleTotalTicks_;
+    if (overlayRemaining_ > 0) --overlayRemaining_;
 }
 
 void InGameHud::renderHotbar(const DrawContext& context, int screenWidth, int screenHeight) {
@@ -740,6 +747,110 @@ void InGameHud::renderStatusEffects(const DrawContext& context,
                       tint);
     }
     (void)screenHeight;
+}
+
+void InGameHud::applyTitle(int action, const std::string& title,
+                           int fadeIn, int stay, int fadeOut) {
+    // Port of Java ClientPlayNetworkHandler.onTitle -> InGameHud
+    // setTitles/setOverlayMessage/setDefaultTitleFade.
+    switch (action) {
+    case 0: // TITLE
+        titleText_ = title;
+        titleTotalTicks_ = titleFadeInTicks_ + titleRemainTicks_ +
+                           titleFadeOutTicks_;
+        break;
+    case 1: // SUBTITLE — sets the subtitle only, like Java.
+        subtitleText_ = title;
+        break;
+    case 2: // ACTIONBAR -> setOverlayMessage(text, false)
+        overlayMessage_ = title;
+        overlayRemaining_ = 60;
+        break;
+    case 3: // TIMES — -1 keeps the current value (Java packet fields).
+        if (fadeIn >= 0) titleFadeInTicks_ = fadeIn;
+        if (stay >= 0) titleRemainTicks_ = stay;
+        if (fadeOut >= 0) titleFadeOutTicks_ = fadeOut;
+        if (titleTotalTicks_ > 0) {
+            titleTotalTicks_ = titleFadeInTicks_ + titleRemainTicks_ +
+                               titleFadeOutTicks_;
+        }
+        break;
+    case 4: // CLEAR -> setTitles(null, null, -1, -1, -1)
+        titleText_.clear();
+        subtitleText_.clear();
+        titleTotalTicks_ = 0;
+        break;
+    case 5: // RESET -> clear + setDefaultTitleFade (10/70/20)
+        titleText_.clear();
+        subtitleText_.clear();
+        titleTotalTicks_ = 0;
+        titleFadeInTicks_ = 10;
+        titleRemainTicks_ = 70;
+        titleFadeOutTicks_ = 20;
+        break;
+    default:
+        break;
+    }
+}
+
+void InGameHud::renderTitleAndSubtitle(const DrawContext& context,
+                                       int screenWidth, int screenHeight) {
+    // Port of Java InGameHud.render title block: title at 4x, subtitle
+    // at 2x, both centered on screen middle; alpha follows the
+    // fade-in/stay/fade-out timers.
+    if (!context.text || !context.textWidth) return;
+    if (titleText_.empty() || titleTotalTicks_ <= 0) return;
+
+    const int total = titleFadeInTicks_ + titleRemainTicks_ +
+                      titleFadeOutTicks_;
+    const int elapsed = total - titleTotalTicks_;
+    int alpha = 255;
+    if (titleTotalTicks_ > titleFadeOutTicks_ + titleRemainTicks_ &&
+        titleFadeInTicks_ > 0) {
+        // Fade-in: alpha ramps 0->255 over titleFadeInTicks.
+        alpha = static_cast<int>(
+            static_cast<float>(titleTotalTicks_) * 255.0f /
+            static_cast<float>(titleFadeInTicks_));
+    }
+    if (titleTotalTicks_ <= titleFadeOutTicks_ && titleFadeOutTicks_ > 0) {
+        // Fade-out: alpha ramps 255->0 over titleFadeOutTicks.
+        alpha = static_cast<int>(
+            static_cast<float>(elapsed) * 255.0f /
+            static_cast<float>(titleFadeOutTicks_));
+    }
+    alpha = std::clamp(alpha, 0, 255);
+    if (alpha <= 8) return;
+    const unsigned int color =
+        (static_cast<unsigned int>(alpha) << 24) | 0x00FFFFFFu;
+
+    const int cx = screenWidth / 2;
+    const int cy = screenHeight / 2;
+    // Java: title 4x at y offset -10 (scaled) -> -40 px; subtitle 2x at
+    // +5 (scaled) -> +10 px below center.
+    const int titleW = context.textWidth(titleText_, 4);
+    context.text(titleText_, cx - titleW / 2, cy - 40, color, false, 4);
+    if (!subtitleText_.empty()) {
+        const int subW = context.textWidth(subtitleText_, 2);
+        context.text(subtitleText_, cx - subW / 2, cy + 10, color,
+                     false, 2);
+    }
+}
+
+void InGameHud::renderOverlayMessage(const DrawContext& context,
+                                     int screenWidth, int screenHeight) {
+    // Port of Java InGameHud overlayMessage block: centered above the
+    // hotbar (screenHeight - 68 - 4), alpha = remaining*255/20 while
+    // remaining > 0.
+    if (overlayMessage_.empty() || overlayRemaining_ <= 0 ||
+        !context.text || !context.textWidth) return;
+    const int alpha = std::clamp(
+        static_cast<int>(overlayRemaining_ * 255 / 20), 0, 255);
+    if (alpha <= 8) return;
+    const unsigned int color =
+        (static_cast<unsigned int>(alpha) << 24) | 0x00FFFFFFu;
+    const int w = context.textWidth(overlayMessage_, 1);
+    context.text(overlayMessage_, screenWidth / 2 - w / 2,
+                 screenHeight - 72, color, false, 1);
 }
 
 } // namespace Client::Gui::Hud

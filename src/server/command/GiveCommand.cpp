@@ -1,4 +1,5 @@
 #include "server/command/GiveCommand.h"
+#include "server/command/CommandArgs.h"
 #include "entity/PlayerEntity.h"
 #include "inventory/ItemRegistry.h"
 
@@ -14,12 +15,13 @@ CommandResult GiveCommand::execute(const CommandSource& source,
         return {false, "Usage: /give <targets> <item> [count]"};
     }
 
-    // Targets: entity selector. Singleplayer only has the executing player.
+    // Targets: Java EntityArgumentType.players() — the full selector
+    // grammar (player names, @s/@p/@a/@r, options like limit=/gamemode=).
     const std::string& target = arguments[0];
-    const bool isSelf = target == "@s" || target == "@p" || target == "@a" || target == "@r" ||
-                        (!source.playerName.empty() && target == source.playerName);
-    if (!isSelf) {
-        return {false, "No player was found"};
+    std::vector<SelectorEntity> targets;
+    std::string targetError;
+    if (!resolvePlayerTargets(source, target, targets, targetError)) {
+        return {false, targetError};
     }
 
     const inventory::ItemDefinition* def = inventory::ItemRegistry::byNameOrId(arguments[1]);

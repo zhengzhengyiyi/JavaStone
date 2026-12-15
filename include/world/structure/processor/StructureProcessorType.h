@@ -29,6 +29,9 @@ namespace StructureProcessorTypes {
     extern std::shared_ptr<StructureProcessorType> JIGSAW_REPLACEMENT;
     extern std::shared_ptr<StructureProcessorType> RULE;
     extern std::shared_ptr<StructureProcessorType> NOP;
+    extern std::shared_ptr<StructureProcessorType> BLOCK_AGE;
+    extern std::shared_ptr<StructureProcessorType> BLACKSTONE_REPLACE;
+    extern std::shared_ptr<StructureProcessorType> LAVA_SUBMERGED_BLOCK;
 
     void initialize();
 }

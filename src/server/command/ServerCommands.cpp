@@ -42,93 +42,137 @@ int styleId(const std::string& name) {
 
 CommandResult BossBarCommand::execute(const CommandSource& source,
                                       const std::vector<std::string>& arguments) {
-    if (arguments.empty() || !source.sendBossBar) {
-        return {false, "Usage: /bossbar add|remove|set|get|list ..."};
+    // Java BossBarCommand:
+    //   add <id> <name:text>           (name is greedy — rest of line)
+    //   remove <id>                    list
+    //   set <id> name <text> | color <color> | style <style>
+    //       | value <int>=0 | max <int>=1 | visible <bool>
+    //       | players [<players()>]
+    //   get <id> value|max|visible|players
+    static const char* kUsage =
+        "Usage: /bossbar add|remove|list|set|get ...";
+    if (arguments.empty() || !source.bossBarCommand) {
+        return {false, kUsage};
     }
     const std::string& sub = arguments[0];
+    auto call = [&](int op, const std::string& id,
+                    const std::string& text = "", int number = 0,
+                    int color = 0, int style = 0, bool flag = false,
+                    const std::string& players = "") {
+        return source.bossBarCommand(op, id, text, number, color, style,
+                                     flag, players);
+    };
 
-    // /bossbar list — the server hook doesn't expose the registry to the
-    // command layer, so list answers generically.
     if (sub == "list") {
-        return {true, "Boss bars are tracked server-side"};
+        if (arguments.size() != 1) return {false, kUsage};
+        return call(2, "");
     }
-
     if (sub == "add") {
-        // add <id> <name> [color] [style]
         if (arguments.size() < 3) {
-            return {false, "Usage: /bossbar add <id> <name> [color] [style]"};
+            return {false, "Usage: /bossbar add <id> <name>"};
         }
-        const std::string& id = arguments[1];
-        const std::string name = joinFrom(arguments, 2);
-        int color = 0, style = 0;
-        if (arguments.size() == 5) {
-            color = colorId(arguments[3]);
-            style = styleId(arguments[4]);
-            if (color < 0 || style < 0) {
-                return {false, "Usage: /bossbar add <id> <name> [color] [style]"};
-            }
-        } else if (arguments.size() != 3) {
-            return {false, "Usage: /bossbar add <id> <name> [color] [style]"};
-        }
-        source.sendBossBar(0 /*ADD*/, id, name, 1.0f, color, style);
-        return {true, "Added boss bar " + id};
+        // Java TextArgumentType.text() is greedy — the name is the rest
+        // of the line (color/style are set via `set`, not `add`).
+        return call(0, arguments[1], joinFrom(arguments, 2));
     }
-
     if (sub == "remove") {
-        if (arguments.size() < 2) {
-            return {false, "Usage: /bossbar remove <ids...>"};
+        if (arguments.size() != 2) {
+            return {false, "Usage: /bossbar remove <id>"};
         }
-        for (std::size_t i = 1; i < arguments.size(); ++i) {
-            source.sendBossBar(1 /*REMOVE*/, arguments[i], "", 0.0f, 0, 0);
-        }
-        return {true, "Removed boss bar(s)"};
+        return call(1, arguments[1]);
     }
-
     if (sub == "set") {
-        // set <id> (name <name>|color <color>|style <style>|value <0-100>)
         if (arguments.size() < 4) {
             return {false,
-                    "Usage: /bossbar set <id> <name|color|style|value> <args>"};
+                    "Usage: /bossbar set <id> <name|color|style|value|max|visible|players> <args>"};
         }
         const std::string& id = arguments[1];
         const std::string& prop = arguments[2];
         if (prop == "name") {
-            source.sendBossBar(3 /*UPDATE_NAME*/, id,
-                               joinFrom(arguments, 3), 0.0f, 0, 0);
-        } else if (prop == "color") {
+            return call(3, id, joinFrom(arguments, 3));
+        }
+        if (prop == "color") {
+            if (arguments.size() != 4) {
+                return {false, "Usage: /bossbar set <id> color <color>"};
+            }
             const int c = colorId(arguments[3]);
             if (c < 0) return {false, "Unknown color: " + arguments[3]};
-            source.sendBossBar(4 /*UPDATE_COLOR*/, id, "", 0.0f, c, 0);
-        } else if (prop == "style") {
+            return call(4, id, "", 0, c, 0);
+        }
+        if (prop == "style") {
+            if (arguments.size() != 4) {
+                return {false, "Usage: /bossbar set <id> style <style>"};
+            }
             const int s = styleId(arguments[3]);
             if (s < 0) return {false, "Unknown style: " + arguments[3]};
-            source.sendBossBar(5 /*UPDATE_STYLE*/, id, "", 0.0f, 0, s);
-        } else if (prop == "value") {
-            float v;
+            return call(5, id, "", 0, 0, s);
+        }
+        if (prop == "value" || prop == "max") {
+            if (arguments.size() != 4) {
+                return {false, "Usage: /bossbar set <id> " + prop + " <int>"};
+            }
+            int v;
             try {
-                v = std::stof(arguments[3]) / 100.0f;
+                v = std::stoi(arguments[3]);
             } catch (...) {
-                return {false, "Invalid value: " + arguments[3]};
+                return {false, "Invalid " + prop + ": " + arguments[3]};
             }
-            if (v < 0.0f || v > 1.0f) {
-                return {false, "Value must be between 0 and 100"};
+            if (prop == "value" && v < 0) {
+                return {false, "Value must not be negative"};
             }
-            source.sendBossBar(2 /*UPDATE_PROGRESS*/, id, "", v, 0, 0);
-        } else {
-            return {false,
-                    "Usage: /bossbar set <id> <name|color|style|value> <args>"};
+            if (prop == "max" && v < 1) {
+                return {false, "Max must be at least 1"};
+            }
+            return call(prop == "value" ? 6 : 7, id, "", v);
         }
-        return {true, "Set boss bar " + id};
+        if (prop == "visible") {
+            if (arguments.size() != 4) {
+                return {false, "Usage: /bossbar set <id> visible <true|false>"};
+            }
+            const std::string& v = arguments[3];
+            if (v != "true" && v != "false") {
+                return {false, "Invalid visible value: " + v};
+            }
+            return call(8, id, "", 0, 0, 0, v == "true");
+        }
+        if (prop == "players") {
+            // Java: bare `players` = empty set; `players <targets>` =
+            // EntityArgumentType.players() (optional — empty match is
+            // an empty set, not an error).
+            if (arguments.size() == 3) {
+                return call(9, id, "", 0, 0, 0, false, "");
+            }
+            const std::string selector = joinFrom(arguments, 3);
+            if (!source.resolveSelector) {
+                return {false, "Command not available"};
+            }
+            const SelectorResult result =
+                source.resolveSelector(selector, true);
+            if (!result.ok) {
+                return {false, "Invalid entity selector: " + selector};
+            }
+            return call(9, id, "", 0, 0, 0, result.matched,
+                        selector);
+        }
+        return {false,
+                "Usage: /bossbar set <id> <name|color|style|value|max|visible|players> <args>"};
     }
-
     if (sub == "get") {
-        if (arguments.size() != 2) {
-            return {false, "Usage: /bossbar get <id>"};
+        if (arguments.size() != 3) {
+            return {false, "Usage: /bossbar get <id> <value|max|visible|players>"};
         }
-        return {true, "Boss bar " + arguments[1]};
+        static const std::pair<const char*, int> kProps[] = {
+            {"value", 10}, {"max", 11}, {"visible", 12},
+            {"players", 13}};
+        for (const auto& [name, op] : kProps) {
+            if (arguments[2] == name) {
+                return call(op, arguments[1]);
+            }
+        }
+        return {false,
+                "Usage: /bossbar get <id> <value|max|visible|players>"};
     }
-
-    return {false, "Usage: /bossbar add|remove|set|get|list ..."};
+    return {false, kUsage};
 }
 
 std::vector<std::string> BossBarCommand::suggest(
@@ -147,15 +191,60 @@ std::vector<std::string> BossBarCommand::suggest(
 
 CommandResult AdvancementCommand::execute(
     const CommandSource& source, const std::vector<std::string>& arguments) {
-    if (arguments.size() < 2 || !source.advancementCommand) {
-        return {false, "Usage: /advancement grant|revoke|test <id|*>"};
+    // Java AdvancementCommand:
+    //   grant|revoke <targets:players()> everything
+    //   grant|revoke <targets:players()> (only|from|until|through)
+    //     <advancement> [criterion]   (criterion only valid with only)
+    // `test` is kept as a non-Java debugging extension.
+    static const char* kUsage =
+        "Usage: /advancement grant|revoke <targets> "
+        "(only|from|until|through) <advancement> [criterion] | everything\n"
+        "       /advancement test <id>";
+    if (arguments.empty() || !source.advancementCommand) {
+        return {false, kUsage};
     }
     const std::string& action = arguments[0];
-    const std::string id = joinFrom(arguments, 1);
-    if (action != "grant" && action != "revoke" && action != "test") {
-        return {false, "Usage: /advancement grant|revoke|test <id|*>"};
+    if (action == "test") {
+        if (arguments.size() < 2) return {false, kUsage};
+        return source.advancementCommand("test", "",
+                                         joinFrom(arguments, 1), "");
     }
-    return source.advancementCommand(action, id);
+    if (action != "grant" && action != "revoke") {
+        return {false, kUsage};
+    }
+    if (arguments.size() < 3) return {false, kUsage};
+    // Java: targets is EntityArgumentType.players() — full selector
+    // grammar; always required even though singleplayer resolves to
+    // the one player.
+    const std::string& targets = arguments[1];
+    std::vector<SelectorEntity> resolved;
+    std::string targetError;
+    if (!resolvePlayerTargets(source, targets, resolved, targetError)) {
+        return {false, targetError};
+    }
+    const std::string& mode = arguments[2];
+    if (mode == "everything") {
+        if (arguments.size() != 3) return {false, kUsage};
+        return source.advancementCommand(action, targets, "everything",
+                                         "");
+    }
+    if (mode != "only" && mode != "from" && mode != "until" &&
+        mode != "through") {
+        return {false, kUsage};
+    }
+    if (arguments.size() < 4) {
+        return {false, "Expected advancement id"};
+    }
+    const std::string advId = arguments[3];
+    std::string criterion;
+    if (arguments.size() > 4) {
+        // Java: criterion is a greedyString argument only present under
+        // `only` — any extra args under from/until/through are invalid.
+        if (mode != "only") return {false, kUsage};
+        criterion = joinFrom(arguments, 4);
+    }
+    return source.advancementCommand(action, targets,
+                                     mode + " " + advId, criterion);
 }
 
 std::vector<std::string> AdvancementCommand::suggest(
@@ -170,33 +259,43 @@ std::vector<std::string> AdvancementCommand::suggest(
 
 CommandResult LootCommand::execute(const CommandSource& source,
                                    const std::vector<std::string>& arguments) {
+    // Java LootCommand: give <players()> <loot_table> |
+    // spawn <pos> <loot_table>. The replace/fish/kill/mine/insert
+    // subcommands are not implemented (loot contexts/block entity
+    // inventories) — see PROCESS.md.
+    static const char* kUsage =
+        "Usage: /loot spawn <x> <y> <z> <loot_table> | "
+        "give <players> <loot_table>";
     if (arguments.size() < 2 || !source.lootCommand) {
-        return {false, "Usage: /loot spawn <pos> <loot_table> | give <player> <loot_table>"};
+        return {false, kUsage};
     }
     const std::string& mode = arguments[0];
-    if (mode != "spawn" && mode != "give") {
-        return {false, "Usage: /loot spawn <pos> <loot_table> | give <player> <loot_table>"};
-    }
     if (mode == "give") {
-        if (arguments.size() != 3 || !isSelfTarget(source, arguments[1])) {
-            return {false, "No player was found"};
+        if (arguments.size() != 3) return {false, kUsage};
+        // Java: players is EntityArgumentType.players() — full selector
+        // grammar.
+        std::vector<SelectorEntity> resolved;
+        std::string targetError;
+        if (!resolvePlayerTargets(source, arguments[1], resolved,
+                                  targetError)) {
+            return {false, targetError};
         }
-        return source.lootCommand("give", arguments[2], source.x, source.y,
-                                  source.z);
+        return source.lootCommand("give", arguments[1], arguments[2],
+                                  source.x, source.y, source.z);
     }
-    // spawn <x> <y> <z> <loot_table>
-    if (arguments.size() != 5) {
-        return {false, "Usage: /loot spawn <x> <y> <z> <loot_table>"};
+    if (mode == "spawn") {
+        if (arguments.size() != 5) return {false, kUsage};
+        double x, y, z;
+        try {
+            x = parseCoordinateArg(arguments[1], source.x);
+            y = parseCoordinateArg(arguments[2], source.y);
+            z = parseCoordinateArg(arguments[3], source.z);
+        } catch (...) {
+            return {false, "Invalid position"};
+        }
+        return source.lootCommand("spawn", "", arguments[4], x, y, z);
     }
-    double x, y, z;
-    try {
-        x = parseCoordinateArg(arguments[1], source.x);
-        y = parseCoordinateArg(arguments[2], source.y);
-        z = parseCoordinateArg(arguments[3], source.z);
-    } catch (...) {
-        return {false, "Invalid position"};
-    }
-    return source.lootCommand("spawn", arguments[4], x, y, z);
+    return {false, kUsage};
 }
 
 std::vector<std::string> LootCommand::suggest(
@@ -210,21 +309,26 @@ std::vector<std::string> LootCommand::suggest(
 
 CommandResult RecipeCommand::execute(const CommandSource& source,
                                      const std::vector<std::string>& arguments) {
-    if (arguments.size() < 2 || !source.recipeCommand) {
-        return {false, "Usage: /recipe give|take <player> <recipe|*>"};
+    // Java RecipeCommand: give|take <targets:players()> <recipe|*>.
+    if (arguments.size() < 3 || !source.recipeCommand) {
+        return {false,
+                "Usage: /recipe give|take <targets> <recipe|*>"};
     }
     const std::string& action = arguments[0];
     if (action != "give" && action != "take") {
-        return {false, "Usage: /recipe give|take <player> <recipe|*>"};
+        return {false,
+                "Usage: /recipe give|take <targets> <recipe|*>"};
     }
-    if (arguments.size() < 3) {
-        return {false, "Usage: /recipe give|take <player> <recipe|*>"};
-    }
-    if (!isSelfTarget(source, arguments[1])) {
-        return {false, "No player was found"};
+    // Java: targets is EntityArgumentType.players() — full selector
+    // grammar; recipe ids are the remaining arguments.
+    const std::string& targets = arguments[1];
+    std::vector<SelectorEntity> resolved;
+    std::string targetError;
+    if (!resolvePlayerTargets(source, targets, resolved, targetError)) {
+        return {false, targetError};
     }
     std::vector<std::string> ids(arguments.begin() + 2, arguments.end());
-    return source.recipeCommand(action, ids);
+    return source.recipeCommand(action, targets, ids);
 }
 
 std::vector<std::string> RecipeCommand::suggest(

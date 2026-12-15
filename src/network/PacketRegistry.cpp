@@ -41,12 +41,14 @@
 #include "network/packet/s2c/play/ParticleS2CPacket.h"
 #include "network/packet/s2c/play/WorldEventS2CPacket.h"
 #include "network/packet/GameStateChangeS2CPacket.h"
+#include "network/packet/PlayerAbilitiesS2CPacket.h"
 #include "network/packet/PlayerInteractEntityC2SPacket.h"
 #include "network/packet/EntityDamageS2CPacket.h"
 #include "network/packet/DroppedItemSpawnS2CPacket.h"
 #include "network/packet/DimensionChangeS2CPacket.h"
 #include "network/packet/EntityDespawnS2CPacket.h"
 #include "network/packet/BossBarS2CPacket.h"
+#include "network/packet/TitleS2CPacket.h"
 #include "network/packet/OpenChestS2CPacket.h"
 #include "network/packet/SetChestSlotC2SPacket.h"
 #include "network/packet/CloseContainerC2SPacket.h"
@@ -120,6 +122,12 @@ void initializePacketRegistry() {
     registry.registerPacket(NetworkState::PLAY, NetworkSide::CLIENTBOUND, 0x32,
         []() -> std::unique_ptr<Packet> {
             return std::make_unique<packet::s2c::play::PlayerPositionLookS2CPacket>();
+        });
+
+    // Java PlayerAbilitiesS2CPacket (clientbound 0x31).
+    registry.registerPacket(NetworkState::PLAY, NetworkSide::CLIENTBOUND, 0x31,
+        []() -> std::unique_ptr<Packet> {
+            return std::make_unique<packet::s2c::play::PlayerAbilitiesS2CPacket>();
         });
 
     // Additional CLIENTBOUND packets for multiplayer
@@ -306,6 +314,13 @@ void initializePacketRegistry() {
     registry.registerPacket(NetworkState::PLAY, NetworkSide::CLIENTBOUND, 0x94,
         []() -> std::unique_ptr<Packet> {
             return std::make_unique<packet::s2c::play::PlayerKnockbackS2CPacket>();
+        });
+
+    // Private C++ extension: Java ClientboundSetTitleTextPacket — title,
+    // subtitle, actionbar, times, clear and reset overlays.
+    registry.registerPacket(NetworkState::PLAY, NetworkSide::CLIENTBOUND, 0x95,
+        []() -> std::unique_ptr<Packet> {
+            return std::make_unique<packet::s2c::play::TitleS2CPacket>();
         });
 
     // Private C++ extension: Java ExperienceOrbSpawnS2CPacket — spawns a

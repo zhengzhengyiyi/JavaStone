@@ -35,8 +35,9 @@ public:
     int get(const std::string& type, const std::string& value) const;
     void add(const std::string& type, const std::string& value, int delta = 1);
     // Server-authoritative values from StatisticsS2CPacket replace the
-    // locally recorded count (Java's StatHandler.setStat).
-    void set(const std::string& type, const std::string& value, int count);
+    // locally recorded count (Java's StatHandler.setStat). Virtual so
+    // ServerStatHandler can mark the stat dirty for the next sendStats.
+    virtual void set(const std::string& type, const std::string& value, int count);
     int getCustom(const std::string& id) const;   // "minecraft:jump"
     void addCustom(const std::string& id, int delta = 1);
 

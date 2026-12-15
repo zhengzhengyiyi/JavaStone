@@ -269,6 +269,24 @@ void PlayerAdvancements::applyRewards(
     // for the private protocol's current loot pipeline.
 }
 
+bool PlayerAdvancements::revokeCriterion(
+    const AdvancementDef& advancement, const std::string& criterion) {
+    Progress& p = progressFor(advancement);
+    auto it = p.criteria.find(criterion);
+    if (it == p.criteria.end() || !it->second.first) return false;
+    it->second = {false, 0};
+    progressUpdates_.insert(advancement.id);
+    // Recompute done/anyObtained like Java's updateAchievement path.
+    p.done = requirementsMet(advancement, p);
+    p.anyObtained = false;
+    for (const auto& [name, state] : p.criteria) {
+        if (state.first) { p.anyObtained = true; break; }
+    }
+    visibilityUpdates_.insert(advancement.id);
+    dirty_ = true;
+    return true;
+}
+
 void PlayerAdvancements::revoke(const AdvancementDef& advancement) {
     Progress& p = progressFor(advancement);
     bool changed = false;
@@ -667,6 +685,17 @@ void PlayerAdvancements::onTabPacket(
 bool PlayerAdvancements::isDone(const std::string& advancementId) const {
     const auto it = progress_.find(advancementId);
     return it != progress_.end() && it->second.done;
+}
+
+std::optional<bool> PlayerAdvancements::criterionObtained(
+    const std::string& advancementId, const std::string& criterion) const {
+    const AdvancementDef* def = AdvancementManager::find(advancementId);
+    if (!def) return std::nullopt;
+    const Progress* p = findProgress(*def);
+    if (!p) return std::nullopt;
+    const auto it = p->criteria.find(criterion);
+    if (it == p->criteria.end()) return std::nullopt;
+    return it->second.first;
 }
 
 float PlayerAdvancements::progressFraction(

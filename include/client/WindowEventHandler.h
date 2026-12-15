@@ -3,16 +3,19 @@
 namespace client {
 
 /**
- * WindowEventHandler is an interface for handling window events.
+ * Window event sink. Mirrors net.minecraft.client.WindowEventHandler:
+ * onWindowFocusChanged(bool), onResolutionChanged() and the iconify
+ * notification (Java's obfuscated method_30133, fired when the window is
+ * iconified).
  */
 class WindowEventHandler {
 public:
     virtual ~WindowEventHandler() = default;
 
-    virtual void onResize(int width, int height) = 0;
-    virtual void onFocusGain() = 0;
-    virtual void onFocusLoss() = 0;
-    virtual void onClose() = 0;
+    virtual void onWindowFocusChanged(bool focused) = 0;
+    virtual void onResolutionChanged() = 0;
+    // Java method_30133 — invoked when the window becomes iconified.
+    virtual void onWindowIconified() = 0;
 };
 
 } // namespace client

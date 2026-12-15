@@ -1,32 +1,56 @@
 #pragma once
 
+#include <cstdint>
+#include <filesystem>
+#include <optional>
 #include <string>
-#include <vector>
+
+#include "client/WindowSettings.h"
 
 namespace client {
 
 /**
- * RunArgs represents command-line arguments for running the game.
+ * Launch-time context record passed to the client. Mirrors
+ * net.minecraft.client.RunArgs: Network (session), WindowSettings,
+ * Directories, Game flags and AutoConnect.
  */
-class RunArgs {
-public:
-    RunArgs() : serverPort_(25565), singlePlayer_(true) {}
+struct RunArgs {
+    struct Network {
+        // Java Session (username/uuid/access token). We run offline, so this
+        // carries the generated player name + derived UUID instead.
+        std::string username;
+        std::string uuid;
+        // Java PropertyMaps (user properties / profile properties) and the
+        // JDK proxy — unused offline; kept for parity.
+        bool multiplayerEnabled = true;
+    };
 
-    const std::string& getServerAddress() const { return serverAddress_; }
-    int getServerPort() const { return serverPort_; }
-    bool isSinglePlayer() const { return singlePlayer_; }
-    const std::vector<std::string>& getExtraArgs() const { return extraArgs_; }
+    struct Directories {
+        std::filesystem::path runDir;
+        std::filesystem::path resourcePackDir;
+        std::filesystem::path assetDir;
+        // Java assetIndex selects a versioned asset index; null = direct dir.
+        std::optional<std::string> assetIndex;
+    };
 
-    void setServerAddress(const std::string& address) { serverAddress_ = address; }
-    void setServerPort(int port) { serverPort_ = port; }
-    void setSinglePlayer(bool singlePlayer) { singlePlayer_ = singlePlayer; }
-    void addExtraArg(const std::string& arg) { extraArgs_.push_back(arg); }
+    struct Game {
+        bool demo = false;
+        std::string version;
+        std::string versionType;
+        bool multiplayerDisabled = false;
+        bool onlineChatDisabled = false;
+    };
 
-private:
-    std::string serverAddress_;
-    int serverPort_;
-    bool singlePlayer_;
-    std::vector<std::string> extraArgs_;
+    struct AutoConnect {
+        std::optional<std::string> serverAddress;
+        int serverPort = 25565;
+    };
+
+    Network network;
+    WindowSettings windowSettings;
+    Directories directories;
+    Game game;
+    std::optional<AutoConnect> autoConnect;
 };
 
 } // namespace client

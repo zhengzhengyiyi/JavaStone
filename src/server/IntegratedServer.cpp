@@ -694,6 +694,25 @@ void IntegratedServer::configureAutosave(std::shared_ptr<::world::WorldSaveHandl
 void IntegratedServer::configureHandlerCallbacks() {
     networkHandler_->setGameModeId(saveGameMode_ == "creative" ? 1 : saveGameMode_ == "adventure" ? 2 :
                                    saveGameMode_ == "spectator" ? 3 : 0);
+    // Java ServerItemCooldownManager.onCooldownUpdate: every set/expiry
+    // pushes CooldownUpdateS2CPacket(item, durationTicks); 0 clears.
+    cooldownManager_.setSendCallback([this](int itemId, int durationTicks) {
+        if (!networkHandler_) return;
+        auto packet = std::make_shared<
+            ::network::packet::s2c::play::CooldownUpdateS2CPacket>();
+        packet->itemId = itemId;
+        packet->cooldown = durationTicks;
+        std::lock_guard<std::mutex> sendLock(networkSendMutex_);
+        networkHandler_->sendPacket(packet);
+    });
+    // Java ServerPlayNetworkHandler.onPlayerAbilities.
+    networkHandler_->setAbilitiesCallback(
+        [this](bool flying) { onUpdatePlayerAbilities(flying); });
+    // Java PlayerManager.onPlayerConnect -> sendAbilitiesUpdate: the
+    // client needs abilities (flying/allowFlying/speeds) from join.
+    // applyGameModeAbilities derives the flags from the gamemode and
+    // pushes PlayerAbilitiesS2CPacket itself.
+    applyGameModeAbilities(networkHandler_->gameModeId());
     networkHandler_->setPlayerPositionCallback([this](double x, double y, double z,
                                                        float yaw, float pitch, bool onGround) {
         updatePlayerPosition(x, y, z, yaw, pitch, onGround);
@@ -738,6 +757,10 @@ void IntegratedServer::configureHandlerCallbacks() {
                                                   const std::string& recipeId) {
         handleCraftResult(carried, recipeId);
     });
+    networkHandler_->setClickWindowCallback(
+        [this](int syncId, int slot, int button, int actionType) {
+            handleClickWindow(syncId, slot, button, actionType);
+        });
     networkHandler_->setCloseContainerCallback([this]() {
         handleCloseContainer();
     });
@@ -824,7 +847,12 @@ void IntegratedServer::configureHandlerCallbacks() {
     networkHandler_->setGameModeChangedCallback([this](int id) {
         static const char* const kModeNames[] = {
             "survival", "creative", "adventure", "spectator"};
-        if (id >= 0 && id <= 3) saveGameMode_ = kModeNames[id];
+        if (id >= 0 && id <= 3) {
+            saveGameMode_ = kModeNames[id];
+            // Java ServerPlayerEntity.setGameMode -> interactionManager.
+            // setGameMode -> GameMode.setAbilities + sendAbilitiesUpdate.
+            applyGameModeAbilities(id);
+        }
     });
     // Java ServerPlayNetworkHandler.onVehicleMove / onBoatPaddleState /
     // onPlayerInput — riding packets route to the vehicle, not the

@@ -9,6 +9,7 @@
 #include "item/Item.h"
 #include "item/FoodItem.h"
 #include "item/PotionBrewing.h"
+#include "item/PotionUtil.h"
 #include "util/Logger.h"
 #include "server/command/LocateCommand.h"
 #include "server/command/BlockNames.h"
@@ -42,6 +43,7 @@
 #include "network/packet/EntityEmoteS2CPacket.h"
 #include "network/packet/StatusEffectsS2CPacket.h"
 #include "network/packet/EntityStatusS2CPacket.h"
+#include "network/packet/PlayerAbilitiesS2CPacket.h"
 #include "village/PointOfInterest.h"
 #include "network/packet/CraftingCursorS2CPacket.h"
 #include "network/packet/ExplosionS2CPacket.h"
@@ -131,6 +133,17 @@ void IntegratedServer::addExperience(float amount) {
 
 
 
+void IntegratedServer::addExperienceLevels(int levels) {
+    if (!networkHandler_ || levels == 0) return;
+    {
+        std::lock_guard<std::mutex> lock(playerStateMutex_);
+        experienceLevel_ = std::max(0, experienceLevel_ + levels);
+    }
+    sendExperienceUpdate();
+}
+
+
+
 void IntegratedServer::sendExperienceUpdate() {
     if (!networkHandler_) return;
     float progress;
@@ -189,21 +202,24 @@ void IntegratedServer::tickUsingItem() {
         context.yaw = playerYaw_;
         context.pitch = playerPitch_;
         context.vitals = &playerVitals_;
+        context.invulnerable = playerAbilities_.invulnerable;
         context.creative = networkHandler_ && networkHandler_->gameModeId() == 1;
         context.fallFlying = playerFallFlying_;
     }
     context.notifyBlockChanged = [this](int x, int y, int z, std::uint16_t state) {
         sendBlockUpdate(x, y, z, state, playerDimension_);
     };
-    context.applyPotionType = [this](const std::string& potionType) {
+    context.applyPotionType = [this](const inventory::ItemStack& stack) {
         std::string msg;
-        for (const auto& g : item::potionEffectsFor(potionType))
+        for (const auto& g : item::potionEffectsForStack(stack))
             applyPlayerEffect(g.id, g.amplifier, g.durationTicks, msg);
         sendEffectsUpdate();
     };
     bool stackChanged = false;
     context.notifyStackChanged = [&stackChanged]() { stackChanged = true; };
     int consumedCount = 1;
+    int foodHunger = -1;
+    float foodSaturationModifier = 0.0f;
 
     {
         std::lock_guard<std::mutex> invLock(inventoryMutex_);
@@ -215,6 +231,20 @@ void IntegratedServer::tickUsingItem() {
         context.stack = &stack;
         itemObj->finishUsing(context);
         playerInventory_.setSlotByIndex(slotIndex, stack);
+        if (itemObj->isFood()) {
+            if (const auto* fc = itemObj->getFoodComponent()) {
+                foodHunger = fc->hunger;
+                foodSaturationModifier = fc->saturationModifier;
+            }
+        }
+    }
+    // Java LivingEntity.eatFood -> this.hungerManager.add(hunger,
+    // saturationModifier): HungerManager owns food state; the vitals
+    // mirror syncs immediately so sendVitalsUpdate is accurate.
+    if (foodHunger >= 0) {
+        std::lock_guard<std::mutex> lock(playerStateMutex_);
+        hungerManager_.add(foodHunger, foodSaturationModifier);
+        syncFoodVitalsLocked();
     }
     // Java Item.finishUsing -> CONSUME_ITEM.trigger(player, stack).
     {
@@ -263,16 +293,29 @@ void IntegratedServer::stopUsingItem() {
         if (useTicks < 10) return; // Java: i < 10
         int riptide = 0;
         float meleeBonus = 0.0f;
+        int loyaltyLvl = 0;
+        float tridentGroupBonus[4] = {};
+        inventory::ItemStack tridentStack;
         {
             std::lock_guard<std::mutex> lock(inventoryMutex_);
             const inventory::ItemStack held =
                 playerInventory_.getSlotByIndex(usedSlot);
             if (held.isEmpty() || held.item != usedItem) return;
             riptide = enchantment::getLevel(held, enchantment::RIPTIDE);
+            loyaltyLvl = enchantment::effectiveLevel(
+                held, enchantment::LOYALTY);
             // Java TridentEntity.onEntityHit: 8.0 + attack-damage bonus
-            // vs the victim's group — sharpness applies to every group.
+            // vs the victim's group — sharpness applies to every group,
+            // smite/bane/impaling only to theirs (resolved per-hit).
             meleeBonus = enchantment::attackDamageBonus(
                 held, enchantment::MobGroup::kDefault);
+            tridentGroupBonus[1] = enchantment::effectiveLevel(
+                held, enchantment::SMITE) * 2.5f;
+            tridentGroupBonus[2] = enchantment::effectiveLevel(
+                held, enchantment::BANE_OF_ARTHROPODS) * 2.5f;
+            tridentGroupBonus[3] = enchantment::effectiveLevel(
+                held, enchantment::IMPALING) * 2.5f;
+            tridentStack = held;
         }
         double px = 0.0, py = 0.0, pz = 0.0;
         float yaw = 0.0f, pitch = 0.0f;
@@ -341,10 +384,17 @@ void IntegratedServer::stopUsingItem() {
             shot.vz = (dz + gauss(rng)) * speed;
             // TridentEntity.onEntityHit: 8.0 + group attack bonus.
             shot.damage = 8.0f + meleeBonus;
+            for (int i = 0; i < 4; ++i)
+                shot.groupBonus[i] = tridentGroupBonus[i];
             shot.dimension = playerDimension_;
             // Java TridentEntity owner = the throwing player (id 1) —
             // ArrowEntity grants the owner 5 ticks of hit immunity.
             shot.ownerId = 1;
+            // Java: the entity carries the thrown stack and returns it
+            // on despawn (loyalty -> inventory, else world drop).
+            shot.returnItem = tridentStack;
+            shot.hasReturnItem = true;
+            shot.loyaltyLevel = loyaltyLvl;
             {
                 std::lock_guard<std::mutex> alock(animalsMutex_);
                 pendingProjectiles_.push_back(shot);
@@ -386,9 +436,7 @@ void IntegratedServer::stopUsingItem() {
                 networkHandler_->sendPacket(packet);
             }
             // Java method_6018(20): 20-tick item cooldown.
-            setItemCooldown(usedItem,
-                std::chrono::steady_clock::now() +
-                    std::chrono::milliseconds(1000));
+            setItemCooldown(usedItem, 20);
         }
         return;
     }
@@ -422,8 +470,23 @@ void IntegratedServer::stopUsingItem() {
     bool arrowInOffHand = false;
     int ammoItemId = 0;
     std::string ammoPotionType;
+    // Java BowItem.onStoppedUsing enchant reads: INFINITY (arrow
+    // conservation), POWER (damage), PUNCH (knockback), FLAME (ignite).
+    int infinityLvl = 0, powerLvl = 0, punchLvl = 0, flameLvl = 0;
     {
         std::lock_guard<std::mutex> ilock(inventoryMutex_);
+        const inventory::ItemStack bowStack =
+            playerInventory_.getSlotByIndex(usedSlot);
+        if (!bowStack.isEmpty() && bowStack.item == usedItem) {
+            infinityLvl = enchantment::effectiveLevel(
+                bowStack, enchantment::INFINITY_ENCHANT);
+            powerLvl = enchantment::effectiveLevel(
+                bowStack, enchantment::POWER);
+            punchLvl = enchantment::effectiveLevel(
+                bowStack, enchantment::PUNCH);
+            flameLvl = enchantment::effectiveLevel(
+                bowStack, enchantment::FLAME);
+        }
         auto isAmmo = [](int item) {
             const auto* def = inventory::ItemRegistry::byId(item);
             return def && (def->identifier == "minecraft:arrow" ||
@@ -448,7 +511,16 @@ void IntegratedServer::stopUsingItem() {
                 ammoPotionType = s.potionType;
             }
         }
-        if (!creative && (arrowMainSlot >= 0 || arrowInOffHand)) {
+        // Java: bl2 = (creative || infinity>0) && ammo == arrow — the
+        // arrow is not consumed; spectral/tipped arrows still are.
+        bool infiniteArrow = false;
+        if (infinityLvl > 0 && ammoItemId > 0) {
+            const auto* ammoDef = inventory::ItemRegistry::byId(ammoItemId);
+            infiniteArrow = ammoDef &&
+                ammoDef->identifier == "minecraft:arrow";
+        }
+        if (!creative && !infiniteArrow &&
+            (arrowMainSlot >= 0 || arrowInOffHand)) {
             if (arrowMainSlot >= 0) {
                 auto& s = playerInventory_.main[arrowMainSlot];
                 if (s.count > 1) --s.count; else s = inventory::ItemStack();
@@ -500,6 +572,12 @@ void IntegratedServer::stopUsingItem() {
     shot.vx = vx; shot.vy = vy; shot.vz = vz;
     // Java arrow damage 2.0; a fully-drawn shot is critical (~1.5x).
     shot.damage = power >= 1.0f ? 3.0f : 2.0f;
+    // Java BowItem.onStoppedUsing: POWER adds j*0.5+0.5 damage, PUNCH
+    // sets knockback level, FLAME ignites the arrow for 100 ticks
+    // (victims catch fire 5s on hit).
+    if (powerLvl > 0) shot.damage += powerLvl * 0.5f + 0.5f;
+    shot.punch = punchLvl;
+    if (flameLvl > 0) shot.igniteTicks = 100;
     // Java SpectralArrowItem/TippedArrowItem: spectral arrows inflict
     // Glowing for 10s; tipped arrows carry their potion's first effect.
     {
@@ -691,7 +769,7 @@ void IntegratedServer::wearArmor(float amount) {
 float IntegratedServer::damagePlayerLocked(float amount, bool useArmor,
                                            bool useResistance,
                                            PlayerDamageKind kind,
-                                           bool outOfWorld) {
+                                           bool outOfWorld, float exhaustion) {
     // Java LivingEntity.damage early-outs: creative/spectator players are
     // invulnerable, dead entities take no damage.
     if (saveGameMode_ == "creative" || saveGameMode_ == "spectator")
@@ -707,12 +785,12 @@ float IntegratedServer::damagePlayerLocked(float amount, bool useArmor,
         const float excess = amount - lastDamage_;
         lastDamage_ = amount;
         return applyDamageLocked(excess, useArmor, useResistance, kind,
-                                 outOfWorld);
+                                 outOfWorld, exhaustion);
     }
     lastDamage_ = amount;
     hurtResistantTime_ = 20;
     return applyDamageLocked(amount, useArmor, useResistance, kind,
-                             outOfWorld);
+                             outOfWorld, exhaustion);
 }
 
 
@@ -720,7 +798,7 @@ float IntegratedServer::damagePlayerLocked(float amount, bool useArmor,
 float IntegratedServer::applyDamageLocked(float amount, bool useArmor,
                                           bool useResistance,
                                           PlayerDamageKind kind,
-                                          bool outOfWorld) {
+                                          bool outOfWorld, float exhaustion) {
     // Java LivingEntity.applyDamage: armor -> enchantments (RESISTANCE
     // lives in applyEnchantmentsToDamage) -> absorption -> health. Armor
     // reduction only applies when the source doesn't bypass it (falls
@@ -743,6 +821,11 @@ float IntegratedServer::applyDamageLocked(float amount, bool useArmor,
     absorptionAmount_ -= absorbed;
     const float healthDamage = amount - absorbed;
     if (healthDamage <= 0.0f) return 0.0f;
+    // Java PlayerEntity.applyDamage: addExhaustion(source.getExhaustion())
+    // after the absorption soak, before health drops — and only when the
+    // hit actually damages health. PlayerEntity.addExhaustion ignores
+    // invulnerable players.
+    if (!playerAbilities_.invulnerable) hungerManager_.addExhaustion(exhaustion);
     playerVitals_.health = std::max(
         0.0f, playerVitals_.health - healthDamage);
     // Java LivingEntity.method_6095: health <= 0 after damage tries the
@@ -753,6 +836,71 @@ float IntegratedServer::applyDamageLocked(float amount, bool useArmor,
 }
 
 
+
+void IntegratedServer::syncFoodVitalsLocked() {
+    // playerVitals_ is the HealthUpdateS2CPacket/persistence mirror of
+    // HungerManager state — call after any hungerManager_ mutation.
+    playerVitals_.foodLevel = hungerManager_.getFoodLevel();
+    playerVitals_.saturation = hungerManager_.getSaturationLevel();
+}
+
+void IntegratedServer::addPlayerExhaustion(float exhaustion) {
+    // Java PlayerEntity.addExhaustion: invulnerable players accumulate
+    // nothing; HungerManager.addExhaustion caps at 40. Safe to call
+    // without playerStateMutex_ held (attack path runs unlocked).
+    std::lock_guard<std::mutex> lock(playerStateMutex_);
+    if (playerAbilities_.invulnerable) return;
+    hungerManager_.addExhaustion(exhaustion);
+}
+
+void IntegratedServer::applyGameModeAbilities(int gameModeId) {
+    // Java GameMode.setAbilities: creative grants allowFlying+
+    // creativeMode+invulnerable; spectator grants allowFlying+
+    // invulnerable+flying (creativeMode cleared); survival/adventure
+    // clear every flag including flying. allowModifyWorld is false for
+    // adventure and spectator (isBlockBreakingRestricted).
+    {
+        std::lock_guard<std::mutex> lock(playerStateMutex_);
+        const bool creative = gameModeId == 1;
+        const bool spectator = gameModeId == 3;
+        playerAbilities_.allowFlying = creative || spectator;
+        playerAbilities_.creativeMode = creative;
+        playerAbilities_.invulnerable = creative || spectator;
+        playerAbilities_.flying = spectator;
+        playerAbilities_.allowModifyWorld =
+            gameModeId != 2 && gameModeId != 3;
+    }
+    sendAbilitiesUpdate();
+}
+
+void IntegratedServer::sendAbilitiesUpdate() {
+    // Java ServerPlayerEntity.sendAbilitiesUpdate ->
+    // PlayerAbilitiesS2CPacket(abilities). Java also calls
+    // updatePotionVisibility(); we have no potion-visibility system.
+    if (!networkHandler_) return;
+    entity::player::PlayerAbilities abilities;
+    {
+        std::lock_guard<std::mutex> lock(playerStateMutex_);
+        abilities = playerAbilities_;
+    }
+    auto packet = std::make_shared<
+        ::network::packet::s2c::play::PlayerAbilitiesS2CPacket>();
+    packet->invulnerable = abilities.invulnerable;
+    packet->flying = abilities.flying;
+    packet->allowFlying = abilities.allowFlying;
+    packet->creativeMode = abilities.creativeMode;
+    packet->flySpeed = abilities.getFlySpeed();
+    packet->walkSpeed = abilities.getWalkSpeed();
+    std::lock_guard<std::mutex> sendLock(networkSendMutex_);
+    networkHandler_->sendPacket(packet);
+}
+
+void IntegratedServer::onUpdatePlayerAbilities(bool flying) {
+    // Java ServerPlayNetworkHandler.onPlayerAbilities:
+    // abilities.flying = packet.isFlying() && abilities.allowFlying.
+    std::lock_guard<std::mutex> lock(playerStateMutex_);
+    playerAbilities_.flying = flying && playerAbilities_.allowFlying;
+}
 
 bool IntegratedServer::tryUseTotemOfUndying() {
     // Java scans Hand.values() (MAIN_HAND then OFF_HAND) for the first
@@ -1017,10 +1165,13 @@ void IntegratedServer::tickStatusEffects() {
         }
         if (const auto* e =
                 effect::find(playerEffects_, effect::Id::HUNGER)) {
-            // Java: addExhaustion(0.005 * (amp+1)) every tick.
-            exhaustionLevel_ = std::min(
-                40.0f, exhaustionLevel_ +
-                           0.005f * static_cast<float>(e->amplifier + 1));
+            // Java StatusEffect.applyUpdateEffect HUNGER:
+            // addExhaustion(0.005 * (amp+1)) — invulnerable players
+            // (creative/spectator) accumulate nothing.
+            if (!playerAbilities_.invulnerable) {
+                hungerManager_.addExhaustion(
+                    0.005f * static_cast<float>(e->amplifier + 1));
+            }
         }
         absorptionChanged = absorptionAmount_ != prevAbsorption;
     }
@@ -1101,11 +1252,9 @@ bool IntegratedServer::applyPlayerEffect(effect::Id id, int amplifier,
                     static_cast<float>(6 << shift), false, true);
                 break;
             case effect::Id::SATURATION:
-                playerVitals_.foodLevel = std::min(
-                    20, playerVitals_.foodLevel + amplifier + 1);
-                playerVitals_.saturation = std::min(
-                    static_cast<float>(playerVitals_.foodLevel),
-                    playerVitals_.saturation + 1.0f);
+                // Java StatusEffect.applyUpdateEffect SATURATION:
+                // hungerManager.add(amplifier + 1, 1.0f).
+                hungerManager_.add(amplifier + 1, 1.0f);
                 break;
             default:
                 break;
@@ -1255,8 +1404,11 @@ void IntegratedServer::tickPlayerVitals() {
         // negates them entirely.
         if ((inFire || inLava) && !fireResist) {
             if (++hazardTicks_ % 10 == 0) {
+                // Java LAVA keeps exhaustion 0.1; IN_FIRE bypasses armor
+                // and zeroes it (per-DamageSource exhaustion values).
                 damagePlayerLocked(inLava ? 4.0f : 1.0f, true, true,
-                                   PlayerDamageKind::kFire);
+                                   PlayerDamageKind::kFire, false,
+                                   inLava ? 0.1f : 0.0f);
             }
         } else {
             hazardTicks_ = 0;
@@ -1374,94 +1526,76 @@ void IntegratedServer::tickPlayerVitals() {
     // ---- Hunger (Java HungerManager.update + movement exhaustion) ----
     {
         std::lock_guard<std::mutex> lock(playerStateMutex_);
-        // Java PlayerEntity.method_7282: on-ground sprinting adds
-        // 0.1 * distanceBlocks exhaustion per tick; swimming adds
-        // 0.01 * distance; walking/sneaking add nothing. Sprint state
-        // comes from the client's ClientCommandC2SPacket.
-        if (hungerPosInit_) {
+        // Java PlayerEntity.increaseTravelMotionStats: swimming/submerged
+        // adds 0.01 * 3D-distance, touching water adds 0.01 * horizontal,
+        // on-ground sprinting adds 0.1 * horizontal (walking/sneeding/
+        // climbing/fall-flying add nothing). i = round(dist*100) so the
+        // per-block constants reduce to dist * factor. Sprint state comes
+        // from the client's ClientCommandC2SPacket. Java routes every
+        // addExhaustion through PlayerEntity.addExhaustion, which ignores
+        // invulnerable (creative/spectator) players.
+        const bool canExhaust = !playerAbilities_.invulnerable;
+        if (hungerPosInit_ && canExhaust) {
             const double mdx = playerX_ - hungerLastX_;
+            const double mdy = playerY_ - hungerLastY_;
             const double mdz = playerZ_ - hungerLastZ_;
-            const double moveDist = std::sqrt(mdx * mdx + mdz * mdz);
-            if (moveDist > 1e-4) {
-                const bool sprinting = networkHandler_ &&
-                                       networkHandler_->isSprinting();
-                if (submerged) {
-                    exhaustionLevel_ = std::min(
-                        exhaustionLevel_ + 0.01f * static_cast<float>(moveDist), 40.0f);
-                } else if (sprinting && playerOnGround_) {
-                    exhaustionLevel_ = std::min(
-                        exhaustionLevel_ + 0.1f * static_cast<float>(moveDist), 40.0f);
-                }
+            const double horiz = std::sqrt(mdx * mdx + mdz * mdz);
+            if (submerged) {
+                const double dist3 =
+                    std::sqrt(mdx * mdx + mdy * mdy + mdz * mdz);
+                hungerManager_.addExhaustion(0.01f * static_cast<float>(dist3));
+            } else if (feetInWater) {
+                hungerManager_.addExhaustion(0.01f * static_cast<float>(horiz));
+            } else if (horiz > 1e-4 && playerOnGround_ &&
+                       networkHandler_ && networkHandler_->isSprinting()) {
+                hungerManager_.addExhaustion(0.1f * static_cast<float>(horiz));
             }
         }
         hungerLastX_ = playerX_;
+        hungerLastY_ = playerY_;
         hungerLastZ_ = playerZ_;
         hungerPosInit_ = true;
 
-        // Java HungerManager.update: exhaustion > 4 drains saturation
-        // first, then food (never on peaceful).
-        if (exhaustionLevel_ > 4.0f) {
-            exhaustionLevel_ -= 4.0f;
-            if (playerVitals_.saturation > 0.0f) {
-                playerVitals_.saturation =
-                    std::max(playerVitals_.saturation - 1.0f, 0.0f);
-            } else if (difficulty_.load() != 0) {
-                playerVitals_.foodLevel =
-                    std::max(playerVitals_.foodLevel - 1, 0);
-            }
-        }
-
-        // Java: canFoodHeal = alive and below max health; natural
-        // regeneration gamerule assumed on.
-        const bool canFoodHeal = playerVitals_.health > 0.0f &&
-                                 playerVitals_.health < playerVitals_.maxHealth;
-        if (playerVitals_.saturation > 0.0f && canFoodHeal &&
-            playerVitals_.foodLevel >= 20) {
-            if (++foodStarvationTimer_ >= 10) {
-                const float f = std::min(playerVitals_.saturation, 6.0f);
-                playerVitals_.health = std::min(
-                    playerVitals_.maxHealth, playerVitals_.health + f / 6.0f);
-                exhaustionLevel_ = std::min(exhaustionLevel_ + f, 40.0f);
-                foodStarvationTimer_ = 0;
-            }
-        } else if (playerVitals_.foodLevel >= 18 && canFoodHeal) {
-            if (++foodStarvationTimer_ >= 80) {
-                playerVitals_.health =
-                    std::min(playerVitals_.maxHealth, playerVitals_.health + 1.0f);
-                exhaustionLevel_ = std::min(exhaustionLevel_ + 6.0f, 40.0f);
-                foodStarvationTimer_ = 0;
-            }
-        } else if (playerVitals_.foodLevel <= 0) {
-            // Java starvation: STARVE bypasses armor; easy can't drop
-            // below 10 HP, normal below 1 HP, hard has no floor.
-            if (++foodStarvationTimer_ >= 80) {
-                const int diff = difficulty_.load();
-                if (playerVitals_.health > 10.0f || diff == 3 ||
-                    (playerVitals_.health > 1.0f && diff == 2)) {
-                    playerVitals_.health = std::max(
-                        0.0f, playerVitals_.health - 1.0f);
-                }
-                foodStarvationTimer_ = 0;
-            }
-        } else {
-            foodStarvationTimer_ = 0;
-        }
+        // Java HungerManager.update — exhaustion drain, saturation/food
+        // regen and starvation, all gated by naturalRegeneration except
+        // starvation itself.
+        entity::player::HungerManager::UpdateHooks hooks;
+        hooks.difficulty = difficulty_.load();
+        hooks.naturalRegeneration =
+            ::server::command::GameRule::getBool("naturalRegeneration", true);
+        hooks.canFoodHeal = playerVitals_.health > 0.0f &&
+                            playerVitals_.health < playerVitals_.maxHealth;
+        hooks.health = playerVitals_.health;
+        hooks.heal = [this](float amount) {
+            playerVitals_.health = std::min(
+                playerVitals_.maxHealth, playerVitals_.health + amount);
+        };
+        // Java damage(DamageSource.STARVE, 1): bypasses armor, unblockable,
+        // no resistance, zero exhaustion — routes through the normal
+        // damage pipeline (i-frames, totem) like LivingEntity.damage.
+        hooks.starveDamage = [this](float amount) {
+            damagePlayerLocked(amount, false, false,
+                               PlayerDamageKind::kGeneric, false, 0.0f);
+        };
+        hungerManager_.update(hooks);
 
         // Java PlayerEntity.tickMovement peaceful branch: free heal and
-        // food top-up every 20/10 ticks.
-        if (difficulty_.load() == 0) {
+        // food top-up every 20/10 ticks — also gated by
+        // naturalRegeneration.
+        if (difficulty_.load() == 0 && hooks.naturalRegeneration) {
             if (++peacefulTickCounter_ % 20 == 0 &&
                 playerVitals_.health < playerVitals_.maxHealth) {
                 playerVitals_.health = std::min(
                     playerVitals_.maxHealth, playerVitals_.health + 1.0f);
             }
             if (peacefulTickCounter_ % 10 == 0 &&
-                playerVitals_.foodLevel < 20) {
-                ++playerVitals_.foodLevel;
+                hungerManager_.isNotFull()) {
+                hungerManager_.setFoodLevel(hungerManager_.getFoodLevel() + 1);
             }
         } else {
             peacefulTickCounter_ = 0;
         }
+        syncFoodVitalsLocked();
     }
     syncVitalsIfChanged();
 }
@@ -1602,6 +1736,10 @@ void IntegratedServer::dropSelectedItem(bool dropAll) {
         if (slot < 0 || slot >= inventory::PlayerInventory::HOTBAR_SIZE) return;
         inventory::ItemStack stack = playerInventory_.getSlotByIndex(slot);
         if (stack.isEmpty()) return;
+        // Java PlayerEntity.dropSelectedItem: binding curse prevents
+        // dropping the stack entirely.
+        if (enchantment::effectiveLevel(stack, enchantment::BINDING_CURSE) > 0)
+            return;
         itemId = stack.item;
         droppedCount = dropAll ? stack.count : 1;
         stack.count -= droppedCount;

@@ -1,6 +1,7 @@
 #include "inventory/ItemRegistry.h"
 
 #include "item/Item.h"
+#include "item/Potion.h"
 #include "item/ToolData.h"
 #include "render/BlockModelResolver.h"
 #include "util/text/JsonValue.h"
@@ -758,6 +759,7 @@ void ItemRegistry::initialize(const std::filesystem::path& assetRoot) {
     g_iconCache.clear();
     render::BlockModelResolver::initialize(assetRoot);
     item::ToolData::initialize(assetRoot);
+    item::initializePotions();
     registerModelItems(assetRoot);
 }
 

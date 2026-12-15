@@ -6,6 +6,7 @@
 // potions (healing/harming) carry INSTANT_* effects.
 
 #include "item/PotionBrewing.h"
+#include "util/text/TranslationStorage.h"
 #include "inventory/ItemRegistry.h"
 
 #include <unordered_map>
@@ -15,117 +16,6 @@ namespace {
 
 using G = PotionEffectGrant;
 using Id = effect::Id;
-
-// Java potion registry. Key = "minecraft:<potion>" NBT Potion value.
-const std::unordered_map<std::string, std::vector<G>>& potionTable() {
-    static const std::unordered_map<std::string, std::vector<G>> table = {
-        // ---- Invisibility / Night Vision ----
-        {"minecraft:night_vision",       {{Id::NIGHT_VISION, 0, 3600}}},
-        {"minecraft:long_night_vision",  {{Id::NIGHT_VISION, 0, 9600}}},
-        {"minecraft:invisibility",       {{Id::INVISIBILITY, 0, 3600}}},
-        {"minecraft:long_invisibility",  {{Id::INVISIBILITY, 0, 9600}}},
-        // ---- Leaping (Jump Boost) ----
-        {"minecraft:leaping",            {{Id::JUMP_BOOST, 0, 1800}}},
-        {"minecraft:strong_leaping",     {{Id::JUMP_BOOST, 1, 1800}}},
-        {"minecraft:long_leaping",       {{Id::JUMP_BOOST, 0, 4800}}},
-        // ---- Fire Resistance ----
-        {"minecraft:fire_resistance",    {{Id::FIRE_RESISTANCE, 0, 3600}}},
-        {"minecraft:long_fire_resistance",{{Id::FIRE_RESISTANCE, 0, 9600}}},
-        // ---- Swiftness (Speed) ----
-        {"minecraft:swiftness",          {{Id::SPEED, 0, 3600}}},
-        {"minecraft:strong_swiftness",   {{Id::SPEED, 1, 3600}}},
-        {"minecraft:long_swiftness",     {{Id::SPEED, 0, 9600}}},
-        // ---- Slowness ----
-        {"minecraft:slowness",           {{Id::SLOWNESS, 0, 1800}}},
-        {"minecraft:long_slowness",      {{Id::SLOWNESS, 0, 4800}}},
-        {"minecraft:strong_slowness",    {{Id::SLOWNESS, 2, 1800}}},
-        // ---- Turtle Master (Resistance + Slowness) ----
-        {"minecraft:turtle_master", {
-            {Id::RESISTANCE, 2, 600}, {Id::SLOWNESS, 3, 600}}},
-        {"minecraft:long_turtle_master", {
-            {Id::RESISTANCE, 2, 1200}, {Id::SLOWNESS, 3, 1200}}},
-        {"minecraft:strong_turtle_master", {
-            {Id::RESISTANCE, 3, 600}, {Id::SLOWNESS, 4, 600}}},
-        // ---- Water Breathing ----
-        {"minecraft:water_breathing",    {{Id::WATER_BREATHING, 0, 3600}}},
-        {"minecraft:long_water_breathing",{{Id::WATER_BREATHING, 0, 9600}}},
-        // ---- Healing / Harming (instant) ----
-        {"minecraft:healing",            {{Id::INSTANT_HEALTH, 0, 1}}},
-        {"minecraft:strong_healing",     {{Id::INSTANT_HEALTH, 1, 1}}},
-        {"minecraft:harming",            {{Id::INSTANT_DAMAGE, 0, 1}}},
-        {"minecraft:strong_harming",     {{Id::INSTANT_DAMAGE, 1, 1}}},
-        // ---- Poison ----
-        {"minecraft:poison",             {{Id::POISON, 0, 900}}},
-        {"minecraft:strong_poison",      {{Id::POISON, 1, 432}}},
-        {"minecraft:long_poison",        {{Id::POISON, 0, 1800}}},
-        // ---- Regeneration ----
-        {"minecraft:regeneration",       {{Id::REGENERATION, 0, 900}}},
-        {"minecraft:strong_regeneration",{{Id::REGENERATION, 1, 450}}},
-        {"minecraft:long_regeneration",  {{Id::REGENERATION, 0, 1800}}},
-        // ---- Strength ----
-        {"minecraft:strength",           {{Id::STRENGTH, 0, 3600}}},
-        {"minecraft:strong_strength",    {{Id::STRENGTH, 1, 3600}}},
-        {"minecraft:long_strength",      {{Id::STRENGTH, 0, 9600}}},
-        // ---- Weakness ----
-        {"minecraft:weakness",           {{Id::WEAKNESS, 0, 1800}}},
-        {"minecraft:long_weakness",      {{Id::WEAKNESS, 0, 4800}}},
-        // ---- Luck ----
-        {"minecraft:luck",               {{Id::LUCK, 0, 6000}}},
-        // ---- Slow Falling ----
-        {"minecraft:slow_falling",       {{Id::SLOW_FALLING, 0, 1800}}},
-        {"minecraft:long_slow_falling",  {{Id::SLOW_FALLING, 0, 4800}}},
-    };
-    return table;
-}
-
-// Display names for potion types (Java Potion.getName prefix "effect.").
-const std::unordered_map<std::string, const char*>& potionNames() {
-    static const std::unordered_map<std::string, const char*> names = {
-        {"minecraft:night_vision", "Night Vision"},
-        {"minecraft:long_night_vision", "Night Vision"},
-        {"minecraft:invisibility", "Invisibility"},
-        {"minecraft:long_invisibility", "Invisibility"},
-        {"minecraft:leaping", "Leaping"},
-        {"minecraft:strong_leaping", "Leaping"},
-        {"minecraft:long_leaping", "Leaping"},
-        {"minecraft:fire_resistance", "Fire Resistance"},
-        {"minecraft:long_fire_resistance", "Fire Resistance"},
-        {"minecraft:swiftness", "Swiftness"},
-        {"minecraft:strong_swiftness", "Swiftness"},
-        {"minecraft:long_swiftness", "Swiftness"},
-        {"minecraft:slowness", "Slowness"},
-        {"minecraft:long_slowness", "Slowness"},
-        {"minecraft:strong_slowness", "Slowness"},
-        {"minecraft:turtle_master", "Turtle Master"},
-        {"minecraft:long_turtle_master", "Turtle Master"},
-        {"minecraft:strong_turtle_master", "Turtle Master"},
-        {"minecraft:water_breathing", "Water Breathing"},
-        {"minecraft:long_water_breathing", "Water Breathing"},
-        {"minecraft:healing", "Healing"},
-        {"minecraft:strong_healing", "Healing"},
-        {"minecraft:harming", "Harming"},
-        {"minecraft:strong_harming", "Harming"},
-        {"minecraft:poison", "Poison"},
-        {"minecraft:strong_poison", "Poison"},
-        {"minecraft:long_poison", "Poison"},
-        {"minecraft:regeneration", "Regeneration"},
-        {"minecraft:strong_regeneration", "Regeneration"},
-        {"minecraft:long_regeneration", "Regeneration"},
-        {"minecraft:strength", "Strength"},
-        {"minecraft:strong_strength", "Strength"},
-        {"minecraft:long_strength", "Strength"},
-        {"minecraft:weakness", "Weakness"},
-        {"minecraft:long_weakness", "Weakness"},
-        {"minecraft:luck", "Luck"},
-        {"minecraft:slow_falling", "Slow Falling"},
-        {"minecraft:long_slow_falling", "Slow Falling"},
-        {"minecraft:awkward", "Awkward"},
-        {"minecraft:mundane", "Mundane"},
-        {"minecraft:thick", "Thick"},
-        {"minecraft:water", "Water"},
-    };
-    return names;
-}
 
 std::string itemIdentifier(int itemId) {
     const auto* def = inventory::ItemRegistry::byId(itemId);
@@ -198,13 +88,25 @@ const char* strongVariant(const std::string& type) {
 const std::vector<PotionEffectGrant>& potionEffectsFor(
     const std::string& potionType) {
     static const std::vector<PotionEffectGrant> empty;
-    auto it = potionTable().find(potionType);
-    return it == potionTable().end() ? empty : it->second;
+    // Java PotionUtil.getPotion(tag).getEffects(): the Potion registry
+    // (src/item/Potions.cpp) carries the canonical 1.16 values.
+    if (const Potion* p = Potion::byName(potionType)) return p->effects();
+    return empty;
 }
 
 std::string potionTypeDisplayName(const std::string& potionType) {
-    auto it = potionNames().find(potionType);
-    return it == potionNames().end() ? std::string() : it->second;
+    // Java Potion.finishTranslationKey("potion.effect."): base potions
+    // use their registry path, variants reuse baseName.
+    if (const Potion* p = Potion::byName(potionType)) {
+        const std::string& base =
+            p->baseName().empty() ? p->name().substr(10) : p->baseName();
+        // Java Potion.finishTranslationKey("item.minecraft.potion.effect.")
+        // — splash/lingering use their own prefixes; callers pick.
+        const std::string key = "item.minecraft.potion.effect." + base;
+        if (Texts::I18n::hasTranslation(key))
+            return Texts::I18n::translate(key);
+    }
+    return std::string();
 }
 
 std::optional<inventory::ItemStack> brewResult(

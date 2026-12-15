@@ -63,6 +63,17 @@ public:
     // Language
     std::string language = "en_us";
 
+    // Key bindings (GLFW key codes; -1 = unbound). Mirrors the KeyBinding
+    // fields of Java's GameOptions (key.forward, key.back, ...).
+    int keyForward = 87;     // GLFW_KEY_W
+    int keyBack = 83;        // GLFW_KEY_S
+    int keyLeft = 65;        // GLFW_KEY_A
+    int keyRight = 68;       // GLFW_KEY_D
+    int keyJump = 32;        // GLFW_KEY_SPACE
+    int keySneak = 340;      // GLFW_KEY_LEFT_SHIFT
+    int keySprint = 341;     // GLFW_KEY_LEFT_CONTROL
+    int keyInventory = 69;   // GLFW_KEY_E
+
     // Offline-mode player name (generated once, then persisted here so the
     // derived UUID/playerdata stay stable across launches).
     std::string playerName;

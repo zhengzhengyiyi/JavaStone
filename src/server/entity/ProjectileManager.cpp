@@ -216,7 +216,8 @@ bool IntegratedServer::throwPotion(const inventory::ItemStack& stack) {
     }
     auto potion = std::make_shared<entity::ItemEntity>(
         entityId, def->id, 1, px, py + 1.52, pz);
-    potion->signalThrownPotion(vx, vy, vz, stack.potionType, lingering);
+    potion->signalThrownPotion(vx, vy, vz, stack.potionType, lingering,
+                               stack.customPotionEffects);
     {
         std::lock_guard<std::mutex> lock(droppedItemsMutex_);
         droppedItems_.push_back({potion, playerDimension_});
@@ -294,10 +295,10 @@ bool IntegratedServer::throwItemEntity(const std::string& kind) {
     return true;
 }
 
-void IntegratedServer::applyPotionSplash(::world::Dimension dimension,
-                                         double x, double y, double z,
-                                         const std::string& potionType,
-                                         bool lingering) {
+void IntegratedServer::applyPotionSplash(
+    ::world::Dimension dimension, double x, double y, double z,
+    const std::string& potionType, bool lingering,
+    const std::vector<inventory::ItemStack::CustomPotionEffect>& customEffects) {
     // Java ThrownPotionEntity.applySplashPotionDamage: entities within
     // getSplashRadius() (4.0 splash; lingering spawns a radius-3 cloud —
     // approximated as a one-shot 3.0 blast here) get the potion's
@@ -305,7 +306,12 @@ void IntegratedServer::applyPotionSplash(::world::Dimension dimension,
     // at full strength (noted deviation).
     const double radius = lingering ? 3.0 : 4.0;
     const double radiusSq = radius * radius;
-    const auto& grants = item::potionEffectsFor(potionType);
+    // Registry effects + CustomPotionEffects (Java PotionUtil.getPotionEffects).
+    std::vector<item::PotionEffectGrant> grantsVec =
+        item::potionEffectsFor(potionType);
+    for (const auto& c : customEffects)
+        grantsVec.push_back({c.id, c.amplifier, c.durationTicks});
+    const auto& grants = grantsVec;
     if (grants.empty()) return;
 
     // Player first (only when the splash is in their dimension).
@@ -506,7 +512,10 @@ void IntegratedServer::explodeFireworkRocket(
         if (playerDamage > 0.0f) {
             {
                 std::lock_guard<std::mutex> lock(playerStateMutex_);
-                appliedDamage = damagePlayerLocked(playerDamage);
+                // Java fireworks ProjectileDamageSource: exhaustion 0.1.
+                appliedDamage = damagePlayerLocked(
+                    playerDamage, true, true, PlayerDamageKind::kGeneric,
+                    false, 0.1f);
             }
             syncVitalsIfChanged();
             // Java: the rocket is the damage entity — landed hits apply

@@ -85,6 +85,9 @@ public:
     void swingHand();
     float getHandSwingProgress() const;
     bool isCreativeFlying() const { return creativeFlying_; }
+    // Java ClientPlayerEntity.abilities.flying from PlayerAbilitiesS2CPacket:
+    // the server is authoritative for the flying state.
+    void setCreativeFlying(bool flying) { creativeFlying_ = flying; }
     bool isCreative() const { return creative_; }
     // Java LivingEntity flag 7 / isFallFlying: elytra glide state. Set
     // locally when the jump-off-a-cliff condition fires (the server

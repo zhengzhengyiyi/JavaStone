@@ -626,7 +626,9 @@ const server::DragonFightHooks& IntegratedServer::dragonHooks() {
         float healthDamage = 0.0f;
         {
             std::lock_guard<std::mutex> lock(playerStateMutex_);
-            healthDamage = damagePlayerLocked(amount);
+            healthDamage = damagePlayerLocked(amount, true, true,
+                                              PlayerDamageKind::kGeneric,
+                                              false, 0.1f);
         }
         syncVitalsIfChanged();
         // Java LivingEntity.damage: landed hits knock the player back

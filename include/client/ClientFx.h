@@ -5,6 +5,8 @@
 
 #include <chrono>
 #include <cstdint>
+#include <filesystem>
+#include <memory>
 #include <optional>
 #include <random>
 #include <unordered_set>
@@ -64,6 +66,13 @@ public:
     };
 
     void spawnExplosionParticles(double x, double y, double z, float radius);
+
+    // Asset root (the directory containing "minecraft/") used to resolve
+    // particle sprite lists from minecraft/particles/<type>.json — the
+    // same data vanilla's ParticleManager.loadTextureList consumes.
+    void setAssetRoot(std::filesystem::path assetRoot) {
+        assetRoot_ = std::move(assetRoot);
+    }
 
     // ---- Java ParticleS2CPacket / WorldEventS2CPacket -----------------
     // Type-specific parameter payload decoded from the packet (matches
@@ -132,10 +141,11 @@ private:
         float size0 = 0.2f, size1 = 0.2f;
         float r = 1.0f, g = 1.0f, b = 1.0f;
         std::int32_t typeId = 0;
-        std::string texBase;   // e.g. "minecraft/textures/particle/generic"
-        int frameCount = 1;    // >1 appends "_<frame>.png"
-        bool singleFile = true; // texBase already ends in .png
-        int blockStateId = -1;
+        // Ordered sprite list (Java SpriteProvider); frame index follows
+        // SpriteBillboardParticle.setSpriteForAge: age*(N-1)/maxAge.
+        // Empty = invisible particle (still simulated, never rendered).
+        std::shared_ptr<const std::vector<std::string>> texFrames;
+        std::int32_t blockStateId = -1;
         int itemId = -1;
         float gravity = 0.0f;  // blocks/sec^2 downward accel
         float damp = 0.0f;     // exponential velocity damping /sec
@@ -149,6 +159,7 @@ private:
     std::chrono::steady_clock::time_point lastFxTime_{};
     std::mt19937 rng_{std::random_device{}()};
     std::optional<DragonDeath> dragonDeath_;
+    std::filesystem::path assetRoot_;
 };
 
 } // namespace Client

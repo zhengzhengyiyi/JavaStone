@@ -136,8 +136,10 @@ void IntegratedServer::respawnPlayer() {
         std::lock_guard<std::mutex> lock(playerStateMutex_);
         playerVitals_.maxHealth = 20.0f; // base before HEALTH_BOOST is cleared
         playerVitals_.health = playerVitals_.maxHealth;
-        playerVitals_.foodLevel = 20;
-        playerVitals_.saturation = 5.0f;
+        // Java respawn: a fresh ServerPlayerEntity gets default
+        // HungerManager state (foodLevel 20, saturation 5).
+        hungerManager_ = entity::player::HungerManager{};
+        syncFoodVitalsLocked();
         playerVitals_.air = 300;
         playerX_ = respawnX;
         playerY_ = respawnY;
@@ -266,6 +268,9 @@ void IntegratedServer::loadSavedInventory(const ::world::SavedPlayerPosition& sa
         stack.bookAuthor = item.bookAuthor;
         stack.bookGeneration = item.bookGeneration;
         stack.potionType = item.potionType;
+        stack.customPotionColor = item.customPotionColor;
+        stack.customPotionEffects =
+            inventory::decodeCustomPotionEffects(item.customPotionEffects);
         stack.fireworkFlight = item.fireworkFlight;
         stack.fireworkExplosions =
             inventory::decodeFireworkExplosions(item.fireworkExplosions);
@@ -281,9 +286,19 @@ void IntegratedServer::loadSavedInventory(const ::world::SavedPlayerPosition& sa
         // Java player NBT vitals + ActiveEffects restoration.
         playerVitals_.health = std::max(0.0f, saved.health);
         playerVitals_.air = std::clamp(saved.air, 0, 300);
-        playerVitals_.foodLevel = std::clamp(saved.foodLevel, 0, 20);
-        playerVitals_.saturation = std::max(0.0f, saved.saturation);
-        exhaustionLevel_ = std::max(0.0f, saved.foodExhaustionLevel);
+        // Java HungerManager.fromTag + PlayerAbilities.deserialize.
+        hungerManager_.setFoodLevel(std::clamp(saved.foodLevel, 0, 20));
+        hungerManager_.setSaturationLevel(std::max(0.0f, saved.saturation));
+        hungerManager_.setExhaustion(std::max(0.0f, saved.foodExhaustionLevel));
+        hungerManager_.setFoodTickTimer(saved.foodTickTimer);
+        playerAbilities_.invulnerable = saved.abilitiesInvulnerable;
+        playerAbilities_.flying = saved.abilitiesFlying;
+        playerAbilities_.allowFlying = saved.abilitiesAllowFlying;
+        playerAbilities_.creativeMode = saved.abilitiesCreativeMode;
+        playerAbilities_.allowModifyWorld = saved.abilitiesAllowModifyWorld;
+        playerAbilities_.setFlySpeed(saved.abilitiesFlySpeed);
+        playerAbilities_.setWalkSpeed(saved.abilitiesWalkSpeed);
+        syncFoodVitalsLocked();
         playerFireTicks_ = std::max(0, saved.fireTicks);
         absorptionAmount_ = std::max(0.0f, saved.absorptionAmount);
         // Java ServerPlayerEntity.seenCredits (player NBT).

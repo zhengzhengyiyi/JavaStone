@@ -111,6 +111,11 @@ public:
     void onTabPacket(bool openedTab, const std::string& tabId,
                      ::server::network::ServerPlayNetworkHandler& handler);
 
+    // Java revokeCriterion: clears a single criterion's progress;
+    // returns false when the criterion wasn't obtained. Rewards are
+    // NOT rolled back (Java doesn't either).
+    bool revokeCriterion(const AdvancementDef& advancement,
+                         const std::string& criterion);
     // Java revokeCriterion batch: clears every criterion of the
     // advancement (and its done flag) so /advancement revoke works.
     // Rewards are NOT rolled back (Java doesn't either).
@@ -118,6 +123,12 @@ public:
 
     // Test/inspection helpers.
     bool isDone(const std::string& advancementId) const;
+    // Entity-selector advancements= support: nullopt when the advancement
+    // or criterion is unknown (Java criterionProgress == null); otherwise
+    // the criterion's obtained flag.
+    std::optional<bool> criterionObtained(
+        const std::string& advancementId,
+        const std::string& criterion) const;
     float progressFraction(const std::string& advancementId) const;
     bool isVisible(const std::string& advancementId) const;
 

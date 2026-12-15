@@ -110,6 +110,22 @@ void GameOptions::load() {
             overrideWidth = parseInt(value);
         } else if (key == "overrideHeight") {
             overrideHeight = parseInt(value);
+        } else if (key == "key.forward") {
+            keyForward = parseInt(value);
+        } else if (key == "key.back") {
+            keyBack = parseInt(value);
+        } else if (key == "key.left") {
+            keyLeft = parseInt(value);
+        } else if (key == "key.right") {
+            keyRight = parseInt(value);
+        } else if (key == "key.jump") {
+            keyJump = parseInt(value);
+        } else if (key == "key.sneak") {
+            keySneak = parseInt(value);
+        } else if (key == "key.sprint") {
+            keySprint = parseInt(value);
+        } else if (key == "key.inventory") {
+            keyInventory = parseInt(value);
         }
     }
 }
@@ -178,7 +194,17 @@ void GameOptions::save() {
     if (overrideHeight > 0) {
         file << "overrideHeight:" << overrideHeight << "\n";
     }
-    
+
+    // Java options.txt key.* entries (stored as GLFW key codes).
+    file << "key.forward:" << keyForward << "\n";
+    file << "key.back:" << keyBack << "\n";
+    file << "key.left:" << keyLeft << "\n";
+    file << "key.right:" << keyRight << "\n";
+    file << "key.jump:" << keyJump << "\n";
+    file << "key.sneak:" << keySneak << "\n";
+    file << "key.sprint:" << keySprint << "\n";
+    file << "key.inventory:" << keyInventory << "\n";
+
     file.close();
 }
 

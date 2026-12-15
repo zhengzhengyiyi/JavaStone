@@ -17,6 +17,7 @@ public:
 
     std::shared_ptr<StructureBlockInfo> process(CollisionView* world,
                                                const Math::BlockPos& pos,
+                                               const Math::BlockPos& pos2,
                                                const StructureBlockInfo& structureBlockInfo,
                                                const StructureBlockInfo& structureBlockInfo2,
                                                StructurePlacementData& placementData) override;

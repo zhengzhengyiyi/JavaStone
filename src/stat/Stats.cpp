@@ -1,5 +1,6 @@
 #include "stat/Stats.h"
 
+#include "stat/StatType.h"
 #include "util/text/JsonValue.h"
 
 #include <cstdio>
@@ -118,6 +119,19 @@ std::string trimZeros(std::string value) {
 
 const std::vector<CustomStat>& customStats() { return kCustomStats; }
 
+namespace {
+
+// Java Stats.register(): every CUSTOM field is getOrCreateStat'd on the
+// CUSTOM StatType at class-init, fixing its formatter up front.
+const bool kCustomStatsRegistered = [] {
+    for (const CustomStat& stat : kCustomStats) {
+        customType().getOrCreateStat(stat.id, stat.format);
+    }
+    return true;
+}();
+
+} // namespace
+
 std::string formatValue(Format format, int value) {
     switch (format) {
     case Format::DivideByTen:
@@ -150,13 +164,20 @@ std::string formatValue(Format format, int value) {
 }
 
 int StatHandler::get(const std::string& type, const std::string& value) const {
-    const auto it = stats_.find(key(type, value));
+    std::string normalized = value;
+    if (type == "custom" && normalized.find(':') == std::string::npos) {
+        normalized = "minecraft:" + normalized;
+    }
+    const auto it = stats_.find(key(type, normalized));
     return it == stats_.end() ? 0 : it->second;
 }
 
 void StatHandler::add(const std::string& type, const std::string& value, int delta) {
     if (delta == 0) return;
-    stats_[key(type, value)] += delta;
+    // Java StatHandler.increaseStat clamps at Integer.MAX_VALUE and funnels
+    // through setStat — route through set() so ServerStatHandler sees adds.
+    const long long next = static_cast<long long>(get(type, value)) + delta;
+    set(type, value, static_cast<int>(next > 0x7fffffffLL ? 0x7fffffffLL : next));
 }
 
 void StatHandler::set(const std::string& type, const std::string& value, int count) {

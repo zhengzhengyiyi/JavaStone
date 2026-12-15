@@ -29,24 +29,29 @@ void ControlsOptionsScreen::initWidgets() {
     const int rowStep = 68;
     const int top = std::max(0, (height_ - (rowStep * 4 + OPTION_HEIGHT)) / 2);
 
-    // Key binding options using KeyBindWidget
-    auto addKeyBind = [this](int x, int y, const std::string& label, int defaultKey) {
-        auto keyBind = std::make_shared<KeyBindWidget>(x, y, OPTION_WIDTH, OPTION_HEIGHT, label, defaultKey,
-            [this, label](int newKey) {
-                // Store the key binding in options (TODO: persist to file)
-                ::util::Logger::debug("Options", "Key " + label + " bound to " + std::to_string(newKey));
-            });
+    // Key binding options using KeyBindWidget; writes straight into the
+    // GameOptions key.* fields and persists them to options.txt.
+    auto addKeyBind = [this](int x, int y, const std::string& label, int defaultKey,
+                             int GameOptions::* member) {
+        KeyBindWidget::BindAction onBind = [this, member](int newKey) {
+            options_.*member = newKey;
+            options_.save();
+        };
+        // Show the currently bound key, not the factory default.
+        const int bound = options_.*member;
+        auto keyBind = std::make_shared<KeyBindWidget>(x, y, OPTION_WIDTH, OPTION_HEIGHT, label,
+            bound >= 0 ? bound : defaultKey, std::move(onBind));
         addWidget(keyBind);
     };
 
-    addKeyBind(left, top, translated("key.forward"), GLFW_KEY_W);
-    addKeyBind(right, top, translated("key.left"), GLFW_KEY_A);
-    addKeyBind(left, top + rowStep, translated("key.back"), GLFW_KEY_S);
-    addKeyBind(right, top + rowStep, translated("key.right"), GLFW_KEY_D);
-    addKeyBind(left, top + rowStep * 2, translated("key.jump"), GLFW_KEY_SPACE);
-    addKeyBind(right, top + rowStep * 2, translated("key.sneak"), GLFW_KEY_LEFT_SHIFT);
-    addKeyBind(left, top + rowStep * 3, translated("key.sprint"), GLFW_KEY_LEFT_CONTROL);
-    addKeyBind(right, top + rowStep * 3, translated("key.inventory"), GLFW_KEY_E);
+    addKeyBind(left, top, translated("key.forward"), GLFW_KEY_W, &GameOptions::keyForward);
+    addKeyBind(right, top, translated("key.left"), GLFW_KEY_A, &GameOptions::keyLeft);
+    addKeyBind(left, top + rowStep, translated("key.back"), GLFW_KEY_S, &GameOptions::keyBack);
+    addKeyBind(right, top + rowStep, translated("key.right"), GLFW_KEY_D, &GameOptions::keyRight);
+    addKeyBind(left, top + rowStep * 2, translated("key.jump"), GLFW_KEY_SPACE, &GameOptions::keyJump);
+    addKeyBind(right, top + rowStep * 2, translated("key.sneak"), GLFW_KEY_LEFT_SHIFT, &GameOptions::keySneak);
+    addKeyBind(left, top + rowStep * 3, translated("key.sprint"), GLFW_KEY_LEFT_CONTROL, &GameOptions::keySprint);
+    addKeyBind(right, top + rowStep * 3, translated("key.inventory"), GLFW_KEY_E, &GameOptions::keyInventory);
 
     auto doneButton = std::make_shared<ButtonWidget>(center - OPTION_WIDTH / 2,
         top + rowStep * 4, OPTION_WIDTH, OPTION_HEIGHT, translated("gui.done"),

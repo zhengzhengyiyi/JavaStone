@@ -555,9 +555,18 @@ void IntegratedServer::saveBasicData() {
         player.air = playerVitals_.air;
         player.fireTicks = playerFireTicks_;
         player.absorptionAmount = absorptionAmount_;
-        player.foodLevel = playerVitals_.foodLevel;
-        player.saturation = playerVitals_.saturation;
-        player.foodExhaustionLevel = exhaustionLevel_;
+        // Java HungerManager + PlayerAbilities NBT persistence.
+        player.foodLevel = hungerManager_.getFoodLevel();
+        player.saturation = hungerManager_.getSaturationLevel();
+        player.foodExhaustionLevel = hungerManager_.getExhaustion();
+        player.foodTickTimer = hungerManager_.getFoodTickTimer();
+        player.abilitiesInvulnerable = playerAbilities_.invulnerable;
+        player.abilitiesFlying = playerAbilities_.flying;
+        player.abilitiesAllowFlying = playerAbilities_.allowFlying;
+        player.abilitiesCreativeMode = playerAbilities_.creativeMode;
+        player.abilitiesAllowModifyWorld = playerAbilities_.allowModifyWorld;
+        player.abilitiesFlySpeed = playerAbilities_.getFlySpeed();
+        player.abilitiesWalkSpeed = playerAbilities_.getWalkSpeed();
         player.seenCredits = seenCredits_;
         player.activeEffects.reserve(playerEffects_.size());
         for (const auto& e : playerEffects_) {
@@ -585,6 +594,9 @@ void IntegratedServer::saveBasicData() {
             item.bookAuthor = stack.bookAuthor;
             item.bookGeneration = stack.bookGeneration;
             item.potionType = stack.potionType;
+            item.customPotionColor = stack.customPotionColor;
+            item.customPotionEffects =
+                inventory::encodeCustomPotionEffects(stack.customPotionEffects);
             item.fireworkFlight = stack.fireworkFlight;
             item.fireworkExplosions =
                 inventory::encodeFireworkExplosions(stack.fireworkExplosions);

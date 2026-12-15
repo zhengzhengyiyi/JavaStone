@@ -420,10 +420,17 @@ public:
                 std::uint8_t value = 0;
                 if (!readByte(value)) return false;
                 position.foodLevel = value;
-            } else if (type == 5 && name == "Saturation") {
+            } else if (type == 5 && (name == "foodSaturationLevel" ||
+                                     name == "Saturation")) {
+                // Java HungerManager writes foodSaturationLevel; "Saturation"
+                // is the legacy pre-flattened name kept for old saves.
                 if (!readFloat(position.saturation)) return false;
             } else if (type == 5 && name == "foodExhaustionLevel") {
                 if (!readFloat(position.foodExhaustionLevel)) return false;
+            } else if (type == 3 && name == "foodTickTimer") {
+                if (!readInt(position.foodTickTimer)) return false;
+            } else if (type == 10 && name == "abilities") {
+                if (!readAbilities(position)) return false;
             } else if (type == 1 && name == "seenCredits") {
                 std::uint8_t value = 0;
                 if (!readByte(value)) return false;
@@ -972,6 +979,10 @@ private:
                     if (!readInt(item.bookGeneration)) return false;
                 } else if (childType == 8 && field == "potionType") {
                     if (!readString(item.potionType)) return false;
+                } else if (childType == 3 && field == "customPotionColor") {
+                    if (!readInt(item.customPotionColor)) return false;
+                } else if (childType == 8 && field == "customPotionEffects") {
+                    if (!readString(item.customPotionEffects)) return false;
                 } else if (childType == 3 && field == "fireworkFlight") {
                     if (!readInt(item.fireworkFlight)) return false;
                 } else if (childType == 8 && field == "fireworkExplosions") {
@@ -1042,6 +1053,10 @@ private:
                     if (!readInt(item.bookGeneration)) return false;
                 } else if (childType == 8 && field == "potionType") {
                     if (!readString(item.potionType)) return false;
+                } else if (childType == 3 && field == "customPotionColor") {
+                    if (!readInt(item.customPotionColor)) return false;
+                } else if (childType == 8 && field == "customPotionEffects") {
+                    if (!readString(item.customPotionEffects)) return false;
                 } else if (childType == 3 && field == "fireworkFlight") {
                     if (!readInt(item.fireworkFlight)) return false;
                 } else if (childType == 8 && field == "fireworkExplosions") {
@@ -1058,6 +1073,45 @@ private:
 
     // Java player NBT "ActiveEffects": list of compounds {Id,Amplifier,
     // Duration,ShowParticles,ShowIcon}.
+    // Java PlayerAbilities.deserialize: the "abilities" compound carries
+    // invulnerable/flying/mayfly/instabuild/mayBuild bytes and
+    // flySpeed/walkSpeed floats (speeds load together, only when
+    // flySpeed is present).
+    bool readAbilities(::world::SavedPlayerPosition& position) {
+        std::uint8_t childType = 0;
+        bool hasFlySpeed = false;
+        float walkSpeed = 0.1f;
+        while (readByte(childType) && childType != 0) {
+            std::string field;
+            if (!readString(field)) return false;
+            if (childType == 1) {
+                std::uint8_t value = 0;
+                if (!readByte(value)) return false;
+                if (field == "invulnerable")
+                    position.abilitiesInvulnerable = value != 0;
+                else if (field == "flying")
+                    position.abilitiesFlying = value != 0;
+                else if (field == "mayfly")
+                    position.abilitiesAllowFlying = value != 0;
+                else if (field == "instabuild")
+                    position.abilitiesCreativeMode = value != 0;
+                else if (field == "mayBuild")
+                    position.abilitiesAllowModifyWorld = value != 0;
+            } else if (childType == 5 && field == "flySpeed") {
+                if (!readFloat(position.abilitiesFlySpeed)) return false;
+                hasFlySpeed = true;
+            } else if (childType == 5 && field == "walkSpeed") {
+                if (!readFloat(walkSpeed)) return false;
+            } else if (!skipPayload(childType)) {
+                return false;
+            }
+        }
+        if (childType != 0) return false;
+        // Java: walkSpeed only applies together with flySpeed.
+        if (hasFlySpeed) position.abilitiesWalkSpeed = walkSpeed;
+        return true;
+    }
+
     bool readActiveEffects(std::vector<SavedStatusEffect>& effects) {
         std::uint8_t elementType = 0;
         std::int32_t length = 0;
@@ -1874,14 +1928,34 @@ void writePlayerNbt(NbtWriter& writer, const std::string& playerUuid,
     writer.floatValue(position.absorptionAmount);
     writer.tag(5, "Health");
     writer.floatValue(position.health);
-    // Java food NBT: foodLevel byte, Saturation + foodExhaustionLevel floats.
+    // Java food NBT (HungerManager.writeNbt): foodLevel byte,
+    // foodSaturationLevel/foodExhaustionLevel floats, foodTickTimer int.
     writer.tag(1, "foodLevel");
     writer.byte(static_cast<std::uint8_t>(
         std::clamp(position.foodLevel, 0, 20)));
-    writer.tag(5, "Saturation");
+    writer.tag(5, "foodSaturationLevel");
     writer.floatValue(position.saturation);
     writer.tag(5, "foodExhaustionLevel");
     writer.floatValue(position.foodExhaustionLevel);
+    writer.tag(3, "foodTickTimer");
+    writer.intValue(position.foodTickTimer);
+    // Java PlayerAbilities.serialize: "abilities" compound.
+    writer.tag(10, "abilities");
+    writer.tag(1, "invulnerable");
+    writer.byte(position.abilitiesInvulnerable ? 1 : 0);
+    writer.tag(1, "flying");
+    writer.byte(position.abilitiesFlying ? 1 : 0);
+    writer.tag(1, "mayfly");
+    writer.byte(position.abilitiesAllowFlying ? 1 : 0);
+    writer.tag(1, "instabuild");
+    writer.byte(position.abilitiesCreativeMode ? 1 : 0);
+    writer.tag(1, "mayBuild");
+    writer.byte(position.abilitiesAllowModifyWorld ? 1 : 0);
+    writer.tag(5, "flySpeed");
+    writer.floatValue(position.abilitiesFlySpeed);
+    writer.tag(5, "walkSpeed");
+    writer.floatValue(position.abilitiesWalkSpeed);
+    writer.endCompound();
     // Java ServerPlayerEntity.seenCredits NBT tag.
     writer.tag(1, "seenCredits");
     writer.byte(position.seenCredits ? 1 : 0);
@@ -1962,6 +2036,14 @@ void writePlayerNbt(NbtWriter& writer, const std::string& playerUuid,
         if (!item.potionType.empty()) {
             writer.tag(8, "potionType");
             writer.string(item.potionType);
+        }
+        if (item.customPotionColor >= 0) {
+            writer.tag(3, "customPotionColor");
+            writer.intValue(item.customPotionColor);
+        }
+        if (!item.customPotionEffects.empty()) {
+            writer.tag(8, "customPotionEffects");
+            writer.string(item.customPotionEffects);
         }
         if (item.fireworkFlight != 0) {
             writer.tag(3, "fireworkFlight");
@@ -2515,6 +2597,12 @@ std::vector<std::uint8_t> writeChestsNbt(const std::vector<SavedChest>& chests) 
             if (!item.potionType.empty()) {
                 nbt.tag(8, "potionType"); nbt.string(item.potionType);
             }
+            if (item.customPotionColor >= 0) {
+                nbt.tag(3, "customPotionColor"); nbt.intValue(item.customPotionColor);
+            }
+            if (!item.customPotionEffects.empty()) {
+                nbt.tag(8, "customPotionEffects"); nbt.string(item.customPotionEffects);
+            }
             if (item.fireworkFlight != 0) {
                 nbt.tag(3, "fireworkFlight"); nbt.intValue(item.fireworkFlight);
             }
@@ -2576,6 +2664,12 @@ std::vector<std::uint8_t> writeFurnacesNbt(const std::vector<SavedFurnace>& furn
             if (!item.potionType.empty()) {
                 nbt.tag(8, "potionType"); nbt.string(item.potionType);
             }
+            if (item.customPotionColor >= 0) {
+                nbt.tag(3, "customPotionColor"); nbt.intValue(item.customPotionColor);
+            }
+            if (!item.customPotionEffects.empty()) {
+                nbt.tag(8, "customPotionEffects"); nbt.string(item.customPotionEffects);
+            }
             if (item.fireworkFlight != 0) {
                 nbt.tag(3, "fireworkFlight"); nbt.intValue(item.fireworkFlight);
             }
@@ -2632,6 +2726,12 @@ std::vector<std::uint8_t> writeBrewingNbt(const std::vector<SavedBrewingStand>& 
             }
             if (!item.potionType.empty()) {
                 nbt.tag(8, "potionType"); nbt.string(item.potionType);
+            }
+            if (item.customPotionColor >= 0) {
+                nbt.tag(3, "customPotionColor"); nbt.intValue(item.customPotionColor);
+            }
+            if (!item.customPotionEffects.empty()) {
+                nbt.tag(8, "customPotionEffects"); nbt.string(item.customPotionEffects);
             }
             if (item.fireworkFlight != 0) {
                 nbt.tag(3, "fireworkFlight"); nbt.intValue(item.fireworkFlight);

@@ -1,6 +1,6 @@
 #include "server/IntegratedServer.h"
 #include "server/IntegratedServerInternal.h"
-#include "server/IntegratedServerInternal.h"
+#include "server/ServerItemCooldownManager.h"
 #include "entity/EntityType.h"
 #include "util/text/TextPackage.h"
 #include "entity/EndCrystalEntity.h"
@@ -77,33 +77,23 @@ using namespace ::network::packet::s2c::play;
 
 namespace server {
 
-
-void IntegratedServer::setItemCooldown(
-    int itemId, std::chrono::steady_clock::time_point end) {
+void IntegratedServer::setItemCooldown(int itemId, int durationTicks) {
     {
         std::lock_guard<std::mutex> lock(cooldownMutex_);
-        itemCooldowns_[itemId] = end;
+        cooldownManager_.set(itemId, durationTicks);
     }
-    if (!networkHandler_) return;
-    // Java ServerItemCooldownManager.onCooldownUpdate: packet carries the
-    // duration in ticks (client derives progress from wall-clock time).
-    const auto remainingMs = std::chrono::duration_cast<std::chrono::milliseconds>(
-        end - std::chrono::steady_clock::now()).count();
-    auto packet = std::make_shared<
-        ::network::packet::s2c::play::CooldownUpdateS2CPacket>();
-    packet->itemId = itemId;
-    packet->cooldown = static_cast<int>((remainingMs + 25) / 50);
-    std::lock_guard<std::mutex> sendLock(networkSendMutex_);
-    networkHandler_->sendPacket(packet);
+    // onCooldownUpdate already pushed CooldownUpdateS2CPacket(item, ticks)
+    // through sendCallback_ inside set() — nothing else to do.
 }
 
-
+void IntegratedServer::tickItemCooldowns() {
+    std::lock_guard<std::mutex> lock(cooldownMutex_);
+    cooldownManager_.update();
+}
 
 bool IntegratedServer::isItemOnCooldown(int itemId) const {
     std::lock_guard<std::mutex> lock(cooldownMutex_);
-    const auto it = itemCooldowns_.find(itemId);
-    return it != itemCooldowns_.end() &&
-           std::chrono::steady_clock::now() < it->second;
+    return cooldownManager_.isCoolingDown(itemId);
 }
 
 } // namespace server

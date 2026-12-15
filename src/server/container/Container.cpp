@@ -113,9 +113,11 @@ void IntegratedServer::handleCloseContainer() {
         std::lock_guard<std::mutex> lock(craftingMutex_);
         if (!craftingOpen_) return;
         craftingOpen_ = false;
-        leftover = craftingGrid_;
-        craftingGrid_.fill(inventory::ItemStack{});
-        craftingResult_ = inventory::ItemStack{};
+        for (int i = 0; i < 9; ++i) {
+            leftover[static_cast<std::size_t>(i)] =
+                craftingInput_.removeStack(i);
+        }
+        craftingResult_.setStack(0, inventory::ItemStack{});
     }
 
     std::vector<inventory::ItemStack> overflow;
@@ -160,8 +162,11 @@ void IntegratedServer::handleCloseContainer() {
 
 void IntegratedServer::handleDropItemStack(const inventory::ItemStack& stack) {
     // Java Container.close / SlotActionType.THROW: the stack becomes an
-    // item entity at the player's feet.
+    // item entity at the player's feet. Binding curse blocks the drop
+    // (Java PlayerEntity.dropItem checks hasBindingCurse).
     if (stack.isEmpty()) return;
+    if (enchantment::effectiveLevel(stack, enchantment::BINDING_CURSE) > 0)
+        return;
     if (networkHandler_ && networkHandler_->gameModeId() == 3) return;
     double px = playerX_, py = playerY_, pz = playerZ_;
     {

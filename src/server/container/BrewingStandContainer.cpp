@@ -165,6 +165,10 @@ void IntegratedServer::savePersistedBrewing() {
                     savedItem.bookAuthor = s.bookAuthor;
                     savedItem.bookGeneration = s.bookGeneration;
                     savedItem.potionType = s.potionType;
+                    savedItem.customPotionColor = s.customPotionColor;
+                    savedItem.customPotionEffects =
+                        inventory::encodeCustomPotionEffects(
+                            s.customPotionEffects);
                     savedItem.fireworkFlight = s.fireworkFlight;
                     savedItem.fireworkExplosions =
                         inventory::encodeFireworkExplosions(s.fireworkExplosions);
@@ -211,6 +215,9 @@ void IntegratedServer::loadPersistedBrewing() {
                 stack.bookAuthor = item.bookAuthor;
                 stack.bookGeneration = item.bookGeneration;
                 stack.potionType = item.potionType;
+                stack.customPotionColor = item.customPotionColor;
+                stack.customPotionEffects =
+                    inventory::decodeCustomPotionEffects(item.customPotionEffects);
                 stack.fireworkFlight = item.fireworkFlight;
                 stack.fireworkExplosions =
                     inventory::decodeFireworkExplosions(item.fireworkExplosions);

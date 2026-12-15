@@ -32,8 +32,10 @@ void ArrowEntity::tickWithCollision(
     if (stuckTicks_ >= 0) {
         // Lodged in a block: shake timer, then despawn (Java keeps the
         // arrow ~60 ticks; ours a bit longer so players can see it).
-        if (++stuckTicks_ >= STUCK_TICKS || ageTicks_ >= MAX_AGE_TICKS)
+        if (++stuckTicks_ >= STUCK_TICKS || ageTicks_ >= MAX_AGE_TICKS) {
+            returnCarriedItem(context);
             damage(1000.0f);
+        }
         return;
     }
 
@@ -67,6 +69,19 @@ void ArrowEntity::tickWithCollision(
                     context.applyPlayerEffect(effectId_, effectAmplifier_,
                                               effectDurationTicks_);
                 }
+                // Java: flame arrow still burning ignites the victim;
+                // punch adds velocity along the arrow's horizontal
+                // travel (vel * punch*0.6, +0.1 up).
+                if (igniteTicks_ > 0 && context.ignitePlayer)
+                    context.ignitePlayer(igniteTicks_);
+                if (punch_ > 0 && context.impulsePlayer) {
+                    const double hl = std::hypot(velX_, velZ_);
+                    if (hl > 1e-6) {
+                        const double s = punch_ * 0.6 / hl;
+                        context.impulsePlayer(velX_ * s, 0.1, velZ_ * s);
+                    }
+                }
+                returnCarriedItem(context);
                 damage(1000.0f);
                 return;
             }
@@ -81,7 +96,26 @@ void ArrowEntity::tickWithCollision(
         std::int32_t target = context.animalInBox(next, getId());
         if (target == ownerId_) target = -1;
         if (target >= 0) {
-            context.damageAnimal(target, damage_, nx, ny, nz);
+            // Java TridentEntity/AbstractArrowEntity: EnchantmentHelper
+            // .getAttackDamage is recomputed per victim — the group
+            // bonus (smite/bane/impaling) applies only to its group;
+            // punch/ignite apply the same way as on players.
+            float hitDamage = damage_;
+            if (context.animalGroup) {
+                const int group = context.animalGroup(target);
+                if (group >= 0 && group < 4)
+                    hitDamage += groupBonus_[group];
+            }
+            context.damageAnimal(target, hitDamage, nx, ny, nz);
+            if (igniteTicks_ > 0 && context.igniteAnimal)
+                context.igniteAnimal(target, igniteTicks_);
+            if (punch_ > 0 && context.impulseAnimal) {
+                const double hl = std::hypot(velX_, velZ_);
+                if (hl > 1e-6) {
+                    const double s = punch_ * 0.6 / hl;
+                    context.impulseAnimal(target, velX_ * s, 0.1, velZ_ * s);
+                }
+            }
             // Java sticks the arrow in the struck entity.
             stuckTicks_ = 0;
             setPosition(nx, ny, nz);

@@ -1,4 +1,5 @@
 #include "client/gui/InGameScreen.h"
+#include "client/input/KeyboardInput.h"
 #include "client/remote/RemoteControl.h"
 #include "client/remote/RemoteControlServer.h"
 #include "client/MapTextureCache.h"
@@ -70,6 +71,8 @@
 #include "network/packet/ScoreboardPackets.h"
 #include "network/packet/AdvancementTabC2SPacket.h"
 #include "network/packet/ClientCommandC2SPacket.h"
+#include "network/packet/TitleS2CPacket.h"
+#include "network/packet/PlayerAbilitiesS2CPacket.h"
 #include "util/Logger.h"
 
 #include <GLFW/glfw3.h>
@@ -160,6 +163,16 @@ InGameScreen::InGameScreen(Render::Window& window,
     , openScreen_(std::move(openScreen))
     , hardcore_(hardcore)
 {
+    fx_.setAssetRoot(assetsRoot_);
+
+    // Java ClientPlayerEntity.input: KeyboardInput polls the GameOptions key
+    // bindings; F3-combo swallowed keys stay inert (Java's swallowed press
+    // clears the KeyBinding state until physical release).
+    input_ = std::make_unique<client::input::KeyboardInput>(
+        gameOptions_, [this](int key) {
+            return window_.isKeyDown(key) && f3SwallowedKeys_.count(key) == 0;
+        });
+
     // Initialize player inventory. Remote Java servers are authoritative:
     // start empty and let Inventory/ContainerSlotUpdate packets fill it —
     // restoring savedPlayer here leaked singleplayer items into multiplayer.
@@ -428,6 +441,16 @@ InGameScreen::InGameScreen(Render::Window& window,
         [](int itemId, int cooldown) {
             client::ItemCooldowns::set(itemId, cooldown);
         });
+    // Java PlayerAbilitiesS2CPacket -> ClientPlayerEntity abilities: the
+    // server pushes flags on join and every gamemode change. Queued like
+    // the other network updates and applied on the client tick.
+    integratedClient_->getNetworkHandler()->setAbilitiesCallback(
+        [chunkLoadQueue](const ::network::packet::s2c::play::PlayerAbilitiesS2CPacket& p) {
+            std::lock_guard<std::mutex> lock(chunkLoadQueue->mutex);
+            chunkLoadQueue->abilities = ChunkLoadQueue::AbilitiesUpdate{
+                p.invulnerable, p.flying, p.allowFlying, p.creativeMode,
+                p.flySpeed, p.walkSpeed};
+        });
     integratedClient_->getNetworkHandler()->setEntityPositionCallback([chunkLoadQueue](const auto& packet) {
         std::lock_guard<std::mutex> lock(chunkLoadQueue->mutex);
         chunkLoadQueue->entityPositionUpdates.push_back({packet.id, packet.x, packet.y, packet.z,
@@ -452,6 +475,12 @@ InGameScreen::InGameScreen(Render::Window& window,
         std::lock_guard<std::mutex> lock(chunkLoadQueue->mutex);
         for (const auto& entry : packet.entries)
             chunkLoadQueue->statUpdates.push_back(entry);
+    });
+    integratedClient_->getNetworkHandler()->setTitleCallback([chunkLoadQueue](const auto& packet) {
+        std::lock_guard<std::mutex> lock(chunkLoadQueue->mutex);
+        chunkLoadQueue->titleUpdates.push_back(
+            {packet.action, packet.title, packet.fadeInTicks,
+             packet.stayTicks, packet.fadeOutTicks});
     });
     integratedClient_->getNetworkHandler()->setExplosionCallback([chunkLoadQueue](const auto& packet) {
         std::lock_guard<std::mutex> lock(chunkLoadQueue->mutex);
@@ -845,6 +874,7 @@ void InGameScreen::tick() {
     const bool uiOpen = !window_.isCursorLocked();
     applyPlayerPositionUpdate();
     applyGameModeUpdate();
+    applyAbilitiesUpdate();
     applyGameWonUpdates();
     applyVitalsUpdate();
     applyExperienceUpdate();
@@ -940,6 +970,11 @@ void InGameScreen::tick() {
     const auto moveKeyDown = [this](int key) {
         return window_.isKeyDown(key) && f3SwallowedKeys_.count(key) == 0;
     };
+    // Java ClientPlayerEntity.tickMovement: input.tick(isHoldingSneakKey())
+    // rescales movement by 0.3 while the sneak key is held.
+    const bool sneakKeyDown = gameOptions_.keySneak >= 0 &&
+        moveKeyDown(gameOptions_.keySneak);
+    input_->tick(sneakKeyDown);
     // Remote-control channel (--remote-control): drains queued commands,
     // steers walkto goals, and returns held inputs that OR into the
     // keyboard state below — a human can keep playing at the same time.
@@ -952,13 +987,17 @@ void InGameScreen::tick() {
                                [this] { window_.requestClose(); });
         remoteInputs = remoteControl->inputState();
     }
-    player_.setInput(!deadOrUi && (moveKeyDown(GLFW_KEY_W) || remoteInputs.forward),
-                     !deadOrUi && (moveKeyDown(GLFW_KEY_S) || remoteInputs.backward),
-                     !deadOrUi && (moveKeyDown(GLFW_KEY_A) || remoteInputs.left),
-                     !deadOrUi && (moveKeyDown(GLFW_KEY_D) || remoteInputs.right),
-                     !deadOrUi && (moveKeyDown(GLFW_KEY_SPACE) || remoteInputs.jump),
-                     !deadOrUi && (moveKeyDown(GLFW_KEY_LEFT_SHIFT) || remoteInputs.sneak),
-                     !deadOrUi && (moveKeyDown(GLFW_KEY_LEFT_CONTROL) || remoteInputs.sprint));
+    // Java KeyBinding-driven input: pressing* come from KeyboardInput, which
+    // polls the rebindable GameOptions keys; remote-control inputs OR in.
+    const bool sprintKeyDown = gameOptions_.keySprint >= 0 &&
+        moveKeyDown(gameOptions_.keySprint);
+    player_.setInput(!deadOrUi && (input_->pressingForward || remoteInputs.forward),
+                     !deadOrUi && (input_->pressingBack || remoteInputs.backward),
+                     !deadOrUi && (input_->pressingLeft || remoteInputs.left),
+                     !deadOrUi && (input_->pressingRight || remoteInputs.right),
+                     !deadOrUi && (input_->jumping || remoteInputs.jump),
+                     !deadOrUi && (input_->sneaking || remoteInputs.sneak),
+                     !deadOrUi && (sprintKeyDown || remoteInputs.sprint));
     if (player_.isSprinting() != lastSprintCommand_) {
         auto packet = std::make_shared<network::packet::c2s::play::ClientCommandC2SPacket>();
         packet->mode = player_.isSprinting()
@@ -1031,7 +1070,7 @@ void InGameScreen::tick() {
     }
     {
         // Jump counts on the rising edge of jump input while grounded.
-        const bool jumpNow = !deadOrUi && moveKeyDown(GLFW_KEY_SPACE) &&
+        const bool jumpNow = !deadOrUi && input_->jumping &&
             player_.isOnGround();
         if (jumpNow && !statPrevJump_) stat::recordCustom("minecraft:jump");
         statPrevJump_ = jumpNow;
@@ -1421,6 +1460,7 @@ void InGameScreen::tick() {
     applyWeatherUpdates();
     applyPlayerKnockbackUpdates();
     applyBossBarUpdates();
+    applyTitleUpdates();
     applyScoreboardUpdates();
     applyAdvancementUpdates();
     markPhase("apply-chest-crafting");
@@ -1530,6 +1570,21 @@ void InGameScreen::applyGameModeUpdate() {
     //                      " (id=" + std::to_string(*gameModeId) + ")");
     gameMode_ = gameModes[*gameModeId];
     player_.setGameMode(*gameModeId);
+}
+
+void InGameScreen::applyAbilitiesUpdate() {
+    // Java ClientPlayerEntity reads abilities.flying from
+    // PlayerAbilitiesS2CPacket — the server is authoritative for the
+    // flying state (spectator spawns flying; creative toggles sync).
+    ChunkLoadQueue::AbilitiesUpdate update;
+    {
+        std::lock_guard<std::mutex> lock(chunkLoadQueue_->mutex);
+        if (!chunkLoadQueue_->abilities) return;
+        update = *chunkLoadQueue_->abilities;
+        chunkLoadQueue_->abilities.reset();
+    }
+    player_.setCreativeFlying(update.flying && update.allowFlying &&
+                              update.creativeMode);
 }
 
 void InGameScreen::applyGameWonUpdates() {
@@ -3495,6 +3550,19 @@ void InGameScreen::applyBossBarUpdates() {
     }
 }
 
+void InGameScreen::applyTitleUpdates() {
+    if (!inGameHud_) return;
+    std::deque<ChunkLoadQueue::TitleUpdate> updates;
+    {
+        std::lock_guard<std::mutex> lock(chunkLoadQueue_->mutex);
+        updates.swap(chunkLoadQueue_->titleUpdates);
+    }
+    for (const auto& update : updates) {
+        inGameHud_->applyTitle(update.action, update.title, update.fadeIn,
+                               update.stay, update.fadeOut);
+    }
+}
+
 namespace {
 
 // JSON text component -> §-formatted string for HUD text rendering.
@@ -4522,7 +4590,7 @@ bool InGameScreen::keyPressed(int key) {
         openPauseMenu();
         return true;
     }
-    if (key == GLFW_KEY_E) {
+    if (key == gameOptions_.keyInventory && gameOptions_.keyInventory >= 0) {
         openInventoryScreen();
         return true;
     }
@@ -4977,8 +5045,53 @@ void InGameScreen::openInventoryScreen() {
     // Like Java's InventoryScreen.tick(): creative players get the creative
     // inventory, everyone else gets the survival inventory.
     if (gameMode_ == "creative") {
-        openScreen_(std::make_shared<Client::Gui::Screens::InGame::CreativeInventoryScreen>(
-            playerInventory_, onSlotChanged, onClose, onSlotClick, onDropStack));
+        if (remoteJava) {
+            // Java CreativeInventoryScreen never sends ClickWindow: clicks
+            // run against the client-side CreativeScreenHandler and every
+            // changed player-inventory slot is mirrored to the server via
+            // CreativeInventoryActionC2SPacket (our SetInventorySlotC2SPacket
+            // -> Java 0x27 -> ServerPlayNetworkHandler.onCreativeInventoryAction
+            // -> playerScreenHandler.setStackInSlot). Cursor-stack changes are
+            // client-local, exactly like Java's playerInventory.cursorStack;
+            // drops (outside click / Q / screen close) go out as slot -1.
+            auto creativeSlotChanged =
+                Client::Gui::Screens::InGame::AbstractInventoryScreen::
+                    SlotChangedCallback(
+                    [this](int slot, const inventory::ItemStack& stack) {
+                        if (slot < 0 ||
+                            slot >= inventory::PlayerInventory::SLOT_COUNT ||
+                            !integratedClient_) {
+                            return;
+                        }
+                        auto packet = std::make_shared<
+                            network::packet::c2s::play::SetInventorySlotC2SPacket>();
+                        packet->slot = slot;
+                        packet->stack = stack;
+                        integratedClient_->getNetworkHandler()->sendPacket(packet);
+                    });
+            auto creativeDropStack =
+                Client::Gui::Screens::InGame::AbstractInventoryScreen::
+                    DropStackCallback(
+                    [this](const inventory::ItemStack& stack) {
+                        if (stack.isEmpty() || !integratedClient_) return;
+                        auto packet = std::make_shared<
+                            network::packet::c2s::play::SetInventorySlotC2SPacket>();
+                        packet->slot = -1; // Java CreativeInventoryAction drop
+                        packet->stack = stack;
+                        integratedClient_->getNetworkHandler()->sendPacket(packet);
+                    });
+            openScreen_(std::make_shared<
+                Client::Gui::Screens::InGame::CreativeInventoryScreen>(
+                playerInventory_, creativeSlotChanged, onClose,
+                Client::Gui::Screens::InGame::AbstractInventoryScreen::
+                    SlotClickCallback(),
+                creativeDropStack));
+        } else {
+            openScreen_(std::make_shared<
+                Client::Gui::Screens::InGame::CreativeInventoryScreen>(
+                playerInventory_, onSlotChanged, onClose, onSlotClick,
+                onDropStack));
+        }
     } else {
         // The 2x2 crafting grid is shown on both protocols: Java syncs it
         // through container-0 slot updates, the private protocol through

@@ -21,6 +21,8 @@ public:
     void read(PacketByteBuf& buf) override;
     void write(PacketByteBuf& buf) const override;
     int getId() const override { return 0x0E; }
+    // Java GameMessageS2CPacket.isWritingErrorSkippable -> true.
+    bool isWritingErrorSkippable() const override { return true; }
 };
 
 } // namespace network::packet::s2c::play

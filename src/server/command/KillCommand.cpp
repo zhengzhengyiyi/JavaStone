@@ -20,26 +20,16 @@ CommandResult KillCommand::execute(const CommandSource& source,
     }
 
     const std::string& target = arguments[0];
-    const bool isSelf = target == "@s" || target == "me" ||
-        (!source.playerName.empty() && target == source.playerName);
-    // Singleplayer has exactly one player, so every player selector
-    // (@a/@p/@r) resolves to the executor.
-    const bool isPlayerSelector = isSelf || target == "@a" || target == "@p" ||
-        target == "@r";
-    if (isPlayerSelector) {
-        if (!source.killPlayer) {
-            return {false, "Command not available"};
-        }
-        source.killPlayer();
-        return {true, "Player was killed"};
-    }
-
+    // Java KillCommand -> EntityArgumentType.entities(): every target
+    // (including @s/@a/@p/@r and the executor's name) goes through the
+    // full selector grammar; the hook resolves player matches to
+    // killPlayer itself.
     if (!source.killEntities) {
         return {false, "Command not available"};
     }
     const int killed = source.killEntities(target);
     if (killed < 0) {
-        return {false, "Unknown or unsupported target: " + target};
+        return {false, "Invalid entity selector: " + target};
     }
     if (killed == 0) {
         return {false, "No entity was found"};

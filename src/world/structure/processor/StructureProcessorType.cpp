@@ -16,6 +16,12 @@ std::shared_ptr<StructureProcessorType> RULE =
     std::make_shared<StructureProcessorType>("rule", [] { return nullptr; });
 std::shared_ptr<StructureProcessorType> NOP =
     std::make_shared<StructureProcessorType>("nop", [] { return nullptr; });
+std::shared_ptr<StructureProcessorType> BLOCK_AGE =
+    std::make_shared<StructureProcessorType>("block_age", [] { return nullptr; });
+std::shared_ptr<StructureProcessorType> BLACKSTONE_REPLACE =
+    std::make_shared<StructureProcessorType>("blackstone_replace", [] { return nullptr; });
+std::shared_ptr<StructureProcessorType> LAVA_SUBMERGED_BLOCK =
+    std::make_shared<StructureProcessorType>("lava_submerged_block", [] { return nullptr; });
 
 void initialize() {}
 

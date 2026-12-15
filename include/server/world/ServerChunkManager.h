@@ -83,6 +83,16 @@ private:
     // build-then-replace-queue sequence can interleave and drop chunks
     // that were never marked sent — permanent holes in the client world.
     std::mutex requestMutex_;
+
+    // Chunk pipeline timing: generateChunk vs send-callback cost,
+    // rolled up and logged every ~15s to isolate server-side slowness.
+    std::mutex timingMutex_;
+    std::int64_t timingGenUs_ = 0;
+    std::int64_t timingSendUs_ = 0;
+    std::int64_t timingChunks_ = 0;
+    std::int64_t timingGenMaxUs_ = 0;
+    std::int64_t timingSendMaxUs_ = 0;
+    std::int64_t timingWindowStartMs_ = 0;
 };
 
 } // namespace server::world

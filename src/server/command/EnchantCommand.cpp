@@ -1,4 +1,5 @@
 #include "server/command/EnchantCommand.h"
+#include "server/command/CommandArgs.h"
 
 #include "enchantment/Enchantment.h"
 #include "inventory/ItemRegistry.h"
@@ -15,12 +16,14 @@ CommandResult EnchantCommand::execute(const CommandSource& source,
         return {false, "Usage: /enchant <targets> <enchantment> [level]"};
     }
 
-    // Targets: entity selector. Singleplayer only has the executing player.
+    // Targets: Java EntityArgumentType.entities() — full selector
+    // grammar; only living entities with a main-hand stack can be
+    // enchanted (players in our model).
     const std::string& target = arguments[0];
-    const bool isSelf = target == "@s" || target == "@p" || target == "@a" || target == "@r" ||
-                        (!source.playerName.empty() && target == source.playerName);
-    if (!isSelf) {
-        return {false, "No player was found"};
+    std::vector<SelectorEntity> targets;
+    std::string targetError;
+    if (!resolveEntityTargets(source, target, targets, targetError)) {
+        return {false, targetError};
     }
 
     // Enchantment argument: registry name, with or without the
@@ -55,6 +58,21 @@ CommandResult EnchantCommand::execute(const CommandSource& source,
                             " supported by that enchantment"};
     }
 
+    // Java EnchantCommand iterates living targets; only the player has
+    // an enchantable main-hand stack in our model. A lone non-player
+    // target fails like Java's FAILED_ENTITY_EXCEPTION.
+    const SelectorEntity* playerTarget = nullptr;
+    for (const auto& e : targets) {
+        if (e.isPlayer) { playerTarget = &e; break; }
+    }
+    if (!playerTarget) {
+        if (targets.size() == 1) {
+            const std::string who = targets.front().name.empty()
+                ? "entity" : targets.front().name;
+            return {false, who + " is not a valid enchantment target"};
+        }
+        return {false, "Enchanting failed"};
+    }
     if (!source.inventory) {
         return {false, "Cannot enchant items for targets"};
     }
@@ -62,7 +80,7 @@ CommandResult EnchantCommand::execute(const CommandSource& source,
     // Java EnchantCommand: the MAIN HAND stack is the target.
     inventory::ItemStack stack = source.inventory->getMainHandStack();
     const std::string playerName =
-        source.playerName.empty() ? target : source.playerName;
+        source.playerName.empty() ? target : playerTarget->name;
     if (stack.isEmpty()) {
         return {false, playerName + " is not holding any item"};
     }

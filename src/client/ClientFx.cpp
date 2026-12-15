@@ -4,11 +4,15 @@
 #include "inventory/ItemRegistry.h"
 #include "render/BlockModelResolver.h"
 #include "render/GameRenderer.h"
+#include "util/text/JsonValue.h"
 
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <fstream>
 #include <random>
+#include <sstream>
+#include <unordered_map>
 
 namespace Client {
 
@@ -365,16 +369,14 @@ void ClientFx::updateExplosionParticles(Render::GameRenderer* renderer) {
             view.g = p.g;
             view.b = p.b;
             view.a = 1.0f - t;
-            const int frame = p.frameCount > 1
-                ? std::min(p.frameCount - 1,
-                           static_cast<int>(t * p.frameCount))
-                : 0;
-            view.texture = p.frameCount > 1
-                ? p.texBase + "_" + std::to_string(frame) + ".png"
-                : (p.texBase.size() >= 4 &&
-                   p.texBase.compare(p.texBase.size() - 4, 4, ".png") == 0
-                       ? p.texBase
-                       : p.texBase + ".png");
+            // Java SpriteBillboardParticle.setSpriteForAge:
+            // sprites.get(age * (size-1) / maxAge).
+            if (p.texFrames && !p.texFrames->empty() && p.life > 0.0f) {
+                const int n = static_cast<int>(p.texFrames->size());
+                const int frame = std::clamp(
+                    static_cast<int>(p.age * (n - 1) / p.life), 0, n - 1);
+                view.texture = (*p.texFrames)[static_cast<std::size_t>(frame)];
+            }
             views.push_back(std::move(view));
             return false;
         }), particles_.end());
@@ -441,13 +443,20 @@ void ClientFx::tickDragonDeath() {
 namespace {
 
 // Vanilla ParticleTypes registry (net.minecraft.particle.ParticleTypes,
-// 1.14.4 registration order). Texture bases omit the extension; frames>1
-// selects "<base>_<frame>.png", frames==1 selects "<base>.png".
-// accel = blocks/sec^2 downward acceleration (negative = buoyant/rising),
-// damp = per-tick velocity retention factor (Java's 0.98 baseline).
+// 1.16.1 registration order — 72 entries). `name` selects the sprite list
+// from assets/minecraft/particles/<name>.json (Java ParticleManager
+// .loadTextureList); types with an empty texture list get their sprite
+// dynamically (block/item particles) or render nothing (barrier,
+// explosion_emitter, elder_guardian's beam is approximated).
+// alwaysShow = Java DefaultParticleType(alwaysShow) — bypasses the
+// client-side distance/particles-option culling.
+// size = billboard quad edge in blocks (approximation of Java's scale),
+// life = seconds (Java maxAge ticks / 20 with its random divisor folded
+// into the min/max range), accel = blocks/sec^2 downward acceleration
+// (negative = buoyant/rising), damp = per-tick velocity retention factor.
 struct ParticleTypeInfo {
-    const char* base;
-    int frames;
+    const char* name;
+    bool alwaysShow;
     float size0, size1;
     float lifeMin, lifeMax; // seconds
     float accel;
@@ -455,67 +464,79 @@ struct ParticleTypeInfo {
     float r, g, b;
 };
 
-#define P "minecraft/textures/particle/"
-
 const ParticleTypeInfo kParticleTypes[] = {
-    /* 0 ambient_entity_effect */ {P "generic", 8, .50f, .50f, 1.0f, 2.0f, 0.f, .90f, 1,1,1},
-    /* 1 angry_villager        */ {P "angry", 1, .25f, .25f, .5f, 1.0f, 0.f, .90f, 1,1,1},
-    /* 2 barrier (invisible)   */ {"", 1, 0.f, 0.f, 0.f, 0.f, 0.f, 1.f, 0,0,0},
-    /* 3 block                 */ {P "generic", 1, .20f, .20f, .30f, .80f, 8.f, .90f, .85f,.85f,.85f},
-    /* 4 bubble                */ {P "bubble", 1, .10f, .10f, 1.0f, 2.0f, -6.f, .95f, 1,1,1},
-    /* 5 cloud                 */ {P "generic", 8, .60f, .90f, 3.0f, 5.0f, -.5f, .80f, .95f,.95f,.95f},
-    /* 6 crit                  */ {P "critical_hit", 1, .50f, .50f, .20f, .40f, 0.f, .70f, 1,1,1},
-    /* 7 damage_indicator      */ {P "damage", 1, .50f, .50f, .30f, .50f, 0.f, .80f, 1,1,1},
-    /* 8 dragon_breath         */ {P "generic", 8, .50f, .50f, 1.0f, 2.0f, -1.f, .85f, .60f,.30f,.90f},
-    /* 9 dripping_lava         */ {P "drip_hang", 1, .15f, .15f, .50f, 1.0f, 4.f, .90f, 1,.45f,.10f},
-    /* 10 falling_lava         */ {P "drip_fall", 1, .15f, .15f, .30f, .60f, 10.f, .90f, 1,.45f,.10f},
-    /* 11 landing_lava         */ {P "drip_land", 1, .15f, .15f, .30f, .60f, 8.f, .90f, 1,.45f,.10f},
-    /* 12 dripping_water       */ {P "drip_hang", 1, .15f, .15f, .50f, 1.0f, 3.f, .90f, .60f,.80f,1},
-    /* 13 falling_water        */ {P "drip_fall", 1, .15f, .15f, .30f, .60f, 12.f, .90f, .60f,.80f,1},
-    /* 14 dust                 */ {P "generic", 1, .10f, .10f, .50f, 1.2f, 2.f, .85f, 1,1,1},
-    /* 15 effect               */ {P "effect", 8, .50f, .50f, .50f, 1.0f, 0.f, .90f, 1,1,1},
-    /* 16 elder_guardian       */ {P "generic", 8, .50f, .50f, 1.0f, 2.0f, 0.f, .92f, .70f,.85f,1},
-    /* 17 enchanted_hit        */ {P "enchanted_hit", 1, .50f, .50f, .30f, .50f, 0.f, .75f, 1,1,1},
-    /* 18 enchant              */ {P "glitter", 8, .50f, .50f, .50f, 1.0f, 0.f, .85f, .80f,.50f,1},
-    /* 19 end_rod              */ {P "generic", 8, .50f, .50f, 1.0f, 2.0f, 0.f, .90f, 1,.95f,.60f},
-    /* 20 entity_effect        */ {P "generic", 8, .50f, .50f, .80f, 1.5f, 0.f, .85f, 1,1,1},
-    /* 21 explosion_emitter    */ {"", 1, 0.f, 0.f, 0.f, 0.f, 0.f, 1.f, 0,0,0},
-    /* 22 explosion            */ {P "explosion", 16, .40f, 1.20f, .50f, 1.0f, 1.f, .80f, 1,1,1},
-    /* 23 falling_dust         */ {P "generic", 1, .20f, .20f, .50f, 1.0f, 10.f, .90f, .85f,.85f,.85f},
-    /* 24 firework             */ {P "spark", 8, .15f, .15f, .40f, .80f, 1.5f, .80f, 1,.90f,.60f},
-    /* 25 fishing              */ {P "generic", 8, .20f, .20f, .50f, 1.0f, 4.f, .85f, .70f,.90f,1},
-    /* 26 flame                */ {P "flame", 1, .30f, .30f, .30f, .60f, -2.f, .80f, 1,.60f,.20f},
-    /* 27 flash                */ {P "flash", 1, .50f, .50f, .10f, .20f, 0.f, .90f, 1,1,1},
-    /* 28 happy_villager       */ {P "heart", 1, .40f, .40f, 1.0f, 2.0f, -2.f, .90f, .40f,1,.40f},
-    /* 29 composter            */ {P "generic", 8, .30f, .30f, .50f, 1.0f, 6.f, .85f, .60f,.75f,.40f},
-    /* 30 heart                */ {P "heart", 1, .40f, .40f, 1.0f, 1.5f, -3.f, .90f, 1,.45f,.55f},
-    /* 31 instant_effect       */ {P "generic", 8, .50f, .50f, .40f, .80f, 0.f, .90f, 1,1,1},
-    /* 32 item                 */ {P "generic", 1, .25f, .25f, .40f, .80f, 8.f, .90f, 1,1,1},
-    /* 33 item_slime           */ {P "generic", 8, .25f, .25f, .50f, 1.0f, 6.f, .85f, .40f,1,.40f},
-    /* 34 item_snowball        */ {P "generic", 8, .25f, .25f, .50f, 1.0f, 8.f, .90f, .95f,.97f,1},
-    /* 35 large_smoke          */ {P "big_smoke", 12, .50f, 1.50f, 2.0f, 4.0f, -.5f, .75f, .50f,.50f,.50f},
-    /* 36 lava                 */ {P "lava", 1, .25f, .25f, .40f, .70f, 8.f, .90f, 1,.50f,.15f},
-    /* 37 mycelium             */ {P "generic", 8, .30f, .30f, .50f, 1.0f, 4.f, .85f, .80f,.60f,1},
-    /* 38 note                 */ {P "note", 1, .35f, .35f, 1.0f, 1.5f, -1.5f, .90f, 1,.85f,.40f},
-    /* 39 poof                 */ {P "generic", 8, .50f, .80f, .30f, .60f, -.5f, .70f, .95f,.95f,.95f},
-    /* 40 portal               */ {P "generic", 8, .50f, .50f, 1.0f, 2.0f, -1.f, .85f, .70f,.30f,1},
-    /* 41 rain                 */ {P "generic", 8, .15f, .15f, .30f, .60f, 15.f, .95f, .85f,.90f,1},
-    /* 42 smoke                */ {P "big_smoke", 12, .30f, .80f, 1.5f, 3.0f, -.3f, .80f, .45f,.45f,.45f},
-    /* 43 sneeze               */ {P "generic", 8, .30f, .30f, .50f, 1.0f, 2.f, .85f, .95f,.95f,1},
-    /* 44 spit                 */ {P "generic", 8, .30f, .30f, .50f, 1.0f, 6.f, .85f, .60f,1,.30f},
-    /* 45 squid_ink            */ {P "generic", 8, .50f, .50f, 1.0f, 2.0f, 0.f, .90f, .15f,.15f,.20f},
-    /* 46 sweep_attack         */ {P "sweep", 8, .80f, .80f, .30f, .50f, 0.f, .80f, 1,1,1},
-    /* 47 totem_of_undying     */ {P "spark", 8, .20f, .20f, .50f, 1.0f, .5f, .80f, 1,.80f,.30f},
-    /* 48 underwater           */ {P "bubble", 1, .15f, .15f, .50f, 1.0f, -3.f, .95f, .70f,.90f,1},
-    /* 49 splash               */ {P "splash", 4, .20f, .20f, .30f, .60f, 12.f, .90f, .80f,.90f,1},
-    /* 50 witch                */ {P "spell", 8, .50f, .50f, 1.0f, 1.5f, -1.5f, .85f, .70f,.30f,1},
-    /* 51 bubble_pop           */ {P "bubble_pop", 5, .20f, .20f, .30f, .50f, -2.f, .85f, .80f,.95f,1},
-    /* 52 current_down         */ {P "bubble", 1, .15f, .15f, .50f, 1.0f, 3.f, .95f, .70f,.90f,1},
-    /* 53 bubble_column_up     */ {P "bubble", 1, .15f, .15f, .50f, 1.0f, -5.f, .95f, .70f,.90f,1},
-    /* 54 nautilus             */ {P "nautilus", 1, .30f, .30f, 1.0f, 2.0f, -1.f, .85f, .70f,.90f,1},
-    /* 55 dolphin              */ {P "bubble", 1, .15f, .15f, .50f, 1.0f, -4.f, .95f, .70f,.90f,1},
-    /* 56 campfire_cosy_smoke  */ {P "generic", 8, .30f, .60f, 3.0f, 5.0f, -1.f, .80f, .80f,.80f,.80f},
-    /* 57 campfire_signal_smoke*/ {P "generic", 8, .30f, .60f, 3.0f, 5.0f, -1.f, .80f, 1,.55f,.25f},
+    /* 0 ambient_entity_effect */ {"ambient_entity_effect", false, .35f,.35f, .40f,2.0f, 0.f,.96f, 1,1,1},
+    /* 1 angry_villager        */ {"angry_villager", false, .30f,.30f, .80f,.80f,-1.f,.90f, 1,1,1},
+    /* 2 barrier (invisible)   */ {"barrier", false, 0.f,0.f, 0.f,0.f, 0.f,1.f, 0,0,0},
+    /* 3 block                 */ {"block", false, .15f,.15f, .30f,.80f, 9.f,.90f, .85f,.85f,.85f},
+    /* 4 bubble                */ {"bubble", false, .10f,.20f, .40f,2.0f,-1.f,.95f, 1,1,1},
+    /* 5 cloud                 */ {"cloud", false, .60f,.90f, 3.0f,5.0f,-.5f,.80f, .95f,.95f,.95f},
+    /* 6 crit                  */ {"crit", false, .50f,.50f, .10f,.50f, 0.f,.70f, 1,1,1},
+    /* 7 damage_indicator      */ {"damage_indicator", true, .50f,.50f, .30f,.50f, 0.f,.80f, 1,1,1},
+    /* 8 dragon_breath         */ {"dragon_breath", false, .50f,.50f, 1.0f,5.0f, 0.f,.85f, .60f,.30f,.90f},
+    /* 9 dripping_lava         */ {"dripping_lava", false, .15f,.15f, 4.0f,6.0f, 4.f,.90f, 1.f,.2857f,.0833f},
+    /* 10 falling_lava         */ {"falling_lava", false, .15f,.15f, .60f,1.5f, 10.f,.90f, 1.f,.2857f,.0833f},
+    /* 11 landing_lava         */ {"landing_lava", false, .15f,.15f, 3.0f,6.0f, 8.f,.90f, 1.f,.2857f,.0833f},
+    /* 12 dripping_water       */ {"dripping_water", false, .15f,.15f, 4.0f,6.0f, 3.f,.90f, .2f,.3f,1.f},
+    /* 13 falling_water        */ {"falling_water", false, .15f,.15f, .60f,1.5f, 12.f,.90f, .2f,.3f,1.f},
+    /* 14 dust                 */ {"dust", false, .10f,.10f, .50f,1.2f, 2.f,.85f, 1,1,1},
+    /* 15 effect               */ {"effect", false, .50f,.50f, .50f,1.0f, 0.f,.90f, 1,1,1},
+    /* 16 elder_guardian       */ {"elder_guardian", true, .50f,.50f, 1.0f,2.0f, 0.f,.92f, .70f,.85f,1},
+    /* 17 enchanted_hit        */ {"enchanted_hit", false, .50f,.50f, .30f,.50f, 0.f,.75f, 1,1,1},
+    /* 18 enchant              */ {"enchant", false, .08f,.15f, 1.5f,2.0f, 0.f,.85f, .80f,.50f,1},
+    /* 19 end_rod              */ {"end_rod", false, .50f,.50f, 3.0f,3.6f,-1.f,.90f, .95f,.85f,.55f},
+    /* 20 entity_effect        */ {"entity_effect", false, .50f,.50f, .40f,2.0f, 0.f,.90f, 1,1,1},
+    /* 21 explosion_emitter    */ {"explosion_emitter", true, 0.f,0.f, 0.f,0.f, 0.f,1.f, 0,0,0},
+    /* 22 explosion            */ {"explosion", true, .40f,1.20f, .30f,.50f, 1.f,.80f, 1,1,1},
+    /* 23 falling_dust         */ {"falling_dust", false, .20f,.20f, .50f,1.0f, 10.f,.90f, .85f,.85f,.85f},
+    /* 24 firework             */ {"firework", false, .15f,.15f, 2.4f,3.0f, 1.5f,.80f, 1,.90f,.60f},
+    /* 25 fishing              */ {"fishing", false, .20f,.20f, .40f,2.0f, 4.f,.85f, .70f,.90f,1},
+    /* 26 flame                */ {"flame", false, .30f,.30f, .30f,.60f,-2.f,.80f, 1,.60f,.20f},
+    /* 27 soul_fire_flame      */ {"soul_fire_flame", false, .30f,.30f, .30f,.60f,-2.f,.80f, .55f,.75f,1},
+    /* 28 soul                 */ {"soul", false, .60f,.90f, 1.0f,2.0f,-.8f,.92f, .65f,.70f,1},
+    /* 29 flash                */ {"flash", false, .50f,.50f, .10f,.20f, 0.f,.90f, 1,1,1},
+    /* 30 happy_villager       */ {"happy_villager", false, .40f,.40f, 1.0f,5.0f,-.8f,.90f, 1,1,1},
+    /* 31 composter            */ {"composter", false, .30f,.30f, .15f,.40f, 0.f,.90f, 1,1,1},
+    /* 32 heart                */ {"heart", false, .40f,.40f, .80f,.80f,-2.f,.90f, 1,.45f,.55f},
+    /* 33 instant_effect       */ {"instant_effect", false, .50f,.50f, .40f,2.0f, 0.f,.90f, 1,1,1},
+    /* 34 item                 */ {"item", false, .25f,.25f, .40f,.80f, 9.f,.90f, 1,1,1},
+    /* 35 item_slime           */ {"item_slime", false, .25f,.25f, .50f,1.0f, 9.f,.85f, .40f,1,.40f},
+    /* 36 item_snowball        */ {"item_snowball", false, .25f,.25f, .50f,1.0f, 9.f,.90f, .95f,.97f,1},
+    /* 37 large_smoke          */ {"large_smoke", false, .50f,1.50f, 1.5f,4.0f,-.5f,.75f, .50f,.50f,.50f},
+    /* 38 lava                 */ {"lava", false, .25f,.25f, .80f,4.0f,-1.f,.90f, 1,.50f,.15f},
+    /* 39 mycelium             */ {"mycelium", false, .30f,.30f, 1.0f,5.0f,-.8f,.90f, .90f,.90f,.80f},
+    /* 40 note                 */ {"note", false, .35f,.35f, .30f,.30f,-1.5f,.90f, 1,.85f,.40f},
+    /* 41 poof                 */ {"poof", true, .50f,.80f, 1.0f,4.0f,-.5f,.70f, .95f,.95f,.95f},
+    /* 42 portal               */ {"portal", false, .10f,.15f, 2.0f,2.5f,-1.f,.85f, .75f,.45f,1},
+    /* 43 rain                 */ {"rain", false, .15f,.15f, .40f,2.0f, 15.f,.95f, .85f,.90f,1},
+    /* 44 smoke                */ {"smoke", false, .30f,.80f, .60f,4.0f,-1.f,.80f, .45f,.45f,.45f},
+    /* 45 sneeze               */ {"sneeze", false, .30f,.30f, 1.0f,5.0f,-.5f,.80f, 1,.25f,.55f},
+    /* 46 spit                 */ {"spit", true, .30f,.30f, .50f,1.0f, 5.f,.85f, .55f,.90f,.35f},
+    /* 47 squid_ink            */ {"squid_ink", true, .50f,.50f, .30f,1.5f, 0.f,.90f, .02f,.02f,.02f},
+    /* 48 sweep_attack         */ {"sweep_attack", true, .80f,.80f, .20f,.20f, 0.f,.80f, 1,1,1},
+    /* 49 totem_of_undying     */ {"totem_of_undying", false, .20f,.20f, 3.0f,3.6f, .5f,.80f, 1,.80f,.30f},
+    /* 50 underwater           */ {"underwater", false, .15f,.20f, .80f,4.8f,-2.f,.95f, .70f,.90f,1},
+    /* 51 splash               */ {"splash", false, .20f,.20f, .30f,.60f, 12.f,.90f, .80f,.90f,1},
+    /* 52 witch                */ {"witch", false, .50f,.50f, 1.0f,1.5f,-1.5f,.85f, .60f,0,.60f},
+    /* 53 bubble_pop           */ {"bubble_pop", false, .20f,.20f, .20f,.20f,-2.f,.85f, .80f,.95f,1},
+    /* 54 current_down         */ {"current_down", false, .15f,.25f, 1.5f,4.5f, 2.f,.95f, .70f,.90f,1},
+    /* 55 bubble_column_up     */ {"bubble_column_up", false, .15f,.30f, 2.0f,10.0f,-4.f,.95f, .70f,.90f,1},
+    /* 56 nautilus             */ {"nautilus", false, .30f,.30f, 1.5f,2.0f,-1.f,.85f, .70f,.90f,1},
+    /* 57 dolphin              */ {"dolphin", false, .15f,.25f, .50f,2.5f,-3.f,.95f, .30f,.50f,1},
+    /* 58 campfire_cosy_smoke  */ {"campfire_cosy_smoke", true, .50f,.90f, 4.0f,6.5f,-.2f,.80f, .80f,.80f,.80f},
+    /* 59 campfire_signal_smoke*/ {"campfire_signal_smoke", true, .50f,.90f, 14.0f,16.5f,-.2f,.80f, 1,.55f,.25f},
+    /* 60 dripping_honey       */ {"dripping_honey", false, .15f,.15f, 4.0f,6.0f, 2.f,.90f, .622f,.508f,.082f},
+    /* 61 falling_honey        */ {"falling_honey", false, .15f,.15f, .60f,1.5f, 8.f,.90f, .582f,.448f,.082f},
+    /* 62 landing_honey        */ {"landing_honey", false, .15f,.15f, 6.0f,10.0f, 8.f,.90f, .522f,.408f,.082f},
+    /* 63 falling_nectar       */ {"falling_nectar", false, .15f,.15f, .80f,4.8f, 5.f,.90f, .92f,.782f,.72f},
+    /* 64 ash                  */ {"ash", false, .20f,.35f, 1.0f,2.0f, .5f,.98f, .55f,.55f,.55f},
+    /* 65 crimson_spore        */ {"crimson_spore", false, .15f,.25f, .80f,2.0f, 0.f,.95f, .9f,.4f,.5f},
+    /* 66 warped_spore         */ {"warped_spore", false, .15f,.25f, .80f,2.0f,-1.f,.95f, .1f,.1f,.3f},
+    /* 67 dripping_obsidian_tear*/ {"dripping_obsidian_tear", false, .15f,.15f, 4.0f,6.0f, 2.f,.90f, .5117f,.0313f,.8906f},
+    /* 68 falling_obsidian_tear*/ {"falling_obsidian_tear", false, .15f,.15f, .60f,1.5f, 8.f,.90f, .5117f,.0313f,.8906f},
+    /* 69 landing_obsidian_tear*/ {"landing_obsidian_tear", false, .15f,.15f, 1.4f,7.0f, 8.f,.90f, .5117f,.0313f,.8906f},
+    /* 70 reverse_portal       */ {"reverse_portal", false, .15f,.25f, 3.0f,3.0f,-1.f,.85f, .75f,.55f,1},
+    /* 71 white_ash            */ {"white_ash", false, .20f,.35f, 1.0f,2.0f, .4f,.98f, .95f,.95f,.95f},
 };
 
 constexpr std::size_t kParticleTypeCount =
@@ -525,6 +546,73 @@ const ParticleTypeInfo* particleTypeInfo(std::int32_t typeId) {
     if (typeId < 0 || static_cast<std::size_t>(typeId) >= kParticleTypeCount)
         return nullptr;
     return &kParticleTypes[typeId];
+}
+
+// Java ParticleTypes parameterized ids (registry order above):
+//   3  block         -> varint block state id
+//   14 dust          -> 4 floats (r, g, b, scale)
+//   23 falling_dust  -> varint block state id
+//   34 item          -> varint item id + byte count (NBT ignored: only
+//                       the icon matters for the particle visual).
+//   35 item_slime    -> slime_ball icon   36 item_snowball -> snowball icon
+constexpr bool isBlockStateType(std::int32_t t) { return t == 3 || t == 23; }
+constexpr bool isItemType(std::int32_t t) { return t == 34 || t == 35 || t == 36; }
+
+// Loads the ordered sprite list for a particle type from
+// <assetRoot>/minecraft/particles/<name>.json — the same files vanilla's
+// ParticleManager.loadTextureList consumes. Cached per type id; returns
+// a shared empty vector for types with no sprite list (dynamic/invisible).
+std::shared_ptr<const std::vector<std::string>> particleFrames(
+    std::int32_t typeId, const std::filesystem::path& assetRoot) {
+    static std::unordered_map<std::int32_t,
+        std::shared_ptr<const std::vector<std::string>>> cache;
+    static const auto empty =
+        std::make_shared<const std::vector<std::string>>();
+    const auto it = cache.find(typeId);
+    if (it != cache.end()) return it->second;
+
+    std::shared_ptr<const std::vector<std::string>> frames = empty;
+    const ParticleTypeInfo* info = particleTypeInfo(typeId);
+    if (info && !assetRoot.empty() && info->name[0] != '\0') {
+        const auto jsonPath = assetRoot / "minecraft" / "particles" /
+                              (std::string(info->name) + ".json");
+        std::ifstream file(jsonPath);
+        if (file) {
+            std::ostringstream buffer;
+            buffer << file.rdbuf();
+            try {
+                const Texts::JsonValue root = Texts::JsonValue::parse(buffer.str());
+                if (root.contains("textures")) {
+                    auto list = std::make_shared<std::vector<std::string>>();
+                    for (const auto& tex : root.at("textures").asArray()) {
+                        std::string id = tex.asString();           // "minecraft:effect_7"
+                        const auto colon = id.find(':');
+                        if (colon != std::string::npos) id = id.substr(colon + 1);
+                        list->push_back("minecraft/textures/particle/" + id + ".png");
+                    }
+                    if (!list->empty()) frames = std::move(list);
+                }
+            } catch (...) {
+                // Missing/malformed json -> invisible particle.
+            }
+        }
+    }
+    cache.emplace(typeId, frames);
+    return frames;
+}
+
+// One-off texture override for block/item-parameterized particles.
+std::shared_ptr<const std::vector<std::string>> singleFrameTexture(
+    const std::string& texture) {
+    static std::unordered_map<std::string,
+        std::shared_ptr<const std::vector<std::string>>> cache;
+    const auto it = cache.find(texture);
+    if (it != cache.end()) return it->second;
+    auto list = std::make_shared<std::vector<std::string>>();
+    if (!texture.empty()) list->push_back(texture);
+    auto frames = std::shared_ptr<const std::vector<std::string>>(std::move(list));
+    cache.emplace(texture, frames);
+    return frames;
 }
 
 // Resolves the billboard texture for a block-state particle: blockstate ->
@@ -537,6 +625,31 @@ std::string blockParticleTexture(std::int32_t stateId) {
     if (!model.faces[3].empty()) return model.faces[3];
     if (!model.faces[5].empty()) return model.faces[5];
     return model.faces[0];
+}
+
+// Item icon texture for the item-parameterized particle types.
+std::string itemParticleTexture(std::int32_t itemId) {
+    if (itemId < 0) return {};
+    const auto icon = inventory::iconForItem(itemId);
+    if (!icon.sprite.empty()) return icon.sprite;
+    if (icon.blockCube) {
+        if (!icon.block.xSide.empty()) return icon.block.xSide;
+    } else if (!icon.blockModelName.empty()) {
+        const auto& model = render::BlockModelResolver::forBlock(
+            icon.blockModelName);
+        if (!model.faces[3].empty()) return model.faces[3];
+    }
+    return {};
+}
+
+// Fixed-icon lookup for item_slime / item_snowball (Java
+// CrackParticle.SlimeballFactory / SnowballFactory use those items).
+std::int32_t fixedItemParticleId(std::int32_t typeId) {
+    const char* name = typeId == 35 ? "minecraft:slime_ball"
+                                    : "minecraft:snowball";
+    if (const auto* def = inventory::ItemRegistry::byIdentifier(name))
+        return def->id;
+    return -1;
 }
 
 } // namespace
@@ -598,8 +711,7 @@ void ClientFx::spawnParticlePacket(std::int32_t particleType, bool /*longDistanc
         p.r = info->r;
         p.g = info->g;
         p.b = info->b;
-        p.texBase = info->base;
-        p.frameCount = info->frames;
+        p.texFrames = particleFrames(particleType, assetRoot_);
         p.life = info->lifeMin +
             unit(rng_) * (info->lifeMax - info->lifeMin);
         // Type-specific overrides.
@@ -608,34 +720,34 @@ void ClientFx::spawnParticlePacket(std::int32_t particleType, bool /*longDistanc
             p.g = params.dustG;
             p.b = params.dustB;
             p.size0 = p.size1 = 0.10f * params.dustScale;
-        } else if (particleType == 3 || particleType == 23) {
+            // Java RedDustParticle: maxAge ~8/(rand*.8+.2)*scale ticks.
+            p.life = (0.4f + unit(rng_) * 1.6f) *
+                     std::max(0.05f, params.dustScale);
+        } else if (isBlockStateType(particleType)) {
             // block / falling_dust: textured by the block state.
             p.blockStateId = params.blockStateId;
             const std::string tex = blockParticleTexture(params.blockStateId);
-            if (!tex.empty()) {
-                p.texBase = tex;
-                p.frameCount = 1;
-            }
+            if (!tex.empty()) p.texFrames = singleFrameTexture(tex);
             p.size0 = p.size1 = particleType == 23 ? 0.20f : 0.15f;
-        } else if (particleType == 32 && params.itemId >= 0) {
-            const auto icon = inventory::iconForItem(params.itemId);
-            if (!icon.sprite.empty()) {
-                p.texBase = icon.sprite;
-                p.frameCount = 1;
-            } else if (icon.blockCube) {
-                // Block-item icon: use the side face texture.
-                if (!icon.block.xSide.empty()) {
-                    p.texBase = icon.block.xSide;
-                    p.frameCount = 1;
-                }
-            } else if (!icon.blockModelName.empty()) {
-                const auto& model = render::BlockModelResolver::forBlock(
-                    icon.blockModelName);
-                if (!model.faces[3].empty()) {
-                    p.texBase = model.faces[3];
-                    p.frameCount = 1;
-                }
-            }
+        } else if (isItemType(particleType)) {
+            // item / item_slime / item_snowball: item icon texture.
+            const std::int32_t itemId = particleType == 34
+                ? params.itemId : fixedItemParticleId(particleType);
+            const std::string tex = itemParticleTexture(itemId);
+            if (!tex.empty()) p.texFrames = singleFrameTexture(tex);
+        } else if (particleType == 0 || particleType == 20) {
+            // ambient_entity_effect / entity_effect: Java SpellParticle
+            // .EntityFactory colors the particle from the velocity args.
+            p.r = static_cast<float>(kx);
+            p.g = static_cast<float>(ky);
+            p.b = static_cast<float>(kz);
+        } else if (particleType == 16 &&
+                   (!p.texFrames || p.texFrames->empty())) {
+            // ElderGuardianAppearanceParticle renders an entity-attached
+            // beam quad (no billboard sprites in its JSON); approximate
+            // with the generic sprite like the pre-registry table did.
+            p.texFrames = singleFrameTexture(
+                "minecraft/textures/particle/generic_0.png");
         }
         particles_.push_back(std::move(p));
     }
@@ -665,13 +777,8 @@ void ClientFx::spawnWorldEvent(std::int32_t eventId, std::int32_t x,
         p.damp = 0.90f;
         p.r = p.g = p.b = 0.9f;
         p.life = 0.35f + unit(rng_) * 0.45f;
-        if (!tex.empty()) {
-            p.texBase = tex;
-            p.frameCount = 1;
-        } else {
-            p.texBase = "minecraft/textures/particle/generic";
-            p.frameCount = 8;
-        }
+        p.texFrames = tex.empty() ? particleFrames(3, assetRoot_)
+                                  : singleFrameTexture(tex);
         particles_.push_back(std::move(p));
     }
 }

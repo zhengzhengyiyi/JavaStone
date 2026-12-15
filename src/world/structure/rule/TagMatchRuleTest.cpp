@@ -9,14 +9,15 @@ TagMatchRuleTest::TagMatchRuleTest(const std::string& tagName, const std::unorde
     : tagName(tagName), blockNames(blockNames) {}
 
 bool TagMatchRuleTest::test(const block::BlockState& state, std::mt19937& random) {
-    // Check if the block's name is in the tag's block names
-    // This is a simplified implementation - in full Minecraft, this would use the Tag registry
-    // For now, we'll just check if any of the block names match the block's rawId
-    // Since we don't have a way to get the block name from BlockState, we'll return false for now
-    // TODO: Implement proper tag matching when Block->toString() is available
-    (void)state;
-    (void)random;
-    return false;
+    // Java TagMatchRuleTest: state.isIn(tag) — block-level membership,
+    // so state variants of a tagged block all match.
+    std::string name;
+    if (const auto block = state.getBlock(); block && !block->getIdentifier().empty())
+        name = block->getIdentifier();
+    if (name.empty() && state.getRawId() > 0)
+        name = block::Blocks::fromRawId(
+                   static_cast<std::uint16_t>(state.getRawId())).name;
+    return blockNames.count(name) != 0;
 }
 
 std::shared_ptr<RuleTestType> TagMatchRuleTest::getType() {

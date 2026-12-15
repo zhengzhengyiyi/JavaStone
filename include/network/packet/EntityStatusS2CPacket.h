@@ -19,6 +19,8 @@ public:
     void read(PacketByteBuf& buf) override;
     void write(PacketByteBuf& buf) const override;
     int getId() const override { return 0x1B; }
+    // Java CombatEventS2CPacket.isWritingErrorSkippable: only ENTITY_DIED (3).
+    bool isWritingErrorSkippable() const override { return status == 3; }
 };
 
 } // namespace network::packet::s2c::play

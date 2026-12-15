@@ -51,7 +51,7 @@ public:
     int getElementCount() const { return elements.size(); }
     Projection getProjection() const { return projection; }
 
-    static std::vector<std::shared_ptr<StructureProcessor>> getProcessorsForProjection(Projection projection);
+    static std::vector<std::shared_ptr<processor::StructureProcessor>> getProcessorsForProjection(Projection projection);
     static Projection getById(const std::string& id);
 };
 

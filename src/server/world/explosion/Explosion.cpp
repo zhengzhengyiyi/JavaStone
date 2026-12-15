@@ -467,8 +467,10 @@ void IntegratedServer::explodeAt(double x, double y, double z, float power) {
             if (damage > 0) {
                 {
                     std::lock_guard<std::mutex> lock(playerStateMutex_);
+                    // Java DamageSources.explosion: exhaustion 0.1.
                     damagePlayerLocked(static_cast<float>(damage), true, true,
-                                       PlayerDamageKind::kExplosion);
+                                       PlayerDamageKind::kExplosion,
+                                       false, 0.1f);
                 }
                 syncVitalsIfChanged();
             }

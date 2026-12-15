@@ -22,6 +22,7 @@
 #include "network/packet/ChunkDataS2CPacket.h"
 #include "network/packet/BlockUpdateS2CPacket.h"
 #include "network/packet/EntityDamageS2CPacket.h"
+#include "network/packet/EntityVelocityS2CPacket.h"
 #include "network/packet/EntityDespawnS2CPacket.h"
 #include "network/packet/ContainerSlotUpdateS2CPacket.h"
 #include "network/packet/ContainerPropertyUpdateS2CPacket.h"
@@ -322,6 +323,9 @@ bool IntegratedServer::handleAnimalAttack(int entityId) {
                                  playerX, playerY + 1.2, playerZ)
             : animal.damage(totalDamage);
         if (hitLanded) {
+            // Java PlayerEntity.attack: a landed hit adds 0.1 exhaustion
+            // (addExhaustion no-ops for invulnerable/creative players).
+            addPlayerExhaustion(0.1f);
             // Java LivingEntity.damage: every damaging hit applies 0.4
             // knockback radially away from the attacker; PlayerEntity.
             // attack adds i*0.5 behind the player's facing on top when the
@@ -978,6 +982,107 @@ void IntegratedServer::advanceAnimalsToNow() {
                 hx, hy, hz);
         return a.damage(amount);
     };
+    // Projectile enchant hooks (Java EnchantmentHelper group checks and
+    // LivingEntity.addVelocity / setOnFireFor on the victim).
+    animalContext.animalGroup =
+        [this](std::int32_t id) -> int {
+        const auto it = animals_.find(id);
+        if (it == animals_.end() || !it->second) return 0;
+        const auto* t = it->second->getType();
+        const std::string mobId = t ? t->identifier : "";
+        return static_cast<int>(enchantment::mobGroupForId(mobId));
+    };
+    animalContext.impulseAnimal =
+        [this](std::int32_t id, double vx, double vy, double vz) {
+        const auto it = animals_.find(id);
+        if (it == animals_.end() || !it->second || it->second->isDead())
+            return;
+        it->second->applyKnockback(vx, vy, vz);
+    };
+    animalContext.impulsePlayer =
+        [this](double vx, double vy, double vz) {
+        // Java LivingEntity.addVelocity: additive velocity packet, same
+        // channel the riptide dash uses.
+        if (!networkHandler_) return;
+        auto packet = std::make_shared<
+            ::network::packet::s2c::play::EntityVelocityS2CPacket>();
+        packet->entityId = 1; // Java player entity id
+        packet->velocityX = vx;
+        packet->velocityY = vy;
+        packet->velocityZ = vz;
+        packet->additive = true;
+        std::lock_guard<std::mutex> sendLock(networkSendMutex_);
+        networkHandler_->sendPacket(packet);
+    };
+    animalContext.ignitePlayer =
+        [this](int ticks) {
+        // Java Entity.setOnFireFor(ticks): refresh the burn timer like
+        // the lava/fire-block ignition path does.
+        {
+            std::lock_guard<std::mutex> lock(playerStateMutex_);
+            playerFireTicks_ = std::max(playerFireTicks_, ticks);
+        }
+        sendVitalsUpdate();
+    };
+    animalContext.igniteAnimal =
+        [this](std::int32_t id, int ticks) {
+        const auto it = animals_.find(id);
+        if (it == animals_.end() || !it->second || it->second->isDead())
+            return;
+        it->second->setBurnTicks(ticks);
+    };
+    animalContext.returnProjectileItem =
+        [this](std::int32_t ownerId, const inventory::ItemStack& stack,
+               int loyalty, double x, double y, double z) {
+        // Java TridentEntity/ThrownItemEntity: the carried stack drops
+        // as an item entity where the projectile ends; a loyalty level
+        // flies it straight back into the owner's inventory instead.
+        if (stack.isEmpty()) return;
+        if (ownerId == 1 && loyalty > 0) {
+            std::vector<std::pair<int, inventory::ItemStack>> changed;
+            inventory::ItemStack remaining = stack;
+            bool placed = false;
+            {
+                std::lock_guard<std::mutex> lock(inventoryMutex_);
+                const int maxStack =
+                    inventory::itemMaxStackCount(remaining.item);
+                // Merge into identical stacks first (Java
+                // PlayerInventory.insertStack), then empty slots.
+                for (int pass = 0; pass < 2 && !placed; ++pass) {
+                    for (int slot = 0;
+                         slot < inventory::PlayerInventory::MAIN_SIZE &&
+                         !remaining.isEmpty(); ++slot) {
+                        inventory::ItemStack cur =
+                            playerInventory_.getSlotByIndex(slot);
+                        if (pass == 0) {
+                            if (cur.item != remaining.item ||
+                                cur.count >= maxStack ||
+                                !itemStackDataEqual(cur, remaining))
+                                continue;
+                        } else if (!cur.isEmpty()) {
+                            continue;
+                        }
+                        inventory::ItemStack add = remaining;
+                        add.count = std::min(remaining.count,
+                                             maxStack - cur.count);
+                        cur.count += add.count;
+                        remaining.count -= add.count;
+                        playerInventory_.setSlotByIndex(slot, cur);
+                        changed.emplace_back(slot, cur);
+                        placed = true;
+                        break;
+                    }
+                }
+            }
+            if (placed) {
+                sendInventorySync();
+                return;
+            }
+        }
+        // Loyalty 0 (or a full inventory): the stack drops at the
+        // projectile's end position like Java's item entity.
+        dropItemStack(stack.item, stack.count, x, y, z);
+    };
     // Java Entity.canSee: sample the segment between the eyes for opaque
     // blocks. Runs on the animal thread — serverWorld_ reads only.
     animalContext.hasLineOfSight = [this](const Math::Vec3d& from,
@@ -1025,7 +1130,9 @@ void IntegratedServer::advanceAnimalsToNow() {
                 damageBlockingShieldLocked(amount);
                 healthDamage = 0.0f;
             } else {
-                healthDamage = damagePlayerLocked(amount);
+                healthDamage = damagePlayerLocked(amount, true, true,
+                                                  PlayerDamageKind::kGeneric,
+                                                  false, 0.1f);
             }
         }
         syncVitalsIfChanged();
@@ -1322,6 +1429,9 @@ void IntegratedServer::advanceAnimalsToNow() {
             arrow->launch(shot.vx, shot.vy, shot.vz);
             arrow->setShot(shot.damage, shot.effectId, shot.effectAmplifier,
                            shot.effectDurationTicks, shot.ownerId);
+            arrow->setEnchantData(shot.punch, shot.igniteTicks,
+                                  shot.groupBonus, shot.loyaltyLevel,
+                                  shot.returnItem, shot.hasReturnItem);
             projectile = std::move(arrow);
         } else {
             auto fireball = std::make_shared<entity::FireballEntity>(
@@ -1413,6 +1523,8 @@ void IntegratedServer::animalLoop() {
         tickUsingItem();
         tickPlayerVitals();
         tickStatusEffects();
+        // Java ItemCooldownManager.update — once per server tick.
+        tickItemCooldowns();
         tickFireworkRockets();
         tickWorldTime();
         tickAdvancementEnterBlock();

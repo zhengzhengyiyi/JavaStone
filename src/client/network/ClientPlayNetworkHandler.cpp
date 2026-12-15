@@ -16,6 +16,7 @@
 #include "network/packet/ConfirmGuiActionS2CPacket.h"
 #include "network/packet/ConfirmGuiActionC2SPacket.h"
 #include "network/packet/DimensionChangeS2CPacket.h"
+#include "network/packet/TitleS2CPacket.h"
 #include "network/packet/DisconnectS2CPacket.h"
 #include "network/packet/OpenChestS2CPacket.h"
 #include "network/packet/OpenCraftingTableS2CPacket.h"
@@ -25,6 +26,9 @@
 #include "network/packet/OpenEnchantingTableS2CPacket.h"
 #include "network/packet/OpenWrittenBookS2CPacket.h"
 #include "network/packet/CooldownUpdateS2CPacket.h"
+#include "network/packet/PlayerAbilitiesS2CPacket.h"
+#include "network/JavaItemMap.h"
+#include "inventory/ItemRegistry.h"
 #include "network/packet/EntityVariantS2CPacket.h"
 #include "network/packet/ResourcePackSendS2CPacket.h"
 #include "network/packet/MapUpdateS2CPacket.h"
@@ -75,10 +79,10 @@ ClientPlayNetworkHandler::pollCommandSuggestions() {
 
 void ClientPlayNetworkHandler::handlePacket(const ::network::Packet& packet) {
     if (auto disconnect = dynamic_cast<const ::network::packet::DisconnectS2CPacket*>(&packet)) {
-        ::util::Logger::warn("Net", "Server disconnected: " + disconnect->reason);
+        onDisconnected(disconnect->reason);
         return;
     }
-    if (auto chatPacket = dynamic_cast<const ::network::packet::s2c::play::ChatMessageS2CPacket*>(&packet)) {
+if (auto chatPacket = dynamic_cast<const ::network::packet::s2c::play::ChatMessageS2CPacket*>(&packet)) {
         onChatMessage(*chatPacket);
     } else if (auto gameJoinPacket = dynamic_cast<const ::network::packet::s2c::play::GameJoinS2CPacket*>(&packet)) {
         onGameJoin(*gameJoinPacket);
@@ -94,35 +98,152 @@ void ClientPlayNetworkHandler::handlePacket(const ::network::Packet& packet) {
         onEntityDamage(*entityDamage);
     } else if (auto cooldown = dynamic_cast<const ::network::packet::s2c::play::CooldownUpdateS2CPacket*>(&packet)) {
         onCooldownUpdate(*cooldown);
+    } else if (auto abilities = dynamic_cast<const ::network::packet::s2c::play::PlayerAbilitiesS2CPacket*>(&packet)) {
+        onPlayerAbilities(*abilities);
     } else if (auto entityPosition = dynamic_cast<const ::network::packet::s2c::play::EntityPositionS2CPacket*>(&packet)) {
         onEntityPosition(*entityPosition);
     } else if (auto entityVelocity = dynamic_cast<const ::network::packet::s2c::play::EntityVelocityS2CPacket*>(&packet)) {
-        if (entityVelocityCallback_) entityVelocityCallback_(*entityVelocity);
+        onEntityVelocity(*entityVelocity);
     } else if (auto entityHeadYaw = dynamic_cast<const ::network::packet::s2c::play::EntitySetHeadYawS2CPacket*>(&packet)) {
-        if (entityHeadYawCallback_) entityHeadYawCallback_(*entityHeadYaw);
+        onEntitySetHeadYaw(*entityHeadYaw);
     } else if (auto entityStatus = dynamic_cast<const ::network::packet::s2c::play::EntityStatusS2CPacket*>(&packet)) {
-        if (entityStatusCallback_) entityStatusCallback_(*entityStatus);
+        onEntityStatus(*entityStatus);
     } else if (auto statistics = dynamic_cast<const ::network::packet::s2c::play::StatisticsS2CPacket*>(&packet)) {
-        if (statisticsCallback_) statisticsCallback_(*statistics);
+        onStatistics(*statistics);
     } else if (auto worldTime = dynamic_cast<const ::network::packet::s2c::play::WorldTimeUpdateS2CPacket*>(&packet)) {
-        if (worldTimeCallback_) worldTimeCallback_(worldTime->time, worldTime->timeOfDay);
+        onWorldTimeUpdate(*worldTime);
     } else if (auto entitySpawn = dynamic_cast<const ::network::packet::s2c::play::EntitySpawnS2CPacket*>(&packet)) {
         onEntitySpawn(*entitySpawn);
     } else if (auto entityDespawn = dynamic_cast<const ::network::packet::s2c::play::EntityDespawnS2CPacket*>(&packet)) {
         onEntityDespawn(*entityDespawn);
     } else if (auto entitiesDestroy = dynamic_cast<const ::network::packet::s2c::play::EntitiesDestroyS2CPacket*>(&packet)) {
+        onEntitiesDestroy(*entitiesDestroy);
+    } else if (auto inventory = dynamic_cast<const ::network::packet::s2c::play::InventoryS2CPacket*>(&packet)) {
+        onInventory(*inventory);
+    } else if (auto slotUpdate = dynamic_cast<const ::network::packet::s2c::play::ContainerSlotUpdateS2CPacket*>(&packet)) {
+        onContainerSlotUpdate(*slotUpdate);
+    } else if (auto containerClose = dynamic_cast<const ::network::packet::s2c::play::CloseContainerS2CPacket*>(&packet)) {
+        onCloseContainer(*containerClose);
+    } else if (auto propertyUpdate = dynamic_cast<const ::network::packet::s2c::play::ContainerPropertyUpdateS2CPacket*>(&packet)) {
+        onContainerPropertyUpdate(*propertyUpdate);
+    } else if (auto guiConfirm = dynamic_cast<const ::network::packet::s2c::play::ConfirmGuiActionS2CPacket*>(&packet)) {
+        onConfirmGuiAction(*guiConfirm);
+    } else if (auto commandTree = dynamic_cast<const ::network::packet::s2c::play::CommandTreeS2CPacket*>(&packet)) {
+        onCommandTree(*commandTree);
+    } else if (auto heldItem = dynamic_cast<const ::network::packet::s2c::play::HeldItemChangeS2CPacket*>(&packet)) {
+        onHeldItemChange(*heldItem);
+    } else if (auto suggestions = dynamic_cast<const ::network::packet::s2c::play::CommandSuggestionsS2CPacket*>(&packet)) {
+        onCommandSuggestions(*suggestions);
+    } else if (auto healthUpdate = dynamic_cast<const ::network::packet::s2c::play::HealthUpdateS2CPacket*>(&packet)) {
+        onHealthUpdate(*healthUpdate);
+    } else if (auto xpUpdate = dynamic_cast<const ::network::packet::s2c::play::ExperienceBarUpdateS2CPacket*>(&packet)) {
+        onExperienceUpdate(*xpUpdate);
+    } else if (auto remotePlayer = dynamic_cast<const ::network::packet::s2c::play::RemotePlayerSpawnS2CPacket*>(&packet)) {
+        onRemotePlayerSpawn(*remotePlayer);
+    } else if (auto itemSpawn = dynamic_cast<const ::network::packet::s2c::play::DroppedItemSpawnS2CPacket*>(&packet)) {
+        onDroppedItemSpawn(*itemSpawn);
+    } else if (auto orbSpawn = dynamic_cast<const ::network::packet::s2c::play::ExperienceOrbSpawnS2CPacket*>(&packet)) {
+        onExperienceOrbSpawn(*orbSpawn);
+    } else if (auto frameUpdate = dynamic_cast<const ::network::packet::s2c::play::ItemFrameUpdateS2CPacket*>(&packet)) {
+        onItemFrameUpdate(*frameUpdate);
+    } else if (auto dimensionChange = dynamic_cast<const ::network::packet::s2c::play::DimensionChangeS2CPacket*>(&packet)) {
+        onDimensionChange(*dimensionChange);
+    } else if (auto bossBar = dynamic_cast<const ::network::packet::s2c::play::BossBarS2CPacket*>(&packet)) {
+        onBossBar(*bossBar);
+    } else if (auto title = dynamic_cast<const ::network::packet::s2c::play::TitleS2CPacket*>(&packet)) {
+        onTitle(*title);
+    } else if (auto display = dynamic_cast<const ::network::packet::s2c::play::ScoreboardDisplayS2CPacket*>(&packet)) {
+        onScoreboardDisplay(*display);
+    } else if (auto objective = dynamic_cast<const ::network::packet::s2c::play::ScoreboardObjectiveS2CPacket*>(&packet)) {
+        onScoreboardObjective(*objective);
+    } else if (auto score = dynamic_cast<const ::network::packet::s2c::play::ScoreboardScoreS2CPacket*>(&packet)) {
+        onScoreboardScore(*score);
+    } else if (auto team = dynamic_cast<const ::network::packet::s2c::play::TeamsS2CPacket*>(&packet)) {
+        onTeams(*team);
+    } else if (auto openChest = dynamic_cast<const ::network::packet::s2c::play::OpenChestS2CPacket*>(&packet)) {
+        onOpenChest(*openChest);
+    } else if (auto openCrafting = dynamic_cast<const ::network::packet::s2c::play::OpenCraftingTableS2CPacket*>(&packet)) {
+        onOpenCraftingTable(*openCrafting);
+    } else if (auto craftingResult = dynamic_cast<const ::network::packet::s2c::play::CraftingResultS2CPacket*>(&packet)) {
+        onCraftingResult(*craftingResult);
+    } else if (auto craftingCursor = dynamic_cast<const ::network::packet::s2c::play::CraftingCursorS2CPacket*>(&packet)) {
+        onCraftingCursor(*craftingCursor);
+    } else if (auto openMerchant = dynamic_cast<const ::network::packet::s2c::play::OpenMerchantS2CPacket*>(&packet)) {
+        onOpenMerchant(*openMerchant);
+    } else if (auto openEnchant = dynamic_cast<const ::network::packet::s2c::play::OpenEnchantingTableS2CPacket*>(&packet)) {
+        onOpenEnchantingTable(*openEnchant);
+    } else if (auto openBook = dynamic_cast<const ::network::packet::s2c::play::OpenWrittenBookS2CPacket*>(&packet)) {
+        onOpenWrittenBook(*openBook);
+    } else if (auto entityVariant = dynamic_cast<const ::network::packet::s2c::play::EntityVariantS2CPacket*>(&packet)) {
+        onEntityVariant(*entityVariant);
+    } else if (auto entityEmote = dynamic_cast<const ::network::packet::s2c::play::EntityEmoteS2CPacket*>(&packet)) {
+        onEntityEmote(*entityEmote);
+    } else if (auto passengers = dynamic_cast<const ::network::packet::s2c::play::SetPassengersS2CPacket*>(&packet)) {
+        onSetPassengers(*passengers);
+    } else if (auto knockback = dynamic_cast<const ::network::packet::s2c::play::PlayerKnockbackS2CPacket*>(&packet)) {
+        onPlayerKnockback(*knockback);
+    } else if (auto explosion = dynamic_cast<const ::network::packet::s2c::play::ExplosionS2CPacket*>(&packet)) {
+        onExplosion(*explosion);
+    } else if (auto unloadChunk = dynamic_cast<const ::network::packet::s2c::play::UnloadChunkS2CPacket*>(&packet)) {
+        onUnloadChunk(*unloadChunk);
+    } else if (auto particle = dynamic_cast<const ::network::packet::s2c::play::ParticleS2CPacket*>(&packet)) {
+        onParticle(*particle);
+    } else if (auto worldEvent = dynamic_cast<const ::network::packet::s2c::play::WorldEventS2CPacket*>(&packet)) {
+        onWorldEvent(*worldEvent);
+    } else if (auto playerList = dynamic_cast<const ::network::packet::s2c::play::PlayerListS2CPacket*>(&packet)) {
+        onPlayerList(*playerList);
+    } else if (auto equipment = dynamic_cast<const ::network::packet::s2c::play::EntityEquipmentS2CPacket*>(&packet)) {
+        onEntityEquipment(*equipment);
+    } else if (auto mapUpdate = dynamic_cast<const ::network::packet::s2c::play::MapUpdateS2CPacket*>(&packet)) {
+        onMapUpdate(*mapUpdate);
+    } else if (auto advancements = dynamic_cast<const ::network::packet::s2c::play::AdvancementsS2CPacket*>(&packet)) {
+        onAdvancements(*advancements);
+    } else if (auto selectTab = dynamic_cast<const ::network::packet::s2c::play::SelectAdvancementTabS2CPacket*>(&packet)) {
+        onSelectAdvancementTab(*selectTab);
+    } else if (auto keepAlive = dynamic_cast<const ::network::packet::s2c::play::KeepAliveS2CPacket*>(&packet)) {
+        onKeepAlive(*keepAlive);
+    } else if (auto effects = dynamic_cast<const ::network::packet::s2c::play::StatusEffectsS2CPacket*>(&packet)) {
+        onStatusEffects(*effects);
+    } else if (auto resourcePack = dynamic_cast<const ::network::packet::s2c::play::ResourcePackSendS2CPacket*>(&packet)) {
+        onResourcePackSend(*resourcePack);
+    }
+}
+
+void ClientPlayNetworkHandler::onEntityVelocity(const ::network::packet::s2c::play::EntityVelocityS2CPacket& p) {
+        if (entityVelocityCallback_) entityVelocityCallback_(p);
+}
+
+void ClientPlayNetworkHandler::onEntitySetHeadYaw(const ::network::packet::s2c::play::EntitySetHeadYawS2CPacket& p) {
+        if (entityHeadYawCallback_) entityHeadYawCallback_(p);
+}
+
+void ClientPlayNetworkHandler::onEntityStatus(const ::network::packet::s2c::play::EntityStatusS2CPacket& p) {
+        if (entityStatusCallback_) entityStatusCallback_(p);
+}
+
+void ClientPlayNetworkHandler::onStatistics(const ::network::packet::s2c::play::StatisticsS2CPacket& p) {
+        if (statisticsCallback_) statisticsCallback_(p);
+}
+
+void ClientPlayNetworkHandler::onWorldTimeUpdate(const ::network::packet::s2c::play::WorldTimeUpdateS2CPacket& p) {
+        if (worldTimeCallback_) worldTimeCallback_(p.time, p.timeOfDay);
+}
+
+void ClientPlayNetworkHandler::onEntitiesDestroy(const ::network::packet::s2c::play::EntitiesDestroyS2CPacket& p) {
         if (entityDespawnCallback_) {
-            for (const int entityId : entitiesDestroy->entityIds) {
+            for (const int entityId : p.entityIds) {
                 ::network::packet::s2c::play::EntityDespawnS2CPacket despawn;
                 despawn.entityId = entityId;
                 entityDespawnCallback_(despawn);
             }
         }
-    } else if (auto inventory = dynamic_cast<const ::network::packet::s2c::play::InventoryS2CPacket*>(&packet)) {
-        if (inventory->syncId != 0 && containerInventoryCallback_) {
-            containerInventoryCallback_(inventory->syncId, inventory->slots);
+}
+
+void ClientPlayNetworkHandler::onInventory(const ::network::packet::s2c::play::InventoryS2CPacket& p) {
+        if (p.syncId != 0 && containerInventoryCallback_) {
+            containerInventoryCallback_(p.syncId, p.slots);
         } else if (inventorySlotUpdateCallback_) {
-            for (const auto& entry : inventory->slots) {
+            for (const auto& entry : p.slots) {
                 // SLOT_COUNT..SLOT_COUNT+4 are the player container's 2x2
                 // crafting pseudo-slots (Java window slots 0-4).
                 if (entry.first >= 0 && entry.first < inventory::PlayerInventory::SLOT_COUNT + 5 &&
@@ -131,138 +252,198 @@ void ClientPlayNetworkHandler::handlePacket(const ::network::Packet& packet) {
                 }
             }
         }
-    } else if (auto slotUpdate = dynamic_cast<const ::network::packet::s2c::play::ContainerSlotUpdateS2CPacket*>(&packet)) {
-        if (slotUpdate->syncId != 0 && containerSlotUpdateCallback_ &&
-            slotUpdate->stack.count >= 0 && slotUpdate->stack.count <= 64) {
-            containerSlotUpdateCallback_(slotUpdate->syncId, slotUpdate->slot,
-                                         slotUpdate->stack);
-        } else if (slotUpdate->syncId == 0 &&
-                   slotUpdate->slot >= 0 && slotUpdate->slot < inventory::PlayerInventory::SLOT_COUNT + 5 &&
-                   slotUpdate->stack.count >= 0 && slotUpdate->stack.count <= 64 &&
+}
+
+void ClientPlayNetworkHandler::onContainerSlotUpdate(const ::network::packet::s2c::play::ContainerSlotUpdateS2CPacket& p) {
+        if (p.syncId != 0 && containerSlotUpdateCallback_ &&
+            p.stack.count >= 0 && p.stack.count <= 64) {
+            containerSlotUpdateCallback_(p.syncId, p.slot,
+                                         p.stack);
+        } else if (p.syncId == 0 &&
+                   p.slot >= 0 && p.slot < inventory::PlayerInventory::SLOT_COUNT + 5 &&
+                   p.stack.count >= 0 && p.stack.count <= 64 &&
                    inventorySlotUpdateCallback_) {
-            inventorySlotUpdateCallback_(slotUpdate->slot, slotUpdate->stack);
+            inventorySlotUpdateCallback_(p.slot, p.stack);
         }
-    } else if (auto containerClose = dynamic_cast<const ::network::packet::s2c::play::CloseContainerS2CPacket*>(&packet)) {
-        if (containerCloseCallback_) containerCloseCallback_(containerClose->syncId);
-    } else if (auto propertyUpdate = dynamic_cast<const ::network::packet::s2c::play::ContainerPropertyUpdateS2CPacket*>(&packet)) {
+}
+
+void ClientPlayNetworkHandler::onCloseContainer(const ::network::packet::s2c::play::CloseContainerS2CPacket& p) {
+        if (containerCloseCallback_) containerCloseCallback_(p.syncId);
+}
+
+void ClientPlayNetworkHandler::onContainerPropertyUpdate(const ::network::packet::s2c::play::ContainerPropertyUpdateS2CPacket& p) {
         if (containerPropertyUpdateCallback_)
-            containerPropertyUpdateCallback_(*propertyUpdate);
-    } else if (auto guiConfirm = dynamic_cast<const ::network::packet::s2c::play::ConfirmGuiActionS2CPacket*>(&packet)) {
+            containerPropertyUpdateCallback_(p);
+}
+
+void ClientPlayNetworkHandler::onConfirmGuiAction(const ::network::packet::s2c::play::ConfirmGuiActionS2CPacket& p) {
         // Java locks container input until the client echoes this confirm.
         auto reply = std::make_shared<::network::packet::c2s::play::ConfirmGuiActionC2SPacket>();
-        reply->windowId = guiConfirm->syncId;
-        reply->actionId = guiConfirm->actionId;
-        reply->accepted = guiConfirm->accepted;
+        reply->windowId = p.syncId;
+        reply->actionId = p.actionId;
+        reply->accepted = p.accepted;
         sendPacket(reply);
-    } else if (auto commandTree = dynamic_cast<const ::network::packet::s2c::play::CommandTreeS2CPacket*>(&packet)) {
+}
+
+void ClientPlayNetworkHandler::onCommandTree(const ::network::packet::s2c::play::CommandTreeS2CPacket& p) {
         {
             std::lock_guard<std::mutex> lock(commandTreeMutex_);
             commandTree_ = std::shared_ptr<const ::network::packet::s2c::play::CommandTreeS2CPacket>(
-                new ::network::packet::s2c::play::CommandTreeS2CPacket(*commandTree));
+                new ::network::packet::s2c::play::CommandTreeS2CPacket(p));
         }
-    } else if (auto heldItem = dynamic_cast<const ::network::packet::s2c::play::HeldItemChangeS2CPacket*>(&packet)) {
-        if (heldItem->slot >= 0 && heldItem->slot < inventory::PlayerInventory::HOTBAR_SIZE &&
+}
+
+void ClientPlayNetworkHandler::onHeldItemChange(const ::network::packet::s2c::play::HeldItemChangeS2CPacket& p) {
+        if (p.slot >= 0 && p.slot < inventory::PlayerInventory::HOTBAR_SIZE &&
             heldItemChangeCallback_) {
-            heldItemChangeCallback_(heldItem->slot);
+            heldItemChangeCallback_(p.slot);
         }
-    } else if (auto suggestions = dynamic_cast<const ::network::packet::s2c::play::CommandSuggestionsS2CPacket*>(&packet)) {
+}
+
+void ClientPlayNetworkHandler::onCommandSuggestions(const ::network::packet::s2c::play::CommandSuggestionsS2CPacket& p) {
         CommandSuggestionsResult result;
-        result.completionId = suggestions->completionId;
-        result.start = suggestions->start;
-        result.length = suggestions->length;
-        result.suggestions = suggestions->suggestions;
+        result.completionId = p.completionId;
+        result.start = p.start;
+        result.length = p.length;
+        result.suggestions = p.suggestions;
         {
             std::lock_guard<std::mutex> lock(commandSuggestionsMutex_);
             commandSuggestionsResult_ = std::move(result);
         }
-    } else if (auto healthUpdate = dynamic_cast<const ::network::packet::s2c::play::HealthUpdateS2CPacket*>(&packet)) {
-        onHealthUpdate(*healthUpdate);
-    } else if (auto xpUpdate = dynamic_cast<const ::network::packet::s2c::play::ExperienceBarUpdateS2CPacket*>(&packet)) {
-        onExperienceUpdate(*xpUpdate);
-    } else if (auto remotePlayer = dynamic_cast<const ::network::packet::s2c::play::RemotePlayerSpawnS2CPacket*>(&packet)) {
-        if (remotePlayerSpawnCallback_) remotePlayerSpawnCallback_(*remotePlayer);
-    } else if (auto itemSpawn = dynamic_cast<const ::network::packet::s2c::play::DroppedItemSpawnS2CPacket*>(&packet)) {
-        onDroppedItemSpawn(*itemSpawn);
-    } else if (auto orbSpawn = dynamic_cast<const ::network::packet::s2c::play::ExperienceOrbSpawnS2CPacket*>(&packet)) {
-        onExperienceOrbSpawn(*orbSpawn);
-    } else if (auto frameUpdate = dynamic_cast<const ::network::packet::s2c::play::ItemFrameUpdateS2CPacket*>(&packet)) {
-        onItemFrameUpdate(*frameUpdate);
-    } else if (auto dimensionChange = dynamic_cast<const ::network::packet::s2c::play::DimensionChangeS2CPacket*>(&packet)) {
-        if (dimensionChangeCallback_) dimensionChangeCallback_(*dimensionChange);
-    } else if (auto bossBar = dynamic_cast<const ::network::packet::s2c::play::BossBarS2CPacket*>(&packet)) {
-        onBossBar(*bossBar);
-    } else if (auto display = dynamic_cast<const ::network::packet::s2c::play::ScoreboardDisplayS2CPacket*>(&packet)) {
-        if (scoreboardDisplayCallback_) scoreboardDisplayCallback_(*display);
-    } else if (auto objective = dynamic_cast<const ::network::packet::s2c::play::ScoreboardObjectiveS2CPacket*>(&packet)) {
-        if (scoreboardObjectiveCallback_) scoreboardObjectiveCallback_(*objective);
-    } else if (auto score = dynamic_cast<const ::network::packet::s2c::play::ScoreboardScoreS2CPacket*>(&packet)) {
-        if (scoreboardScoreCallback_) scoreboardScoreCallback_(*score);
-    } else if (auto team = dynamic_cast<const ::network::packet::s2c::play::TeamsS2CPacket*>(&packet)) {
-        if (teamsCallback_) teamsCallback_(*team);
-    } else if (auto openChest = dynamic_cast<const ::network::packet::s2c::play::OpenChestS2CPacket*>(&packet)) {
-        if (openChestCallback_) openChestCallback_(*openChest);
-    } else if (auto openCrafting = dynamic_cast<const ::network::packet::s2c::play::OpenCraftingTableS2CPacket*>(&packet)) {
-        if (openCraftingCallback_) openCraftingCallback_(*openCrafting);
-    } else if (auto craftingResult = dynamic_cast<const ::network::packet::s2c::play::CraftingResultS2CPacket*>(&packet)) {
-        if (craftingResultCallback_) craftingResultCallback_(*craftingResult);
-    } else if (auto craftingCursor = dynamic_cast<const ::network::packet::s2c::play::CraftingCursorS2CPacket*>(&packet)) {
-        if (craftingCursorCallback_) craftingCursorCallback_(*craftingCursor);
-    } else if (auto openMerchant = dynamic_cast<const ::network::packet::s2c::play::OpenMerchantS2CPacket*>(&packet)) {
-        if (openMerchantCallback_) openMerchantCallback_(*openMerchant);
-    } else if (auto openEnchant = dynamic_cast<const ::network::packet::s2c::play::OpenEnchantingTableS2CPacket*>(&packet)) {
-        if (openEnchantingCallback_) openEnchantingCallback_(*openEnchant);
-    } else if (auto openBook = dynamic_cast<const ::network::packet::s2c::play::OpenWrittenBookS2CPacket*>(&packet)) {
-        if (openWrittenBookCallback_) openWrittenBookCallback_(*openBook);
-    } else if (auto entityVariant = dynamic_cast<const ::network::packet::s2c::play::EntityVariantS2CPacket*>(&packet)) {
-        if (entityVariantCallback_) entityVariantCallback_(*entityVariant);
-    } else if (auto entityEmote = dynamic_cast<const ::network::packet::s2c::play::EntityEmoteS2CPacket*>(&packet)) {
-        if (entityEmoteCallback_) entityEmoteCallback_(*entityEmote);
-    } else if (auto passengers = dynamic_cast<const ::network::packet::s2c::play::SetPassengersS2CPacket*>(&packet)) {
-        if (passengersCallback_) passengersCallback_(*passengers);
-    } else if (auto knockback = dynamic_cast<const ::network::packet::s2c::play::PlayerKnockbackS2CPacket*>(&packet)) {
-        if (playerKnockbackCallback_) playerKnockbackCallback_(*knockback);
-    } else if (auto explosion = dynamic_cast<const ::network::packet::s2c::play::ExplosionS2CPacket*>(&packet)) {
-        if (explosionCallback_) explosionCallback_(*explosion);
-    } else if (auto unloadChunk = dynamic_cast<const ::network::packet::s2c::play::UnloadChunkS2CPacket*>(&packet)) {
-        if (unloadChunkCallback_) unloadChunkCallback_(*unloadChunk);
-    } else if (auto particle = dynamic_cast<const ::network::packet::s2c::play::ParticleS2CPacket*>(&packet)) {
-        if (particleCallback_) particleCallback_(*particle);
-    } else if (auto worldEvent = dynamic_cast<const ::network::packet::s2c::play::WorldEventS2CPacket*>(&packet)) {
-        if (worldEventCallback_) worldEventCallback_(*worldEvent);
-    } else if (auto playerList = dynamic_cast<const ::network::packet::s2c::play::PlayerListS2CPacket*>(&packet)) {
-        if (playerListCallback_) playerListCallback_(*playerList);
-    } else if (auto equipment = dynamic_cast<const ::network::packet::s2c::play::EntityEquipmentS2CPacket*>(&packet)) {
-        if (equipmentCallback_) equipmentCallback_(*equipment);
-    } else if (auto mapUpdate = dynamic_cast<const ::network::packet::s2c::play::MapUpdateS2CPacket*>(&packet)) {
-        if (mapUpdateCallback_) mapUpdateCallback_(*mapUpdate);
-    } else if (auto advancements = dynamic_cast<const ::network::packet::s2c::play::AdvancementsS2CPacket*>(&packet)) {
-        if (advancementsCallback_) advancementsCallback_(*advancements);
-    } else if (auto selectTab = dynamic_cast<const ::network::packet::s2c::play::SelectAdvancementTabS2CPacket*>(&packet)) {
-        if (selectAdvancementTabCallback_) selectAdvancementTabCallback_(selectTab->hasTab, selectTab->tabId);
-    } else if (auto keepAlive = dynamic_cast<const ::network::packet::s2c::play::KeepAliveS2CPacket*>(&packet)) {
+}
+
+void ClientPlayNetworkHandler::onRemotePlayerSpawn(const ::network::packet::s2c::play::RemotePlayerSpawnS2CPacket& p) {
+        if (remotePlayerSpawnCallback_) remotePlayerSpawnCallback_(p);
+}
+
+void ClientPlayNetworkHandler::onDimensionChange(const ::network::packet::s2c::play::DimensionChangeS2CPacket& p) {
+        if (dimensionChangeCallback_) dimensionChangeCallback_(p);
+}
+
+void ClientPlayNetworkHandler::onScoreboardDisplay(const ::network::packet::s2c::play::ScoreboardDisplayS2CPacket& p) {
+        if (scoreboardDisplayCallback_) scoreboardDisplayCallback_(p);
+}
+
+void ClientPlayNetworkHandler::onScoreboardObjective(const ::network::packet::s2c::play::ScoreboardObjectiveS2CPacket& p) {
+        if (scoreboardObjectiveCallback_) scoreboardObjectiveCallback_(p);
+}
+
+void ClientPlayNetworkHandler::onScoreboardScore(const ::network::packet::s2c::play::ScoreboardScoreS2CPacket& p) {
+        if (scoreboardScoreCallback_) scoreboardScoreCallback_(p);
+}
+
+void ClientPlayNetworkHandler::onTeams(const ::network::packet::s2c::play::TeamsS2CPacket& p) {
+        if (teamsCallback_) teamsCallback_(p);
+}
+
+void ClientPlayNetworkHandler::onOpenChest(const ::network::packet::s2c::play::OpenChestS2CPacket& p) {
+        if (openChestCallback_) openChestCallback_(p);
+}
+
+void ClientPlayNetworkHandler::onOpenCraftingTable(const ::network::packet::s2c::play::OpenCraftingTableS2CPacket& p) {
+        if (openCraftingCallback_) openCraftingCallback_(p);
+}
+
+void ClientPlayNetworkHandler::onCraftingResult(const ::network::packet::s2c::play::CraftingResultS2CPacket& p) {
+        if (craftingResultCallback_) craftingResultCallback_(p);
+}
+
+void ClientPlayNetworkHandler::onCraftingCursor(const ::network::packet::s2c::play::CraftingCursorS2CPacket& p) {
+        if (craftingCursorCallback_) craftingCursorCallback_(p);
+}
+
+void ClientPlayNetworkHandler::onOpenMerchant(const ::network::packet::s2c::play::OpenMerchantS2CPacket& p) {
+        if (openMerchantCallback_) openMerchantCallback_(p);
+}
+
+void ClientPlayNetworkHandler::onOpenEnchantingTable(const ::network::packet::s2c::play::OpenEnchantingTableS2CPacket& p) {
+        if (openEnchantingCallback_) openEnchantingCallback_(p);
+}
+
+void ClientPlayNetworkHandler::onOpenWrittenBook(const ::network::packet::s2c::play::OpenWrittenBookS2CPacket& p) {
+        if (openWrittenBookCallback_) openWrittenBookCallback_(p);
+}
+
+void ClientPlayNetworkHandler::onEntityVariant(const ::network::packet::s2c::play::EntityVariantS2CPacket& p) {
+        if (entityVariantCallback_) entityVariantCallback_(p);
+}
+
+void ClientPlayNetworkHandler::onEntityEmote(const ::network::packet::s2c::play::EntityEmoteS2CPacket& p) {
+        if (entityEmoteCallback_) entityEmoteCallback_(p);
+}
+
+void ClientPlayNetworkHandler::onSetPassengers(const ::network::packet::s2c::play::SetPassengersS2CPacket& p) {
+        if (passengersCallback_) passengersCallback_(p);
+}
+
+void ClientPlayNetworkHandler::onPlayerKnockback(const ::network::packet::s2c::play::PlayerKnockbackS2CPacket& p) {
+        if (playerKnockbackCallback_) playerKnockbackCallback_(p);
+}
+
+void ClientPlayNetworkHandler::onExplosion(const ::network::packet::s2c::play::ExplosionS2CPacket& p) {
+        if (explosionCallback_) explosionCallback_(p);
+}
+
+void ClientPlayNetworkHandler::onUnloadChunk(const ::network::packet::s2c::play::UnloadChunkS2CPacket& p) {
+        if (unloadChunkCallback_) unloadChunkCallback_(p);
+}
+
+void ClientPlayNetworkHandler::onParticle(const ::network::packet::s2c::play::ParticleS2CPacket& p) {
+        if (particleCallback_) particleCallback_(p);
+}
+
+void ClientPlayNetworkHandler::onWorldEvent(const ::network::packet::s2c::play::WorldEventS2CPacket& p) {
+        if (worldEventCallback_) worldEventCallback_(p);
+}
+
+void ClientPlayNetworkHandler::onPlayerList(const ::network::packet::s2c::play::PlayerListS2CPacket& p) {
+        if (playerListCallback_) playerListCallback_(p);
+}
+
+void ClientPlayNetworkHandler::onEntityEquipment(const ::network::packet::s2c::play::EntityEquipmentS2CPacket& p) {
+        if (equipmentCallback_) equipmentCallback_(p);
+}
+
+void ClientPlayNetworkHandler::onMapUpdate(const ::network::packet::s2c::play::MapUpdateS2CPacket& p) {
+        if (mapUpdateCallback_) mapUpdateCallback_(p);
+}
+
+void ClientPlayNetworkHandler::onAdvancements(const ::network::packet::s2c::play::AdvancementsS2CPacket& p) {
+        if (advancementsCallback_) advancementsCallback_(p);
+}
+
+void ClientPlayNetworkHandler::onSelectAdvancementTab(const ::network::packet::s2c::play::SelectAdvancementTabS2CPacket& p) {
+        if (selectAdvancementTabCallback_) selectAdvancementTabCallback_(p.hasTab, p.tabId);
+}
+
+void ClientPlayNetworkHandler::onKeepAlive(const ::network::packet::s2c::play::KeepAliveS2CPacket& p) {
         // Java ClientPlayNetworkHandler.onKeepAlive: echo the id back.
         // (Only the join-phase handler used to answer these — once InGame
         // took over, keepalives were dropped and the server saw us stall.)
         auto response = std::make_shared<::network::packet::c2s::play::KeepAliveC2SPacket>();
-        response->id = keepAlive->id;
+        response->id = p.id;
         sendPacket(response);
-    } else if (auto effects = dynamic_cast<const ::network::packet::s2c::play::StatusEffectsS2CPacket*>(&packet)) {
+}
+
+void ClientPlayNetworkHandler::onStatusEffects(const ::network::packet::s2c::play::StatusEffectsS2CPacket& p) {
         // Private extension: replace the whole client-side effect list.
         std::vector<::client::StatusEffects::Entry> entries;
-        entries.reserve(effects->effects.size());
-        for (const auto& e : effects->effects) {
+        entries.reserve(p.effects.size());
+        for (const auto& e : p.effects) {
             const auto id = static_cast<effect::Id>(e.id);
             if (!effect::name(id).empty() && effect::name(id) != "unknown") {
                 entries.push_back({id, static_cast<int>(e.amplifier),
                                    e.durationTicks, e.maxDurationTicks});
             }
         }
-        ::client::StatusEffects::set(entries, effects->absorptionHearts,
-                                     effects->fireTicks, effects->useHand,
-                                     effects->useTicksLeft);
+        ::client::StatusEffects::set(entries, p.absorptionHearts,
+                                     p.fireTicks, p.useHand,
+                                     p.useTicksLeft);
         // ::util::Logger::info("Fx", "client received " +
         //     std::to_string(entries.size()) + " effects");
-    } else if (auto resourcePack = dynamic_cast<const ::network::packet::s2c::play::ResourcePackSendS2CPacket*>(&packet)) {
+}
+
+void ClientPlayNetworkHandler::onResourcePackSend(const ::network::packet::s2c::play::ResourcePackSendS2CPacket& p) {
         // Java opens a confirmation screen; we have no pack downloader, so
         // answer DECLINED like pressing "No" — servers that enforce packs
         // will disconnect us either way.
@@ -272,8 +453,13 @@ void ClientPlayNetworkHandler::handlePacket(const ::network::Packet& packet) {
             reply->status = ::network::packet::c2s::play::ResourcePackStatusC2SPacket::Status::DECLINED;
             sendPacket(reply);
         }
-        (void)resourcePack;
-    }
+        (void)p;
+}
+
+void ClientPlayNetworkHandler::onDisconnected(const std::string& reason) {
+    // Java ClientPlayNetworkHandler.onDisconnected ->
+    // ClientPlayerEntity.onDisconnected / disconnect screen.
+    ::util::Logger::warn("Net", "Server disconnected: " + reason);
 }
 
 void ClientPlayNetworkHandler::handlePacket(std::unique_ptr<::network::Packet> packet) {
@@ -400,7 +586,22 @@ void ClientPlayNetworkHandler::onEntityDamage(
 
 void ClientPlayNetworkHandler::onCooldownUpdate(
     const ::network::packet::s2c::play::CooldownUpdateS2CPacket& packet) {
-    if (cooldownUpdateCallback_) cooldownUpdateCallback_(packet.itemId, packet.cooldown);
+    int itemId = packet.itemId;
+    if (vanillaJavaProtocol_ && itemId >= 0) {
+        // Java CooldownUpdateS2CPacket carries the item registry id;
+        // ItemCooldowns is keyed by our internal ItemRegistry id.
+        if (const auto* def = inventory::ItemRegistry::byIdentifier(
+                std::string(::network::java::javaItemName(
+                    static_cast<std::uint32_t>(itemId))))) {
+            itemId = def->id;
+        }
+    }
+    if (cooldownUpdateCallback_) cooldownUpdateCallback_(itemId, packet.cooldown);
+}
+
+void ClientPlayNetworkHandler::onPlayerAbilities(
+    const ::network::packet::s2c::play::PlayerAbilitiesS2CPacket& packet) {
+    if (abilitiesCallback_) abilitiesCallback_(packet);
 }
 
 void ClientPlayNetworkHandler::onEntityPosition(
@@ -470,6 +671,16 @@ void ClientPlayNetworkHandler::setRemotePlayerSpawnCallback(
 void ClientPlayNetworkHandler::onBossBar(
     const ::network::packet::s2c::play::BossBarS2CPacket& packet) {
     if (bossBarCallback_) bossBarCallback_(packet);
+}
+
+void ClientPlayNetworkHandler::onTitle(
+    const ::network::packet::s2c::play::TitleS2CPacket& packet) {
+    if (titleCallback_) titleCallback_(packet);
+}
+
+void ClientPlayNetworkHandler::setTitleCallback(
+    std::function<void(const ::network::packet::s2c::play::TitleS2CPacket&)> callback) {
+    titleCallback_ = std::move(callback);
 }
 
 void ClientPlayNetworkHandler::setBossBarCallback(
@@ -601,6 +812,11 @@ void ClientPlayNetworkHandler::setEntityDamageCallback(
 void ClientPlayNetworkHandler::setCooldownUpdateCallback(
     std::function<void(int itemId, int cooldown)> callback) {
     cooldownUpdateCallback_ = std::move(callback);
+}
+
+void ClientPlayNetworkHandler::setAbilitiesCallback(
+    std::function<void(const ::network::packet::s2c::play::PlayerAbilitiesS2CPacket&)> callback) {
+    abilitiesCallback_ = std::move(callback);
 }
 
 void ClientPlayNetworkHandler::setEntityPositionCallback(

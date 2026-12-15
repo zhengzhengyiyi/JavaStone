@@ -97,6 +97,9 @@ struct ItemUsageContext {
     int filledBucketItemId = -1;
 
     PlayerVitals* vitals = nullptr;
+    // Java PlayerEntity.abilities.invulnerable — creative/spectator
+    // players can always consume food (canConsume short-circuit).
+    bool invulnerable = false;
     // Sends a block update to the client (IntegratedServer::sendBlockUpdate).
     std::function<void(int, int, int, std::uint16_t)> notifyBlockChanged;
     // Sends the updated held stack to the client (slot sync packet).
@@ -112,7 +115,10 @@ struct ItemUsageContext {
     std::function<void()> openWrittenBook;
     // PotionItem: applies a brewed potion's status effects by NBT
     // Potion string (server maps it through potionEffectsFor).
-    std::function<void(const std::string& potionType)> applyPotionType;
+    // Java PotionUtil.getPotionEffects(stack): registry potion effects
+    // plus CustomPotionEffects — the whole stack is passed so custom
+    // effects and custom colors apply.
+    std::function<void(const inventory::ItemStack& stack)> applyPotionType;
     // PotionItem (splash/lingering): spawns the thrown potion projectile
     // carrying the stack's potionType (server-only). Returns true when
     // the projectile was spawned.

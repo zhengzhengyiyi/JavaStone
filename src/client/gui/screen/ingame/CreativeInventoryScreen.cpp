@@ -357,7 +357,10 @@ bool CreativeInventoryScreen::mouseMoved(double mouseX, double mouseY) {
 
 bool CreativeInventoryScreen::mouseReleased(double mouseX, double mouseY, int button) {
     scrollbarDragging_ = false;
-    return Screen::mouseReleased(mouseX, mouseY, button);
+    // Must reach AbstractInventoryScreen: it resolves armed quick-craft
+    // drags (dragActive_) into clicks/distributions. Calling Screen::
+    // directly leaves dragActive_ stuck and swallows every later click.
+    return AbstractInventoryScreen::mouseReleased(mouseX, mouseY, button);
 }
 
 bool CreativeInventoryScreen::keyPressed(int key) {

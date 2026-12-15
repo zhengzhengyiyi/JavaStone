@@ -5,6 +5,8 @@
 #include "util/BlockRotation.h"
 #include "util/BlockMirror.h"
 
+#include <chrono>
+
 namespace world::structure {
 
 std::shared_ptr<StructurePlacementData> StructurePlacementData::copy() {
@@ -69,12 +71,12 @@ StructurePlacementData& StructurePlacementData::clearProcessors() {
     return *this;
 }
 
-StructurePlacementData& StructurePlacementData::addProcessor(std::shared_ptr<StructureProcessor> processor) {
+StructurePlacementData& StructurePlacementData::addProcessor(std::shared_ptr<processor::StructureProcessor> processor) {
     processors.push_back(processor);
     return *this;
 }
 
-StructurePlacementData& StructurePlacementData::removeProcessor(std::shared_ptr<StructureProcessor> processor) {
+StructurePlacementData& StructurePlacementData::removeProcessor(std::shared_ptr<processor::StructureProcessor> processor) {
     auto it = std::find(processors.begin(), processors.end(), processor);
     if (it != processors.end()) {
         processors.erase(it);
@@ -83,15 +85,25 @@ StructurePlacementData& StructurePlacementData::removeProcessor(std::shared_ptr<
 }
 
 std::shared_ptr<std::mt19937> StructurePlacementData::getRandom(const Math::BlockPos* pos) {
-    if (random == nullptr) {
-        random = std::make_shared<std::mt19937>();
-        auto seed = static_cast<unsigned int>(position.getX() ^ position.getZ() ^ field_15575);
-        if (pos != nullptr) {
-            seed ^= static_cast<unsigned int>(pos->getX() ^ pos->getZ());
-        }
-        random->seed(seed);
+    // Java StructurePlacementData.getRandom: an explicitly-set random
+    // wins; pos==null gets a time-seeded one; otherwise a fresh Random
+    // seeded by MathHelper.hashCode(pos) — deterministic per position.
+    if (random != nullptr) {
+        return random;
     }
-    return random;
+    auto result = std::make_shared<std::mt19937>();
+    if (pos == nullptr) {
+        result->seed(static_cast<unsigned int>(
+            std::chrono::duration_cast<std::chrono::milliseconds>(
+                std::chrono::steady_clock::now().time_since_epoch()).count()));
+    } else {
+        const long l = (static_cast<long>(pos->getX()) * 3129871L) ^
+                       (static_cast<long>(pos->getZ()) * 116129781L) ^
+                       static_cast<long>(pos->getY());
+        const long h = (l * l * 42317861L + l * 11L) >> 16;
+        result->seed(static_cast<unsigned int>(h));
+    }
+    return result;
 }
 
 std::shared_ptr<Math::BlockBox> StructurePlacementData::method_15124() {

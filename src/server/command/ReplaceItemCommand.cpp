@@ -63,12 +63,6 @@ int blockSlotIndex(const std::string& slot) {
     return index >= 0 && index < 27 ? index : -1;
 }
 
-bool isSelfTarget(const CommandSource& source, const std::string& target) {
-    return target == "@s" || target == "@p" || target == "@a" ||
-           target == "@r" ||
-           (!source.playerName.empty() && target == source.playerName);
-}
-
 } // namespace
 
 CommandResult ReplaceItemCommand::execute(const CommandSource& source,
@@ -81,11 +75,19 @@ CommandResult ReplaceItemCommand::execute(const CommandSource& source,
 
     if (mode == "entity") {
         // Grammar: entity <targets> <slot> <item> [count]
+        // Java: targets is EntityArgumentType.entities(); only entities
+        // that can hold the slot (players in our model) are modified.
         if (arguments.size() != 4 && arguments.size() != 5) {
             return {false, "Usage: /replaceitem entity <targets> <slot> <item> [count]"};
         }
-        if (!isSelfTarget(source, arguments[1])) {
-            return {false, "No player was found"};
+        std::vector<SelectorEntity> targets;
+        std::string targetError;
+        if (!resolveEntityTargets(source, arguments[1], targets, targetError)) {
+            return {false, targetError};
+        }
+        if (std::none_of(targets.begin(), targets.end(),
+                         [](const SelectorEntity& e) { return e.isPlayer; })) {
+            return {false, "Cannot replace items on targets"};
         }
         if (!source.inventory) {
             return {false, "Cannot replace items on targets"};
@@ -106,8 +108,9 @@ CommandResult ReplaceItemCommand::execute(const CommandSource& source,
             } catch (const std::exception&) {
                 return {false, "Invalid count: " + arguments[4]};
             }
-            if (count < 1 || count > 64) {
-                return {false, "Count must be between 1 and 64"};
+            // Java IntegerArgumentType.integer(1): no upper bound.
+            if (count < 1) {
+                return {false, "Count must be at least 1"};
             }
         }
         source.inventory->setSlotByIndex(slot, inventory::ItemStack(def->id, count));
@@ -144,8 +147,9 @@ CommandResult ReplaceItemCommand::execute(const CommandSource& source,
             } catch (const std::exception&) {
                 return {false, "Invalid count: " + arguments[6]};
             }
-            if (count < 1 || count > 64) {
-                return {false, "Count must be between 1 and 64"};
+            // Java IntegerArgumentType.integer(1): no upper bound.
+            if (count < 1) {
+                return {false, "Count must be at least 1"};
             }
         }
         try {
@@ -196,8 +200,7 @@ std::vector<std::string> ReplaceItemCommand::suggest(const std::string& command,
         for (const char* slot : kEntitySlots) {
             suggestions.push_back("/replaceitem entity " + std::string(args[2]) + " " + slot);
         }
-    } else if (args.size() == 4 && args[1] == "entity" &&
-               isSelfTarget(source, args[2])) {
+    } else if (args.size() == 4 && args[1] == "entity") {
         for (const auto& identifier : inventory::ItemRegistry::identifiers()) {
             suggestions.push_back("/replaceitem entity " + args[2] + " " + args[3] +
                                   " " + identifier);

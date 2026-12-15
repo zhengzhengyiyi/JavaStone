@@ -13,9 +13,12 @@
 #include "item/Item.h"
 #include "item/FoodItem.h"
 #include "item/PotionBrewing.h"
+#include "item/PotionUtil.h"
 #include "util/Logger.h"
 #include "server/command/LocateCommand.h"
 #include "server/command/BlockNames.h"
+#include "server/command/CommandSyntaxException.h"
+#include "server/command/EntitySelectorReader.h"
 #include "server/advancement/AdvancementManager.h"
 #include "block/BlockClass.h"
 #include "network/PacketByteBuf.h"
@@ -33,6 +36,8 @@
 #include "network/packet/DroppedItemSpawnS2CPacket.h"
 #include "network/packet/DimensionChangeS2CPacket.h"
 #include "network/packet/BossBarS2CPacket.h"
+#include "network/packet/ChatMessageS2CPacket.h"
+#include "network/packet/TitleS2CPacket.h"
 #include "network/packet/OpenChestS2CPacket.h"
 #include "network/packet/OpenCraftingTableS2CPacket.h"
 #include "network/packet/OpenEnchantingTableS2CPacket.h"
@@ -74,6 +79,7 @@
 #include <chrono>
 #include <cstdio>
 #include <iostream>
+#include <optional>
 #include <thread>
 #include <unordered_map>
 #include <unordered_set>
@@ -84,70 +90,6 @@ using namespace ::network::packet::s2c::play;
 
 namespace server {
 namespace {
-
-// Java EntitySelector subset shared by /kill and /damage: "@e" with an
-// optional [type=...] filter, a bare entity-type name ("cow" or
-// "minecraft:cow"), or a numeric entity id (entities have no UUID here,
-// so the int id is the closest equivalent).
-struct AnimalSelector {
-    bool matchAll = false;    // "@e" with no type filter
-    bool hasType = false;     // explicit type filter or bare type name
-    std::string typeFilter;   // bare type name when hasType
-    int idFilter = -1;        // numeric entity id
-
-    bool matches(int entityId, int typeId) const {
-        if (idFilter >= 0) return entityId == idFilter;
-        if (hasType) {
-            const auto* def = entity::EntityTypes::byId(typeId);
-            if (!def) return false;
-            const auto colon = def->identifier.rfind(':');
-            const std::string bare = colon == std::string::npos
-                ? def->identifier : def->identifier.substr(colon + 1);
-            return bare == typeFilter;
-        }
-        return matchAll;
-    }
-};
-
-// Returns false for malformed selectors (mirrors the old -1 path).
-bool parseAnimalSelector(const std::string& selector, AnimalSelector& out) {
-    std::string s = selector;
-    if (s.rfind("@e", 0) == 0) {
-        out.matchAll = true;
-        const auto lb = s.find('[');
-        const auto rb = s.rfind(']');
-        if (lb != std::string::npos && rb != std::string::npos && rb > lb) {
-            const std::string args = s.substr(lb + 1, rb - lb - 1);
-            const auto eq = args.find('=');
-            if (eq == std::string::npos ||
-                args.substr(0, eq) != "type") {
-                return false;
-            }
-            out.typeFilter = args.substr(eq + 1);
-            out.hasType = true;
-        } else if (lb != std::string::npos || s.size() > 2) {
-            return false;   // malformed @e selector
-        }
-    } else {
-        const bool digits = !s.empty() &&
-            std::all_of(s.begin(), s.end(),
-                        [](char c) { return std::isdigit(c); });
-        if (digits) {
-            try { out.idFilter = std::stoi(s); }
-            catch (...) { return false; }
-        } else {
-            out.typeFilter = s;
-            out.hasType = true;
-        }
-    }
-    if (out.hasType) {
-        // Accept "cow" and "minecraft:cow" interchangeably.
-        const auto colon = out.typeFilter.rfind(':');
-        out.typeFilter = colon == std::string::npos
-            ? out.typeFilter : out.typeFilter.substr(colon + 1);
-    }
-    return true;
-}
 
 // Java SpreadPlayersCommand.Pile: a candidate landing spot relaxed until
 // it sits at least spreadDistance from every other pile.
@@ -222,6 +164,18 @@ struct SpreadPile {
     }
 };
 
+// Flattens a Java text-component JSON string into §-formatted text for
+// the plain-message channel. Non-JSON input passes through unchanged.
+std::string flattenTextComponent(const std::string& json) {
+    if (json.empty() || json.front() != '{') return json;
+    try {
+        auto text = Texts::Text::Serializer::fromJson(json);
+        if (text) return text->asFormattedString();
+    } catch (...) {
+    }
+    return json;
+}
+
 } // namespace
 
 void IntegratedServer::handlePlayerAction(
@@ -279,6 +233,9 @@ void IntegratedServer::handlePlayerAction(
     // afterBreak drops loot — in debug worlds setBlockState is rejected,
     // so nothing drops and the block stays in place.
     if (serverWorld_->setBlock(packet.blockX, packet.blockY, packet.blockZ, 0)) {
+        // Java Block.afterBreak -> player.addExhaustion(0.005f) —
+        // invulnerable (creative/spectator) players accumulate nothing.
+        addPlayerExhaustion(0.005f);
         // Java: breaking a block rolls its loot table and spawns item
         // entities. Creative/spectator players don't collect drops.
         if (saveGameMode_ != "creative" && saveGameMode_ != "spectator") {
@@ -705,6 +662,7 @@ void IntegratedServer::handleBlockInteract(
         context.yaw = playerYaw_;
         context.pitch = playerPitch_;
         context.vitals = &playerVitals_;
+        context.invulnerable = playerAbilities_.invulnerable;
         context.creative = networkHandler_ && networkHandler_->gameModeId() == 1;
         context.fallFlying = playerFallFlying_;
     }
@@ -740,9 +698,9 @@ void IntegratedServer::handleBlockInteract(
     context.throwItemEntity = [this](const std::string& kind) {
         return throwItemEntity(kind);
     };
-    context.applyPotionType = [this](const std::string& potionType) {
+    context.applyPotionType = [this](const inventory::ItemStack& stack) {
         std::string msg;
-        for (const auto& g : item::potionEffectsFor(potionType))
+        for (const auto& g : item::potionEffectsForStack(stack))
             applyPlayerEffect(g.id, g.amplifier, g.durationTicks, msg);
         sendEffectsUpdate();
     };
@@ -841,6 +799,7 @@ void IntegratedServer::handleInteractItem(
         context.yaw = playerYaw_;
         context.pitch = playerPitch_;
         context.vitals = &playerVitals_;
+        context.invulnerable = playerAbilities_.invulnerable;
         context.creative = networkHandler_ && networkHandler_->gameModeId() == 1;
         context.fallFlying = playerFallFlying_;
         context.weatherRaining = weatherRaining_;
@@ -877,9 +836,9 @@ void IntegratedServer::handleInteractItem(
     context.throwItemEntity = [this](const std::string& kind) {
         return throwItemEntity(kind);
     };
-    context.applyPotionType = [this](const std::string& potionType) {
+    context.applyPotionType = [this](const inventory::ItemStack& stack) {
         std::string msg;
-        for (const auto& g : item::potionEffectsFor(potionType))
+        for (const auto& g : item::potionEffectsForStack(stack))
             applyPlayerEffect(g.id, g.amplifier, g.durationTicks, msg);
         sendEffectsUpdate();
     };
@@ -902,9 +861,8 @@ void IntegratedServer::handleInteractItem(
         // item cooldown (sends CooldownUpdateS2CPacket to the client).
         const int cdTicks = itemObj->getUseCooldownTicks();
         if (cdTicks > 0) {
-            setItemCooldown(stack.item,
-                std::chrono::steady_clock::now() +
-                    std::chrono::milliseconds(cdTicks * 50));
+            // Java ItemCooldownManager.set(item, durationTicks).
+            setItemCooldown(stack.item, cdTicks);
         }
         if (itemObj->getMaxUseTime() > 0) {
             std::lock_guard<std::mutex> lock(playerStateMutex_);
@@ -1149,36 +1107,111 @@ void IntegratedServer::updatePlayerPosition(double x, double y, double z,
         requestChunksAroundPlayer(tx, tz, lastViewDistance_);
     };
     source.killPlayer = [this]() { killPlayer(); };
-    source.killEntities = [this](const std::string& selector) -> int {
-        AnimalSelector sel;
-        if (!parseAnimalSelector(selector, sel)) return -1;
-        ::world::Dimension dim;
+    source.teleportEntities = [this](const std::string& selector,
+                                     double x, double y, double z,
+                                     std::optional<float> yaw,
+                                     std::optional<float> pitch) -> int {
+        // Java TeleportCommand -> EntityArgumentType.entities(): every
+        // match moves; players go through the position-look packet,
+        // animals/items get a plain setPosition. Rotation is per-entity
+        // unless overridden.
+        const ResolvedSelector resolved = resolveSelectorEntities(selector);
+        if (!resolved.ok) return -1;
+        float selfYaw = 0.0f, selfPitch = 0.0f;
         {
             std::lock_guard<std::mutex> lock(playerStateMutex_);
-            dim = playerDimension_;
+            selfYaw = playerYaw_;
+            selfPitch = playerPitch_;
         }
+        int moved = 0;
+        for (const auto& e : resolved.entities) {
+            const float useYaw =
+                yaw.value_or(e.isPlayer ? selfYaw : e.yaw);
+            const float usePitch =
+                pitch.value_or(e.isPlayer ? selfPitch : e.pitch);
+            if (e.isPlayer) {
+                {
+                    std::lock_guard<std::mutex> lock(playerStateMutex_);
+                    playerX_ = x; playerY_ = y; playerZ_ = z;
+                    playerYaw_ = useYaw; playerPitch_ = usePitch;
+                }
+                auto packet = std::make_shared<
+                    ::network::packet::s2c::play::
+                        PlayerPositionLookS2CPacket>();
+                packet->x = x; packet->y = y; packet->z = z;
+                packet->yaw = useYaw; packet->pitch = usePitch;
+                packet->teleportId = armTeleportConfirm();
+                {
+                    std::lock_guard<std::mutex> sendLock(networkSendMutex_);
+                    if (networkHandler_) networkHandler_->sendPacket(packet);
+                }
+                lastStreamChunkX_ = static_cast<int>(std::floor(x / 16.0));
+                lastStreamChunkZ_ = static_cast<int>(std::floor(z / 16.0));
+                requestChunksAroundPlayer(x, z, lastViewDistance_);
+                ++moved;
+                continue;
+            }
+            if (e.id < kDroppedItemIdBase) {
+                std::lock_guard<std::mutex> lock(animalsMutex_);
+                auto it = animals_.find(e.id);
+                if (it != animals_.end() && it->second &&
+                    !it->second->isDead()) {
+                    it->second->setPosition(x, y, z, useYaw, usePitch);
+                    it->second->resetMotion();  // Java teleport stops momentum
+                    ++moved;
+                }
+            } else {
+                std::lock_guard<std::mutex> lock(droppedItemsMutex_);
+                for (auto& entry : droppedItems_) {
+                    if (entry.item && entry.item->getId() == e.id &&
+                        static_cast<int>(entry.dimension) == e.dimension) {
+                        entry.item->setPosition(x, y, z);
+                        ++moved;
+                        break;
+                    }
+                }
+            }
+        }
+        return moved;
+    };
+    source.killEntities = [this](const std::string& selector) -> int {
+        // Java KillCommand -> EntityArgumentType.entities(): the full
+        // selector grammar (@p/@a/@r/@s/@e[...], name, uuid).
+        const ResolvedSelector resolved = resolveSelectorEntities(selector);
+        if (!resolved.ok) return -1;
         int killed = 0;
+        std::vector<int> killedItemIds;
+        bool playerMatched = false;
         {
             std::lock_guard<std::mutex> lock(animalsMutex_);
-            for (auto& [id, animal] : animals_) {
-                if (animal->getDimension() != dim || animal->isDead()) continue;
-                if (sel.matches(id, animal->getTypeId())) {
-                    animal->damage(1000.0f);
+            for (const auto& e : resolved.entities) {
+                if (e.isPlayer) {
+                    playerMatched = true;
+                    continue;
+                }
+                if (e.id >= kDroppedItemIdBase) continue; // items below
+                auto it = animals_.find(e.id);
+                if (it != animals_.end() && it->second &&
+                    !it->second->isDead()) {
+                    it->second->damage(1000.0f);
                     ++killed;
                 }
             }
         }
-        std::vector<int> killedItemIds;
-        const bool itemScope = (sel.matchAll && !sel.hasType) ||
-            (sel.hasType && sel.typeFilter == "item") ||
-            (sel.idFilter >= kDroppedItemIdBase);
-        if (itemScope) {
+        {
             std::lock_guard<std::mutex> lock(droppedItemsMutex_);
-            for (auto it = droppedItems_.begin(); it != droppedItems_.end();) {
-                const bool match = it->dimension == dim &&
-                    ((sel.matchAll && !sel.hasType) ||
-                     (sel.hasType && sel.typeFilter == "item") ||
-                     (sel.idFilter >= 0 && it->item->getId() == sel.idFilter));
+            for (auto it = droppedItems_.begin();
+                 it != droppedItems_.end();) {
+                const bool match =
+                    std::any_of(resolved.entities.begin(),
+                                resolved.entities.end(),
+                                [&](const server::command::SelectorEntity& e) {
+                                    return !e.isPlayer &&
+                                        e.id >= kDroppedItemIdBase &&
+                                        e.id == it->item->getId() &&
+                                        e.dimension ==
+                                            static_cast<int>(it->dimension);
+                                });
                 if (match) {
                     killedItemIds.push_back(it->item->getId());
                     it = droppedItems_.erase(it);
@@ -1195,29 +1228,44 @@ void IntegratedServer::updatePlayerPosition(double x, double y, double z,
             std::lock_guard<std::mutex> alock(animalsMutex_);
             for (const int id : killedItemIds) pendingEntityDespawns_.push_back(id);
         }
+        if (playerMatched) {
+            // Java /kill @a kills the executor too.
+            killPlayer();
+            ++killed;
+        }
         return killed;
     };
     // Java DamageCommand: /damage <target> <amount> — entity targets share
     // the killEntities selector; player targets go through damagePlayer.
     source.damageEntities = [this](const std::string& selector,
                                    float amount) -> int {
-        AnimalSelector sel;
-        if (!parseAnimalSelector(selector, sel)) return -1;
-        ::world::Dimension dim;
-        {
-            std::lock_guard<std::mutex> lock(playerStateMutex_);
-            dim = playerDimension_;
-        }
+        const ResolvedSelector resolved = resolveSelectorEntities(selector);
+        if (!resolved.ok) return -1;
         int damaged = 0;
+        bool playerMatched = false;
         {
             std::lock_guard<std::mutex> lock(animalsMutex_);
-            for (auto& [id, animal] : animals_) {
-                if (animal->getDimension() != dim || animal->isDead()) continue;
-                if (sel.matches(id, animal->getTypeId())) {
-                    animal->damage(amount);
+            for (const auto& e : resolved.entities) {
+                if (e.isPlayer) {
+                    playerMatched = true;
+                    continue;
+                }
+                if (e.id >= kDroppedItemIdBase) continue;
+                auto it = animals_.find(e.id);
+                if (it != animals_.end() && it->second &&
+                    !it->second->isDead()) {
+                    it->second->damage(amount);
                     ++damaged;
                 }
             }
+        }
+        if (playerMatched) {
+            {
+                std::lock_guard<std::mutex> lock(playerStateMutex_);
+                damagePlayerLocked(amount, true, true,
+                                   PlayerDamageKind::kGeneric);
+            }
+            ++damaged;
         }
         return damaged;
     };
@@ -1281,6 +1329,138 @@ void IntegratedServer::updatePlayerPosition(double x, double y, double z,
     source.clearStatusEffect = [this](effect::Id id) {
         return clearPlayerEffect(id);
     };
+    // Java EffectCommand -> EntityArgumentType.entities(): every living
+    // match (player + animals) is affected; non-living matches (dropped
+    // items) are skipped like Java's `instanceof LivingEntity` check.
+    source.giveEffectEntities = [this](const std::string& selector,
+                                       effect::Id id, int amplifier,
+                                       int durationTicks) -> int {
+        const ResolvedSelector resolved = resolveSelectorEntities(selector);
+        if (!resolved.ok) return -1;
+        int applied = 0;
+        bool playerMatched = false;
+        {
+            std::lock_guard<std::mutex> lock(animalsMutex_);
+            for (const auto& e : resolved.entities) {
+                if (e.isPlayer) {
+                    playerMatched = true;
+                    continue;
+                }
+                if (e.id >= kDroppedItemIdBase) continue;
+                auto it = animals_.find(e.id);
+                if (it != animals_.end() && it->second &&
+                    !it->second->isDead() &&
+                    it->second->applyMobEffect(id, amplifier,
+                                               durationTicks)) {
+                    ++applied;
+                }
+            }
+        }
+        if (playerMatched) {
+            std::string msg;
+            if (applyPlayerEffect(id, amplifier, durationTicks, msg))
+                ++applied;
+        }
+        return applied;
+    };
+    source.clearEffectEntities = [this](const std::string& selector,
+                                        std::optional<effect::Id> id) -> int {
+        const ResolvedSelector resolved = resolveSelectorEntities(selector);
+        if (!resolved.ok) return -1;
+        int cleared = 0;
+        bool playerMatched = false;
+        {
+            std::lock_guard<std::mutex> lock(animalsMutex_);
+            for (const auto& e : resolved.entities) {
+                if (e.isPlayer) {
+                    playerMatched = true;
+                    continue;
+                }
+                if (e.id >= kDroppedItemIdBase) continue;
+                auto it = animals_.find(e.id);
+                if (it == animals_.end() || !it->second ||
+                    it->second->isDead())
+                    continue;
+                const bool removed = id.has_value()
+                    ? it->second->removeMobEffect(*id)
+                    : it->second->clearMobEffects();
+                if (removed) ++cleared;
+            }
+        }
+        if (playerMatched) {
+            bool removed = false;
+            {
+                std::lock_guard<std::mutex> lock(playerStateMutex_);
+                if (id.has_value()) {
+                    removed = effect::clear(playerEffects_, *id);
+                } else {
+                    removed = !playerEffects_.empty();
+                    playerEffects_.clear();
+                }
+                if (removed) effectsDirty_ = true;
+            }
+            if (removed) {
+                effectsDirty_ = false;
+                fireAdvancements("effects_changed", advancementContext());
+                sendEffectsUpdate();
+                ++cleared;
+            }
+        }
+        return cleared;
+    };
+    // Java TellRawCommand: the raw text-component JSON goes to each
+    // players() match as a chat message; the flattened §-string fills
+    // the plain-text channel.
+    source.tellRawPlayers = [this](const std::string& selector,
+                                   const std::string& json) -> int {
+        const ResolvedSelector resolved =
+            resolveSelectorEntities(selector, true);
+        if (!resolved.ok) return -1;
+        int sent = 0;
+        for (const auto& e : resolved.entities) {
+            if (!e.isPlayer) continue;
+            auto packet =
+                std::make_shared<::network::packet::s2c::play::
+                                 ChatMessageS2CPacket>();
+            packet->componentJson = json;
+            packet->message = flattenTextComponent(json);
+            packet->type = 0;
+            {
+                std::lock_guard<std::mutex> sendLock(networkSendMutex_);
+                if (networkHandler_) networkHandler_->sendPacket(packet);
+            }
+            ++sent;
+        }
+        return sent;
+    };
+    // Java TitleCommand: TitleS2CPacket to each players() match.
+    source.titlePlayers = [this](const std::string& selector, int action,
+                                 const std::string& title, int fadeIn,
+                                 int stay, int fadeOut) -> int {
+        const ResolvedSelector resolved =
+            resolveSelectorEntities(selector, true);
+        if (!resolved.ok) return -1;
+        int sent = 0;
+        for (const auto& e : resolved.entities) {
+            if (!e.isPlayer) continue;
+            auto packet =
+                std::make_shared<::network::packet::s2c::play::
+                                 TitleS2CPacket>();
+            packet->action = action;
+            packet->title = action <= ::network::packet::s2c::play::
+                                      TitleS2CPacket::ACTIONBAR
+                ? flattenTextComponent(title) : std::string();
+            packet->fadeInTicks = fadeIn;
+            packet->stayTicks = stay;
+            packet->fadeOutTicks = fadeOut;
+            {
+                std::lock_guard<std::mutex> sendLock(networkSendMutex_);
+                if (networkHandler_) networkHandler_->sendPacket(packet);
+            }
+            ++sent;
+        }
+        return sent;
+    };
     source.setTimeOfDay = [this](std::int64_t ticks) {
         // Java /time set: the value wraps into the 24000-tick day cycle.
         overworldTimeOfDay_ = ((ticks % 24000) + 24000) % 24000;
@@ -1294,19 +1474,63 @@ void IntegratedServer::updatePlayerPosition(double x, double y, double z,
     };
     source.getTimeOfDay = [this]() { return overworldTimeOfDay_.load(); };
     source.getWorldAge = [this]() { return worldAgeTicks_.load(); };
-    source.addExperiencePoints = [this](float points) {
-        addExperience(points);
-    };
-    source.addExperienceLevels = [this](int levels) {
-        {
-            std::lock_guard<std::mutex> lock(playerStateMutex_);
-            experienceLevel_ = std::max(0, experienceLevel_ + levels);
+    // Java ExperienceCommand: add/set/query over players() targets.
+    // unit 0=points 1=levels -1=query; set replaces the value.
+    source.xpCommand = [this](const std::string& target, int amount,
+                              int unit, bool set) -> int {
+        const ResolvedSelector resolved =
+            resolveSelectorEntities(target, true);
+        if (!resolved.ok) return -1;
+        int applied = 0;
+        int queryValue = -1;
+        for (const auto& e : resolved.entities) {
+            if (!e.isPlayer) continue;
+            if (unit >= 2) {
+                // Java xp query: levels -> experienceLevel, points ->
+                // floor(progress * nextLevelExperience).
+                std::lock_guard<std::mutex> lock(playerStateMutex_);
+                if (unit == 3) {
+                    queryValue = experienceLevel_;
+                } else {
+                    queryValue = static_cast<int>(std::floor(
+                        experienceProgress_ *
+                        static_cast<float>(
+                            nextLevelExperience(experienceLevel_))));
+                }
+                ++applied;
+                continue;
+            }
+            if (unit == 1) {
+                if (set) {
+                    std::lock_guard<std::mutex> lock(playerStateMutex_);
+                    experienceLevel_ = std::max(0, amount);
+                    experienceProgress_ = 0.0f;
+                    sendExperienceUpdate();
+                } else {
+                    addExperienceLevels(amount);
+                }
+            } else {
+                if (set) {
+                    // Java setExperiencePoints: progress within the
+                    // current level; fails at/above nextLevelExperience.
+                    std::lock_guard<std::mutex> lock(playerStateMutex_);
+                    const int next = nextLevelExperience(experienceLevel_);
+                    if (amount >= next) {
+                        // Java SET_POINT_INVALID_EXCEPTION — every
+                        // target failed the setter.
+                        return applied == 0 ? -2 : applied;
+                    }
+                    experienceProgress_ =
+                        static_cast<float>(amount) /
+                        static_cast<float>(next);
+                    sendExperienceUpdate();
+                } else {
+                    addExperience(static_cast<float>(amount));
+                }
+            }
+            ++applied;
         }
-        sendExperienceUpdate();
-    };
-    source.getExperienceLevel = [this]() {
-        std::lock_guard<std::mutex> lock(playerStateMutex_);
-        return experienceLevel_;
+        return unit >= 2 ? queryValue : applied;
     };
     source.getSeed = [this]() { return worldSeed_; };
     source.setBlockAt = [this](int x, int y, int z, const std::string& spec,
@@ -1350,23 +1574,29 @@ void IntegratedServer::updatePlayerPosition(double x, double y, double z,
     source.setDefaultGameMode = [this](int gameModeId) {
         setDefaultGameModeForCommand(gameModeId);
     };
-    source.sendBossBar = [this](int action, const std::string& barId,
-                                const std::string& title, float health,
-                                int color, int style) {
-        sendBossBarForCommand(action, barId, title, health, color, style);
+    source.bossBarCommand = [this](int op, const std::string& barId,
+                                   const std::string& text, int number,
+                                   int color, int style, bool flag,
+                                   const std::string& players) {
+        return bossBarForCommand(op, barId, text, number, color, style,
+                                 flag, players);
     };
     source.advancementCommand = [this](const std::string& action,
-                                       const std::string& id) {
-        return advancementForCommand(action, id);
+                                       const std::string& targets,
+                                       const std::string& spec,
+                                       const std::string& criterion) {
+        return advancementForCommand(action, spec, criterion);
     };
     source.lootCommand = [this](const std::string& mode,
+                                const std::string& target,
                                 const std::string& table, double x, double y,
                                 double z) {
-        return lootForCommand(mode, table, x, y, z);
+        return lootForCommand(mode, target, table, x, y, z);
     };
     source.recipeCommand = [this](const std::string& action,
+                                  const std::string& target,
                                   const std::vector<std::string>& ids) {
-        return recipeForCommand(action, ids);
+        return recipeForCommand(action, target, ids);
     };
     source.saveAllWorld = [this]() { return saveAllWorldForCommand(); };
     source.setAutosaveEnabled = [this](bool enabled) {
@@ -1375,10 +1605,175 @@ void IntegratedServer::updatePlayerPosition(double x, double y, double z,
     source.setIdleTimeout = [this](int minutes) {
         setIdleTimeoutForCommand(minutes);
     };
+    // Java EntityArgumentType.players()/entities() for every command that
+    // takes a target: full selector grammar resolved against the live
+    // world snapshot.
+    source.resolveSelector = [this](const std::string& selector,
+                                    bool playersOnly) {
+        server::command::SelectorResult out;
+        const ResolvedSelector resolved =
+            resolveSelectorEntities(selector, playersOnly);
+        out.ok = resolved.ok;
+        out.matched = resolved.ok && !resolved.entities.empty();
+        out.errorKey = resolved.errorKey;
+        out.entities = std::move(resolved.entities);
+        return out;
+    };
     networkHandler_->setCommandSource(source);
 }
 
 
+
+server::IntegratedServer::ResolvedSelector
+IntegratedServer::resolveSelectorEntities(const std::string& selector,
+                                          bool playersOnly) {
+    ResolvedSelector out;
+    server::command::SelectorContext ctx;
+    // Singleplayer host is opped — Java cheats-enabled worlds grant the
+    // integrated player permission level 4 (selectors need level 2).
+    ctx.permissionLevel = 4;
+
+    ::world::Dimension dim = ::world::Dimension::Overworld;
+    double px = 0.0, py = 0.0, pz = 0.0;
+    float pyaw = 0.0f, ppitch = 0.0f;
+    int xpLevel = 0;
+    std::string gameMode = "survival";
+    {
+        std::lock_guard<std::mutex> lock(playerStateMutex_);
+        dim = playerDimension_;
+        px = playerX_; py = playerY_; pz = playerZ_;
+        pyaw = playerYaw_; ppitch = playerPitch_;
+        xpLevel = experienceLevel_;
+        gameMode = saveGameMode_;
+    }
+    ctx.senderDimension = static_cast<int>(dim);
+
+    // Java gamemode ids: 0 survival, 1 creative, 2 adventure, 3 spectator.
+    static const std::map<std::string, int> kGameModes = {
+        {"survival", 0}, {"creative", 1}, {"adventure", 2},
+        {"spectator", 3}};
+    const auto gmIt = kGameModes.find(gameMode);
+
+    // The player is a world entity in Java — include it in the candidate
+    // set so @e[@a]-style selectors see it, and mirror it as the sender.
+    server::command::SelectorEntity player;
+    player.id = -1;
+    player.isPlayer = true;
+    player.isLiving = true;
+    player.alive = true;
+    player.name = networkHandler_ ? networkHandler_->playerName()
+                                  : std::string();
+    player.typeId = "minecraft:player";
+    player.x = px; player.y = py; player.z = pz;
+    player.yaw = pyaw; player.pitch = ppitch;
+    player.gameMode = gmIt == kGameModes.end() ? -1 : gmIt->second;
+    player.experienceLevel = xpLevel;
+    player.dimension = ctx.senderDimension;
+    player.width = 0.6f;
+    player.height = 1.8f;
+    ctx.hasSender = !player.name.empty();
+    ctx.sender = player;
+    ctx.entities.push_back(player);
+
+    {
+        std::lock_guard<std::mutex> lock(animalsMutex_);
+        for (const auto& [id, animal] : animals_) {
+            if (!animal || animal->isDead()) continue;
+            server::command::SelectorEntity e;
+            e.id = id;
+            e.isLiving = true;
+            e.alive = true;
+            const auto* def = entity::EntityTypes::byId(animal->getTypeId());
+            e.typeId = def ? def->identifier : std::string();
+            e.name = def ? def->displayName : std::string();
+            e.x = animal->getX(); e.y = animal->getY(); e.z = animal->getZ();
+            e.yaw = animal->getYaw(); e.pitch = animal->getPitch();
+            e.dimension = static_cast<int>(animal->getDimension());
+            e.width = 0.6f;
+            e.height = static_cast<float>(animal->getHeight());
+            ctx.entities.push_back(std::move(e));
+        }
+    }
+    {
+        std::lock_guard<std::mutex> lock(droppedItemsMutex_);
+        for (const auto& entry : droppedItems_) {
+            if (!entry.item) continue;
+            server::command::SelectorEntity e;
+            e.id = entry.item->getId();
+            e.isLiving = false;   // Java ItemEntity is not a LivingEntity
+            e.alive = true;
+            e.typeId = "minecraft:item";
+            e.x = entry.item->getX(); e.y = entry.item->getY();
+            e.z = entry.item->getZ();
+            e.yaw = entry.item->getYaw(); e.pitch = entry.item->getPitch();
+            e.dimension = static_cast<int>(entry.dimension);
+            e.width = 0.25f;
+            e.height = 0.25f;
+            ctx.entities.push_back(std::move(e));
+        }
+    }
+
+    // Java playerManager.getPlayer(name): exact-name lookup over players.
+    ctx.findPlayerByName = [&ctx](const std::string& name)
+        -> const server::command::SelectorEntity* {
+        for (const auto& e : ctx.entities) {
+            if (e.isPlayer && e.name == name) return &e;
+        }
+        return nullptr;
+    };
+    // Entities carry no UUIDs in our model — uuid= targets never resolve.
+    ctx.findEntityByUuid = [](const std::string&)
+        -> const server::command::SelectorEntity* { return nullptr; };
+    ctx.advancementExists = [](const std::string& id) {
+        return server::advancement::AdvancementManager::find(id) != nullptr;
+    };
+    ctx.advancementIsDone = [this](const server::command::SelectorEntity&,
+                                   const std::string& id) {
+        std::lock_guard<std::recursive_mutex> lock(advancementsMutex_);
+        return advancements_.isDone(id);
+    };
+    ctx.advancementCriterionObtained =
+        [this](const server::command::SelectorEntity&,
+               const std::string& id, const std::string& criterion)
+        -> std::optional<bool> {
+        std::lock_guard<std::recursive_mutex> lock(advancementsMutex_);
+        return advancements_.criterionObtained(id, criterion);
+    };
+
+    try {
+        server::command::StringReader reader(selector);
+        server::command::EntitySelectorReader parser(reader);
+        const server::command::EntitySelector sel = parser.read();
+        const std::string denied = sel.checkSourcePermission(ctx);
+        if (!denied.empty()) {
+            out.errorKey = denied;
+            out.errorInput = selector;
+            return out;
+        }
+        // Java EntityArgumentType.players() parse check: a selector that
+        // includes non-players (@e, @e[type=...]) is rejected outright —
+        // "Only players may be affected" — rather than resolving empty.
+        if (playersOnly && sel.includesNonPlayers() &&
+            !sel.isSenderOnly()) {
+            out.errorKey = "argument.entity.selector.not_allowed";
+            out.errorInput = selector;
+            return out;
+        }
+        // Java EntityArgumentType: players() -> getPlayers, entities()
+        // -> getEntities (includesNonPlayers routes internally).
+        const auto matched = playersOnly ? sel.getPlayers(ctx)
+                                       : sel.getEntities(ctx);
+        for (const auto* e : matched) {
+            out.entities.push_back(*e);
+        }
+        out.ok = true;
+    } catch (const server::command::CommandSyntaxException& e) {
+        out.errorKey = e.key();
+        out.errorInput = e.input();
+        out.errorArg = e.arg();
+    }
+    return out;
+}
 
 server::command::CommandResult IntegratedServer::spreadPlayersForCommand(
     double centerX, double centerZ, float spreadDistance,
@@ -1402,36 +1797,26 @@ server::command::CommandResult IntegratedServer::spreadPlayersForCommand(
     world::ServerWorld* world = worldFor(dim);
     if (!world) return {false, "Spreadplayers requires a world."};
 
-    // Selector -> targets. "@e" (bare) covers players AND animals like
-    // Java's EntityArgumentType; player-ish selectors hit only the
-    // executor (singleplayer has one player); everything else goes
-    // through the animal selector.
-    const std::string playerName =
-        networkHandler_ ? networkHandler_->playerName() : std::string();
-    const bool playerTarget = targets == "@a" || targets == "@s" ||
-        targets == "@p" || targets == "@r" || targets == "@e" ||
-        (!playerName.empty() && targets == playerName) ||
-        targets == "player";
-    AnimalSelector sel;
-    const bool animalTarget = parseAnimalSelector(targets, sel);
-    if (!playerTarget && !animalTarget) {
+    // Java SpreadPlayersCommand -> EntityArgumentType.entities(): the
+    // full selector grammar; matches may include the player, animals
+    // and dropped items.
+    const ResolvedSelector resolved = resolveSelectorEntities(targets);
+    if (!resolved.ok || resolved.entities.empty()) {
         return {false, "No entities found"};
     }
-
+    enum class TargetKind { Player, Animal, Item };
     struct Target {
-        bool isPlayer = false;
-        int animalId = -1;
+        TargetKind kind;
+        int id;
     };
     std::vector<Target> matched;
-    if (playerTarget) matched.push_back({true, -1});
-    if (animalTarget) {
-        std::lock_guard<std::mutex> lock(animalsMutex_);
-        for (const auto& [id, animal] : animals_) {
-            if (!animal || animal->isDead() ||
-                animal->getDimension() != dim) continue;
-            if (sel.matches(id, animal->getTypeId())) {
-                matched.push_back({false, id});
-            }
+    for (const auto& e : resolved.entities) {
+        if (e.isPlayer) {
+            matched.push_back({TargetKind::Player, -1});
+        } else if (e.id >= kDroppedItemIdBase) {
+            matched.push_back({TargetKind::Item, e.id});
+        } else {
+            matched.push_back({TargetKind::Animal, e.id});
         }
     }
     if (matched.empty()) {
@@ -1530,7 +1915,7 @@ server::command::CommandResult IntegratedServer::spreadPlayersForCommand(
         distanceSum += nearest == std::numeric_limits<double>::max()
             ? 0.0 : nearest;
 
-        if (target.isPlayer) {
+        if (target.kind == TargetKind::Player) {
             {
                 std::lock_guard<std::mutex> lock(playerStateMutex_);
                 playerX_ = tx;
@@ -1552,12 +1937,21 @@ server::command::CommandResult IntegratedServer::spreadPlayersForCommand(
             lastStreamChunkX_ = static_cast<int>(std::floor(tx / 16.0));
             lastStreamChunkZ_ = static_cast<int>(std::floor(tz / 16.0));
             requestChunksAroundPlayer(tx, tz, lastViewDistance_);
-        } else {
+        } else if (target.kind == TargetKind::Animal) {
             std::lock_guard<std::mutex> lock(animalsMutex_);
-            auto it = animals_.find(target.animalId);
+            auto it = animals_.find(target.id);
             if (it != animals_.end() && it->second && !it->second->isDead()) {
                 it->second->setPosition(tx, ty, tz);
                 it->second->resetMotion();
+            }
+        } else {
+            // Dropped item: Java teleports the entity like anything else.
+            std::lock_guard<std::mutex> lock(droppedItemsMutex_);
+            for (auto& entry : droppedItems_) {
+                if (entry.item && entry.item->getId() == target.id) {
+                    entry.item->setPosition(tx, ty, tz);
+                    entry.item->setVelocity(0.0, 0.0, 0.0);
+                }
             }
         }
     }
@@ -2213,18 +2607,20 @@ void IntegratedServer::setWeatherForCommand(bool raining, bool thundering,
     sendGameStateEvent(8, thundering ? 1.0f : 0.0f);
 }
 
-void IntegratedServer::sendBossBarForCommand(int action,
-                                             const std::string& barId,
-                                             const std::string& title,
-                                             float health, int color,
-                                             int style) {
-    if (!networkHandler_) return;
+// /bossbar — Java BossBarCommand state machine over commandBossBars_.
+// op codes match CommandSource::bossBarCommand.
+server::command::CommandResult IntegratedServer::bossBarForCommand(
+    int op, const std::string& barId, const std::string& text,
+    int number, int color, int style, bool flag,
+    const std::string& players) {
+    (void)players;  // membership arrives pre-resolved via `flag`
     using Packet = ::network::packet::s2c::play::BossBarS2CPacket;
-    auto send = [&](std::int64_t uuid, const std::string& t, float h,
-                    int c, int s, std::uint8_t act) {
+    auto sendRaw = [&](std::int64_t uuid, std::uint8_t action,
+                       const std::string& t, float h, int c, int s) {
+        if (!networkHandler_) return;
         auto packet = std::make_shared<Packet>();
         packet->uuid = uuid;
-        packet->action = act;
+        packet->action = action;
         packet->title = t;
         packet->health = h;
         packet->color = static_cast<std::uint8_t>(c);
@@ -2232,48 +2628,171 @@ void IntegratedServer::sendBossBarForCommand(int action,
         std::lock_guard<std::mutex> sendLock(networkSendMutex_);
         networkHandler_->sendPacket(packet);
     };
-    if (action == Packet::ADD) {
-        if (commandBossBars_.count(barId)) return;  // Java: already exists
+    auto fraction = [](const CommandBossBar& b) {
+        if (b.maxValue <= 0) return 0.0f;
+        return std::clamp(static_cast<float>(b.value) /
+                              static_cast<float>(b.maxValue),
+                          0.0f, 1.0f);
+    };
+    // Java ServerBossBar.addPlayer/removePlayer/setVisible packet rules:
+    // membership add or visible->true sends ADD (full state) to members;
+    // membership remove or visible->false sends REMOVE. `shown` tracks
+    // whether the client currently holds the bar.
+    auto addToPlayer = [&](CommandBossBar& bar) {
+        bar.hasPlayer = true;
+        sendRaw(bar.uuid, Packet::ADD, bar.title, fraction(bar),
+                bar.color, bar.style);
+        bar.shown = true;
+    };
+    auto removeFromPlayer = [&](CommandBossBar& bar) {
+        bar.hasPlayer = false;
+        sendRaw(bar.uuid, Packet::REMOVE, "", 0.0f, 0, 0);
+        bar.shown = false;
+    };
+    auto findBar = [&](const std::string& id) -> CommandBossBar* {
+        const auto it = commandBossBars_.find(id);
+        return it == commandBossBars_.end() ? nullptr : &it->second;
+    };
+
+    switch (op) {
+    case 0: { // add <id> <name> — Java: duplicate id is an error; the
+             // new bar has an EMPTY player set (invisible until
+             // `set players`), value 0, max 100, visible, WHITE/PROGRESS.
+        if (commandBossBars_.count(barId)) {
+            return {false, "Boss bar '" + barId + "' already exists"};
+        }
         CommandBossBar bar;
         bar.uuid = nextCommandBossBarUuid_++;
-        bar.title = title;
-        bar.health = health;
-        bar.color = color;
-        bar.style = style;
+        bar.title = text;
         commandBossBars_[barId] = bar;
-        send(bar.uuid, title, health, color, style, Packet::ADD);
-        return;
+        return {true, "Added boss bar " + barId};
     }
-    const auto it = commandBossBars_.find(barId);
-    if (it == commandBossBars_.end()) return;
-    CommandBossBar& bar = it->second;
-    switch (action) {
-    case Packet::REMOVE:
-        send(bar.uuid, "", 0.0f, 0, 0, Packet::REMOVE);
+    case 1: { // remove <id>
+        const auto it = commandBossBars_.find(barId);
+        if (it == commandBossBars_.end()) {
+            return {false, "Unknown boss bar '" + barId + "'"};
+        }
+        if (it->second.hasPlayer) {
+            sendRaw(it->second.uuid, Packet::REMOVE, "", 0.0f, 0, 0);
+        }
         commandBossBars_.erase(it);
-        break;
-    case Packet::UPDATE_PROGRESS:
-        bar.health = health;
-        send(bar.uuid, "", health, bar.color, bar.style,
-             Packet::UPDATE_PROGRESS);
-        break;
-    case Packet::UPDATE_NAME:
-        bar.title = title;
-        send(bar.uuid, title, bar.health, bar.color, bar.style,
-             Packet::UPDATE_NAME);
-        break;
-    case Packet::UPDATE_COLOR:
-        bar.color = color;
-        send(bar.uuid, "", bar.health, color, bar.style,
-             Packet::UPDATE_COLOR);
-        break;
-    case Packet::UPDATE_STYLE:
-        bar.style = style;
-        send(bar.uuid, "", bar.health, bar.color, style,
-             Packet::UPDATE_STYLE);
-        break;
+        return {true, "Removed boss bar " + barId};
+    }
+    case 2: { // list
+        if (commandBossBars_.empty()) {
+            return {true, "There are no boss bars"};
+        }
+        std::string out = "Boss bars:";
+        for (const auto& [id, bar] : commandBossBars_) {
+            out += " " + id + "(\"" + bar.title + "\")";
+        }
+        return {true, out};
+    }
+    case 3: case 4: case 5: case 6: case 7: case 8: {
+        CommandBossBar* bar = findBar(barId);
+        if (!bar) return {false, "Unknown boss bar '" + barId + "'"};
+        switch (op) {
+        case 3: // set name
+            if (bar->title == text) {
+                return {false, "Boss bar name unchanged"};
+            }
+            bar->title = text;
+            if (bar->shown) {
+                sendRaw(bar->uuid, Packet::UPDATE_NAME, text,
+                        fraction(*bar), bar->color, bar->style);
+            }
+            return {true, "Set name of boss bar " + barId};
+        case 4: // set color
+            if (bar->color == color) {
+                return {false, "Boss bar color unchanged"};
+            }
+            bar->color = color;
+            if (bar->shown) {
+                sendRaw(bar->uuid, Packet::UPDATE_COLOR, "",
+                        fraction(*bar), color, bar->style);
+            }
+            return {true, "Set color of boss bar " + barId};
+        case 5: // set style
+            if (bar->style == style) {
+                return {false, "Boss bar style unchanged"};
+            }
+            bar->style = style;
+            if (bar->shown) {
+                sendRaw(bar->uuid, Packet::UPDATE_STYLE, "",
+                        fraction(*bar), bar->color, style);
+            }
+            return {true, "Set style of boss bar " + barId};
+        case 6: // set value (absolute int; packet carries fraction)
+            bar->value = number;
+            if (bar->shown) {
+                sendRaw(bar->uuid, Packet::UPDATE_PROGRESS, "",
+                        fraction(*bar), bar->color, bar->style);
+            }
+            return {true, "Set value of boss bar " + barId + " to " +
+                              std::to_string(number)};
+        case 7: // set max (>=1)
+            bar->maxValue = number;
+            if (bar->shown) {
+                sendRaw(bar->uuid, Packet::UPDATE_PROGRESS, "",
+                        fraction(*bar), bar->color, bar->style);
+            }
+            return {true, "Set max of boss bar " + barId + " to " +
+                              std::to_string(number)};
+        case 8: { // set visible
+            if (bar->visible == flag) {
+                return {false, std::string("Boss bar visibility unchanged (") +
+                                  (flag ? "visible" : "hidden") + ")"};
+            }
+            bar->visible = flag;
+            if (bar->hasPlayer) {
+                if (flag) {
+                    sendRaw(bar->uuid, Packet::ADD, bar->title,
+                            fraction(*bar), bar->color, bar->style);
+                    bar->shown = true;
+                } else {
+                    sendRaw(bar->uuid, Packet::REMOVE, "", 0.0f, 0, 0);
+                    bar->shown = false;
+                }
+            }
+            return {true, std::string("Boss bar ") + barId +
+                              (flag ? " is now visible" : " is now hidden")};
+        }
+        }
+        return {false, "Unknown bossbar op"};
+    }
+    case 9: { // set players — flag = resolved membership (single player)
+        CommandBossBar* bar = findBar(barId);
+        if (!bar) return {false, "Unknown boss bar '" + barId + "'"};
+        if (bar->hasPlayer == flag) {
+            return {false, "Boss bar players unchanged"};
+        }
+        if (flag) {
+            addToPlayer(*bar);   // Java addPlayer sends ADD unconditionally
+        } else {
+            removeFromPlayer(*bar);
+        }
+        return {true, flag ? "Boss bar " + barId + " shown to player"
+                          : "Boss bar " + barId + " hidden from player"};
+    }
+    case 10: case 11: case 12: case 13: { // get value|max|visible|players
+        const CommandBossBar* bar = findBar(barId);
+        if (!bar) return {false, "Unknown boss bar '" + barId + "'"};
+        switch (op) {
+        case 10: return {true, std::to_string(bar->value)};
+        case 11: return {true, std::to_string(bar->maxValue)};
+        case 12: return {true, bar->visible ? "visible" : "hidden"};
+        default:
+            return {true, bar->hasPlayer
+                              ? "1 player (" +
+                                    (networkHandler_
+                                         ? networkHandler_->playerName()
+                                         : std::string("player")) +
+                                    ")"
+                              : "no players"};
+        }
+    }
     default:
-        break;
+        return {false, "Unknown bossbar op"};
     }
 }
 
@@ -2299,7 +2818,7 @@ advancementTargets(const std::string& spec) {
     std::string id;
     if (!toks.empty() &&
         (toks[0] == "only" || toks[0] == "through" || toks[0] == "until" ||
-         toks[0] == "everything")) {
+         toks[0] == "from" || toks[0] == "everything")) {
         mode = toks[0];
         if (toks.size() > 1) id = toks[1];
     } else if (!toks.empty()) {
@@ -2308,7 +2827,7 @@ advancementTargets(const std::string& spec) {
     if (id == "*") mode = "everything";
 
     std::vector<const AdvancementDef*> out;
-    if (mode == "everything" || id.empty() && mode != "only") {
+    if (mode == "everything" || (id.empty() && mode != "only")) {
         for (const auto& [key, def] : AdvancementManager::all())
             out.push_back(&def);
         return out;
@@ -2317,18 +2836,23 @@ advancementTargets(const std::string& spec) {
         AdvancementManager::find(normalizeAdvId(id));
     if (!def) return out;
 
+    // Java Selection: ONLY=(false,false) just the advancement;
+    // UNTIL=(true,false) ancestors+self; FROM=(false,true) self+children;
+    // THROUGH=(true,true) ancestors+self+children. Ancestors are added
+    // walking up from the parent, then the def, then a DFS of children.
     if (mode == "only") {
         out.push_back(def);
         return out;
     }
-    if (mode == "through") {
-        for (const AdvancementDef* cur = def; cur;
+    if (mode == "through" || mode == "until") {
+        for (const AdvancementDef* cur = def->parent; cur;
              cur = cur->parent)
             out.push_back(cur);
-        return out;
     }
-    // until: def plus all descendants.
-    std::vector<const AdvancementDef*> stack{def};
+    out.push_back(def);
+    if (mode == "until") return out;
+    std::vector<const AdvancementDef*> stack;
+    for (const AdvancementDef* child : def->children) stack.push_back(child);
     while (!stack.empty()) {
         const AdvancementDef* cur = stack.back();
         stack.pop_back();
@@ -2342,10 +2866,11 @@ advancementTargets(const std::string& spec) {
 } // namespace
 
 server::command::CommandResult IntegratedServer::advancementForCommand(
-    const std::string& action, const std::string& idSpec) {
-    auto targets = advancementTargets(idSpec);
+    const std::string& action, const std::string& spec,
+    const std::string& criterion) {
+    auto targets = advancementTargets(spec);
     if (targets.empty()) {
-        return {false, "Unknown advancement: " + idSpec};
+        return {false, "Unknown advancement: " + spec};
     }
     if (action == "test") {
         if (targets.size() != 1) {
@@ -2363,6 +2888,33 @@ server::command::CommandResult IntegratedServer::advancementForCommand(
     auto unlockRecipe = [this](const std::string& recipeId) {
         unlockedAdvancementRecipes_.insert(recipeId);
     };
+    // Java executeCriterion: `only <adv> <criterion>` grant/revokes one
+    // criterion; unknown criteria are a command error.
+    if (!criterion.empty()) {
+        if (targets.size() != 1) {
+            return {false, "Criterion requires `only <advancement>`"};
+        }
+        const auto* def = targets.front();
+        bool known = false;
+        for (const auto& crit : def->criteria) {
+            if (crit.name == criterion) { known = true; break; }
+        }
+        if (!known) {
+            return {false, "Unknown criterion '" + criterion + "' for " +
+                              def->id};
+        }
+        const bool changed = action == "grant"
+            ? advancements_.grantCriterion(*def, criterion, addXp,
+                                           unlockRecipe)
+            : advancements_.revokeCriterion(*def, criterion);
+        if (!changed) {
+            return {false, std::string("commands.advancement.") + action +
+                              ".criterion failure"};
+        }
+        return {true, std::string("commands.advancement.") + action +
+                          ".criterion success: " + criterion +
+                          " (" + def->id + ")"};
+    }
     int changed = 0;
     for (const auto* def : targets) {
         if (action == "grant") {
@@ -2385,8 +2937,9 @@ server::command::CommandResult IntegratedServer::advancementForCommand(
 }
 
 server::command::CommandResult IntegratedServer::lootForCommand(
-    const std::string& mode, const std::string& table, double x, double y,
-    double z) {
+    const std::string& mode, const std::string& target,
+    const std::string& table, double x, double y, double z) {
+    (void)target;  // players() already resolved to the one player
     const std::string tableName =
         table.rfind("minecraft:", 0) == 0 ? table.substr(10) : table;
     const auto drops = ::world::LootTables::roll(tableName);
@@ -2460,7 +3013,9 @@ server::command::CommandResult IntegratedServer::lootForCommand(
 }
 
 server::command::CommandResult IntegratedServer::recipeForCommand(
-    const std::string& action, const std::vector<std::string>& ids) {
+    const std::string& action, const std::string& target,
+    const std::vector<std::string>& ids) {
+    (void)target;  // players() already resolved to the one player
     int changed = 0;
     if (ids.size() == 1 && ids[0] == "*") {
         // Java "give *" unlocks every recipe — without an enumerable

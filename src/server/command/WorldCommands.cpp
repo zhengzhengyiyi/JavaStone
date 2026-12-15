@@ -16,22 +16,6 @@ std::string joinFrom(const std::vector<std::string>& args, std::size_t start) {
     return out;
 }
 
-// Minimal JSON text extraction for /tellraw — pulls the first "text"
-// value out of a Java text-component literal. Falls back to the raw
-// argument when it isn't JSON.
-std::string jsonText(const std::string& raw) {
-    const std::string key = "\"text\"";
-    const std::size_t k = raw.find(key);
-    if (k == std::string::npos) return raw;
-    std::size_t i = raw.find(':', k + key.size());
-    if (i == std::string::npos) return raw;
-    i = raw.find('"', i + 1);
-    if (i == std::string::npos) return raw;
-    const std::size_t j = raw.find('"', i + 1);
-    if (j == std::string::npos) return raw;
-    return raw.substr(i + 1, j - i - 1);
-}
-
 } // namespace
 
 CommandResult SetWorldSpawnCommand::execute(const CommandSource& source,
@@ -76,7 +60,9 @@ CommandResult WeatherCommand::execute(const CommandSource& source,
     if (mode != "clear" && mode != "rain" && mode != "thunder") {
         return {false, "Usage: /weather clear|rain|thunder [duration]"};
     }
-    std::int64_t durationTicks = -1;  // -1 = until changed
+    // Java: no duration -> 6000 ticks (5 min); duration is seconds in
+    // [0, 1000000] -> ticks.
+    std::int64_t durationTicks = 6000;
     if (arguments.size() >= 2) {
         int seconds;
         try {
@@ -84,8 +70,13 @@ CommandResult WeatherCommand::execute(const CommandSource& source,
         } catch (...) {
             return {false, "Invalid duration: " + arguments[1]};
         }
-        if (seconds <= 0) return {false, "Duration must be positive"};
+        if (seconds < 0 || seconds > 1000000) {
+            return {false, "Duration must be between 0 and 1000000"};
+        }
         durationTicks = static_cast<std::int64_t>(seconds) * 20;
+    }
+    if (arguments.size() > 2) {
+        return {false, "Usage: /weather clear|rain|thunder [duration]"};
     }
     const bool raining = mode != "clear";
     const bool thundering = mode == "thunder";
@@ -132,23 +123,27 @@ std::vector<std::string> DefaultGameModeCommand::suggest(
 
 CommandResult TellRawCommand::execute(const CommandSource& source,
                                       const std::vector<std::string>& arguments) {
-    if (arguments.empty()) {
+    // Java grammar: tellraw <targets> <message> — targets is
+    // EntityArgumentType.players(), message is a greedy text component.
+    if (arguments.size() < 2 || !source.tellRawPlayers) {
         return {false, "Usage: /tellraw <targets> <json>"};
     }
-    // Java grammar: tellraw <targets> <message>. Singleplayer: only the
-    // executing player exists, so the target token is validated loosely.
-    const std::string& target = arguments[0];
-    const bool isSelf = target == "@s" || target == "@p" || target == "@a" ||
-                        target == "@r" ||
-                        (!source.playerName.empty() && target == source.playerName);
-    if (!isSelf) return {false, "No player was found"};
-    if (arguments.size() < 2) {
-        return {false, "Usage: /tellraw <targets> <json>"};
+    const std::string target = arguments[0];
+    std::vector<SelectorEntity> targets;
+    std::string targetError;
+    if (!resolvePlayerTargets(source, target, targets, targetError)) {
+        return {false, targetError};
     }
-    const std::string text = jsonText(joinFrom(arguments, 1));
-    // Result.message is delivered as a system chat line — the closest
-    // available channel without a dedicated raw-json packet.
-    return {true, text};
+    const std::string json = joinFrom(arguments, 1);
+    const int sent = source.tellRawPlayers(target, json);
+    if (sent < 0) {
+        return {false, "Invalid entity selector: " + target};
+    }
+    if (sent == 0) {
+        return {false, "No player was found"};
+    }
+    // Java TellRawCommand gives no feedback — empty message.
+    return {true, ""};
 }
 
 std::vector<std::string> TellRawCommand::suggest(
@@ -160,27 +155,75 @@ std::vector<std::string> TellRawCommand::suggest(
 
 CommandResult TitleCommand::execute(const CommandSource& source,
                                     const std::vector<std::string>& arguments) {
-    // Java: title <targets> <title|actionbar|subtitle|times|clear|reset>
-    // <json> [fadeIn] [stay] [fadeOut]. Without title/actionbar S2C
-    // packets the text is delivered through the chat channel instead.
-    if (arguments.size() < 3) {
+    // Java grammar: title <targets> <clear|reset|title <json>|
+    // subtitle <json>|actionbar <json>|times <fadeIn> <stay> <fadeOut>>
+    // — sends TitleS2CPacket to each players() match.
+    if (arguments.size() < 2 || !source.titlePlayers) {
         return {false,
                 "Usage: /title <targets> <title|actionbar|subtitle|times|clear|reset> [json] [fadeIn] [stay] [fadeOut]"};
     }
-    const std::string& target = arguments[0];
-    const bool isSelf = target == "@s" || target == "@p" || target == "@a" ||
-                        target == "@r" ||
-                        (!source.playerName.empty() && target == source.playerName);
-    if (!isSelf) return {false, "No player was found"};
+    const std::string target = arguments[0];
     const std::string& kind = arguments[1];
+    std::vector<SelectorEntity> targets;
+    std::string targetError;
+    if (!resolvePlayerTargets(source, target, targets, targetError)) {
+        return {false, targetError};
+    }
+    const std::string who = targets.size() == 1
+        ? (targets.front().name.empty() ? "player" : targets.front().name)
+        : std::to_string(targets.size()) + " players";
+
+    // TitleS2CPacket.Action ordinals (Java): TITLE=0 SUBTITLE=1
+    // ACTIONBAR=2 TIMES=3 CLEAR=4 RESET=5.
     if (kind == "clear" || kind == "reset") {
-        return {true, "Title " + kind + " (displayed via chat in this build)"};
+        const int action = kind == "clear" ? 4 : 5;
+        const int sent = source.titlePlayers(target, action, "", -1, -1, -1);
+        if (sent < 0) return {false, "Invalid entity selector: " + target};
+        return {true, "Title " + kind + " for " + who};
     }
-    if (kind != "title" && kind != "actionbar" && kind != "subtitle") {
-        return {false, "Usage: /title <targets> <title|actionbar|subtitle|times|clear|reset> [json] [fadeIn] [stay] [fadeOut]"};
+    int action;
+    if (kind == "title") action = 0;
+    else if (kind == "subtitle") action = 1;
+    else if (kind == "actionbar") action = 2;
+    else if (kind == "times") action = 3;
+    else {
+        return {false,
+                "Usage: /title <targets> <title|actionbar|subtitle|times|clear|reset> [json] [fadeIn] [stay] [fadeOut]"};
     }
-    const std::string text = jsonText(joinFrom(arguments, 2));
-    return {true, text};
+
+    if (action == 3) {
+        // times <fadeIn> <stay> <fadeOut> — each an int >= 0 (Java
+        // IntegerArgumentType.integer(0)).
+        if (arguments.size() != 5) {
+            return {false,
+                    "Usage: /title <targets> times <fadeIn> <stay> <fadeOut>"};
+        }
+        int fade[3];
+        for (int i = 0; i < 3; ++i) {
+            try {
+                fade[i] = std::stoi(arguments[2 + i]);
+            } catch (const std::exception&) {
+                return {false, "Invalid time: " + arguments[2 + i]};
+            }
+            if (fade[i] < 0) {
+                return {false, "Time must be at least 0"};
+            }
+        }
+        const int sent =
+            source.titlePlayers(target, action, "", fade[0], fade[1], fade[2]);
+        if (sent < 0) return {false, "Invalid entity selector: " + target};
+        return {true, "Set title times for " + who};
+    }
+
+    if (arguments.size() < 3) {
+        return {false, "Usage: /title <targets> " + kind + " <json>"};
+    }
+    const std::string json = joinFrom(arguments, 2);
+    const int sent = source.titlePlayers(target, action, json, -1, -1, -1);
+    if (sent < 0) return {false, "Invalid entity selector: " + target};
+    std::string label = kind == "title" ? "title"
+                      : kind == "subtitle" ? "subtitle" : "actionbar";
+    return {true, "Shown " + label + " to " + who};
 }
 
 std::vector<std::string> TitleCommand::suggest(

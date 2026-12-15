@@ -1,9 +1,11 @@
 #pragma once
 
 #include "block/Blocks.h"
+#include "effect/StatusEffect.h"
 #include "enchantment/Enchantment.h"
 #include "inventory/ItemRegistry.h"
 
+#include <algorithm>
 #include <cstdint>
 #include <optional>
 #include <string>
@@ -69,6 +71,17 @@ public:
     // lingering_potion (e.g. "minecraft:swiftness", "minecraft:strong_healing").
     // Empty for every other item.
     std::string potionType;
+    // Java PotionUtil NBT: "CustomPotionColor" int (item tint override)
+    // and "CustomPotionEffects" list (extra StatusEffectInstances
+    // appended to the base potion's effects).
+    int customPotionColor = -1;
+    struct CustomPotionEffect {
+        effect::Id id = effect::Id::SPEED;
+        int amplifier = 0;
+        int durationTicks = 0;
+        bool showParticles = true;
+    };
+    std::vector<CustomPotionEffect> customPotionEffects;
     // FireworkRocket NBT "Fireworks" compound: "Flight" byte (rocket boost
     // length) plus the "Explosions" list (one entry per firework_star
     // crafted into the rocket). firework_star stacks carry exactly one
@@ -96,6 +109,16 @@ inline bool itemStackDataEqual(const ItemStack& a, const ItemStack& b) {
         a.bookPages == b.bookPages && a.bookTitle == b.bookTitle &&
         a.bookAuthor == b.bookAuthor && a.bookGeneration == b.bookGeneration &&
         a.potionType == b.potionType &&
+        a.customPotionColor == b.customPotionColor &&
+        a.customPotionEffects.size() == b.customPotionEffects.size() &&
+        std::equal(a.customPotionEffects.begin(), a.customPotionEffects.end(),
+                   b.customPotionEffects.begin(),
+                   [](const ItemStack::CustomPotionEffect& x,
+                      const ItemStack::CustomPotionEffect& y) {
+                       return x.id == y.id && x.amplifier == y.amplifier &&
+                              x.durationTicks == y.durationTicks &&
+                              x.showParticles == y.showParticles;
+                   }) &&
         a.fireworkFlight == b.fireworkFlight &&
         a.fireworkExplosions == b.fireworkExplosions;
 }
@@ -170,6 +193,63 @@ inline std::vector<FireworkExplosion> decodeFireworkExplosions(
         e.colors = parseInts(fields[4]);
         e.fadeColors = parseInts(fields[5]);
         out.push_back(std::move(e));
+    }
+    return out;
+}
+
+// CustomPotionEffects list <-> single string for compact save fields:
+// entries joined by ';', fields by '|': id|amplifier|durationTicks|
+// showParticles.
+inline std::string encodeCustomPotionEffects(
+    const std::vector<ItemStack::CustomPotionEffect>& effects) {
+    std::string out;
+    for (std::size_t i = 0; i < effects.size(); ++i) {
+        if (i) out += ';';
+        const auto& e = effects[i];
+        out += std::to_string(static_cast<int>(e.id));
+        out += '|';
+        out += std::to_string(e.amplifier);
+        out += '|';
+        out += std::to_string(e.durationTicks);
+        out += '|';
+        out += e.showParticles ? '1' : '0';
+    }
+    return out;
+}
+inline std::vector<ItemStack::CustomPotionEffect> decodeCustomPotionEffects(
+    const std::string& encoded) {
+    std::vector<ItemStack::CustomPotionEffect> out;
+    if (encoded.empty()) return out;
+    std::size_t pos = 0;
+    while (pos <= encoded.size()) {
+        const std::size_t next = encoded.find(';', pos);
+        const std::string part = encoded.substr(
+            pos, next == std::string::npos ? std::string::npos : next - pos);
+        std::size_t fpos = 0;
+        std::string fields[4];
+        int fi = 0;
+        while (fi < 4 && fpos <= part.size()) {
+            const std::size_t fnext = part.find('|', fpos);
+            fields[fi++] = part.substr(
+                fpos, fnext == std::string::npos
+                           ? std::string::npos : fnext - fpos);
+            if (fnext == std::string::npos) break;
+            fpos = fnext + 1;
+        }
+        if (fi == 4) {
+            ItemStack::CustomPotionEffect e;
+            try {
+                const int id = std::stoi(fields[0]);
+                if (id >= 1 && id <= 32)
+                    e.id = static_cast<effect::Id>(id);
+                e.amplifier = std::stoi(fields[1]);
+                e.durationTicks = std::stoi(fields[2]);
+                e.showParticles = fields[3] == "1";
+                out.push_back(e);
+            } catch (...) {}
+        }
+        if (next == std::string::npos) break;
+        pos = next + 1;
     }
     return out;
 }

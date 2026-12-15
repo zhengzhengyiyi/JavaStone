@@ -231,6 +231,7 @@ void IntegratedServer::tickDroppedItems() {
         double x, y, z;
         std::string potionType;
         bool lingering;
+        std::vector<inventory::ItemStack::CustomPotionEffect> customEffects;
     };
     std::vector<PotionSplash> potionSplashes;
     // Thrown-item (snowball/egg/experience_bottle) impacts:
@@ -340,7 +341,8 @@ void IntegratedServer::tickDroppedItems() {
                         })) {
                     potionSplashes.push_back({it->dimension,
                         item.getX(), item.getY(), item.getZ(),
-                        item.getPotionType(), item.isLingeringPotion()});
+                        item.getPotionType(), item.isLingeringPotion(),
+                        item.getPotionCustomEffects()});
                     despawnIds.push_back(item.getId());
                     it = droppedItems_.erase(it);
                     continue;
@@ -478,8 +480,10 @@ void IntegratedServer::tickDroppedItems() {
             playerOnGround_ = false;
             fallDistance_ = 0.0;
             yaw = playerYaw_; pitch = playerPitch_;
+            // Java FallingBlockEntity.anvil/falling-block damage:
+            // FALLING_BLOCK source, exhaustion 0.1.
             damagePlayerLocked(5.0f, true, true,
-                               PlayerDamageKind::kFall);
+                               PlayerDamageKind::kFall, false, 0.1f);
         }
         {
             std::lock_guard<std::mutex> sendLock(networkSendMutex_);
@@ -498,7 +502,8 @@ void IntegratedServer::tickDroppedItems() {
     // player and animals in radius (applied after the item lock).
     for (const auto& splash : potionSplashes) {
         applyPotionSplash(splash.dimension, splash.x, splash.y, splash.z,
-                          splash.potionType, splash.lingering);
+                          splash.potionType, splash.lingering,
+                          splash.customEffects);
     }
     // Thrown-item mid-air entity hits (Java projectile raycast
     // approximation): proximity-test each still-flying item against

@@ -41,6 +41,8 @@ void ServerPlayNetworkHandler::handlePacket(const ::network::Packet& packet) {
         onSetCraftingSlot(*craftingSlot);
     } else if (auto craftResult = dynamic_cast<const ::network::packet::c2s::play::CraftResultC2SPacket*>(&packet)) {
         onCraftResult(*craftResult);
+    } else if (auto clickWindow = dynamic_cast<const ::network::packet::c2s::play::ClickWindowC2SPacket*>(&packet)) {
+        onClickWindow(*clickWindow);
     } else if (auto closeContainer = dynamic_cast<const ::network::packet::c2s::play::CloseContainerC2SPacket*>(&packet)) {
         onCloseContainer(*closeContainer);
     } else if (auto dropStack = dynamic_cast<const ::network::packet::c2s::play::DropItemStackC2SPacket*>(&packet)) {
@@ -62,28 +64,55 @@ void ServerPlayNetworkHandler::handlePacket(const ::network::Packet& packet) {
     } else if (auto interactEntity = dynamic_cast<const ::network::packet::c2s::play::PlayerInteractEntityC2SPacket*>(&packet)) {
         onPlayerInteractEntity(*interactEntity);
     } else if (auto vehicleMove = dynamic_cast<const ::network::packet::c2s::play::VehicleMoveC2SPacket*>(&packet)) {
-        // Java ServerPlayNetworkHandler.onVehicleMove.
-        if (vehicleMoveCallback_ &&
-            std::isfinite(vehicleMove->x) && std::isfinite(vehicleMove->y) &&
-            std::isfinite(vehicleMove->z) &&
-            std::isfinite(vehicleMove->yaw) && std::isfinite(vehicleMove->pitch)) {
-            vehicleMoveCallback_(vehicleMove->x, vehicleMove->y, vehicleMove->z,
-                                 vehicleMove->yaw, vehicleMove->pitch);
-        }
+        onVehicleMove(*vehicleMove);
     } else if (auto paddle = dynamic_cast<const ::network::packet::c2s::play::BoatPaddleStateC2SPacket*>(&packet)) {
-        // Java ServerPlayNetworkHandler.onBoatPaddleState.
-        if (boatPaddleCallback_) boatPaddleCallback_(paddle->leftPaddling, paddle->rightPaddling);
+        onBoatPaddleState(*paddle);
     } else if (auto input = dynamic_cast<const ::network::packet::c2s::play::PlayerInputC2SPacket*>(&packet)) {
-        // Java ServerPlayNetworkHandler.onPlayerInput.
-        if (playerInputCallback_)
-            playerInputCallback_(input->sideways, input->forward,
-                                 input->jumping, input->sneaking);
+        onPlayerInput(*input);
+    } else if (auto abilities = dynamic_cast<const ::network::packet::c2s::play::UpdatePlayerAbilitiesC2SPacket*>(&packet)) {
+        onUpdatePlayerAbilities(*abilities);
     } else if (auto keepAlive = dynamic_cast<const ::network::packet::c2s::play::KeepAliveC2SPacket*>(&packet)) {
-        // Client responded to a keep-alive; nothing to do for now.
-        (void)keepAlive;
+        onKeepAlive(*keepAlive);
     } else if (auto confirm = dynamic_cast<const ::network::packet::c2s::play::TeleportConfirmC2SPacket*>(&packet)) {
         onTeleportConfirm(*confirm);
     }
+}
+
+void ServerPlayNetworkHandler::onVehicleMove(
+    const ::network::packet::c2s::play::VehicleMoveC2SPacket& p) {
+    // Java ServerPlayNetworkHandler.onVehicleMove.
+    if (vehicleMoveCallback_ &&
+        std::isfinite(p.x) && std::isfinite(p.y) &&
+        std::isfinite(p.z) &&
+        std::isfinite(p.yaw) && std::isfinite(p.pitch)) {
+        vehicleMoveCallback_(p.x, p.y, p.z, p.yaw, p.pitch);
+    }
+}
+
+void ServerPlayNetworkHandler::onBoatPaddleState(
+    const ::network::packet::c2s::play::BoatPaddleStateC2SPacket& p) {
+    // Java ServerPlayNetworkHandler.onBoatPaddleState.
+    if (boatPaddleCallback_) boatPaddleCallback_(p.leftPaddling, p.rightPaddling);
+}
+
+void ServerPlayNetworkHandler::onPlayerInput(
+    const ::network::packet::c2s::play::PlayerInputC2SPacket& p) {
+    // Java ServerPlayNetworkHandler.onPlayerInput.
+    if (playerInputCallback_)
+        playerInputCallback_(p.sideways, p.forward, p.jumping, p.sneaking);
+}
+
+void ServerPlayNetworkHandler::onUpdatePlayerAbilities(
+    const ::network::packet::c2s::play::UpdatePlayerAbilitiesC2SPacket& p) {
+    // Java ServerPlayNetworkHandler.onPlayerAbilities: only the flying
+    // flag travels; the server clamps it against allowFlying.
+    if (abilitiesCallback_) abilitiesCallback_(p.flying);
+}
+
+void ServerPlayNetworkHandler::onKeepAlive(
+    const ::network::packet::c2s::play::KeepAliveC2SPacket& p) {
+    // Client responded to a keep-alive; nothing to do for now.
+    (void)p;
 }
 
 void ServerPlayNetworkHandler::handlePacket(std::unique_ptr<::network::Packet> packet) {
@@ -104,8 +133,10 @@ void ServerPlayNetworkHandler::onChatMessage(const ::network::packet::c2s::play:
             sendPacket_(gameModeChange);
         }
 
-        // Send result back to client
-        sendChatMessage(result.message);
+        // Send result back to client — Java commands without feedback
+        // (e.g. /tellraw) return an empty message; don't echo a blank
+        // chat line for those.
+        if (!result.message.empty()) sendChatMessage(result.message);
     } else {
         sendChatMessage("<" + playerName_ + "> " + message);
     }
@@ -220,6 +251,15 @@ void ServerPlayNetworkHandler::onUpdateSelectedSlot(
 
 void ServerPlayNetworkHandler::onSetInventorySlot(
     const ::network::packet::c2s::play::SetInventorySlotC2SPacket& packet) {
+    // Java CreativeInventoryActionC2SPacket: slot < 0 drops the stack as
+    // an item entity (creative mode only, like onCreativeInventoryAction).
+    if (packet.slot == -1) {
+        if (gameModeId_ == 1 && dropItemStackCallback_ &&
+            !packet.stack.isEmpty() && packet.stack.count <= 64) {
+            dropItemStackCallback_(packet.stack);
+        }
+        return;
+    }
     if (packet.slot < 0 || packet.slot >= inventory::PlayerInventory::SLOT_COUNT) return;
     if (packet.stack.count < 0 || packet.stack.count > 64) return;
     if (packet.stack.item < 0 || packet.stack.count == 0) {
@@ -262,6 +302,16 @@ void ServerPlayNetworkHandler::onCraftResult(
     if (packet.carried.count < 0 || packet.carried.count > 64) return;
     if (packet.carried.item < 0) return;
     if (craftResultCallback_) craftResultCallback_(packet.carried, packet.recipeId);
+}
+
+void ServerPlayNetworkHandler::onClickWindow(
+    const ::network::packet::c2s::play::ClickWindowC2SPacket& packet) {
+    // Java ServerPlayNetworkHandler.onClickWindow: sanity-checks then runs
+    // currentScreenHandler.onSlotClick. IntegratedServer owns the handler.
+    if (clickWindowCallback_) {
+        clickWindowCallback_(packet.syncId, packet.slot, packet.button,
+                             static_cast<int>(packet.actionType));
+    }
 }
 
 void ServerPlayNetworkHandler::onCloseContainer(
@@ -457,6 +507,10 @@ void ServerPlayNetworkHandler::setCraftResultCallback(CraftResultCallback callba
     craftResultCallback_ = std::move(callback);
 }
 
+void ServerPlayNetworkHandler::setClickWindowCallback(ClickWindowCallback callback) {
+    clickWindowCallback_ = std::move(callback);
+}
+
 void ServerPlayNetworkHandler::setCloseContainerCallback(CloseContainerCallback callback) {
     closeContainerCallback_ = std::move(callback);
 }
@@ -533,9 +587,18 @@ void ServerPlayNetworkHandler::setGameModeChangedCallback(std::function<void(int
     gameModeChangedCallback_ = std::move(callback);
 }
 
+void ServerPlayNetworkHandler::setAbilitiesCallback(AbilitiesCallback callback) {
+    abilitiesCallback_ = std::move(callback);
+}
+
 void ServerPlayNetworkHandler::onTeleportConfirm(
     const ::network::packet::c2s::play::TeleportConfirmC2SPacket& packet) {
     if (teleportConfirmCallback_) teleportConfirmCallback_(packet.teleportId);
+}
+
+void ServerPlayNetworkHandler::onDisconnected(const std::string& reason) {
+    // Java ServerPlayNetworkHandler.onDisconnected: drop the session.
+    ::util::Logger::info("Net", "Client disconnected: " + reason);
 }
 
 } // namespace server::network

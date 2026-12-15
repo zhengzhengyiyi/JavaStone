@@ -632,9 +632,19 @@ void PassiveAnimalEntity::setMobSize(int size) {
     health_ = maxHealth_;
 }
 
-void PassiveAnimalEntity::applyMobEffect(::effect::Id id, int amplifier,
+bool PassiveAnimalEntity::applyMobEffect(::effect::Id id, int amplifier,
                                          int durationTicks) {
-    ::effect::apply(mobEffects_, id, amplifier, durationTicks);
+    return ::effect::apply(mobEffects_, id, amplifier, durationTicks);
+}
+
+bool PassiveAnimalEntity::removeMobEffect(::effect::Id id) {
+    return ::effect::clear(mobEffects_, id);
+}
+
+bool PassiveAnimalEntity::clearMobEffects() {
+    const bool had = !mobEffects_.empty();
+    mobEffects_.clear();
+    return had;
 }
 
 bool PassiveAnimalEntity::hasMobEffect(::effect::Id id) const {

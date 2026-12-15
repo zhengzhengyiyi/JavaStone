@@ -16,11 +16,12 @@ private:
 public:
     explicit RuleStructureProcessor(const std::vector<std::shared_ptr<StructureProcessorRule>>& rules);
 
-    std::shared_ptr<StructureBlockInfo> process(CollisionView* var1,
-                                               const Math::BlockPos& var2,
-                                               const StructureBlockInfo& var3,
-                                               const StructureBlockInfo& var4,
-                                               StructurePlacementData& var5) override;
+    std::shared_ptr<StructureBlockInfo> process(CollisionView* world,
+                                               const Math::BlockPos& pos,
+                                               const Math::BlockPos& pos2,
+                                               const StructureBlockInfo& structureBlockInfo,
+                                               const StructureBlockInfo& structureBlockInfo2,
+                                               StructurePlacementData& placementData) override;
 
     std::shared_ptr<StructureProcessorType> getType() override;
 };

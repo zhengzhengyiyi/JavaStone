@@ -32,18 +32,20 @@ int Item::getMaxCount() const {
 }
 
 ActionResult Item::use(ItemUsageContext& context) {
-    // Java Item.use: food items start the eating use-action when the
-    // player can consume (foodLevel < 20, or alwaysEdible).
+    // Java Item.use -> PlayerEntity.canConsume: invulnerable
+    // (creative/spectator), alwaysEdible, or hungerManager.isNotFull.
     if (isFood() && context.vitals &&
-        context.vitals->canConsume(food_->alwaysEdible))
+        (context.invulnerable ||
+         context.vitals->canConsume(food_->alwaysEdible)))
         return ActionResult::SUCCESS;
     return ActionResult::PASS;
 }
 
 void Item::finishUsing(ItemUsageContext& context) {
-    if (!food_ || !context.stack || !context.vitals) return;
-    // Java LivingEntity.eatFood: consume one, then add hunger and
-    // saturation (hunger * saturationModifier * 2, capped at foodLevel*2).
+    if (!food_ || !context.stack) return;
+    // Java LivingEntity.eatFood: consume one stack entry; the hunger
+    // add itself is HungerManager.add, applied by the caller (the item
+    // layer has no HungerManager reference — food state is player-owned).
     if (!context.creative) {
         if (context.stack->count > 1) {
             --context.stack->count;
@@ -56,11 +58,6 @@ void Item::finishUsing(ItemUsageContext& context) {
             *context.stack = inventory::ItemStack(food_->usingConvertsToItem, 1);
         }
     }
-    PlayerVitals& vitals = *context.vitals;
-    vitals.foodLevel = std::min(20, vitals.foodLevel + food_->hunger);
-    vitals.saturation = std::min(
-        static_cast<float>(vitals.foodLevel) * 2.0f,
-        vitals.saturation + food_->hunger * food_->saturationModifier * 2.0f);
     if (context.notifyStackChanged) context.notifyStackChanged();
 }
 

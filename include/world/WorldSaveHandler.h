@@ -42,6 +42,10 @@ struct SavedInventoryItem {
     int bookGeneration = 0;
     // Java Potion NBT "Potion" string (potion/splash/lingering items).
     std::string potionType;
+    // PotionUtil NBT: CustomPotionColor (-1 = unset) and
+    // CustomPotionEffects (encoded via inventory::encodeCustomPotionEffects).
+    int customPotionColor = -1;
+    std::string customPotionEffects;
     // Firework NBT: rocket flight level + explosion list (encoded string,
     // same format as inventory::encodeFireworkExplosions).
     int fireworkFlight = 0;
@@ -78,6 +82,15 @@ struct SavedPlayerPosition {
     int foodLevel = 20;
     float saturation = 0.0f;
     float foodExhaustionLevel = 0.0f;
+    int foodTickTimer = 0;
+    // Java PlayerAbilities "abilities" NBT compound.
+    bool abilitiesInvulnerable = false;
+    bool abilitiesFlying = false;
+    bool abilitiesAllowFlying = false;
+    bool abilitiesCreativeMode = false;
+    bool abilitiesAllowModifyWorld = true;
+    float abilitiesFlySpeed = 0.05f;
+    float abilitiesWalkSpeed = 0.1f;
     // Java player NBT seenCredits: set after the first End->Overworld
     // portal crossing so the credits roll only plays once per player.
     bool seenCredits = false;
@@ -137,6 +150,9 @@ struct SavedChestItem {
     int bookGeneration = 0;
     // Java Potion NBT "Potion" string (potion/splash/lingering items).
     std::string potionType;
+    // PotionUtil NBT (same encoding as SavedInventoryItem).
+    int customPotionColor = -1;
+    std::string customPotionEffects;
     // Firework NBT (same encoding as SavedInventoryItem).
     int fireworkFlight = 0;
     std::string fireworkExplosions;

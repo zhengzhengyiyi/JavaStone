@@ -76,9 +76,10 @@ void PotionItem::finishUsing(ItemUsageContext& context) {
         }
     }
 
-    // Apply the potion's status effects server-side.
+    // Apply the potion's status effects server-side (registry effects
+    // plus any CustomPotionEffects on the stack).
     if (context.applyPotionType && !potionType.empty())
-        context.applyPotionType(potionType);
+        context.applyPotionType(*context.stack);
 
     if (context.notifyStackChanged) context.notifyStackChanged();
 }

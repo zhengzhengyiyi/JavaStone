@@ -1,4 +1,7 @@
 #include "server/world/ServerChunkManager.h"
+#include "util/Logger.h"
+
+#include <algorithm>
 
 namespace server::world {
 
@@ -128,13 +131,45 @@ bool ServerChunkManager::processQueue() {
     // over anything on disk.
     std::vector<std::uint16_t> blocks;
     std::vector<std::uint8_t> biomes;
+    const auto genStart = std::chrono::steady_clock::now();
     const bool wasCached = serverWorld_->generateChunk(request.chunkX, request.chunkZ, blocks, biomes);
+    const auto sendStart = std::chrono::steady_clock::now();
 
     // Send to client via callback (warmup requests only warm the world
     // cache — the player is still in the other dimension and would just
     // drop the packets).
     if (!request.warmup && chunkDataCallback_) {
         chunkDataCallback_(request.chunkX, request.chunkZ, blocks, biomes, wasCached);
+    }
+    const auto done = std::chrono::steady_clock::now();
+
+    // Roll up gen vs send-callback cost; log a summary ~every 15s so
+    // server-side chunk slowness is visible in the log.
+    {
+        const auto genUs = std::chrono::duration_cast<std::chrono::microseconds>(sendStart - genStart).count();
+        const auto cbUs = std::chrono::duration_cast<std::chrono::microseconds>(done - sendStart).count();
+        std::lock_guard<std::mutex> tlock(timingMutex_);
+        timingGenUs_ += genUs;
+        timingSendUs_ += cbUs;
+        timingChunks_ += 1;
+        timingGenMaxUs_ = std::max(timingGenMaxUs_, genUs);
+        timingSendMaxUs_ = std::max(timingSendMaxUs_, cbUs);
+        const auto nowMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::steady_clock::now().time_since_epoch()).count();
+        if (timingWindowStartMs_ == 0) timingWindowStartMs_ = nowMs;
+        if (nowMs - timingWindowStartMs_ >= 15000) {
+            const double secs = (nowMs - timingWindowStartMs_) / 1000.0;
+            ::util::Logger::info("ChunkTiming",
+                "chunks=" + std::to_string(timingChunks_) +
+                " genAvg=" + std::to_string(timingGenUs_ / std::max<std::int64_t>(1, timingChunks_) / 1000.0) + "ms" +
+                " genMax=" + std::to_string(timingGenMaxUs_ / 1000.0) + "ms" +
+                " sendAvg=" + std::to_string(timingSendUs_ / std::max<std::int64_t>(1, timingChunks_) / 1000.0) + "ms" +
+                " sendMax=" + std::to_string(timingSendMaxUs_ / 1000.0) + "ms" +
+                " over " + std::to_string(secs) + "s");
+            timingGenUs_ = timingSendUs_ = timingChunks_ = 0;
+            timingGenMaxUs_ = timingSendMaxUs_ = 0;
+            timingWindowStartMs_ = nowMs;
+        }
     }
     if (request.warmup) {
         // Yield between warmup chunks: Nether generation is heavy enough

@@ -2,6 +2,7 @@
 
 #include "effect/StatusEffect.h"
 #include "inventory/PlayerInventory.h"
+#include "server/command/EntitySelector.h"
 #include "world/structure/StructureManager.h"
 
 #include <cstdint>
@@ -18,6 +19,17 @@ struct CommandResult {
     bool success = false;
     std::string message;
     int gameModeId = -1;
+};
+
+// Java EntityArgumentType resolution result: ok=false carries the
+// CommandSyntaxException key when the selector is malformed or
+// permission-denied; matched=false means the selector parsed but
+// resolved to zero entities (Java's *_NOT_FOUND exceptions).
+struct SelectorResult {
+    bool ok = false;
+    bool matched = false;
+    std::string errorKey;
+    std::vector<SelectorEntity> entities;
 };
 
 struct CommandSource {
@@ -52,6 +64,14 @@ struct CommandSource {
     // (armor/resistance/i-frames) to the executor. Null on the client
     // suggestion path.
     std::function<int(const std::string& selector, float amount)> damageEntities;
+    // /tp — Java TeleportCommand: teleports every entities() match.
+    // yaw/pitch are disengaged when nullopt — each entity keeps its own
+    // rotation (Java's no-rotation form); when set they override (Java's
+    // explicit rotation and destination-entity forms). Returns count or
+    // -1 on a bad selector. Null on the client path.
+    std::function<int(const std::string& selector, double x, double y,
+                      double z, std::optional<float> yaw,
+                      std::optional<float> pitch)> teleportEntities;
     std::function<void(float amount)> damagePlayer;
     // Spawns an entity of the given EntityTypes raw id at a position in the
     // player's current dimension (server -> animals_ + spawn packet). Null
@@ -68,6 +88,32 @@ struct CommandSource {
     std::function<bool(effect::Id, int amplifier, int durationTicks,
                        std::string& outMessage)> applyStatusEffect;
     std::function<bool(effect::Id)> clearStatusEffect;
+    // Java EffectCommand uses EntityArgumentType.entities() — every
+    // living match (players AND animals) is affected. giveEffectEntities
+    // returns the count of entities the effect applied to, or -1 on a
+    // bad selector; clearEffectEntities mirrors executeClear's two
+    // forms (id.has_value() = specific effect, nullopt = clear all) and
+    // returns the affected count or -1. Null on the client path.
+    std::function<int(const std::string& selector, effect::Id id,
+                      int amplifier, int durationTicks)> giveEffectEntities;
+    std::function<int(const std::string& selector,
+                      std::optional<effect::Id> id)> clearEffectEntities;
+    // /tellraw — Java TellRawCommand: sends the raw text-component JSON
+    // to each players() match as a chat message. Returns the number of
+    // recipients or -1 on a bad selector. Null on the client path.
+    std::function<int(const std::string& selector,
+                      const std::string& json)> tellRawPlayers;
+    // /title — Java TitleCommand: sends TitleS2CPacket to each players()
+    // match. action is the TitleS2CPacket.Action ordinal
+    // (0=title 1=subtitle 2=actionbar 3=times 4=clear 5=reset);
+    // `title` is the raw text-component JSON for actions 0-2 (the hook
+    // flattens it to §-text; empty otherwise); fadeIn/stay/fadeOut are
+    // ticks for action 3 (-1 keeps the current value client-side).
+    // Returns recipients or -1 on a bad selector. Null on the client
+    // path.
+    std::function<int(const std::string& selector, int action,
+                      const std::string& titleJson, int fadeIn, int stay,
+                      int fadeOut)> titlePlayers;
     // /time — the overworld day/night clock. set/add take raw ticks (the
     // command resolves named presets); values wrap mod 24000. Null on the
     // client suggestion path.
@@ -75,12 +121,15 @@ struct CommandSource {
     std::function<void(std::int64_t delta)> addTimeOfDay;
     std::function<std::int64_t()> getTimeOfDay;
     std::function<std::int64_t()> getWorldAge;
-    // /xp — points go through Java addExperience semantics; levels adjust
-    // the level counter directly (addExperience ignores non-positive
-    // amounts). Null on the client suggestion path.
-    std::function<void(float points)> addExperiencePoints;
-    std::function<void(int levels)> addExperienceLevels;
-    std::function<int()> getExperienceLevel;
+    // /xp — Java ExperienceCommand: `xp|experience add|set|query
+    // <targets> <amount> [points|levels]`. add/set take players()
+    // targets; query takes a single player() target. unit: 0=points,
+    // 1=levels, 2=query-points, 3=query-levels. Returns the affected
+    // count (or the queried value for query), -1 on a bad selector,
+    // -2 when a points-set is out of range. Null on the client
+    // suggestion path.
+    std::function<int(const std::string& target, int amount, int unit,
+                      bool set)> xpCommand;
     // /seed — the world seed. Null on the client suggestion path.
     std::function<std::int64_t()> getSeed;
     // /setblock /fill — world block writes in the player's dimension.
@@ -129,27 +178,48 @@ struct CommandSource {
     // /defaultgamemode — the game mode new players join with. Null on the
     // client suggestion path.
     std::function<void(int gameModeId)> setDefaultGameMode;
-    // /bossbar — forwards one BossBarS2CPacket action to the client.
-    // barId is the command's bar name ("dragon" etc.); the hook owns the
-    // name->uuid registry and resolves it for REMOVE/UPDATE actions.
-    // For ADD, uuid is ignored (the hook assigns one). action/color/style
-    // use the packet's enums. Null on the client suggestion path.
-    std::function<void(int action, const std::string& barId,
-                       const std::string& title, float health, int color,
-                       int style)> sendBossBar;
-    // /advancement grant|revoke|test <id> — returns the command result.
+    // /bossbar — Java BossBarCommand ops against the server-side
+    // CommandBossBar registry (value/max/visible/player membership).
+    // op selects the operation:
+    //   0=add(id,text) 1=remove(id) 2=list 3=set-name(id,text)
+    //   4=set-color(id,color) 5=set-style(id,style)
+    //   6=set-value(id,number) 7=set-max(id,number)
+    //   8=set-visible(id,flag) 9=set-players(id,players-selector)
+    //   10=get-value(id) 11=get-max(id) 12=get-visible(id)
+    //   13=get-players(id)
+    // color/style use BossBarS2CPacket.Color/Style ordinals. Null on
+    // the client suggestion path.
+    std::function<CommandResult(int op, const std::string& barId,
+                                const std::string& text, int number,
+                                int color, int style, bool flag,
+                                const std::string& players)>
+        bossBarCommand;
+    // /advancement — Java AdvancementCommand:
+    //   grant|revoke <targets:players()> (only|from|until|through)
+    //     <advancement> [criterion] | everything
+    // `targets` is the raw selector text (already validated through
+    // resolveSelector by the command layer); `spec` is the mode+id text
+    // ("only story/foo", "everything", ...); `criterion` is non-empty
+    // only for `only <adv> <criterion>`. Returns the command result.
     // Null on the client suggestion path.
     std::function<CommandResult(const std::string& action,
-                                const std::string& id)> advancementCommand;
-    // /loot spawn <pos> <table> | give <player> <table> — rolls a loot
-    // table ("chests/simple_dungeon" etc.); give targets the executor.
-    // Null on the client suggestion path.
+                                const std::string& targets,
+                                const std::string& spec,
+                                const std::string& criterion)>
+        advancementCommand;
+    // /loot — Java LootCommand modes: give (players() targets) and
+    // spawn (position). `target` is the raw selector for give (empty
+    // for spawn); x/y/z are the spawn position. Null on the client
+    // suggestion path.
     std::function<CommandResult(const std::string& mode,
+                                const std::string& target,
                                 const std::string& table, double x,
                                 double y, double z)> lootCommand;
-    // /recipe give|take <*|ids...> — unlock state for the recipe book.
-    // Null on the client suggestion path.
+    // /recipe give|take <targets:players()> <*|ids...> — unlock state
+    // for the recipe book. `target` is the raw selector (already
+    // validated). Null on the client suggestion path.
     std::function<CommandResult(const std::string& action,
+                                const std::string& target,
                                 const std::vector<std::string>& ids)>
         recipeCommand;
     // Dedicated-server world commands: /save-all flushes the world save,
@@ -159,6 +229,14 @@ struct CommandSource {
     std::function<CommandResult()> saveAllWorld;
     std::function<void(bool enabled)> setAutosaveEnabled;
     std::function<void(int minutes)> setIdleTimeout;
+    // Java EntityArgumentType.players()/entities(): resolves a full
+    // selector (@p/@a/@r/@s/@e[...], player name) against the live world.
+    // playersOnly=true routes through EntitySelector::getPlayers like
+    // Java's players() argument type; false uses getEntities. Singleplayer
+    // resolves against the one player plus animals_/droppedItems_.
+    // Null on the client suggestion path.
+    std::function<SelectorResult(const std::string& selector,
+                                 bool playersOnly)> resolveSelector;
 };
 
 // A registered command, mirroring Java's CommandDispatcher entries.

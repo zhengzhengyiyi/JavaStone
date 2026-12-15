@@ -68,6 +68,14 @@ public:
     void pushAdvancementToast(const inventory::ItemStack& icon,
                               const std::string& title, int frame);
 
+    // Java ClientPlayNetworkHandler.onTitle -> InGameHud.setTitles /
+    // setOverlayMessage / setDefaultTitleFade. action ordinals match
+    // TitleS2CPacket.Action: 0=title 1=subtitle 2=actionbar 3=times
+    // 4=clear 5=reset. `title` is §-formatted; fadeIn/stay/fadeOut are
+    // ticks (-1 keeps the current value, Java TIMES semantics).
+    void applyTitle(int action, const std::string& title, int fadeIn,
+                    int stay, int fadeOut);
+
 private:
     void renderHotbar(const DrawContext& context, int screenWidth, int screenHeight);
     // Java InGameHud.renderHeldItemTooltip: the held item's name (and
@@ -82,6 +90,10 @@ private:
     // Java InGameHud status-effect icons: one row per active effect at the
     // top-right — name + level numeral + remaining time, tinted by kind.
     void renderStatusEffects(const DrawContext& context, int screenWidth, int screenHeight);
+    // Java InGameHud title/subtitle (4x/2x centered, fade in/stay/out)
+    // and overlayMessage (actionbar above the hotbar, 60-tick fade).
+    void renderTitleAndSubtitle(const DrawContext& context, int screenWidth, int screenHeight);
+    void renderOverlayMessage(const DrawContext& context, int screenWidth, int screenHeight);
 
     struct BossBarEntry {
         std::string title;
@@ -100,6 +112,18 @@ private:
         std::int64_t startMs = 0;
     };
     std::deque<AdvancementToast> advancementToasts_;
+
+    // Java InGameHud title state: title/subtitle Text + the tick timers
+    // (defaults 10/70/20 like setDefaultTitleFade) and the actionbar
+    // overlayMessage (60-tick display, alpha fades over the last 20).
+    std::string titleText_;
+    std::string subtitleText_;
+    std::string overlayMessage_;
+    int overlayRemaining_ = 0;
+    int titleTotalTicks_ = 0;
+    int titleFadeInTicks_ = 10;
+    int titleRemainTicks_ = 70;
+    int titleFadeOutTicks_ = 20;
 
     std::shared_ptr<inventory::PlayerInventory> playerInventory_;
     // Java InGameHud.currentStack/heldItemTooltipFade: the name overlay

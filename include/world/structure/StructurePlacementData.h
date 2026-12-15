@@ -13,8 +13,7 @@
 
 namespace world::structure {
 
-class StructureProcessor;
-// class StructureBlockInfo;
+namespace processor { class StructureProcessor; }
 
 class StructurePlacementData {
 private:
@@ -28,7 +27,7 @@ private:
     std::shared_ptr<std::mt19937> random = nullptr;
     std::shared_ptr<int> field_15572 = nullptr;
     int field_15575 = 0;
-    std::vector<std::shared_ptr<StructureProcessor>> processors;
+    std::vector<std::shared_ptr<processor::StructureProcessor>> processors;
     bool field_16587 = false;
 
 public:
@@ -44,8 +43,8 @@ public:
     StructurePlacementData& setRandom(std::shared_ptr<std::mt19937> random);
     StructurePlacementData& method_15131(bool bl);
     StructurePlacementData& clearProcessors();
-    StructurePlacementData& addProcessor(std::shared_ptr<StructureProcessor> processor);
-    StructurePlacementData& removeProcessor(std::shared_ptr<StructureProcessor> processor);
+    StructurePlacementData& addProcessor(std::shared_ptr<processor::StructureProcessor> processor);
+    StructurePlacementData& removeProcessor(std::shared_ptr<processor::StructureProcessor> processor);
 
     util::BlockMirror getMirror() const { return mirror; }
     util::BlockRotation getRotation() const { return rotation; }
@@ -54,7 +53,7 @@ public:
     bool shouldIgnoreEntities() const { return ignoreEntities; }
     std::shared_ptr<Math::BlockBox> method_15124();
     bool method_16444() const { return field_16587; }
-    const std::vector<std::shared_ptr<StructureProcessor>>& getProcessors() const { return processors; }
+    const std::vector<std::shared_ptr<processor::StructureProcessor>>& getProcessors() const { return processors; }
     bool shouldPlaceFluids() const { return placeFluids; }
 
     void method_15132();
