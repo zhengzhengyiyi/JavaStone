@@ -535,10 +535,56 @@ private:
     // ensureEndDragonFight so the respawn sequence can reuse them.
     void spawnEnderDragon();
     void spawnMissingEndCrystals();
-    // EnderDragonFight.respawnDragon: with the exit portal open and no
-    // dragon alive, four End Crystals on the portal rim reseal the
-    // portal, regenerate the spikes and respawn the dragon.
+    // EnderDragonFight.respawnDragon: with the exit portal open, no
+    // dragon alive and dragonSpawnState == null, four End Crystals on
+    // the portal rim start the ~500-tick EnderDragonSpawnState sequence
+    // (beams to the fountain, pillar regeneration, then the dragon).
     void tryRespawnDragon();
+    // tryRespawnDragon body with animalsMutex_ already held — the
+    // per-tick fight driver calls this directly; the public wrapper
+    // takes the lock for the crystal-placement path.
+    void tryRespawnDragonImpl();
+    // Java EnderDragonFight.tick, run once per animal-loop tick: advances
+    // the spawn-state machine while a boss-bar player is in range, runs
+    // checkDragonSeen/countAliveCrystals on their cadences, and retries
+    // respawnDragon() every tick like Java. Self-accumulates 50ms ticks
+    // so the fight keeps Java's per-server-tick cadence under loop lag.
+    void tickDragonFight();
+    // Single-tick body of tickDragonFight (Java EnderDragonFight.tick).
+    void tickDragonFightOnce();
+    // One tick of the EnderDragonSpawnState enum — START beams the exit
+    // crystals to (0,128,0), PREPARING plays the 3001 world events,
+    // SUMMONING_PILLARS retargets beams and regenerates one spike every
+    // 40 ticks, SUMMONING_DRAGON finishes and spawns the dragon.
+    void tickDragonSpawnState();
+    // Java EnderDragonSpawnState.SUMMONING_PILLARS -> EndSpikeFeature.
+    // generateSpike with crystalInvulnerable=true and beamTarget
+    // (0,128,0): clears the 21^3 box, explodes, rebuilds the obsidian
+    // pillar + guarded cage + bedrock cap and respawns the crystal.
+    void regenerateEndSpike(int centerX, int centerZ, int radius,
+                            int height, bool guarded);
+    // Java EnderDragonFight.resetEndCrystals: crystals inside a spike's
+    // bounding box become vulnerable again with no beam target.
+    void resetEndCrystals();
+    // Java EnderDragonFight.crystalDestroyed abort branch: a spawn-state
+    // crystal dying mid-sequence resets the state, restores crystal
+    // vulnerability and re-opens the exit portal.
+    void abortDragonRespawn();
+    // Java EndCrystalEntity.setBeamTarget + BEAM_TARGET tracked data:
+    // sends the beam-target update packet (or clears it when has=false).
+    void sendCrystalBeamTarget(std::int32_t entityId, bool has,
+                               int x, int y, int z);
+    // Java createExplosion with DestructionType.NONE (end-crystal pops
+    // at spawn-state END): no block damage, but entities/player still
+    // take the exposure-falloff hit and the client sees the blast.
+    void explodeNoBlocks(double x, double y, double z, float power);
+    // Java EnderDragonFight.checkDragonSeen: no alive dragon ->
+    // createDragon at (0,128,0) with a random yaw.
+    void checkDragonSeen();
+    // Java EnderDragonFight.countAliveCrystals: counts crystals inside
+    // spike bounding boxes into endCrystalsAlive_ (the brain's
+    // getAliveEndCrystals).
+    void countAliveCrystals();
     // EnderDragonFight.bossEvent: the dragon's boss bar (Java shows a pink
     // "Ender Dragon" bar while the fight is active). Sends the BossBar
     // add packet on fight start and progress/remove as health changes.
@@ -1195,6 +1241,9 @@ private:
     struct PendingExplosion {
         double x = 0.0, y = 0.0, z = 0.0;
         float power = 0.0f;
+        // Java DestructionType.NONE (end-crystal pops): entity damage +
+        // visual only, no block destruction -> explodeNoBlocks.
+        bool noBlocks = false;
     };
     std::deque<PendingExplosion> pendingExplosions_;
     std::mutex explosionQueueMutex_;
@@ -1236,10 +1285,60 @@ private:
     // Boss-bar bookkeeping for the dragon fight (single player: one bar).
     bool dragonBossBarSent_ = false;
     float dragonBossBarHealth_ = -1.0f;   // last fraction sent, -1 = none
+    // Java ServerBossBar percent persists across REMOVE/ADD cycles:
+    // dragonKilled() sets it to 0 and it stays until the next dragon's
+    // updateFight — used when the bar re-appears with no dragon alive
+    // (respawn sequence) so it doesn't flash 100%.
+    float dragonBossBarFraction_ = 1.0f;
     // Ticks until the next boss-bar ADD resend (see tickEnderDragon).
     int dragonBossBarResendTicks_ = 0;
     // Java playerUpdateTimer: 20-tick cadence for updatePlayers().
     int dragonBossBarPlayerTimer_ = 0;
+    // EnderDragonFight dragonSpawnState/spawnStateTimer/crystals —
+    // Java's EnderDragonSpawnState enum; kNone means no sequence runs.
+    enum class DragonSpawnState : std::uint8_t {
+        kNone, kStart, kPreparingPillars, kSummoningPillars,
+        kSummoningDragon, kEnd
+    };
+    DragonSpawnState dragonSpawnState_ = DragonSpawnState::kNone;
+    int spawnStateTimer_ = 0;
+    // Entity ids of the four exit crystals captured by respawnDragon —
+    // they beam during the sequence and are exploded/removed at END.
+    // (Java holds List<EndCrystalEntity>; ids are our equivalent.)
+    std::vector<std::int32_t> spawnCrystals_;
+    // Java EnderDragonFight.dragonKilled: the exit portal currently
+    // exists / the dragon was killed and no respawn completed yet.
+    // Distinct from dragonKilledBefore_ (previouslyKilled, sticky).
+    bool dragonKilled_ = false;
+    // The dragon fight's killed state is authoritative — either restored
+    // from end_dragon_fight.dat or already derived once this session —
+    // so the legacy portal-scan in ensureEndDragonFight runs at most
+    // once (Java only runs convertFromLegacy when the data file is
+    // absent; re-deriving mid-session would respawn a killed dragon if
+    // the portal blocks were later removed).
+    bool dragonFightDataLoaded_ = false;
+    // The initial spike-crystal population (Java worldgen's
+    // EndSpikeFeature crystals) has been established once — persisted
+    // so player-killed crystals stay dead like Java instead of being
+    // reseeded on every End entry.
+    bool crystalsSeeded_ = false;
+    // Java createDragon deferred: spawnEnderDragon locks animalsMutex_
+    // internally, so checkDragonSeen / spawn-state END only set this
+    // flag under the lock; the animal loop drains it after release.
+    // animal-loop cadence accumulator for tickDragonFight.
+    std::chrono::steady_clock::time_point dragonFightLastTickTime_{};
+    std::chrono::steady_clock::duration dragonFightRemainder_{};
+    bool pendingEnderDragonSpawn_ = false;
+    // Java dragonSeenTimer/crystalCountTimer cadences and the cached
+    // endCrystalsAlive count the brain reads via aliveEndCrystals.
+    // dragonKnown_ mirrors dragonUuid != null: while no dragon has ever
+    // been identified, checkDragonSeen runs EVERY fight tick (Java's
+    // `dragonUuid == null ||` clause) so a fresh/missing dragon spawns
+    // immediately; once known it drops to the 1200-tick cadence.
+    bool dragonKnown_ = false;
+    int dragonSeenTimer_ = 0;
+    int crystalCountTimer_ = 0;
+    int endCrystalsAlive_ = 0;
     // EnderDragonFight.gateways: indices 0-19 shuffled by java.util.Random
     // (world seed); popped from the back on each dragon kill.
     std::vector<int> endGatewayOrder_;

@@ -8,6 +8,7 @@
 #include "render/ItemFrameRenderer.h"
 #include "render/EnchantBookRenderer.h"
 #include "render/ExplosionRenderer.h"
+#include "render/FireOverlayRenderer.h"
 #include "render/DragonBeamRenderer.h"
 #include "entity/PassiveAnimalEntity.h"
 
@@ -73,6 +74,10 @@ public:
     void setExplosionParticles(std::vector<ExplosionParticleView> particles) {
         explosionParticles_ = std::move(particles);
     }
+    // Java InGameOverlayRenderer.renderFireOverlay: two view-space flame
+    // quads shown while the local player isOnFire (fireTicks > 0),
+    // first-person only, never for spectators.
+    void setFireOverlay(bool active) { fireOverlay_ = active; }
     // Ender dragon death beams (Java EnderDragonDeathFeatureRenderer):
     // active while the corpse animates; origin = dragon body center,
     // progress = deathTime / 200.
@@ -100,6 +105,10 @@ public:
 
 private:
     std::unique_ptr<BlockRenderer> blockRenderer_;
+    // Java WorldRenderer.renderSky/renderClouds/renderWeather: celestial
+    // bodies, cloud sheet and precipitation streaks. Owned here, borrowed
+    // by BlockRenderer for the post-dome sky pass.
+    std::unique_ptr<class SkyRenderer> skyRenderer_;
     std::unique_ptr<class ShaderProgram> selectionProgram_;
     PlayerEntityRenderer playerRenderer_;
     PassiveAnimalRenderer passiveAnimalRenderer_;
@@ -107,8 +116,10 @@ private:
     ItemFrameRenderer itemFrameRenderer_;
     EnchantBookRenderer enchantBookRenderer_;
     ExplosionRenderer explosionRenderer_;
+    FireOverlayRenderer fireOverlayRenderer_;
     DragonBeamRenderer dragonBeamRenderer_;
     std::vector<ExplosionParticleView> explosionParticles_;
+    bool fireOverlay_ = false;
     bool dragonBeamsActive_ = false;
     double beamX_ = 0.0, beamY_ = 0.0, beamZ_ = 0.0;
     float beamProgress_ = 0.0f;

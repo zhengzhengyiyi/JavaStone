@@ -27,6 +27,7 @@
 #include "network/packet/OpenEnchantingTableS2CPacket.h"
 #include "network/packet/OpenWrittenBookS2CPacket.h"
 #include "network/packet/EntityVariantS2CPacket.h"
+#include "network/packet/EntityBeamTargetS2CPacket.h"
 #include "network/packet/SetPassengersS2CPacket.h"
 #include "network/packet/PlayerKnockbackS2CPacket.h"
 #include "network/packet/EntityEmoteS2CPacket.h"
@@ -92,6 +93,7 @@ class EntitySetHeadYawS2CPacket;
 class EntitySpawnS2CPacket;
 class EntityStatusS2CPacket;
 class EntityVariantS2CPacket;
+class EntityBeamTargetS2CPacket;
 class EntityVelocityS2CPacket;
 class ExperienceBarUpdateS2CPacket;
 class ExperienceOrbSpawnS2CPacket;
@@ -231,6 +233,7 @@ public:
     void onOpenEnchantingTable(const ::network::packet::s2c::play::OpenEnchantingTableS2CPacket& packet) override;
     void onOpenWrittenBook(const ::network::packet::s2c::play::OpenWrittenBookS2CPacket& packet) override;
     void onEntityVariant(const ::network::packet::s2c::play::EntityVariantS2CPacket& packet) override;
+    void onEntityBeamTarget(const ::network::packet::s2c::play::EntityBeamTargetS2CPacket& packet) override;
     void onEntityEmote(const ::network::packet::s2c::play::EntityEmoteS2CPacket& packet) override;
     void onSetPassengers(const ::network::packet::s2c::play::SetPassengersS2CPacket& packet) override;
     void onPlayerKnockback(const ::network::packet::s2c::play::PlayerKnockbackS2CPacket& packet) override;
@@ -314,6 +317,9 @@ public:
     // Per-entity visual variant (private protocol): villager profession
     // skin suffix, sent on spawn and on profession change.
     void setEntityVariantCallback(std::function<void(const ::network::packet::s2c::play::EntityVariantS2CPacket&)> callback);
+    // EndCrystalEntity.BEAM_TARGET tracked data (private protocol):
+    // set/clear the crystal's beam target during the dragon respawn.
+    void setEntityBeamTargetCallback(std::function<void(const ::network::packet::s2c::play::EntityBeamTargetS2CPacket&)> callback);
     void setEntityEmoteCallback(std::function<void(const ::network::packet::s2c::play::EntityEmoteS2CPacket&)> callback);
     // Vehicle passenger sync (private protocol, Java EntityPassengers):
     // vehicleId is the ridden entity, -1 = the player dismounted.
@@ -404,6 +410,7 @@ private:
     std::function<void(const ::network::packet::s2c::play::OpenEnchantingTableS2CPacket&)> openEnchantingCallback_;
     std::function<void(const ::network::packet::s2c::play::OpenWrittenBookS2CPacket&)> openWrittenBookCallback_;
     std::function<void(const ::network::packet::s2c::play::EntityVariantS2CPacket&)> entityVariantCallback_;
+    std::function<void(const ::network::packet::s2c::play::EntityBeamTargetS2CPacket&)> entityBeamTargetCallback_;
     std::function<void(const ::network::packet::s2c::play::EntityEmoteS2CPacket&)> entityEmoteCallback_;
     std::function<void(const ::network::packet::s2c::play::SetPassengersS2CPacket&)> passengersCallback_;
     std::function<void(const ::network::packet::s2c::play::PlayerKnockbackS2CPacket&)> playerKnockbackCallback_;

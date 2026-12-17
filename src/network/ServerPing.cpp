@@ -3,12 +3,8 @@
 
 #include "util/text/JsonValue.h"
 
-#include <sys/socket.h>
-#include <netinet/in.h>
-#include <netinet/tcp.h>
-#include <arpa/inet.h>
-#include <netdb.h>
-#include <unistd.h>
+#include "network/socket_compat.h"
+
 #include <cerrno>
 #include <chrono>
 #include <cstring>
@@ -47,10 +43,10 @@ void appendPacket(std::vector<std::uint8_t>& stream, int packetId,
     stream.insert(stream.end(), body.begin(), body.end());
 }
 
-bool sendAll(int fd, const std::uint8_t* data, std::size_t size) {
+bool sendAll(Socket fd, const std::uint8_t* data, std::size_t size) {
     std::size_t sent = 0;
     while (sent < size) {
-        const ssize_t n = ::send(fd, data + sent, size - sent, 0);
+        const auto n = sockSend(fd, data + sent, size - sent, 0);
         if (n <= 0) return false;
         sent += static_cast<std::size_t>(n);
     }
@@ -96,7 +92,7 @@ struct Reader {
 
 // Reads exactly one framed packet payload (packet id + body) into `reader`.
 // Returns false on timeout/EOF/malformed frame.
-bool readPacket(int fd, Reader& reader) {
+bool readPacket(Socket fd, Reader& reader) {
     reader.buf.clear();
     reader.pos = 0;
     std::vector<std::uint8_t> raw;
@@ -105,7 +101,7 @@ bool readPacket(int fd, Reader& reader) {
     std::uint32_t length = 0;
     int shift = 0;
     for (;;) {
-        const ssize_t n = ::recv(fd, chunk, 1, 0);
+        const auto n = sockRecv(fd, chunk, 1, 0);
         if (n <= 0) return false;
         const std::uint8_t b = chunk[0];
         length |= static_cast<std::uint32_t>(b & 0x7F) << shift;
@@ -116,7 +112,7 @@ bool readPacket(int fd, Reader& reader) {
     if (length == 0 || length > (8u << 20)) return false;
     raw.reserve(length);
     while (raw.size() < length) {
-        const ssize_t n = ::recv(fd, chunk, std::min(sizeof(chunk), length - raw.size()), 0);
+        const auto n = sockRecv(fd, chunk, std::min(sizeof(chunk), length - raw.size()), 0);
         if (n <= 0) return false;
         raw.insert(raw.end(), chunk, chunk + n);
     }
@@ -241,6 +237,8 @@ std::string motdFromJson(const Texts::JsonValue& description) {
 } // namespace
 
 ServerPingResult pingServerStatus(const std::string& host, int port) {
+    socketApiInit();
+
     ServerPingResult result;
     result.key = host + ":" + std::to_string(port);
 
@@ -252,21 +250,27 @@ ServerPingResult pingServerStatus(const std::string& host, int port) {
         return result; // online = false
     }
 
-    int fd = -1;
+    Socket fd = kInvalidSocket;
     for (addrinfo* ai = addresses; ai; ai = ai->ai_next) {
         fd = ::socket(ai->ai_family, ai->ai_socktype, ai->ai_protocol);
-        if (fd < 0) continue;
+        if (fd == kInvalidSocket) continue;
         timeval timeout{4, 0};
-        setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout));
-        setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &timeout, sizeof(timeout));
+        setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO,
+                   reinterpret_cast<const char*>(&timeout),
+                   static_cast<SockLen>(sizeof(timeout)));
+        setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO,
+                   reinterpret_cast<const char*>(&timeout),
+                   static_cast<SockLen>(sizeof(timeout)));
         int noDelay = 1;
-        setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &noDelay, sizeof(noDelay));
+        setsockopt(fd, IPPROTO_TCP, TCP_NODELAY,
+                   reinterpret_cast<const char*>(&noDelay),
+                   static_cast<SockLen>(sizeof(noDelay)));
         if (::connect(fd, ai->ai_addr, ai->ai_addrlen) == 0) break;
-        ::close(fd);
-        fd = -1;
+        sockClose(fd);
+        fd = kInvalidSocket;
     }
     ::freeaddrinfo(addresses);
-    if (fd < 0) return result;
+    if (fd == kInvalidSocket) return result;
 
     // --- handshake (next state = status) ---
     std::vector<std::uint8_t> hsPayload;
@@ -280,21 +284,21 @@ ServerPingResult pingServerStatus(const std::string& host, int port) {
     // status request: packet id 0x00 with empty payload
     appendPacket(stream, 0x00, {});
     if (!sendAll(fd, stream.data(), stream.size())) {
-        ::close(fd);
+        sockClose(fd);
         return result;
     }
 
     // --- status response ---
     Reader reader;
     if (!readPacket(fd, reader)) {
-        ::close(fd);
+        sockClose(fd);
         result.timedOut = true;
         return result;
     }
     std::uint32_t packetId = 0;
     std::string json;
     if (!reader.varInt(packetId) || packetId != 0x00 || !reader.string(json)) {
-        ::close(fd);
+        sockClose(fd);
         result.timedOut = true;
         return result;
     }
@@ -325,7 +329,7 @@ ServerPingResult pingServerStatus(const std::string& host, int port) {
                 std::chrono::steady_clock::now() - pingStart).count());
         }
     }
-    ::close(fd);
+    sockClose(fd);
 
     // --- parse the status JSON ---
     try {

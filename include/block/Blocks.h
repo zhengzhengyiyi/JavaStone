@@ -133,7 +133,8 @@ enum class BlockId : std::uint16_t {
     NETHER_WART_BLOCK = 117,
     WARPED_WART_BLOCK = 118,
     SHROOMLIGHT = 119,
-    RESPAWN_ANCHOR = 120
+    RESPAWN_ANCHOR = 120,
+    SOUL_FIRE = 121
 };
 
 struct BlockDefinition {

@@ -1300,8 +1300,6 @@ bool IntegratedServer::clearPlayerEffect(effect::Id id) {
 
 
 void IntegratedServer::tickPlayerVitals() {
-    // Java: creative/spectator players are invulnerable (abilities.invulnerable).
-    if (saveGameMode_ == "creative" || saveGameMode_ == "spectator") return;
     if (!serverWorld_) return;
     {
         std::lock_guard<std::mutex> lock(playerStateMutex_);
@@ -1369,13 +1367,15 @@ void IntegratedServer::tickPlayerVitals() {
     // Java FireBlock/LavaBlock entityInside: standing inside fire or lava
     // deals damage (1.0 fire, 4.0 lava per half-second, approximated per 10
     // ticks like the other hazard checks).
-    bool inFire = false, inLava = false, feetInWater = false;
+    bool inFire = false, inSoulFire = false, inLava = false,
+         feetInWater = false;
     {
         const auto& feetDef = block::Blocks::fromRawId(serverWorld_->getBlock(
             static_cast<int>(std::floor(px)),
             static_cast<int>(std::floor(py)),
             static_cast<int>(std::floor(pz))));
-        inFire = feetDef.name == "minecraft:fire" ||
+        inSoulFire = feetDef.name == "minecraft:soul_fire";
+        inFire = feetDef.name == "minecraft:fire" || inSoulFire ||
                  feetDef.name == "minecraft:magma_block" ||
                  feetDef.name == "minecraft:campfire" ||
                  feetDef.name == "minecraft:soul_campfire";
@@ -1383,6 +1383,72 @@ void IntegratedServer::tickPlayerVitals() {
         feetInWater = feetDef.fluid &&
                       feetDef.name.find("water") != std::string::npos;
     }
+
+    // Java Entity.baseTick + AbstractFireBlock.onEntityCollision +
+    // setOnFireFromLava run for EVERY player, creative included.
+    // PlayerEntity.setFireTicks clamps invulnerable players to <=1, so a
+    // creative/spectator player shows the burn overlay only while a fire
+    // source is present (no lingering 8s/15s burn). All damage calls
+    // self-block for creative/spectator via damagePlayerLocked.
+    {
+        std::lock_guard<std::mutex> lock(playerStateMutex_);
+        const bool fireResist = effect::has(
+            playerEffects_, effect::Id::FIRE_RESISTANCE);
+        const bool invulnerable = playerAbilities_.invulnerable;
+        // Java order: baseTick burns fireTicks down first, then fire/lava
+        // contact re-ignites later in the tick — so an invulnerable
+        // player pinned at fireTicks=1 stays burning the whole time a
+        // source touches them.
+        const int prevFireTicks = playerFireTicks_;
+        if (playerFireTicks_ > 0) {
+            if (fireResist) {
+                playerFireTicks_ -= 4;
+                if (playerFireTicks_ < 0) playerFireTicks_ = 0;
+            } else {
+                if (playerFireTicks_ % 20 == 0)
+                    damagePlayerLocked(1.0f, true, true,
+                                       PlayerDamageKind::kFire);
+                --playerFireTicks_;
+            }
+        }
+        if (invulnerable) playerFireTicks_ = std::min(playerFireTicks_, 1);
+        // FIRE_PROTECTION shortens the ignition duration via
+        // transformFireDuration.
+        const int fireProt = [&] {
+            std::lock_guard<std::mutex> invLock(inventoryMutex_);
+            return enchantment::equipmentLevel(
+                playerInventory_, enchantment::FIRE_PROTECTION);
+        }();
+        const auto igniteTicks = [&](int seconds) {
+            int ticks = seconds * 20;
+            ticks -= static_cast<int>(std::floor(ticks * fireProt * 0.15f));
+            return ticks;
+        };
+        if (inLava && !fireResist) {
+            const int want = igniteTicks(15);
+            if (playerFireTicks_ < want)
+                playerFireTicks_ = invulnerable ? 1 : want;
+        } else if (inFire && !fireResist && playerFireTicks_ <= 0) {
+            playerFireTicks_ =
+                invulnerable ? 1 : igniteTicks(8);
+        }
+        // Water extinguishes (Java isWet -> extinguish).
+        if (playerFireTicks_ > 0 && (submerged || feetInWater))
+            playerFireTicks_ = 0;
+        // Resync on the burning boundary — the client counts the remaining
+        // ticks down locally between packets. Invulnerable players are
+        // pinned at 1 while a source is present, so resync every tick to
+        // keep the overlay continuous.
+        if ((playerFireTicks_ > 0) != (prevFireTicks > 0) ||
+            (invulnerable && playerFireTicks_ > 0))
+            effectsDirty_ = true;
+    }
+
+    // Java: creative/spectator players are invulnerable
+    // (abilities.invulnerable) — hunger, drowning, wall and hazard damage
+    // are all no-ops or self-gated for them; the fire model above already
+    // ran.
+    if (saveGameMode_ == "creative" || saveGameMode_ == "spectator") return;
 
     {
         std::lock_guard<std::mutex> lock(playerStateMutex_);
@@ -1406,7 +1472,11 @@ void IntegratedServer::tickPlayerVitals() {
             if (++hazardTicks_ % 10 == 0) {
                 // Java LAVA keeps exhaustion 0.1; IN_FIRE bypasses armor
                 // and zeroes it (per-DamageSource exhaustion values).
-                damagePlayerLocked(inLava ? 4.0f : 1.0f, true, true,
+                // Java AbstractFireBlock: soul fire deals 2.0 (its
+                // settings damage) vs 1.0 for normal fire.
+                damagePlayerLocked(inLava ? 4.0f
+                                 : inSoulFire ? 2.0f : 1.0f,
+                                   true, true,
                                    PlayerDamageKind::kFire, false,
                                    inLava ? 0.1f : 0.0f);
             }
@@ -1414,47 +1484,8 @@ void IntegratedServer::tickPlayerVitals() {
             hazardTicks_ = 0;
         }
 
-        // Java Entity.baseTick fire model: fire sources ignite the entity
-        // (fireTicks counts to 0 then setOnFireFor — 8s for fire blocks,
-        // 15s refreshed every tick in lava), fireTicks>0 deals 1.0 ON_FIRE
-        // every 20 ticks, water extinguishes, fire resistance makes the
-        // entity fire-immune (burns out 4x faster). FIRE_PROTECTION
-        // shortens the ignition duration via transformFireDuration.
-        const int fireProt = [&] {
-            std::lock_guard<std::mutex> invLock(inventoryMutex_);
-            return enchantment::equipmentLevel(
-                playerInventory_, enchantment::FIRE_PROTECTION);
-        }();
-        const auto igniteTicks = [&](int seconds) {
-            int ticks = seconds * 20;
-            ticks -= static_cast<int>(std::floor(ticks * fireProt * 0.15f));
-            return ticks;
-        };
-        const int prevFireTicks = playerFireTicks_;
-        if (inLava && !fireResist) {
-            playerFireTicks_ =
-                std::max(playerFireTicks_, igniteTicks(15));
-        } else if (inFire && !fireResist && playerFireTicks_ <= 0) {
-            playerFireTicks_ = igniteTicks(8);
-        }
-        // Water extinguishes (Java isWet -> extinguish).
-        if (playerFireTicks_ > 0 && (submerged || feetInWater)) {
-            playerFireTicks_ = 0;
-        }
-        if (playerFireTicks_ > 0) {
-            if (fireResist) {
-                playerFireTicks_ -= 4;
-                if (playerFireTicks_ < 0) playerFireTicks_ = 0;
-            } else {
-                if (playerFireTicks_ % 20 == 0)
-                    damagePlayerLocked(1.0f, true, true,
-                                       PlayerDamageKind::kFire);
-                --playerFireTicks_;
-            }
-        }
-        // Resync only on the burning boundary — the client counts the
-        // remaining ticks down locally between packets.
-        if ((playerFireTicks_ > 0) != (prevFireTicks > 0)) effectsDirty_ = true;
+        // The fire/fireTicks model runs earlier for every gamemode —
+        // see the block above the creative early-return.
         if (insideWall) {
             // Java deals 1.0 IN_WALL damage per tick; damage i-frames halve the
             // effective rate, approximated here as one hit every 2 ticks.

@@ -45,6 +45,7 @@ public:
     void refreshAllChunks();
     void setMipmaps(int levels);
     void setExplosionParticles(std::vector<ExplosionParticleView> particles);
+    void setFireOverlay(bool active);
     void setDragonDeathBeams(bool active, double x, double y, double z,
                              float progress);
     void render(std::shared_ptr<const network::WorldSnapshot> world, int width, int height,

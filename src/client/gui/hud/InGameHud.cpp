@@ -146,11 +146,12 @@ void InGameHud::renderExperienceBar(const DrawContext& context, int screenWidth,
 
 void InGameHud::applyBossBar(std::int64_t uuid, std::uint8_t action,
                              const std::string& title, float health, std::uint8_t color,
-                             std::uint8_t style) {
+                             std::uint8_t style, std::uint8_t flags) {
     // Mirrors Java ClientBossBar packet handling.
     switch (action) {
         case 0:  // ADD
-            bossBars_[uuid] = {title, std::clamp(health, 0.0f, 1.0f), color, style};
+            bossBars_[uuid] = {title, std::clamp(health, 0.0f, 1.0f), color,
+                               style, flags};
             break;
         case 1:  // REMOVE
             bossBars_.erase(uuid);
@@ -170,6 +171,10 @@ void InGameHud::applyBossBar(std::int64_t uuid, std::uint8_t action,
         case 5:  // UPDATE_STYLE
             if (auto it = bossBars_.find(uuid); it != bossBars_.end())
                 it->second.style = style;
+            break;
+        case 6:  // UPDATE_PROPERTIES
+            if (auto it = bossBars_.find(uuid); it != bossBars_.end())
+                it->second.flags = flags;
             break;
         default:
             break;

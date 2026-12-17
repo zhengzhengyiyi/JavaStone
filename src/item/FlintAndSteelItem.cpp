@@ -28,8 +28,47 @@ bool isObsidian(::server::world::ServerWorld& world, int x, int y, int z) {
 ActionResult FlintAndSteelItem::useOnBlock(ItemUsageContext& context) {
     if (!context.world) return ActionResult::FAIL;
     if (tryIgnitePortal(context)) return ActionResult::SUCCESS;
+    if (lightCampfire(context)) return ActionResult::SUCCESS;
     if (placeFire(context)) return ActionResult::SUCCESS;
     return ActionResult::FAIL;
+}
+
+bool FlintAndSteelItem::lightCampfire(ItemUsageContext& context) {
+    ::server::world::ServerWorld& world = *context.world;
+    const std::uint16_t cur =
+        world.getBlock(context.blockX, context.blockY, context.blockZ);
+    const auto& def = block::Blocks::fromRawId(cur);
+    if (def.name != "minecraft:campfire" &&
+        def.name != "minecraft:soul_campfire")
+        return false;
+    // Java checks the LIT property on the clicked state; ours is the
+    // state key ("facing=X;lit=Y"). Only an unlit campfire lights.
+    const std::string key = block::Blocks::stateKeyOf(
+        static_cast<block::BlockId>(cur));
+    if (key.find("lit=false") == std::string::npos) return false;
+    std::unordered_map<std::string, std::string> props;
+    std::size_t pos = 0;
+    while (pos < key.size()) {
+        const auto semi = key.find(';', pos);
+        const auto eq = key.find('=', pos);
+        if (eq == std::string::npos) break;
+        props.emplace(key.substr(pos, eq - pos),
+                      key.substr(eq + 1,
+                          semi == std::string::npos
+                              ? std::string::npos : semi - eq - 1));
+        if (semi == std::string::npos) break;
+        pos = semi + 1;
+    }
+    props["lit"] = "true";
+    const std::uint16_t litId = static_cast<std::uint16_t>(
+        block::Blocks::stateId(def.name, props));
+    if (litId == 0) return false;
+    if (!world.setBlock(context.blockX, context.blockY, context.blockZ, litId))
+        return false;
+    if (context.notifyBlockChanged)
+        context.notifyBlockChanged(context.blockX, context.blockY,
+                                   context.blockZ, litId);
+    return true;
 }
 
 bool FlintAndSteelItem::placeFire(ItemUsageContext& context) {
@@ -50,6 +89,21 @@ bool FlintAndSteelItem::placeFire(ItemUsageContext& context) {
     const auto& below = defAt(world, fx, fy - 1, fz);
     const auto& clicked = defAt(world, context.blockX, context.blockY, context.blockZ);
     if (!below.solid && !clicked.solid) return false;
+
+    // Java AbstractFireBlock.getState: a soul-fire base block (soul sand
+    // or soul soil — BlockTags.SOUL_FIRE_BASE_BLOCKS) under the fire cell
+    // turns the placement into SOUL_FIRE, a stateless block.
+    if (below.name == "minecraft:soul_sand" ||
+        below.name == "minecraft:soul_soil") {
+        const std::uint16_t soulFireId = static_cast<std::uint16_t>(
+            block::Blocks::stateId("minecraft:soul_fire", {}));
+        if (soulFireId == 0 || !world.setBlock(fx, fy, fz, soulFireId))
+            return false;
+        if (context.notifyBlockChanged)
+            context.notifyBlockChanged(fx, fy, fz, soulFireId);
+        // Soul fire never burns out (no scheduled tick in Java).
+        return true;
+    }
 
     // Java fire connection props pick floor/side/up models in the
     // multipart blockstate; a simplified version: ground fire has all

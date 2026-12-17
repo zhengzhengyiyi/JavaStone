@@ -530,8 +530,11 @@ void IntegratedServer::initRedstoneEngine() {
         if (below.fluid || below.solid == false) {
             // Java FireBlock.canPlaceAt: needs a solid-ish support.
         }
-        w->setBlock(x, y, z,
-                    static_cast<std::uint16_t>(block::Blocks::getId("minecraft:fire")));
+        // Java AbstractFireBlock.getState: soul sand/soil below -> soul fire.
+        const bool soulBase = below.name == "minecraft:soul_sand" ||
+                              below.name == "minecraft:soul_soil";
+        w->setBlock(x, y, z, static_cast<std::uint16_t>(block::Blocks::getId(
+            soulBase ? "minecraft:soul_fire" : "minecraft:fire")));
     };
     cb.spawnAnimal = [this](::world::Dimension d, const std::string& id,
                             double x, double y, double z) {

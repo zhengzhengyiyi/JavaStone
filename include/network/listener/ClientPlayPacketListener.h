@@ -29,6 +29,7 @@ class EntitySetHeadYawS2CPacket;
 class EntitySpawnS2CPacket;
 class EntityStatusS2CPacket;
 class EntityVariantS2CPacket;
+class EntityBeamTargetS2CPacket;
 class EntityVelocityS2CPacket;
 class ExperienceBarUpdateS2CPacket;
 class ExperienceOrbSpawnS2CPacket;
@@ -123,6 +124,7 @@ public:
     virtual void onOpenEnchantingTable(const ::network::packet::s2c::play::OpenEnchantingTableS2CPacket& packet) = 0;
     virtual void onOpenWrittenBook(const ::network::packet::s2c::play::OpenWrittenBookS2CPacket& packet) = 0;
     virtual void onEntityVariant(const ::network::packet::s2c::play::EntityVariantS2CPacket& packet) = 0;
+    virtual void onEntityBeamTarget(const ::network::packet::s2c::play::EntityBeamTargetS2CPacket& packet) = 0;
     virtual void onEntityEmote(const ::network::packet::s2c::play::EntityEmoteS2CPacket& packet) = 0;
     virtual void onSetPassengers(const ::network::packet::s2c::play::SetPassengersS2CPacket& packet) = 0;
     virtual void onPlayerKnockback(const ::network::packet::s2c::play::PlayerKnockbackS2CPacket& packet) = 0;

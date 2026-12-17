@@ -23,7 +23,11 @@ std::string pickSplashText(const std::filesystem::path& assetsRoot,
                            const std::string& username) {
     const std::time_t now = std::time(nullptr);
     std::tm local{};
+#if defined(_WIN32)
+    localtime_s(&local, &now);
+#else
     localtime_r(&now, &local);
+#endif
     const int month = local.tm_mon + 1;
     const int day = local.tm_mday;
     if (month == 12 && day == 24) return "Merry X-mas!";

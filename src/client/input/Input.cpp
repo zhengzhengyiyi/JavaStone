@@ -2,6 +2,6 @@
 
 namespace client::input {
 
-void Input::tick(bool /*sneaking*/) {}
+void Input::tick(bool /*slowDown*/) {}
 
 } // namespace client::input

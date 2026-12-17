@@ -30,6 +30,10 @@ public:
     static Matrix4 makeViewProjection(float aspect, double eyeX, double eyeY, double eyeZ,
                                       float yawDegrees, float pitchDegrees, float fovDegrees = 70.0f);
     static Matrix4 makeProjection(float aspect, float fovDegrees = 70.0f);
+    // Rotation-only view matrix (no translation) — the modelView half of
+    // makeViewProjection, exposed for sky-element passes that compose
+    // additional rotations on top (Java WorldRenderer.renderSky).
+    static Matrix4 makeViewRotation(float yawDegrees, float pitchDegrees);
 };
 
 }

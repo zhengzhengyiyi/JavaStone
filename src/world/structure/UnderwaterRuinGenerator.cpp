@@ -190,10 +190,10 @@ void placePiece(StructureContext& context, const PendingPiece& piece) {
     // + pos gives the footprint's far corner; scan every column for the
     // first non-air/water/ice block at-or-below surfaceY-1 and drop the
     // whole piece to the deepest floor when the ruin straddles a slope.
-    const auto far = rotateOffset(tpl->sizeX - 1, tpl->sizeZ - 1,
-                                  piece.rotation);
-    const int farX = posX + far.first;
-    const int farZ = posZ + far.second;
+    const auto farOff = rotateOffset(tpl->sizeX - 1, tpl->sizeZ - 1,
+                                     piece.rotation);
+    const int farX = posX + farOff.first;
+    const int farZ = posZ + farOff.second;
 
     int y = surfaceY;
     {

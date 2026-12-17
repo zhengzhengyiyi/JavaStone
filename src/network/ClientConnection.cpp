@@ -1,12 +1,6 @@
 #include "network/ClientConnection.h"
 #include "network/Packet.h"
 
-#include <sys/socket.h>
-#include <netinet/in.h>
-#include <netinet/tcp.h>
-#include <arpa/inet.h>
-#include <netdb.h>
-#include <unistd.h>
 #include <cstring>
 #include <iostream>
 
@@ -34,6 +28,8 @@ void ClientConnection::connect(const std::string& address, int port, ConnectCall
 }
 
 void ClientConnection::connectionThread(const std::string& address, int port, ConnectCallback callback) {
+    socketApiInit();
+
     // Resolve hostname to IP address
     addrinfo hints, *result;
     std::memset(&hints, 0, sizeof(hints));
@@ -48,7 +44,7 @@ void ClientConnection::connectionThread(const std::string& address, int port, Co
 
     // Create socket
     socket_ = ::socket(result->ai_family, result->ai_socktype, result->ai_protocol);
-    if (socket_ < 0) {
+    if (socket_ == kInvalidSocket) {
         freeaddrinfo(result);
         if (callback) callback(false, "Failed to create socket");
         return;
@@ -56,12 +52,14 @@ void ClientConnection::connectionThread(const std::string& address, int port, Co
 
     // Disable Nagle's algorithm so movement packets aren't delayed.
     int noDelay = 1;
-    setsockopt(socket_, IPPROTO_TCP, TCP_NODELAY, &noDelay, sizeof(noDelay));
+    setsockopt(socket_, IPPROTO_TCP, TCP_NODELAY,
+               reinterpret_cast<const char*>(&noDelay),
+               static_cast<SockLen>(sizeof(noDelay)));
 
     // Connect to server
     if (::connect(socket_, result->ai_addr, result->ai_addrlen) < 0) {
-        close(socket_);
-        socket_ = -1;
+        sockClose(socket_);
+        socket_ = kInvalidSocket;
         freeaddrinfo(result);
         if (callback) callback(false, "Connection failed");
         return;
@@ -81,7 +79,7 @@ void ClientConnection::receiveThread() {
     std::vector<std::uint8_t> buffer(8192);
 
     while (connected_ && !shouldDisconnect_) {
-        ssize_t bytesRead = recv(socket_, buffer.data(), buffer.size(), 0);
+        const auto bytesRead = sockRecv(socket_, buffer.data(), buffer.size(), 0);
 
         if (bytesRead <= 0) {
             // Connection closed or error
@@ -106,12 +104,12 @@ void ClientConnection::disconnect(const std::string& /*reason*/) {
     const bool wasConnected = connected_.exchange(false);
     shouldDisconnect_ = true;
 
-    if (socket_ >= 0) {
+    if (socket_ != kInvalidSocket) {
         // Shut down the socket to unblock a blocking recv() in the receive
         // thread, then close the descriptor.
         shutdown(socket_, SHUT_RDWR);
-        close(socket_);
-        socket_ = -1;
+        sockClose(socket_);
+        socket_ = kInvalidSocket;
     }
 
     if (receiveThread_.joinable()) {
@@ -127,7 +125,7 @@ void ClientConnection::disconnect(const std::string& /*reason*/) {
 }
 
 void ClientConnection::send(const Packet& packet) {
-    if (!connected_ || socket_ < 0) return;
+    if (!connected_ || socket_ == kInvalidSocket) return;
 
     const std::vector<std::uint8_t> data = networkConnection_.encodePacket(packet);
     if (data.empty()) return;
@@ -135,7 +133,8 @@ void ClientConnection::send(const Packet& packet) {
     std::lock_guard<std::mutex> lock(sendMutex_);
     std::size_t sent = 0;
     while (sent < data.size()) {
-        ssize_t result = ::send(socket_, data.data() + sent, data.size() - sent, 0);
+        const auto result = sockSend(socket_, data.data() + sent,
+                                     data.size() - sent, 0);
         if (result <= 0) {
             connected_ = false;
             break;

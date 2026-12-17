@@ -36,8 +36,25 @@ public:
     void clearBeamTarget() { beamTarget_.reset(); }
     const std::optional<std::array<int, 3>>& getBeamTarget() const { return beamTarget_; }
 
+    // Java Entity.setInvulnerable: crystals regenerated mid-respawn are
+    // invulnerable until resetEndCrystals restores them (and END-state
+    // exit crystals until their explosion removes them).
+    bool isInvulnerable() const { return invulnerable_; }
+    void setInvulnerable(bool invulnerable) { invulnerable_ = invulnerable; }
+    // Java damage(): invulnerable entities reject every damage source,
+    // and ANY accepted hit removes the crystal outright (it has no HP
+    // pool). Non-explosive kills arm deathExplosionPending_ — the fight
+    // queues Java's power-6 DESTROY blast when the dead sweep reports
+    // the kill (entities can't reach the explosion queue from here).
+    bool damage(float amount) override { return damageEx(amount, false); }
+    bool damageEx(float amount, bool explosiveSource) override;
+    bool deathExplosionPending() const { return deathExplosionPending_; }
+    void clearDeathExplosion() { deathExplosionPending_ = false; }
+
 private:
     bool showBottom_ = true;
+    bool invulnerable_ = false;
+    bool deathExplosionPending_ = false;
     std::optional<std::array<int, 3>> beamTarget_;
 };
 

@@ -40,6 +40,7 @@
 #include "network/packet/OpenMerchantS2CPacket.h"
 #include "network/packet/ExperienceBarUpdateS2CPacket.h"
 #include "network/packet/EntityVariantS2CPacket.h"
+#include "network/packet/EntityBeamTargetS2CPacket.h"
 #include "network/packet/EntityEmoteS2CPacket.h"
 #include "network/packet/StatusEffectsS2CPacket.h"
 #include "network/packet/EntityStatusS2CPacket.h"
@@ -119,6 +120,17 @@ void IntegratedServer::savePersistedEntities() {
                 } else if (type->identifier == "minecraft:piglin") {
                     saved.entityVariant = animal->getVariant();
                 }
+                if (const auto* crystal = dynamic_cast<
+                        const entity::EndCrystalEntity*>(animal.get())) {
+                    saved.crystalShowBottom = crystal->getShowBottom() ? 1 : 0;
+                    saved.crystalInvulnerable = crystal->isInvulnerable();
+                    if (const auto& beam = crystal->getBeamTarget()) {
+                        saved.crystalHasBeam = true;
+                        saved.crystalBeamX = (*beam)[0];
+                        saved.crystalBeamY = (*beam)[1];
+                        saved.crystalBeamZ = (*beam)[2];
+                    }
+                }
                 if (const auto* frame = dynamic_cast<
                         const entity::ItemFrameEntity*>(animal.get())) {
                     saved.frameFacing = frame->getFacing();
@@ -170,6 +182,16 @@ void IntegratedServer::savePersistedEntities() {
         }
         handler->saveEntities(dimension, entities);
     }
+    // Java EnderDragonFight.toTag -> data/end_dragon_fight.dat.
+    {
+        ::world::WorldSaveHandler::SavedDragonFight fight;
+        fight.dragonKilled = dragonKilled_;
+        fight.previouslyKilled = dragonKilledBefore_;
+        fight.exitPortalY = endFountainPosY_;
+        fight.gateways = endGatewayOrder_;
+        fight.crystalsSeeded = crystalsSeeded_;
+        handler->saveDragonFight(fight);
+    }
     savePersistedChests();
     savePersistedFurnaces();
     savePersistedBrewing();
@@ -186,6 +208,21 @@ void IntegratedServer::loadPersistedEntities() {
         handler = saveHandler_;
     }
     if (!handler) return;
+
+    // Java EnderDragonFight readFromNbt — restores DragonKilled,
+    // PreviouslyKilled, exitPortalLocation.y and the remaining gateway
+    // indices before any End logic runs.
+    {
+        ::world::WorldSaveHandler::SavedDragonFight fight;
+        if (handler->loadDragonFight(fight)) {
+            dragonKilled_ = fight.dragonKilled;
+            dragonKilledBefore_ = fight.previouslyKilled;
+            endFountainPosY_ = fight.exitPortalY;
+            if (!fight.gateways.empty()) endGatewayOrder_ = fight.gateways;
+            crystalsSeeded_ = fight.crystalsSeeded;
+            dragonFightDataLoaded_ = true;
+        }
+    }
 
     double px = 0.0, pz = 0.0;
     ::world::Dimension playerDim;
@@ -245,8 +282,11 @@ void IntegratedServer::loadPersistedEntities() {
             const int typeId = ::entity::EntityTypes::idForIdentifier(saved.identifier);
             if (typeId < 0) continue;
             const bool isCrystal = saved.identifier == "minecraft:ender_crystal";
+            // Persisted ShowBottom wins; pre-field saves recompute it.
             const bool showBottom = isCrystal &&
-                crystalShowBottom(dimension, saved.x, saved.y, saved.z);
+                (saved.crystalShowBottom >= 0
+                     ? saved.crystalShowBottom != 0
+                     : crystalShowBottom(dimension, saved.x, saved.y, saved.z));
             // EntityTypes::createEntity restores the concrete subclass —
             // boats must come back as BoatEntity or boarding/physics
             // silently stop working after a reload.
@@ -417,8 +457,11 @@ void IntegratedServer::spawnImportedChunkEntities(
         const int typeId = ::entity::EntityTypes::idForIdentifier(saved.identifier);
         if (typeId < 0) continue;
         const bool isCrystal = saved.identifier == "minecraft:ender_crystal";
+        // Persisted ShowBottom wins; pre-field saves recompute it.
         const bool showBottom = isCrystal &&
-            crystalShowBottom(dimension, saved.x, saved.y, saved.z);
+            (saved.crystalShowBottom >= 0
+                 ? saved.crystalShowBottom != 0
+                 : crystalShowBottom(dimension, saved.x, saved.y, saved.z));
         std::int32_t entityId = 0;
         std::string villagerSkin;
         std::string boatType;
@@ -430,8 +473,14 @@ void IntegratedServer::spawnImportedChunkEntities(
                 typeId, entityId, saved.x, saved.y, saved.z);
             if (isCrystal) {
                 if (auto* crystal =
-                        dynamic_cast<entity::EndCrystalEntity*>(animal.get()))
+                        dynamic_cast<entity::EndCrystalEntity*>(animal.get())) {
                     crystal->setShowBottom(showBottom);
+                    crystal->setInvulnerable(saved.crystalInvulnerable);
+                    if (saved.crystalHasBeam)
+                        crystal->setBeamTarget(saved.crystalBeamX,
+                                               saved.crystalBeamY,
+                                               saved.crystalBeamZ);
+                }
             }
             if (auto* boat =
                     dynamic_cast<entity::BoatEntity*>(animal.get())) {
@@ -506,6 +555,19 @@ void IntegratedServer::spawnImportedChunkEntities(
                     variant->entityId = entityId;
                     variant->variant = boatType;
                     networkHandler_->sendPacket(variant);
+                }
+                // Restored crystal beams (respawn sequence) — sent right
+                // after the spawn packet so the client's pending-target
+                // path also covers the ordering race.
+                if (isCrystal && saved.crystalHasBeam) {
+                    auto beam = std::make_shared<
+                        ::network::packet::s2c::play::EntityBeamTargetS2CPacket>();
+                    beam->entityId = entityId;
+                    beam->has = true;
+                    beam->x = saved.crystalBeamX;
+                    beam->y = saved.crystalBeamY;
+                    beam->z = saved.crystalBeamZ;
+                    networkHandler_->sendPacket(beam);
                 }
             }
         }

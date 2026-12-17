@@ -12,14 +12,15 @@ namespace network::packet::s2c::play {
 // a stable int64 uuid.
 class BossBarS2CPacket final : public Packet {
 public:
-    // Java BossBarPacket.Action ordinals (subset we implement).
+    // Java BossBarPacket.Action ordinals.
     enum Action : std::uint8_t {
         ADD = 0,
         REMOVE = 1,
         UPDATE_PROGRESS = 2,
         UPDATE_NAME = 3,
         UPDATE_COLOR = 4,
-        UPDATE_STYLE = 5
+        UPDATE_STYLE = 5,
+        UPDATE_PROPERTIES = 6
     };
 
     // Java BossBar.Color ordinals.
@@ -48,6 +49,11 @@ public:
     float health = 1.0f;      // 0..1 for ADD / UPDATE_PROGRESS
     std::uint8_t color = PINK;
     std::uint8_t style = PROGRESS;
+    // Java BossBarManager.ServerBossBarInfo flags byte: bit0 darkenSky,
+    // bit1 dragonMusic (END_BOSS music), bit2 thickenFog. Sent on ADD and
+    // UPDATE_PROPERTIES; the client stores it (fog/music systems are
+    // stubs, but the flags must round-trip for Java parity).
+    std::uint8_t flags = 0;
 
     void read(PacketByteBuf& buf) override;
     void write(PacketByteBuf& buf) const override;

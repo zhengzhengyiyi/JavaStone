@@ -1,6 +1,7 @@
 #pragma once
 #include <GLFW/glfw3.h>
 
+#include <unordered_set>
 #include <vector>
 #include <string>
 
@@ -54,6 +55,12 @@ private:
     // glfwGetKey's cached state, this stays accurate when the OS consumes
     // a modifier release (e.g. macOS system shortcuts like Cmd+Shift+5).
     int modifiers_ = 0;
+    // Held-key set maintained from key callback press/release events.
+    // glfwGetKey reports modifier keys unreliably on macOS (Shift presses
+    // get swallowed, especially with the cursor captured), so isKeyDown
+    // consults this set — it also keeps LEFT/RIGHT_SHIFT distinct, which
+    // the shared modifier bitmask cannot.
+    std::unordered_set<int> keysDown_;
 };
 
 }

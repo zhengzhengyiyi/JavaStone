@@ -314,7 +314,10 @@ void IntegratedServer::explodeAt(double x, double y, double z, float power) {
                 if (ad <= 0.0) continue;
                 const int damage = static_cast<int>(
                     ((ad * ad + ad) * 0.5) * 7.0 * blastRadius + 1.0);
-                if (damage <= 0 || !animal->damage(static_cast<float>(damage)))
+                // damageEx: explosion-sourced hits let EndCrystalEntity
+                // skip its own death blast (Java !source.isExplosive()).
+                if (damage <= 0 ||
+                    !animal->damageEx(static_cast<float>(damage), true))
                     continue;
                 dealtDamage = static_cast<float>(damage);
                 const double inv = dist > 1.0e-4 ? 1.0 / dist : 0.0;
@@ -473,6 +476,117 @@ void IntegratedServer::explodeAt(double x, double y, double z, float power) {
                                        false, 0.1f);
                 }
                 syncVitalsIfChanged();
+            }
+        }
+    }
+
+    auto packet = std::make_shared<::network::packet::s2c::play::ExplosionS2CPacket>();
+    packet->x = static_cast<float>(x);
+    packet->y = static_cast<float>(y);
+    packet->z = static_cast<float>(z);
+    packet->radius = power;
+    packet->playerVelocityX = velX;
+    packet->playerVelocityY = velY;
+    packet->playerVelocityZ = velZ;
+    std::lock_guard<std::mutex> sendLock(networkSendMutex_);
+    networkHandler_->sendPacket(packet);
+}
+
+// Java World.createExplosion(..., Explosion.DestructionType.NONE): the
+// block-destruction pass is skipped entirely, but
+// collectBlocksAndDamageEntities still runs — every entity in the
+// power*2 box takes the same (1-d/r)*exposure damage roll and
+// knockback, and the client gets the explosion packet. Used by the
+// EnderDragonSpawnState exit-crystal pops (End dimension only).
+void IntegratedServer::explodeNoBlocks(double x, double y, double z,
+                                       float power) {
+    if (!networkHandler_) return;
+    world::ServerWorld* end = ensureWorld(::world::Dimension::End);
+    const double blastRadius = static_cast<double>(power) * 2.0;
+
+    // Same exposure approximation as explodeAt: a sampled segment that
+    // touches a solid block reads as fully blocked.
+    const auto exposure = [&](double tx, double ty, double tz) -> double {
+        if (!end) return 0.0;
+        const double ex = tx - x, ey = ty - y, ez = tz - z;
+        const double dist = std::sqrt(ex * ex + ey * ey + ez * ez);
+        if (dist < 1.0e-4) return 1.0;
+        const int steps = std::max(1, static_cast<int>(std::ceil(dist / 0.25)));
+        for (int i = 1; i < steps; ++i) {
+            const double t = static_cast<double>(i) / steps;
+            const int bx = static_cast<int>(std::floor(x + ex * t));
+            const int by = static_cast<int>(std::floor(y + ey * t));
+            const int bz = static_cast<int>(std::floor(z + ez * t));
+            const auto& def = block::Blocks::fromRawId(end->getBlock(bx, by, bz));
+            if (def.solid && !def.fluid) return 0.0;
+        }
+        return 1.0;
+    };
+
+    float velX = 0.0f, velY = 0.0f, velZ = 0.0f;
+    {
+        std::lock_guard<std::mutex> animalsLock(animalsMutex_);
+        for (auto& [entityId, animal] : animals_) {
+            if (!animal || animal->isDead() ||
+                animal->getDimension() != ::world::Dimension::End) continue;
+            const Math::Box bounds = animal->getBoundingBox();
+            const double ex = (bounds.x1 + bounds.x2) * 0.5;
+            const double ey = (bounds.y1 + bounds.y2) * 0.5;
+            const double ez = (bounds.z1 + bounds.z2) * 0.5;
+            const double edx = ex - x, edy = ey - y, edz = ez - z;
+            const double dist = std::sqrt(edx * edx + edy * edy + edz * edz);
+            const double norm = dist / blastRadius;
+            if (norm > 1.0) continue;
+            const double ad = (1.0 - norm) * exposure(ex, ey, ez);
+            if (ad <= 0.0) continue;
+            const int damage = static_cast<int>(
+                ((ad * ad + ad) * 0.5) * 7.0 * blastRadius + 1.0);
+            if (damage <= 0) continue;
+            if (animal->damageEx(static_cast<float>(damage), true)) {
+                const double inv = dist > 1.0e-4 ? 1.0 / dist : 0.0;
+                animal->setVelocity(animal->getVelocityX() + edx * inv * ad,
+                                    animal->getVelocityY() + edy * inv * ad,
+                                    animal->getVelocityZ() + edz * inv * ad);
+            }
+        }
+    }
+
+    // Player: Java LivingEntity damage + knockback away from the blast.
+    {
+        double px = 0.0, py = 0.0, pz = 0.0;
+        bool inEnd = false;
+        {
+            std::lock_guard<std::mutex> lock(playerStateMutex_);
+            inEnd = playerDimension_ == ::world::Dimension::End;
+            px = playerX_; py = playerY_ + 1.0; pz = playerZ_;
+        }
+        if (inEnd) {
+            const double edx = px - x, edy = py - y, edz = pz - z;
+            const double dist = std::sqrt(edx * edx + edy * edy + edz * edz);
+            const double norm = dist / blastRadius;
+            if (norm <= 1.0) {
+                const double ad = (1.0 - norm) * exposure(px, py, pz);
+                if (ad > 0.0) {
+                    const int damage = static_cast<int>(
+                        ((ad * ad + ad) * 0.5) * 7.0 * blastRadius + 1.0);
+                    if (damage > 0) {
+                        float healthDamage = 0.0f;
+                        {
+                            std::lock_guard<std::mutex> lock(playerStateMutex_);
+                            healthDamage = damagePlayerLocked(
+                                static_cast<float>(damage), true, true,
+                                PlayerDamageKind::kExplosion, false, 0.1f);
+                        }
+                        syncVitalsIfChanged();
+                        if (healthDamage > 0.0f && dist > 1.0e-4) {
+                            const double inv = 1.0 / dist;
+                            velX = static_cast<float>(edx * inv * ad * 0.4);
+                            velY = static_cast<float>(edy * inv * ad * 0.4);
+                            velZ = static_cast<float>(edz * inv * ad * 0.4);
+                            sendPlayerKnockback(x, z);
+                        }
+                    }
+                }
             }
         }
     }

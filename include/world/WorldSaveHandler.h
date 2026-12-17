@@ -134,6 +134,14 @@ struct SavedEntity {
     int villagerLevel = 1;
     int villagerExperience = 0;
     std::vector<int> villagerOfferUses;
+    // End crystal state (identifier == "minecraft:ender_crystal"), saved
+    // under an "EndCrystal" compound: ShowBottom (Java tracked data),
+    // Invulnerable and the optional BeamTarget BlockPos — needed so a
+    // respawn sequence survives a reload with its beams/vulnerability.
+    int crystalShowBottom = -1;      // -1 = unknown (recompute on load)
+    bool crystalInvulnerable = false;
+    bool crystalHasBeam = false;
+    int crystalBeamX = 0, crystalBeamY = 0, crystalBeamZ = 0;
 };
 
 // One chest container's persisted contents (chests.dat per dimension).
@@ -314,6 +322,24 @@ public:
     std::vector<SavedFurnace> loadFurnaces(::world::Dimension dimension) const;
     bool saveBrewingStands(::world::Dimension dimension, const std::vector<SavedBrewingStand>& stands);
     std::vector<SavedBrewingStand> loadBrewingStands(::world::Dimension dimension) const;
+
+    // EnderDragonFight persistence: Java stores it as the level's
+    // data/end_dragon_fight.dat SavedData — DragonKilled,
+    // PreviouslyKilled, ExitPortalLocation and the remaining gateway
+    // indices. IsRespawning/Dragon uuid are not ported (the spawn-state
+    // sequence re-validates placed crystals on load anyway).
+    struct SavedDragonFight {
+        bool dragonKilled = false;
+        bool previouslyKilled = false;
+        int exitPortalY = -1;               // -1 = fountain not located
+        std::vector<std::int32_t> gateways; // remaining EndGatewayFeature indices
+        // JavaStone-only tag: the worldgen spike-crystal population was
+        // seeded once (killed crystals must not respawn outside the
+        // dragon-respawn sequence).
+        bool crystalsSeeded = false;
+    };
+    bool saveDragonFight(const SavedDragonFight& fight);
+    bool loadDragonFight(SavedDragonFight& fight) const;
 
     // Session lock methods (Java SessionLock: <world>/session.lock holds a
     // timestamp written on open; a mismatched lock means another live

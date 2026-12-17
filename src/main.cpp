@@ -629,7 +629,7 @@ int main(int argc, char* argv[]) {
                         if (id != 0) { topY[static_cast<std::size_t>(lz) * W + lx] = y; break; }
                     }
                 }
-            int total = 0, surface = 0, near = 0, open = 0, openNear = 0;
+            int total = 0, surface = 0, nearCnt = 0, exposedCnt = 0, openNearCnt = 0;
             struct LavaCell { int x, y, z; };
             std::vector<LavaCell> lavaCells;
             for (int y = 0; y < H; ++y)
@@ -658,9 +658,9 @@ int main(int argc, char* argv[]) {
                             }
                         }
                         if (depth <= 6) ++surface;
-                        if (exposed) ++open;
-                        if (dist <= 64.0) ++near;
-                        if (exposed && dist <= 64.0) ++openNear;
+                        if (exposed) ++exposedCnt;
+                        if (dist <= 64.0) ++nearCnt;
+                        if (exposed && dist <= 64.0) ++openNearCnt;
                         if (total <= 200 || depth <= 6 || (exposed && dist <= 64.0)) {
                             std::fprintf(stderr,
                                 "[lava] (%d,%d,%d) dist=%.0f depth=%d%s%s\n",
@@ -706,8 +706,8 @@ int main(int argc, char* argv[]) {
                     }
             std::fprintf(stderr,
                 "[lava] seed=%lld radius=%d total=%d surfacePools=%d exposed=%d within64=%d exposedNear=%d\n",
-                static_cast<long long>(seed), radius, total, surface, open,
-                near, openNear);
+                static_cast<long long>(seed), radius, total, surface, exposedCnt,
+                nearCnt, openNearCnt);
 
             // Cross-check: every lava_lake decorator position the
             // replicated roll predicts vs. real lava in the volume.

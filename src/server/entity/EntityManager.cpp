@@ -268,6 +268,9 @@ bool IntegratedServer::handleAnimalAttack(int entityId) {
         }
         if (found->second->getDimension() != playerDimension_) return false;
         auto& animal = *found->second;
+        const auto* reachType = animal.getType();
+        const bool reachIsDragon = reachType &&
+            reachType->identifier == "minecraft:ender_dragon";
         // Java reaches the target's bounding box, not its origin —
         // matters for the Ender Dragon whose body extends far past its
         // position (Java hits its part entities instead).
@@ -278,7 +281,45 @@ bool IntegratedServer::handleAnimalAttack(int entityId) {
         const double ddx = nx - playerX;
         const double ddy = ny - playerY;
         const double ddz = nz - playerZ;
-        if (ddx * ddx + ddy * ddy + ddz * ddz >= 36.0) {
+        bool inReach = ddx * ddx + ddy * ddy + ddz * ddz < 36.0;
+        if (!inReach && reachIsDragon) {
+            // Java hits the dragon's 8 EnderDragonPart hitboxes (head,
+            // neck, body, 3 tails, 2 wings). Our single entity stands in
+            // for all of them — test the same approximate part anchors
+            // the explosion path uses, with Java's part half-extents.
+            // Order matches EnderDragonBrain::partAnchors.
+            static constexpr float kPartHalf[8][3] = {
+                {0.5f, 0.5f, 0.5f},   // head  1x1x1
+                {1.5f, 1.5f, 1.5f},   // neck  3x3x3
+                {2.5f, 1.5f, 2.5f},   // body  5x3x5
+                {1.0f, 1.0f, 1.0f},   // tail1 2x2x2
+                {2.0f, 1.0f, 2.0f},   // tail2 4x2x4
+                {2.0f, 1.0f, 2.0f},   // tail3 4x2x4
+                {2.0f, 1.0f, 2.0f},   // wingR 4x2x4
+                {2.0f, 1.0f, 2.0f},   // wingL 4x2x4
+            };
+            auto& brain = dragonMindFor(entityId, animal);
+            const auto parts = brain.partAnchors(animal);
+            for (std::size_t p = 0; p < parts.size(); ++p) {
+                const double px = std::clamp(
+                    playerX, parts[p].pos.x - kPartHalf[p][0],
+                    parts[p].pos.x + kPartHalf[p][0]);
+                const double py = std::clamp(
+                    playerY, parts[p].pos.y - kPartHalf[p][1],
+                    parts[p].pos.y + kPartHalf[p][1]);
+                const double pz = std::clamp(
+                    playerZ, parts[p].pos.z - kPartHalf[p][2],
+                    parts[p].pos.z + kPartHalf[p][2]);
+                const double pdx = px - playerX;
+                const double pdy = py - playerY;
+                const double pdz = pz - playerZ;
+                if (pdx * pdx + pdy * pdy + pdz * pdz < 36.0) {
+                    inReach = true;
+                    break;
+                }
+            }
+        }
+        if (!inReach) {
             // ::util::Logger::info("Combat", "handleAnimalAttack: entity " + std::to_string(entityId) + " too far");
             return false;
         }
@@ -1017,10 +1058,14 @@ void IntegratedServer::advanceAnimalsToNow() {
     animalContext.ignitePlayer =
         [this](int ticks) {
         // Java Entity.setOnFireFor(ticks): refresh the burn timer like
-        // the lava/fire-block ignition path does.
+        // the lava/fire-block ignition path does. PlayerEntity.
+        // setFireTicks clamps invulnerable (creative/spectator) players
+        // to <=1 — the overlay only shows while a source is present.
         {
             std::lock_guard<std::mutex> lock(playerStateMutex_);
             playerFireTicks_ = std::max(playerFireTicks_, ticks);
+            if (playerAbilities_.invulnerable)
+                playerFireTicks_ = std::min(playerFireTicks_, 1);
         }
         sendVitalsUpdate();
     };
@@ -1360,7 +1405,36 @@ void IntegratedServer::advanceAnimalsToNow() {
             const auto* type = animal->getType();
             // Java EnderCrystalEntity is a stationary decoration with no
             // movement AI — skip simulation so it stays on its spike cap.
-            if (type && type->identifier == "minecraft:ender_crystal") continue;
+            // Its tick() still runs though: with the End's dragon fight
+            // live, an air cell at the crystal's own block position gets
+            // AbstractFireBlock.getState (soul base -> soul_fire). The
+            // sweep only reaches here for the player's dimension, so
+            // serverWorld_ (and the context's get/setBlockId) is the
+            // crystal's own world.
+            if (type && type->identifier == "minecraft:ender_crystal") {
+                if (animal->getDimension() == ::world::Dimension::End &&
+                    animalContext.getBlockId && animalContext.setBlockId) {
+                    const int bx = static_cast<int>(
+                        std::floor(animal->getX()));
+                    const int by = static_cast<int>(
+                        std::floor(animal->getY()));
+                    const int bz = static_cast<int>(
+                        std::floor(animal->getZ()));
+                    if (animalContext.getBlockId(bx, by, bz) ==
+                        static_cast<std::uint16_t>(block::BlockId::AIR)) {
+                        const auto& below = block::Blocks::fromRawId(
+                            animalContext.getBlockId(bx, by - 1, bz));
+                        const bool soulBase =
+                            below.name == "minecraft:soul_sand" ||
+                            below.name == "minecraft:soul_soil";
+                        animalContext.setBlockId(bx, by, bz,
+                            static_cast<std::uint16_t>(block::Blocks::getId(
+                                soulBase ? "minecraft:soul_fire"
+                                         : "minecraft:fire")));
+                    }
+                }
+                continue;
+            }
             const bool isDragon = type &&
                 type->identifier == "minecraft:ender_dragon" &&
                 animal->getDimension() == ::world::Dimension::End;
@@ -1476,6 +1550,10 @@ void IntegratedServer::animalLoop() {
     std::uniform_int_distribution<int> phantomInterval(1200, 3600);
     while (animalThreadRunning_) {
         advanceAnimalsToNow();
+        // Java EnderDragonFight.tick — spawn-state machine, dragon/crystal
+        // checks, boss-bar membership. Runs after animalsMutex_ is
+        // released; pillar explosions it queues drain below.
+        tickDragonFight();
         ++timeSinceRestTicks_;  // Java TIME_SINCE_REST stat
         if (phantomSpawnCounter <= 0) {
             phantomSpawnCounter = phantomInterval(phantomRng);
@@ -1492,8 +1570,10 @@ void IntegratedServer::animalLoop() {
                 std::lock_guard<std::mutex> lock(explosionQueueMutex_);
                 explosions.swap(pendingExplosions_);
             }
-            for (const auto& e : explosions)
-                explodeAt(e.x, e.y, e.z, e.power);
+            for (const auto& e : explosions) {
+                if (e.noBlocks) explodeNoBlocks(e.x, e.y, e.z, e.power);
+                else explodeAt(e.x, e.y, e.z, e.power);
+            }
         }
         // Fluid/fire/block-change simulation runs for every loaded
         // dimension (Java ticks all server worlds), each tagged with its

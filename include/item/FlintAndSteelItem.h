@@ -16,6 +16,9 @@ public:
 private:
     // Returns true when an obsidian portal frame was found and lit.
     bool tryIgnitePortal(ItemUsageContext& context);
+    // Java CampfireBlock.method_30035: unlit campfire/soul_campfire on the
+    // clicked block lights (LIT = true).
+    bool lightCampfire(ItemUsageContext& context);
     bool placeFire(ItemUsageContext& context);
 };
 

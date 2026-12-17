@@ -6,8 +6,11 @@ KeyboardInput::KeyboardInput(Client::GameOptions& options,
                              std::function<bool(int)> isKeyDown)
     : options_(options), isKeyDown_(std::move(isKeyDown)) {}
 
-void KeyboardInput::tick(bool sneaking) {
+void KeyboardInput::tick(bool slowDown) {
     // Java KeyboardInput.tick: unbound keys (-1) never report pressed.
+    // The parameter is Java's `bl` slow-down flag, not the sneaking state —
+    // naming it `sneaking` shadowed the Input::sneaking member so the held
+    // state never reached ClientPlayerEntity.setInput.
     const auto pressed = [this](int key) {
         return key >= 0 && isKeyDown_(key);
     };
@@ -25,7 +28,7 @@ void KeyboardInput::tick(bool sneaking) {
     jumping = pressed(options_.keyJump);
     sneaking = pressed(options_.keySneak);
 
-    if (sneaking) {
+    if (slowDown) {
         movementSideways *= 0.3f;
         movementForward *= 0.3f;
     }

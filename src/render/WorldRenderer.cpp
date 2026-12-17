@@ -6,6 +6,8 @@
 #include "render/BlockRenderer.h"
 #include "render/Camera.h"
 #include "render/ShaderProgram.h"
+#include "render/SkyRenderer.h"
+#include "util/FrameProfiler.h"
 
 #if defined(__APPLE__)
 #define GL_SILENCE_DEPRECATION
@@ -70,6 +72,9 @@ void WorldRenderer::initialize(const std::filesystem::path& assetRoot) {
     if (initialized_) return;
     blockRenderer_ = std::make_unique<BlockRenderer>();
     blockRenderer_->initialize(assetRoot);
+    skyRenderer_ = std::make_unique<SkyRenderer>();
+    skyRenderer_->initialize(assetRoot);
+    blockRenderer_->setSkyRenderer(skyRenderer_.get());
     selectionProgram_ = std::make_unique<ShaderProgram>(SELECTION_VERTEX_SHADER, SELECTION_FRAGMENT_SHADER);
     glGenVertexArrays(1, &selectionVertexArray_);
     glGenBuffers(1, &selectionVertexBuffer_);
@@ -84,6 +89,7 @@ void WorldRenderer::initialize(const std::filesystem::path& assetRoot) {
     itemFrameRenderer_.initialize(assetRoot);
     enchantBookRenderer_.initialize(assetRoot);
     explosionRenderer_.initialize(assetRoot);
+    fireOverlayRenderer_.initialize(assetRoot);
     dragonBeamRenderer_.initialize(assetRoot);
     initialized_ = true;
 }
@@ -116,7 +122,12 @@ void WorldRenderer::render(std::shared_ptr<const network::WorldSnapshot> world,
                            bool hasBreakingTarget, int breakingX, int breakingY, int breakingZ,
                            int breakingStage, bool showEntityHitboxes) {
     if (!initialized_ || width <= 0 || height <= 0) return;
+    auto& profiler = util::FrameProfiler::instance();
     const double cameraEyeY = cameraY + cameraEyeHeight;
+    // Java GameRenderer.renderWorld: "camera" covers camera.update + the
+    // projection setup; WorldRenderer.render's first profiler.swap pops it
+    // so the world passes become siblings under "level".
+    profiler.push("camera");
     const Camera::Matrix4 viewProjection = Camera::makeViewProjection(
         static_cast<float>(width) / height,
         cameraX, cameraEyeY, cameraZ, cameraYaw, cameraPitch, fieldOfView);
@@ -127,8 +138,12 @@ void WorldRenderer::render(std::shared_ptr<const network::WorldSnapshot> world,
     blockRenderer_->setBreakingOverlay(hasBreakingTarget ? breakingX : 0,
         hasBreakingTarget ? breakingY : 0, hasBreakingTarget ? breakingZ : 0,
         hasBreakingTarget ? breakingStage : -1);
+    // BlockRenderer::render runs its own profiler.swap chain (updatechunks,
+    // culling, sky, terrain, translucent, destroyProgress) — the first swap
+    // pops "camera" exactly like Java's WorldRenderer.render.
     blockRenderer_->render(world, width, height, renderEnv, cameraPitch,
-                           viewProjection, camOffset);
+                           viewProjection, camOffset, cameraYaw, fieldOfView);
+    profiler.swap("entities");
     passiveAnimalRenderer_.render(viewProjection, cameraX, cameraEyeY, cameraZ,
                                   cameraYaw, animals);
     itemFrameRenderer_.render(viewProjection, cameraX, cameraEyeY, cameraZ, animals);
@@ -154,11 +169,6 @@ void WorldRenderer::render(std::shared_ptr<const network::WorldSnapshot> world,
     if (!droppedItems.empty()) {
         itemEntityRenderer_.render(viewProjection, right, up,
                                    cameraX, itemCamY, cameraZ, droppedItems);
-    }
-    if (!explosionParticles_.empty()) {
-        explosionRenderer_.render(viewProjection, right, up,
-                                  cameraX, itemCamY, cameraZ, explosionParticles_);
-        explosionParticles_.clear();
     }
     // Java EnderDragonDeathFeatureRenderer runs inside the dragon's entity
     // render — additive beams anchored at the corpse, fading over the last
@@ -222,6 +232,36 @@ void WorldRenderer::render(std::shared_ptr<const network::WorldSnapshot> world,
         }
         glDisable(GL_DEPTH_TEST);
     }
+    // Java WorldRenderer.render order: entities -> blockentities ->
+    // destroyProgress -> outline -> translucent -> string -> particles ->
+    // clouds -> weather. Block-entity and string renderers aren't ported
+    // yet — emitted empty so every 1.16 field exists in the tree.
+    profiler.swap("blockentities");
+    profiler.swap("string");
+    profiler.swap("particles");
+    if (!explosionParticles_.empty()) {
+        explosionRenderer_.render(viewProjection, right, up,
+                                  cameraX, itemCamY, cameraZ, explosionParticles_);
+        explosionParticles_.clear();
+    }
+    if (skyRenderer_) {
+        const float aspect = static_cast<float>(width) / height;
+        const Camera::Matrix4 projection =
+            Camera::makeProjection(aspect, fieldOfView);
+        const Camera::Matrix4 camRotation =
+            Camera::makeViewRotation(cameraYaw, cameraPitch);
+        profiler.swap("clouds");
+        skyRenderer_->renderClouds(projection, camRotation, renderEnv.env,
+                                   cameraX, cameraEyeY, cameraZ, aspect,
+                                   fieldOfView, renderEnv.fancyGraphics);
+        profiler.swap("weather");
+        skyRenderer_->renderWeather(world, viewProjection, renderEnv.env,
+                                    cameraX, cameraEyeY, cameraZ,
+                                    renderEnv.fancyGraphics);
+    }
+    // Java GameRenderer.renderWorld swaps to "hand" after worldRenderer.render
+    // returns — the hand + fire overlay are level's last children.
+    profiler.swap("hand");
     if (renderHand) {
         const Camera::Matrix4 handProjection = Camera::makeProjection(
             static_cast<float>(width) / height, fieldOfView);
@@ -233,6 +273,15 @@ void WorldRenderer::render(std::shared_ptr<const network::WorldSnapshot> world,
         playerRenderer_.renderFirstPersonHand(handProjection, mainHandItem, offHandItem, handSwing);
         glDisable(GL_DEPTH_TEST);
     }
+    // Java GameRenderer.renderWorld -> InGameOverlayRenderer.renderOverlays
+    // runs after the hand: the two view-space flame quads sit on top of
+    // everything in the world pass.
+    if (fireOverlay_) {
+        fireOverlayRenderer_.render(viewProjection, right, up, forward);
+    }
+    // F3+B hitboxes are entity debug rendering — fold them into the
+    // "entities" section like Java's per-entity hitbox pass.
+    profiler.swap("entities");
     if (showEntityHitboxes) {
         // Java EntityRenderDispatcher.renderHitbox (F3+B): every entity
         // gets a white bounding-box outline; the dragon additionally gets
@@ -368,6 +417,8 @@ void WorldRenderer::render(std::shared_ptr<const network::WorldSnapshot> world,
         glDepthMask(GL_TRUE);
         glDisable(GL_DEPTH_TEST);
     }
+    // Java WorldRenderer's "outline" section: the block-selection outline.
+    profiler.swap("outline");
     if (hasBlockTarget) {
         constexpr float expansion = 0.002f;
         // Java WorldRenderer.renderBlockOutline draws the outline shape's
@@ -456,6 +507,7 @@ void WorldRenderer::render(std::shared_ptr<const network::WorldSnapshot> world,
         glDepthMask(GL_TRUE);
         glDisable(GL_DEPTH_TEST);
     }
+    profiler.pop();  // "outline" — leaves "level" on top for renderWorld()
 }
 
 void WorldRenderer::shutdown() {
@@ -464,10 +516,12 @@ void WorldRenderer::shutdown() {
     itemFrameRenderer_.shutdown();
     enchantBookRenderer_.shutdown();
     explosionRenderer_.shutdown();
+    fireOverlayRenderer_.shutdown();
     dragonBeamRenderer_.shutdown();
     playerRenderer_.shutdown();
     if (blockRenderer_) blockRenderer_->shutdown();
     blockRenderer_.reset();
+    skyRenderer_.reset();
     selectionProgram_.reset();
     if (selectionVertexBuffer_ != 0) glDeleteBuffers(1, &selectionVertexBuffer_);
     if (selectionVertexArray_ != 0) glDeleteVertexArrays(1, &selectionVertexArray_);

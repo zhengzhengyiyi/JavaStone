@@ -4,7 +4,9 @@
 #include "render/BlockModelResolver.h"
 #include "render/Camera.h"
 #include "render/ShaderProgram.h"
+#include "render/SkyRenderer.h"
 #include "render/TextureManager.h"
+#include "util/FrameProfiler.h"
 #include "util/Logger.h"
 #include "util/text/JsonValue.h"
 #include "world/LightEngine.h"
@@ -2118,9 +2120,19 @@ void BlockRenderer::requestNextChunkMesh(
 void BlockRenderer::render(std::shared_ptr<const network::WorldSnapshot> worldSnapshot, int width, int height,
                            const RenderEnvironment& renderEnv, float cameraPitch,
                            const Camera::Matrix4& viewProjection,
-                           const CameraOffset& camOffset) {
+                           const CameraOffset& camOffset, float cameraYaw,
+                           float fieldOfView) {
     if (!initialized_ || !worldSnapshot || !worldSnapshot->isValid() || width <= 0 || height <= 0) return;
     const network::WorldSnapshot& world = *worldSnapshot;
+    // Java WorldRenderer.render profiler chain: this function's swaps are
+    // siblings under "level" — the first swap pops WorldRenderer's
+    // "camera" section, matching vanilla's light_updates->culling->...
+    // ordering semantics (names follow Java's section call sites).
+    auto& profiler = util::FrameProfiler::instance();
+    // Java WorldRenderer.render opens with light_updates (chunk lighting)
+    // then culling — emitted empty until a light-update pass exists.
+    profiler.swap("light_updates");
+    profiler.swap("updatechunks");
     // Light level granularity is baked into mesh vertices, so toggling
     // dynamic/smooth lighting needs a full chunk rebuild (like Java's
     // Fancy/Fast graphics switch). Dynamic-light-off still writes stride-10
@@ -2149,6 +2161,8 @@ void BlockRenderer::render(std::shared_ptr<const network::WorldSnapshot> worldSn
         }
     }
 
+    profiler.swap("clear");
+    profiler.swap("sky");
     glViewport(0, 0, width, height);
     glDisable(GL_DEPTH_TEST);
     skyProgram_->use();
@@ -2161,6 +2175,21 @@ void BlockRenderer::render(std::shared_ptr<const network::WorldSnapshot> worldSn
     glBindVertexArray(0);
     ShaderProgram::stopUsing();
 
+    // Java WorldRenderer.renderSky runs right after the sky dome and before
+    // terrain: dawn/dusk glow, sun, moon phases, stars, dark sky, end sky.
+    if (skyRenderer_) {
+        const float aspect = static_cast<float>(width) / height;
+        const double cameraEyeY = camOffset.hi[1] + camOffset.lo[1];
+        skyRenderer_->renderSky(
+            Camera::makeProjection(aspect, fieldOfView),
+            Camera::makeViewRotation(cameraYaw, cameraPitch),
+            renderEnv.env, cameraEyeY, aspect, fieldOfView);
+    }
+
+    // Java: "fog" then "terrain_setup" (render-layer state setup) — fog has
+    // no JavaStone equivalent yet so it stays ~0.
+    profiler.swap("fog");
+    profiler.swap("terrain_setup");
     glEnable(GL_DEPTH_TEST);
     glDepthFunc(GL_LEQUAL);
     program_->use();
@@ -2212,6 +2241,7 @@ void BlockRenderer::render(std::shared_ptr<const network::WorldSnapshot> worldSn
     };
 
     // Frustum-test each chunk once per frame instead of once per pass.
+    profiler.swap("culling");
     std::vector<const ChunkGpuMesh*> visibleMeshes;
     visibleMeshes.reserve(chunkMeshes_.size());
     for (const auto& [chunkPos, gpuMesh] : chunkMeshes_) {
@@ -2221,6 +2251,11 @@ void BlockRenderer::render(std::shared_ptr<const network::WorldSnapshot> worldSn
         visibleMeshes.push_back(&gpuMesh);
     }
 
+    // Java render_translucent's translucent_sort + filterempty preambles —
+    // our merged opaque/translucent pass has no separate sort step.
+    profiler.swap("translucent_sort");
+    profiler.swap("filterempty");
+    profiler.swap("terrain");
     for (int transparentPass = 0; transparentPass < 2; ++transparentPass) {
         const bool drawTransparent = transparentPass != 0;
         if (drawTransparent) {
@@ -2293,8 +2328,12 @@ void BlockRenderer::render(std::shared_ptr<const network::WorldSnapshot> worldSn
     glDisable(GL_BLEND);
     ShaderProgram::stopUsing();
     glDisable(GL_DEPTH_TEST);
+    profiler.swap("translucent");
     renderEndPortals(worldSnapshot, viewProjection, camOffset);
+    profiler.swap("destroyProgress");
     renderBreakingOverlay(viewProjection, camOffset);
+    // "destroyProgress" stays open — WorldRenderer::render's next
+    // profiler.swap("entities") closes it, keeping the level-child chain.
 }
 
 void BlockRenderer::renderBreakingOverlay(const Camera::Matrix4& viewProjection,

@@ -61,6 +61,7 @@
 #include "network/packet/RenameItemC2SPacket.h"
 #include "network/packet/OpenMerchantS2CPacket.h"
 #include "network/packet/EntityVariantS2CPacket.h"
+#include "network/packet/EntityBeamTargetS2CPacket.h"
 #include "network/packet/EntityEmoteS2CPacket.h"
 #include "network/packet/MerchantTradeC2SPacket.h"
 #include "network/packet/OpenEnchantingTableS2CPacket.h"
@@ -329,6 +330,13 @@ void initializePacketRegistry() {
     registry.registerPacket(NetworkState::PLAY, NetworkSide::CLIENTBOUND, 0x01,
         []() -> std::unique_ptr<Packet> {
             return std::make_unique<packet::s2c::play::ExperienceOrbSpawnS2CPacket>();
+        });
+
+    // Private C++ extension: EndCrystalEntity.BEAM_TARGET tracked data
+    // (dragon respawn sequence). 0x96 follows the other private ids.
+    registry.registerPacket(NetworkState::PLAY, NetworkSide::CLIENTBOUND, 0x96,
+        []() -> std::unique_ptr<Packet> {
+            return std::make_unique<packet::s2c::play::EntityBeamTargetS2CPacket>();
         });
 
     // Java CooldownUpdateS2CPacket — real protocol id 0x17.

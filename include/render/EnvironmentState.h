@@ -10,6 +10,11 @@ namespace Render {
 // (0..1, Java World.rainGradient/thunderGradient) and the dimension.
 struct EnvironmentState {
     double timeOfDayTicks = 6000.0; // noon
+    // Unbounded world time-of-day (Java WorldProperties.getTimeOfDay raw
+    // value — day count included). Moon phase derives from this:
+    // (total/24000 % 8 + 8) % 8. Falls back to timeOfDayTicks when the
+    // packet hasn't supplied a raw value yet.
+    double totalTimeTicks = 6000.0;
     float rainLevel = 0.0f;
     float thunderLevel = 0.0f;
     int dimension = 0; // world::Dimension ordinal
@@ -75,6 +80,9 @@ struct RenderEnvironment {
     EnvironmentState env;
     bool dynamicLighting = true;  // block/sky light shading (shadows)
     bool smoothLighting = true;   // per-vertex gradients vs flat per-face
+    // Java GameOptions.isFancyGraphicsOrBetter — selects FANCY cloud
+    // sheets and the 10-wide (vs 5) weather streak grid.
+    bool fancyGraphics = true;
 };
 
 } // namespace Render

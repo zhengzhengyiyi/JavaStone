@@ -19,7 +19,7 @@ public:
     KeyboardInput(Client::GameOptions& options,
                   std::function<bool(int)> isKeyDown);
 
-    void tick(bool sneaking) override;
+    void tick(bool slowDown) override;
 
 private:
     Client::GameOptions& options_;

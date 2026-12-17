@@ -24,6 +24,7 @@
 #include "client/gui/hud/InGameHud.h"
 #include "client/gui/AdvancementStore.h"
 #include "client/gui/screen/ingame/InventoryScreen.h"
+#include "util/FrameProfiler.h"
 #include "util/math/BlockPos.h"
 
 #include <array>
@@ -103,6 +104,13 @@ public:
 
     // Called by MinecraftClient::render() so terrain stays visible behind the pause menu.
     void renderWorld();
+    // Java MinecraftClient.drawProfilerResults + FPS graph: drawn by
+    // MinecraftClient::run inside the "fpsPie" profiler section, after the
+    // screen render so it sits at the profiler root like vanilla.
+    void renderProfilerCharts(const DrawContext& context);
+    bool profilerChartsVisible() const {
+        return showProfilerPie_ || showFpsGraph_;
+    }
     // Port of Java GameRenderer.updateWorldIcon: once terrain is rendered and
     // no icon.png exists yet, capture the framebuffer as the world's icon.
     void updateWorldIcon();
@@ -177,6 +185,11 @@ private:
             int entityId = 0;
             std::string variant;
         };
+        struct EntityBeamTargetUpdate {
+            int entityId = 0;
+            bool has = false;
+            int x = 0, y = 0, z = 0;
+        };
         struct EntityEmoteUpdate {
             int entityId = 0;
             std::string emote;
@@ -237,6 +250,7 @@ private:
             float health = 1.0f;
             std::uint8_t color = 0;
             std::uint8_t style = 0;
+            std::uint8_t flags = 0;
         };
         // Java TitleS2CPacket: action ordinals 0=title 1=subtitle
         // 2=actionbar 3=times 4=clear 5=reset.
@@ -384,6 +398,7 @@ private:
         std::deque<DroppedItemSpawnUpdate> heldDroppedItemSpawns;
         std::deque<int> entityDespawnIds;
         std::deque<EntityVariantUpdate> entityVariantUpdates;
+        std::deque<EntityBeamTargetUpdate> entityBeamTargetUpdates;
         std::deque<EntityEmoteUpdate> entityEmoteUpdates;
         std::deque<InventorySlotUpdate> inventorySlotUpdates;
         std::deque<DroppedItemSpawnUpdate> droppedItemSpawns;
@@ -478,6 +493,7 @@ private:
     void applyEntitySpawnUpdates();
     void applyEntityDespawnUpdates();
     void applyEntityVariantUpdates();
+    void applyEntityBeamTargetUpdates();
     void applyEntityEmoteUpdates();
     void applyInventorySlotUpdates();
     void applyHeldItemUpdate();
@@ -588,23 +604,24 @@ private:
     std::chrono::steady_clock::time_point debugFpsSampleTime_{};
     // F3+1: reduced debug info (Java's debugReducedInfo).
     bool debugReducedInfo_ = false;
-    // F3+2: profiler pie chart overlay (Java's F3+2 profiler).
+    // F3+2: profiler pie chart overlay (Java's debugProfilerEnabled —
+    // Shift+F3 in 1.16; F3+2 kept as a convenience alias).
     bool showProfilerPie_ = false;
-    // F3+3: rolling FPS history graph.
+    // F3+3: rolling FPS history graph (Java's debugTpsEnabled — Alt+F3).
     bool showFpsGraph_ = false;
+    // F3+0-9 while the pie is up: drills into profiler sections like
+    // Java's openProfilerSection — debugPiePath_ is the '\x1e'-joined path
+    // of section names from the root ("" = root, "0" pops one level).
+    std::string debugPiePath_;
     // Per-frame instant FPS samples for the F3+3 graph.
     std::deque<double> debugInstantFpsHistory_;
     std::chrono::steady_clock::time_point debugLastFrameTime_{};
-    // Profiler pie: tick() phases timed via markPhase into a rolling 1s
-    // window; debugPieSlices_ holds the last completed window's totals.
-    std::unordered_map<std::string, double> debugPhaseMs_;
-    std::string debugPhaseName_;
-    std::chrono::steady_clock::time_point debugPhaseStart_{};
-    // End of the previous tick() — phase spans are clamped to it so the
-    // last phase doesn't absorb render/idle time until the next tick.
-    std::chrono::steady_clock::time_point debugTickBoundary_{};
+    // Profiler pie: util::FrameProfiler accumulates Java-style named
+    // sections across the frame; once per second tick() snapshots the
+    // tree into debugPieTree_ and resets. The pie renders that tree with
+    // Java's two percentage columns and F3+digit drill-down.
+    util::FrameProfiler::Node debugPieTree_;
     std::chrono::steady_clock::time_point debugPieWindowStart_{};
-    std::vector<std::pair<std::string, double>> debugPieSlices_;
     double mouseSensitivity_ = 0.5;
     bool invertYMouse_ = false;
 
@@ -615,6 +632,9 @@ private:
     // advances locally each tick (20 TPS) and is re-synced by
     // WorldTimeUpdateS2CPacket on real servers.
     double worldTimeTicks_ = 6000.0;
+    // Raw (unbounded) timeOfDay from WorldTimeUpdateS2CPacket — moon phase
+    // divides this by 24000 like Java DimensionType.method_28531.
+    double worldTimeTotal_ = 6000.0;
     // Sleep overlay: set when a WorldTimeUpdate jumps the clock forward by
     // thousands of ticks (bed sleep skips the night). Counts up in tick();
     // -1 = hidden.
@@ -669,6 +689,9 @@ private:
     // Variants that arrived before their entity's spawn packet (ordering
     // edge): applied when the animal is created.
     std::unordered_map<int, std::string> pendingEntityVariants_;
+    // Beam-target updates that arrived before their crystal's spawn
+    // packet — applied when the entity is created (dragon respawn race).
+    std::unordered_map<int, std::array<int, 4>> pendingBeamTargets_;
     // Velocity updates can arrive before their entity-spawn update is
     // applied in the same client tick; retain them until the entity exists.
     std::unordered_map<int, std::array<double, 3>> pendingEntityVelocities_;

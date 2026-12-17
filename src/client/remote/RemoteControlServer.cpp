@@ -8,11 +8,7 @@
 #include "network/packet/ClientCommandC2SPacket.h"
 #include "util/Logger.h"
 
-#include <arpa/inet.h>
-#include <netinet/in.h>
-#include <poll.h>
-#include <sys/socket.h>
-#include <unistd.h>
+#include "network/socket_compat.h"
 
 #include <cerrno>
 #include <cmath>
@@ -90,11 +86,14 @@ RemoteControlServer::~RemoteControlServer() {
 
 bool RemoteControlServer::start(int port) {
     if (running_.load()) return true;
-    const int fd = ::socket(AF_INET, SOCK_STREAM, 0);
-    if (fd < 0) return false;
+    ::network::socketApiInit();
+    const ::network::Socket fd = ::socket(AF_INET, SOCK_STREAM, 0);
+    if (fd == ::network::kInvalidSocket) return false;
 
     int yes = 1;
-    setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &yes, sizeof(yes));
+    setsockopt(fd, SOL_SOCKET, SO_REUSEADDR,
+               reinterpret_cast<const char*>(&yes),
+               static_cast<::network::SockLen>(sizeof(yes)));
 
     sockaddr_in addr{};
     addr.sin_family = AF_INET;
@@ -103,7 +102,7 @@ bool RemoteControlServer::start(int port) {
 
     if (::bind(fd, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) != 0 ||
         ::listen(fd, 8) != 0) {
-        ::close(fd);
+        ::network::sockClose(fd);
         return false;
     }
 
@@ -118,16 +117,17 @@ bool RemoteControlServer::start(int port) {
 void RemoteControlServer::stop() {
     if (!running_.exchange(false)) return;
     stop_.store(true);
-    if (listenFd_ >= 0) {
+    if (listenFd_ != ::network::kInvalidSocket) {
         ::shutdown(listenFd_, SHUT_RDWR);
-        ::close(listenFd_);
-        listenFd_ = -1;
+        ::network::sockClose(listenFd_);
+        listenFd_ = ::network::kInvalidSocket;
     }
     {
         std::lock_guard<std::mutex> lock(connsMutex_);
         for (auto& [id, conn] : conns_) {
             conn.alive = false;
-            if (conn.fd >= 0) ::shutdown(conn.fd, SHUT_RDWR);
+            if (conn.fd != ::network::kInvalidSocket)
+                ::shutdown(conn.fd, SHUT_RDWR);
         }
     }
     if (acceptThread_.joinable()) acceptThread_.join();
@@ -138,10 +138,11 @@ void RemoteControlServer::stop() {
 void RemoteControlServer::acceptLoop() {
     while (!stop_.load()) {
         pollfd pfd{listenFd_, POLLIN, 0};
-        const int ready = ::poll(&pfd, 1, 100);
+        const int ready = ::network::sockPoll(&pfd, 1, 100);
         if (ready <= 0) continue;
-        const int fd = ::accept(listenFd_, nullptr, nullptr);
-        if (fd < 0) continue;
+        const ::network::Socket fd =
+            ::accept(listenFd_, nullptr, nullptr);
+        if (fd == ::network::kInvalidSocket) continue;
 
         int id = 0;
         {
@@ -155,12 +156,12 @@ void RemoteControlServer::acceptLoop() {
     }
 }
 
-void RemoteControlServer::connLoop(int connId, int fd) {
+void RemoteControlServer::connLoop(int connId, ::network::Socket fd) {
     std::string buffer;
     buffer.reserve(512);
     char chunk[2048];
     for (;;) {
-        const ssize_t n = ::recv(fd, chunk, sizeof(chunk), 0);
+        const auto n = ::network::sockRecv(fd, chunk, sizeof(chunk), 0);
         if (n <= 0) break;
         buffer.append(chunk, static_cast<std::size_t>(n));
         std::size_t pos = 0;
@@ -184,7 +185,7 @@ void RemoteControlServer::connLoop(int connId, int fd) {
             conns_.erase(it);
         }
     }
-    ::close(fd);
+    ::network::sockClose(fd);
     ::util::Logger::info("RemoteControl", "client disconnected (conn " +
         std::to_string(connId) + ")");
 }
@@ -196,7 +197,7 @@ void RemoteControlServer::enqueue(int connId, const std::string& line) {
 }
 
 void RemoteControlServer::respond(int connId, const std::string& text) {
-    int fd = -1;
+    ::network::Socket fd = ::network::kInvalidSocket;
     {
         std::lock_guard<std::mutex> lock(connsMutex_);
         const auto it = conns_.find(connId);
@@ -208,7 +209,8 @@ void RemoteControlServer::respond(int connId, const std::string& text) {
     std::lock_guard<std::mutex> lock(sendMutex_);
     std::size_t sent = 0;
     while (sent < out.size()) {
-        const ssize_t n = ::send(fd, out.data() + sent, out.size() - sent, 0);
+        const auto n = ::network::sockSend(fd, out.data() + sent,
+                                           out.size() - sent, 0);
         if (n <= 0) return;
         sent += static_cast<std::size_t>(n);
     }
@@ -271,7 +273,8 @@ void RemoteControlServer::service(
         std::lock_guard<std::mutex> lock(connsMutex_);
         targets.reserve(conns_.size());
         for (const auto& [id, conn] : conns_)
-            if (conn.alive && conn.fd >= 0) targets.push_back(id);
+            if (conn.alive && conn.fd != ::network::kInvalidSocket)
+                targets.push_back(id);
     }
     if (!targets.empty()) {
         const std::string line =

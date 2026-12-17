@@ -9,6 +9,8 @@
 #include <thread>
 #include <unordered_map>
 
+#include "network/socket_compat.h"
+
 namespace client {
 class ClientPlayerEntity;
 namespace network {
@@ -74,7 +76,7 @@ public:
 
 private:
     void acceptLoop();
-    void connLoop(int connId, int fd);
+    void connLoop(int connId, ::network::Socket fd);
     void enqueue(int connId, const std::string& line);
     void respond(int connId, const std::string& text);
     void execute(int connId, const std::string& line,
@@ -88,7 +90,7 @@ private:
 
     std::atomic<bool> running_{false};
     std::atomic<bool> stop_{false};
-    int listenFd_ = -1;
+    ::network::Socket listenFd_ = ::network::kInvalidSocket;
     int port_ = 0;
     std::thread acceptThread_;
 
@@ -100,7 +102,7 @@ private:
     std::deque<Pending> pending_;
 
     struct Conn {
-        int fd = -1;
+        ::network::Socket fd = ::network::kInvalidSocket;
         bool alive = true;
     };
     std::mutex connsMutex_;

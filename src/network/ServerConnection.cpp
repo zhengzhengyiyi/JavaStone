@@ -1,17 +1,12 @@
 #include "network/ServerConnection.h"
 #include "util/Logger.h"
 
-#include <sys/socket.h>
-#include <netinet/in.h>
-#include <netinet/tcp.h>
-#include <arpa/inet.h>
-#include <unistd.h>
 #include <cstring>
 #include <iostream>
 
 namespace network {
 
-RemoteClientConnection::RemoteClientConnection(int socket)
+RemoteClientConnection::RemoteClientConnection(Socket socket)
     : socket_(socket) {
     networkConnection_.setSide(NetworkSide::SERVERBOUND);
     networkConnection_.setState(NetworkState::HANDSHAKING);
@@ -28,10 +23,10 @@ void RemoteClientConnection::start() {
 
 void RemoteClientConnection::close() {
     open_ = false;
-    if (socket_ >= 0) {
+    if (socket_ != kInvalidSocket) {
         shutdown(socket_, SHUT_RDWR);
-        ::close(socket_);
-        socket_ = -1;
+        sockClose(socket_);
+        socket_ = kInvalidSocket;
     }
     if (receiveThread_.joinable()) {
         receiveThread_.join();
@@ -44,7 +39,7 @@ void RemoteClientConnection::close() {
 }
 
 void RemoteClientConnection::send(const Packet& packet) {
-    if (!open_ || socket_ < 0) return;
+    if (!open_ || socket_ == kInvalidSocket) return;
 
     const std::vector<std::uint8_t> data = networkConnection_.encodePacket(packet);
     if (data.empty()) return;
@@ -52,7 +47,8 @@ void RemoteClientConnection::send(const Packet& packet) {
     std::lock_guard<std::mutex> lock(sendMutex_);
     std::size_t sent = 0;
     while (sent < data.size()) {
-        ssize_t result = ::send(socket_, data.data() + sent, data.size() - sent, 0);
+        const auto result = sockSend(socket_, data.data() + sent,
+                                     data.size() - sent, 0);
         if (result <= 0) {
             open_ = false;
             break;
@@ -75,7 +71,7 @@ void RemoteClientConnection::setDisconnectCallback(DisconnectCallback callback) 
 void RemoteClientConnection::receiveThread() {
     std::vector<std::uint8_t> buffer(8192);
     while (open_) {
-        ssize_t bytesRead = recv(socket_, buffer.data(), buffer.size(), 0);
+        const auto bytesRead = sockRecv(socket_, buffer.data(), buffer.size(), 0);
         if (bytesRead <= 0) {
             break;
         }
@@ -97,14 +93,17 @@ ServerConnection::~ServerConnection() {
 int ServerConnection::start(int port, ClientConnectedCallback callback) {
     callback_ = std::move(callback);
 
+    socketApiInit();
     listenSocket_ = ::socket(AF_INET, SOCK_STREAM, 0);
-    if (listenSocket_ < 0) {
+    if (listenSocket_ == kInvalidSocket) {
         ::util::Logger::error("Net", "ServerConnection: failed to create listen socket");
         return -1;
     }
 
     int reuseAddress = 1;
-    setsockopt(listenSocket_, SOL_SOCKET, SO_REUSEADDR, &reuseAddress, sizeof(reuseAddress));
+    setsockopt(listenSocket_, SOL_SOCKET, SO_REUSEADDR,
+               reinterpret_cast<const char*>(&reuseAddress),
+               static_cast<SockLen>(sizeof(reuseAddress)));
 
     sockaddr_in address{};
     address.sin_family = AF_INET;
@@ -113,20 +112,20 @@ int ServerConnection::start(int port, ClientConnectedCallback callback) {
 
     if (bind(listenSocket_, reinterpret_cast<sockaddr*>(&address), sizeof(address)) < 0) {
         ::util::Logger::error("Net", "ServerConnection: failed to bind port " + std::to_string(port));
-        ::close(listenSocket_);
-        listenSocket_ = -1;
+        sockClose(listenSocket_);
+        listenSocket_ = kInvalidSocket;
         return -1;
     }
 
     if (listen(listenSocket_, 8) < 0) {
         ::util::Logger::error("Net", "ServerConnection: listen failed");
-        ::close(listenSocket_);
-        listenSocket_ = -1;
+        sockClose(listenSocket_);
+        listenSocket_ = kInvalidSocket;
         return -1;
     }
 
     // Report the actual bound port (useful when port == 0 was requested).
-    socklen_t len = sizeof(address);
+    SockLen len = sizeof(address);
     int boundPort = port;
     if (getsockname(listenSocket_, reinterpret_cast<sockaddr*>(&address), &len) == 0) {
         boundPort = ntohs(address.sin_port);
@@ -143,10 +142,10 @@ void ServerConnection::stop() {
     stopping_ = true;
     listening_ = false;
 
-    if (listenSocket_ >= 0) {
+    if (listenSocket_ != kInvalidSocket) {
         shutdown(listenSocket_, SHUT_RDWR);
-        ::close(listenSocket_);
-        listenSocket_ = -1;
+        sockClose(listenSocket_);
+        listenSocket_ = kInvalidSocket;
     }
     if (acceptThread_.joinable()) {
         acceptThread_.join();
@@ -165,9 +164,9 @@ void ServerConnection::stop() {
 void ServerConnection::acceptThread() {
     while (!stopping_) {
         sockaddr_in clientAddress{};
-        socklen_t clientLen = sizeof(clientAddress);
-        int clientSocket = accept(listenSocket_, reinterpret_cast<sockaddr*>(&clientAddress), &clientLen);
-        if (clientSocket < 0) {
+        SockLen clientLen = sizeof(clientAddress);
+        Socket clientSocket = accept(listenSocket_, reinterpret_cast<sockaddr*>(&clientAddress), &clientLen);
+        if (clientSocket == kInvalidSocket) {
             if (!stopping_) {
                 ::util::Logger::error("Net", "ServerConnection: accept failed");
             }
@@ -175,7 +174,9 @@ void ServerConnection::acceptThread() {
         }
 
         int noDelay = 1;
-        setsockopt(clientSocket, IPPROTO_TCP, TCP_NODELAY, &noDelay, sizeof(noDelay));
+        setsockopt(clientSocket, IPPROTO_TCP, TCP_NODELAY,
+                   reinterpret_cast<const char*>(&noDelay),
+                   static_cast<SockLen>(sizeof(noDelay)));
 
         auto remote = std::make_shared<RemoteClientConnection>(clientSocket);
         {

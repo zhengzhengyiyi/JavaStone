@@ -766,7 +766,7 @@ bool isMovementAllowingName(const std::string& n) {
     if (n == "air" || n == "cave_air" || n == "void_air" ||
         n == "water" || n == "flowing_water" || n == "lava" ||
         n == "flowing_lava" || n == "bubble_column" ||
-        n == "fire" ||
+        n == "fire" || n == "soul_fire" ||
         n == "nether_portal" || n == "end_portal" || n == "end_gateway" ||
         n == "structure_void")
         return true;
@@ -829,6 +829,7 @@ bool materialIsReplaceable(const std::string& namespacedName) {
         n == "structure_void" ||
         n == "water" || n == "flowing_water" || n == "lava" ||
         n == "flowing_lava" || n == "bubble_column" || n == "fire" ||
+        n == "soul_fire" ||
         n == "seagrass" || n == "tall_seagrass")
         return true;
     // Material.REPLACEABLE_PLANT blocks using the default

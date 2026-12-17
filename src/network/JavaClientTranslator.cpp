@@ -57,6 +57,7 @@
 #include "network/packet/RequestCommandCompletionsC2SPacket.h"
 #include "network/packet/EntitySetHeadYawS2CPacket.h"
 #include "network/packet/EntityStatusS2CPacket.h"
+#include "network/packet/BossBarS2CPacket.h"
 #include "network/packet/RemotePlayerSpawnS2CPacket.h"
 #include "network/packet/StatisticsS2CPacket.h"
 #include "stat/Stats.h"
@@ -2166,6 +2167,54 @@ std::unique_ptr<Packet> JavaClientTranslator::decodePlayPacket(std::int32_t pack
         case 0x1B: { // Entity Status (hurt flash, death, etc.)
             auto packet = std::make_unique<packet::s2c::play::EntityStatusS2CPacket>();
             packet->read(buf);
+            return packet;
+        }
+        case 0x0C: { // Boss Bar (Java ClientboundBossBarPacket)
+            // Wire: UUID(16B), VarInt action, per-action fields. Java
+            // action ordinals: 0 ADD,1 REMOVE,2 PROGRESS,3 NAME,
+            // 4 STYLE,5 COLOR,6 PROPERTIES — note STYLE/COLOR are
+            // swapped vs our private enum (4=COLOR,5=STYLE).
+            auto packet = std::make_unique<packet::s2c::play::BossBarS2CPacket>();
+            const std::int64_t hi = buf.readLong();
+            const std::int64_t lo = buf.readLong();
+            packet->uuid = (hi << 32) | (lo & 0xFFFFFFFFLL);
+            const int javaAction = buf.readVarInt();
+            switch (javaAction) {
+                case 0: { // ADD: name, progress, color, division, flags
+                    packet->action = packet::s2c::play::BossBarS2CPacket::ADD;
+                    packet->title = stripJsonText(buf.readString(262144));
+                    packet->health = buf.readFloat();
+                    packet->color = static_cast<std::uint8_t>(buf.readVarInt());
+                    packet->style = static_cast<std::uint8_t>(buf.readVarInt());
+                    packet->flags = buf.readUnsignedByte();
+                    break;
+                }
+                case 1:
+                    packet->action = packet::s2c::play::BossBarS2CPacket::REMOVE;
+                    break;
+                case 2:
+                    packet->action = packet::s2c::play::BossBarS2CPacket::UPDATE_PROGRESS;
+                    packet->health = buf.readFloat();
+                    break;
+                case 3:
+                    packet->action = packet::s2c::play::BossBarS2CPacket::UPDATE_NAME;
+                    packet->title = stripJsonText(buf.readString(262144));
+                    break;
+                case 4: // UPDATE_STYLE (Java) -> UPDATE_STYLE (ours = 5)
+                    packet->action = packet::s2c::play::BossBarS2CPacket::UPDATE_STYLE;
+                    packet->style = static_cast<std::uint8_t>(buf.readVarInt());
+                    break;
+                case 5: // UPDATE_COLOR (Java) -> UPDATE_COLOR (ours = 4)
+                    packet->action = packet::s2c::play::BossBarS2CPacket::UPDATE_COLOR;
+                    packet->color = static_cast<std::uint8_t>(buf.readVarInt());
+                    break;
+                case 6:
+                    packet->action = packet::s2c::play::BossBarS2CPacket::UPDATE_PROPERTIES;
+                    packet->flags = buf.readUnsignedByte();
+                    break;
+                default:
+                    return nullptr;
+            }
             return packet;
         }
         case 0x3A: { // Player Respawn

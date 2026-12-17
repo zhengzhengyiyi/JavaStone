@@ -1,6 +1,7 @@
 #pragma once
 
 #include "network/NetworkConnection.h"
+#include "network/socket_compat.h"
 
 #include <memory>
 #include <mutex>
@@ -67,7 +68,7 @@ private:
     std::thread receiveThread_;
     std::atomic<bool> connected_{false};
     std::atomic<bool> shouldDisconnect_{false};
-    int socket_ = -1;
+    Socket socket_ = kInvalidSocket;
     std::mutex sendMutex_;
     DisconnectCallback disconnectCallback_;
 };

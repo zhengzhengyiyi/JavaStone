@@ -1,5 +1,7 @@
 #include "util/CrashReport.h"
 
+#if !defined(_WIN32)
+
 #include <csignal>
 #include <cstdio>
 #include <cstdlib>
@@ -101,3 +103,11 @@ void installCrashHandlers(const std::filesystem::path& logDir) {
 }
 
 } // namespace util
+
+#else // _WIN32 — no POSIX signal/backtrace support; no-op for now.
+// A Windows equivalent would use SetUnhandledExceptionFilter +
+// MiniDumpWriteDump (dbghelp) — not yet ported.
+namespace util {
+void installCrashHandlers(const std::filesystem::path&) {}
+}
+#endif

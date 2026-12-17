@@ -238,7 +238,10 @@ const std::vector<BlockDefinition>& seedDefinitions() {
     {BlockId::NETHER_WART_BLOCK, "minecraft:nether_wart_block", true, false, false, false},
     {BlockId::WARPED_WART_BLOCK, "minecraft:warped_wart_block", true, false, false, false},
     {BlockId::SHROOMLIGHT, "minecraft:shroomlight", true, false, false, false},
-    {BlockId::RESPAWN_ANCHOR, "minecraft:respawn_anchor", true, false, true, false}
+    {BlockId::RESPAWN_ANCHOR, "minecraft:respawn_anchor", true, false, true, false},
+    // Java SoulFireBlock: Material.FIRE settings — noCollision,
+    // breakInstantly, luminance 10 (LightEngine table), non-solid.
+    {BlockId::SOUL_FIRE, "minecraft:soul_fire", false, false, false, false}
     };
     return defs;
 }

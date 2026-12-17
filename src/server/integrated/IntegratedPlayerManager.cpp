@@ -299,7 +299,11 @@ void IntegratedServer::loadSavedInventory(const ::world::SavedPlayerPosition& sa
         playerAbilities_.setFlySpeed(saved.abilitiesFlySpeed);
         playerAbilities_.setWalkSpeed(saved.abilitiesWalkSpeed);
         syncFoodVitalsLocked();
+        // Java PlayerEntity.setFireTicks: invulnerable players are
+        // clamped to <=1 on load too.
         playerFireTicks_ = std::max(0, saved.fireTicks);
+        if (playerAbilities_.invulnerable)
+            playerFireTicks_ = std::min(playerFireTicks_, 1);
         absorptionAmount_ = std::max(0.0f, saved.absorptionAmount);
         // Java ServerPlayerEntity.seenCredits (player NBT).
         seenCredits_ = saved.seenCredits;

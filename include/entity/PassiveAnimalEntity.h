@@ -114,6 +114,14 @@ public:
     void setDimension(::world::Dimension dimension) { dimension_ = dimension; }
     Math::Box getBoundingBox() const;
     virtual bool damage(float amount);
+    // DamageSource-aware variant: explosiveSource=true marks hits from
+    // Explosion (Java DamageSource.isExplosive) — EndCrystalEntity uses
+    // it to skip its death blast when another explosion did the kill.
+    // Defaults to plain damage() for every other entity.
+    virtual bool damageEx(float amount, bool explosiveSource) {
+        (void)explosiveSource;
+        return damage(amount);
+    }
     void applyKnockback(double impulseX, double strength, double impulseZ);
     void applyServerHit(float health, bool dead, double x, double y, double z,
                         double velocityX, double velocityY, double velocityZ);

@@ -81,7 +81,7 @@ Status legend: `PARTIAL` = ported with documented gaps (notes in parentheses), `
 | Held Item Renderer | `-` | `-` | PARTIAL |
 | Ender Dragon Entity Renderer | `render/DragonModel.h` | `render/DragonModel.cpp + render/DragonBeamRenderer.cpp` | PARTIAL |
 | Block Model Renderer | `-` | `-` | PARTIAL |
-| Background Renderer | `-` | `-` | PARTIAL |
+| Background Renderer | `-` | `render/SkyRenderer.cpp (renderSky/renderClouds/renderWeather; fog TBD)` | PARTIAL |
 | Item Renderer | `-` | `-` | PARTIAL |
 | Fluid Renderer | `-` | `-` | PARTIAL |
 | Illager Entity Model | `-` | `render/EntityModel.cpp` | PARTIAL |
@@ -200,13 +200,12 @@ Status legend: `PARTIAL` = ported with documented gaps (notes in parentheses), `
 
 ## Bosses
 
-**22 files** (22 PARTIAL / 0 NOT_STARTED)
+**18 files** (18 PARTIAL / 0 NOT_STARTED)
 
 | Component | C++ Header | C++ Source | Status |
 |-----------|------------|------------|--------|
-| Ender Dragon Entity | `-` | `server/DragonFight.cpp + server/entity/boss/dragon/EnderDragonFight.cpp` | PARTIAL |
+| Ender Dragon Entity | `-` | `server/DragonFight.cpp + server/entity/boss/dragon/EnderDragonFight.cpp` | PARTIAL (fight manager, spawn-state machine, boss bar, respawn sequence, crystal healing and end_dragon_fight.dat persistence ported; entity itself is a PassiveAnimalEntity with brain-driven phases — no dedicated subclass, sub-part hitboxes approximated) |
 | Strafe Player Phase | `-` | `server/DragonFight.cpp (tickStrafePlayer)` | PARTIAL |
-| Ender Dragon Spawn State | `-` | `server/DragonFight.cpp` | PARTIAL |
 | Landing Approach Phase | `-` | `server/DragonFight.cpp (tickLandingApproach)` | PARTIAL |
 | Sitting Flaming Phase | `-` | `server/DragonFight.cpp (tickSittingFlaming)` | PARTIAL |
 | Holding Pattern Phase | `-` | `server/DragonFight.cpp (tickHoldingPattern)` | PARTIAL |
@@ -219,11 +218,8 @@ Status legend: `PARTIAL` = ported with documented gaps (notes in parentheses), `
 | Abstract Phase | `-` | `server/DragonFight.cpp (phase base semantics)` | PARTIAL |
 | Charging Player Phase | `-` | `server/DragonFight.cpp (tickChargingPlayer)` | PARTIAL |
 | Phase | `-` | `server/DragonFight.cpp` | PARTIAL |
-| Boss Bar Manager | `-` | `server/entity/boss/dragon/EnderDragonFight.cpp` | PARTIAL |
 | Sitting Attacking Phase | `-` | `server/DragonFight.cpp (tickSittingAttacking)` | PARTIAL |
-| Server Boss Bar | `-` | `server/entity/boss/dragon/EnderDragonFight.cpp` | PARTIAL |
-| Boss Bar | `-` | `server/entity/boss/dragon/EnderDragonFight.cpp` | PARTIAL |
-| Ender Dragon Part | `-` | `server/DragonFight.cpp (single hitbox approximation)` | PARTIAL |
+| Ender Dragon Part | `-` | `server/DragonFight.cpp + EntityManager.cpp (partAnchors melee reach)` | PARTIAL (melee reach is part-aware via the 8 part anchors; arrow/explosion hits still use the single body hitbox) |
 | Phase Manager | `-` | `server/DragonFight.cpp (setPhase/beginPhase/endPhase)` | PARTIAL |
 | Phase Type | `-` | `server/DragonFight.cpp (DragonPhase enum)` | PARTIAL |
 
@@ -267,6 +263,7 @@ Status legend: `PARTIAL` = ported with documented gaps (notes in parentheses), `
 | Wall Block | `-` | `-` | PARTIAL |
 | Chest Block | `server/IntegratedServer.h` | `server/container/ChestContainer.cpp + client/gui/ChestScreen.cpp` | PARTIAL |
 | Fire Block | `-` | `-` | PARTIAL |
+| Soul Fire Block | `-` | `block/Blocks.cpp (seed) + item/FlintAndSteelItem.cpp (soul-base placement) + server/world/WorldTick.cpp (igniteFire) + world/ChunkSerializer.cpp (nether soul-fire patches) + world/LightEngine.cpp (luminance 10) + server/network/ServerPlayerEntity.cpp (2.0 fire damage)` | PARTIAL |
 | Bed Block | `-` | `-` | PARTIAL |
 | Composter Block | `-` | `-` | PARTIAL |
 | Piston Block | `-` | `-` | PARTIAL |

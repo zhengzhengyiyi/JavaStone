@@ -2313,6 +2313,7 @@ struct NetherIds {
     std::uint16_t gravel = 0;
     std::uint16_t glowstone = 0;
     std::uint16_t quartzOre = 0;
+    std::uint16_t soulFire = 0;
     NetherIds() {
         netherrack = blockIdOf("minecraft:netherrack");
         soulSand   = blockIdOf("minecraft:soul_sand");
@@ -2329,6 +2330,7 @@ struct NetherIds {
         gravel     = blockIdOf("minecraft:gravel");
         glowstone  = blockIdOf("minecraft:glowstone");
         quartzOre  = blockIdOf("minecraft:nether_quartz_ore");
+        soulFire   = blockIdOf("minecraft:soul_fire");
         if (!netherrack) netherrack = static_cast<std::uint16_t>(block::BlockId::STONE);
         if (!soulSand)   soulSand   = netherrack;
         if (!soulSoil)   soulSoil   = soulSand;
@@ -2344,6 +2346,7 @@ struct NetherIds {
         if (!gravel)     gravel     = netherrack;
         if (!glowstone)  glowstone  = netherrack;
         if (!quartzOre)  quartzOre  = netherrack;
+        if (!soulFire)   soulFire   = 0;
     }
 };
 
@@ -2694,6 +2697,30 @@ std::vector<std::uint16_t> ChunkSerializer::generateNetherBlockVolume(
                     if (dx * dx + dy * dy + dz * dz > radius * radius) continue;
                     setIfNetherrack(ox + dx, oy + dy, oz + dz, quartzOre);
                 }
+    }
+
+    // -- Soul fire patches (Java DefaultBiomeFeatures.SOUL_FIRE_CONFIG
+    //    decorated by HellFireDecorator/CountDecoratorConfig(10) in every
+    //    nether biome except crimson_forest): nextInt(nextInt(10)+1)+1
+    //    random positions at y = nextInt(120)+4. RandomPatchFeature then
+    //    requires an air target with soul_soil directly below (whitelist)
+    //    and SoulFireBlock.canPlaceAt (soul base) — satisfied here.
+    if (ids.soulFire) {
+        const int soulFireCount =
+            decorRng.nextInt(decorRng.nextInt(10) + 1) + 1;
+        for (int i = 0; i < soulFireCount; ++i) {
+            const int fx = decorRng.nextInt(W);
+            const int fz = decorRng.nextInt(D);
+            const int fy = 4 + decorRng.nextInt(120);
+            if (fy < minY || fy >= minY + H || fy - 1 < minY) continue;
+            const auto patchBiome = world::gen::netherBiomeForCoordinates(
+                seed, originX + fx, originZ + fz);
+            if (patchBiome.id ==
+                world::gen::NetherBiomeId::CrimsonForest) continue;
+            if (blocks[IDX(fx, fy, fz)] != air) continue;
+            if (blocks[IDX(fx, fy - 1, fz)] != ids.soulSoil) continue;
+            blocks[IDX(fx, fy, fz)] = ids.soulFire;
+        }
     }
 
     // -- Pass 5: nether fortress structures --

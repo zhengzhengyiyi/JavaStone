@@ -2,6 +2,7 @@
 
 #include "network/NetworkConnection.h"
 #include "network/Packet.h"
+#include "network/socket_compat.h"
 
 #include <atomic>
 #include <functional>
@@ -26,7 +27,7 @@ public:
     using PacketHandler = std::function<void(std::unique_ptr<Packet>)>;
     using DisconnectCallback = std::function<void()>;
 
-    explicit RemoteClientConnection(int socket);
+    explicit RemoteClientConnection(Socket socket);
     ~RemoteClientConnection();
 
     RemoteClientConnection(const RemoteClientConnection&) = delete;
@@ -55,7 +56,7 @@ public:
 private:
     void receiveThread();
 
-    int socket_;
+    Socket socket_ = kInvalidSocket;
     std::atomic<bool> open_{false};
     std::thread receiveThread_;
     NetworkConnection networkConnection_;
@@ -89,7 +90,7 @@ public:
 private:
     void acceptThread();
 
-    int listenSocket_ = -1;
+    Socket listenSocket_ = kInvalidSocket;
     std::atomic<bool> listening_{false};
     std::atomic<bool> stopping_{false};
     std::thread acceptThread_;

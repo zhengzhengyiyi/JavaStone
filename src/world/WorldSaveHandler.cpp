@@ -8,6 +8,8 @@
 #include "world/level/LevelProperties.h"
 #include "world/level/storage/LevelStorageException.h"
 #include "server/command/GameRule.h"
+#include "nbt/NbtIo.h"
+#include "nbt/CompoundTag.h"
 
 #include <algorithm>
 #include <array>
@@ -617,6 +619,49 @@ public:
                                 }
                             }
                             if (fType != 0) return false;
+                        } else if (childType == 10 && field == "EndCrystal") {
+                            entity.crystalShowBottom = 1;   // Java default true
+                            std::uint8_t cType = 0;
+                            while (readByte(cType) && cType != 0) {
+                                std::string cField;
+                                if (!readString(cField)) return false;
+                                if (cType == 1 && cField == "ShowBottom") {
+                                    std::uint8_t v = 0;
+                                    if (!readByte(v)) return false;
+                                    entity.crystalShowBottom = v != 0 ? 1 : 0;
+                                } else if (cType == 1 &&
+                                           cField == "Invulnerable") {
+                                    std::uint8_t v = 0;
+                                    if (!readByte(v)) return false;
+                                    entity.crystalInvulnerable = v != 0;
+                                } else if (cType == 10 &&
+                                           cField == "BeamTarget") {
+                                    std::uint8_t bType = 0;
+                                    while (readByte(bType) && bType != 0) {
+                                        std::string bField;
+                                        if (!readString(bField)) return false;
+                                        if (bType == 3 && bField == "X") {
+                                            if (!readInt(entity.crystalBeamX))
+                                                return false;
+                                        } else if (bType == 3 &&
+                                                   bField == "Y") {
+                                            if (!readInt(entity.crystalBeamY))
+                                                return false;
+                                        } else if (bType == 3 &&
+                                                   bField == "Z") {
+                                            if (!readInt(entity.crystalBeamZ))
+                                                return false;
+                                        } else if (!skipPayload(bType)) {
+                                            return false;
+                                        }
+                                    }
+                                    if (bType != 0) return false;
+                                    entity.crystalHasBeam = true;
+                                } else if (!skipPayload(cType)) {
+                                    return false;
+                                }
+                            }
+                            if (cType != 0) return false;
                         } else if (!skipPayload(childType)) {
                             return false;
                         }
@@ -2525,6 +2570,23 @@ std::vector<std::uint8_t> writeEntityChunkNbt(int chunkX, int chunkZ,
             nbt.tag(8, "EntityVariant");
             nbt.string(e.entityVariant);
         }
+        if (e.crystalShowBottom >= 0) {
+            // EndCrystalEntity: ShowBottom + Invulnerable + BeamTarget —
+            // Java's own tag names inside an "EndCrystal" compound.
+            nbt.tag(10, "EndCrystal");
+            nbt.tag(1, "ShowBottom");
+            nbt.byte(e.crystalShowBottom != 0 ? 1 : 0);
+            nbt.tag(1, "Invulnerable");
+            nbt.byte(e.crystalInvulnerable ? 1 : 0);
+            if (e.crystalHasBeam) {
+                nbt.tag(10, "BeamTarget");
+                nbt.tag(3, "X"); nbt.intValue(e.crystalBeamX);
+                nbt.tag(3, "Y"); nbt.intValue(e.crystalBeamY);
+                nbt.tag(3, "Z"); nbt.intValue(e.crystalBeamZ);
+                nbt.endCompound();
+            }
+            nbt.endCompound();
+        }
         if (e.item) {
             nbt.tag(10, "Item");
             nbt.tag(2, "id");
@@ -2914,6 +2976,61 @@ std::vector<SavedBrewingStand> WorldSaveHandler::loadBrewingStands(
     NbtReader reader(uncompressed);
     reader.readBrewingFile(stands);
     return stands;
+}
+
+// Java LevelStorage data/end_dragon_fight.dat — the EnderDragonFight
+// SavedData compound, gzipped NBT like every other .dat in the save.
+bool WorldSaveHandler::saveDragonFight(const SavedDragonFight& fight) {
+    std::lock_guard<std::mutex> lock(ioMutex_);
+    const std::filesystem::path dir =
+        std::filesystem::path(worldName_) / "data";
+    std::error_code error;
+    std::filesystem::create_directories(dir, error);
+    if (error) return false;
+    auto tag = std::make_shared<nbt::CompoundTag>();
+    tag->putBoolean("DragonKilled", fight.dragonKilled);
+    tag->putBoolean("PreviouslyKilled", fight.previouslyKilled);
+    if (fight.exitPortalY >= 0) {
+        auto pos = std::make_shared<nbt::CompoundTag>();
+        pos->putInt("Y", fight.exitPortalY);
+        tag->putCompound("ExitPortalLocation", pos);
+    }
+    tag->putIntArray("Gateways", fight.gateways);
+    tag->putBoolean("CrystalsSeeded", fight.crystalsSeeded);
+    try {
+        nbt::NbtIo::writeCompressed(dir / "end_dragon_fight.dat", tag);
+        return true;
+    } catch (const std::exception& e) {
+        ::util::Logger::error("WorldSave",
+            "saveDragonFight failed: " + std::string(e.what()));
+        return false;
+    }
+}
+
+bool WorldSaveHandler::loadDragonFight(SavedDragonFight& fight) const {
+    std::lock_guard<std::mutex> lock(ioMutex_);
+    const std::filesystem::path path =
+        std::filesystem::path(worldName_) / "data" / "end_dragon_fight.dat";
+    std::error_code error;
+    if (!std::filesystem::exists(path, error) || error) return false;
+    try {
+        auto tag = nbt::NbtIo::readCompressed(path);
+        if (!tag) return false;
+        // Java readFromNbt: without DragonKilled the fight defaults to
+        // killed+previouslyKilled (legacy world without the data file is
+        // handled by the caller's portal scan instead).
+        if (!tag->contains("DragonKilled", 99)) return false;
+        fight.dragonKilled = tag->getBoolean("DragonKilled");
+        fight.previouslyKilled = tag->getBoolean("PreviouslyKilled");
+        fight.exitPortalY = -1;
+        if (auto pos = tag->getCompound("ExitPortalLocation"))
+            fight.exitPortalY = pos->getInt("Y");
+        fight.gateways = tag->getIntArray("Gateways");
+        fight.crystalsSeeded = tag->getBoolean("CrystalsSeeded");
+        return true;
+    } catch (const std::exception&) {
+        return false;
+    }
 }
 
 std::vector<std::uint8_t> WorldSaveHandler::emptyRegionBytes_;

@@ -38,13 +38,11 @@ Camera::Matrix4 multiply(const Camera::Matrix4& first, const Camera::Matrix4& se
 
 }
 
-Camera::Matrix4 Camera::makeViewProjection(float aspect, double eyeX, double eyeY, double eyeZ,
-                                           float yawDegrees, float pitchDegrees, float fovDegrees) {
+Camera::Matrix4 Camera::makeViewRotation(float yawDegrees, float pitchDegrees) {
     constexpr float pi = 3.14159265358979323846f;
     const float yaw = yawDegrees * pi / 180.0f;
     const float pitch = pitchDegrees * pi / 180.0f;
     const float horizontalScale = std::cos(pitch);
-    const Vector3 eye = {static_cast<float>(eyeX), static_cast<float>(eyeY), static_cast<float>(eyeZ)};
     const Vector3 forward = normalize({-std::sin(yaw) * horizontalScale,
                                        -std::sin(pitch),
                                        std::cos(yaw) * horizontalScale});
@@ -54,14 +52,19 @@ Camera::Matrix4 Camera::makeViewProjection(float aspect, double eyeX, double eye
     // vertex shader as (worldPos - camPosHi - camPosLo) so all shader math
     // stays in small magnitudes. Baking -eye (~1e6 at far coords) into this
     // float32 matrix was the source of the distance shimmer/shake.
-    const Matrix4 view = {
+    return {
         side[0], up[0], -forward[0], 0.0f,
         side[1], up[1], -forward[1], 0.0f,
         side[2], up[2], -forward[2], 0.0f,
         0.0f, 0.0f, 0.0f, 1.0f
     };
-    (void)eye;
-    return multiply(makeProjection(aspect, fovDegrees), view);
+}
+
+Camera::Matrix4 Camera::makeViewProjection(float aspect, double eyeX, double eyeY, double eyeZ,
+                                           float yawDegrees, float pitchDegrees, float fovDegrees) {
+    (void)eyeX; (void)eyeY; (void)eyeZ;
+    return multiply(makeProjection(aspect, fovDegrees),
+                    makeViewRotation(yawDegrees, pitchDegrees));
 }
 
 Camera::Matrix4 Camera::makeProjection(float aspect, float fovDegrees) {

@@ -25,9 +25,19 @@ endif()
 find_package(PNG REQUIRED)
 find_package(ZLIB REQUIRED)
 find_package(Python3 COMPONENTS Interpreter REQUIRED)
+# Render sources include <GL/glew.h> on every non-Apple platform (Windows,
+# Linux) — opengl32 only exports GL 1.1 there, so the loader lib is required.
+if(NOT APPLE)
+    find_package(GLEW REQUIRED)
+endif()
 
 file(GLOB_RECURSE SOURCES CONFIGURE_DEPENDS "src/*.cpp")
 file(GLOB_RECURSE HEADERS CONFIGURE_DEPENDS "include/*.h")
+
+# src/util/math/Vec3i.cpp defines a second Math::Vec3i that conflicts with
+# the one in BlockPos.h/BlockPos.cpp (ODR violation; clang's linker merges
+# it silently, GNU ld errors). Nothing references it — exclude it.
+list(REMOVE_ITEM SOURCES "${CMAKE_CURRENT_SOURCE_DIR}/src/util/math/Vec3i.cpp")
 
 add_executable(${PROJECT_NAME} ${SOURCES} ${HEADERS})
 
@@ -42,7 +52,12 @@ else()
     set(GLFW_TARGET ${GLFW3_LIBRARIES})
 endif()
 
-target_link_libraries(${PROJECT_NAME} PRIVATE OpenGL::GL ${GLFW_TARGET} PNG::PNG ZLIB::ZLIB)
+set(EXTRA_LIBS)
+if(NOT APPLE)
+    list(APPEND EXTRA_LIBS GLEW::GLEW)
+endif()
+
+target_link_libraries(${PROJECT_NAME} PRIVATE OpenGL::GL ${GLFW_TARGET} PNG::PNG ZLIB::ZLIB ${EXTRA_LIBS})
 
 # Export all symbols so the SIGSEGV handler's backtrace_symbols_fd can
 # resolve function names in crash reports (needs no -g, just symtab).
@@ -55,7 +70,7 @@ elseif(UNIX)
 endif()
 
 if(WIN32)
-    target_link_libraries(${PROJECT_NAME} PRIVATE gdi32 psapi)
+    target_link_libraries(${PROJECT_NAME} PRIVATE gdi32 psapi ws2_32)
     # Optional: hide the console window on Windows Release builds (requires WinMain or entry point)
     # set_target_properties(${PROJECT_NAME} PROPERTIES WIN32_EXECUTABLE $<CONFIG:Release>)
 elseif(APPLE)
@@ -63,6 +78,15 @@ elseif(APPLE)
     find_library(IOKIT_LIBRARY IOKit REQUIRED)
     find_library(COREVIDEO_LIBRARY CoreVideo REQUIRED)
     target_link_libraries(${PROJECT_NAME} PRIVATE ${COCOA_LIBRARY} ${IOKIT_LIBRARY} ${COREVIDEO_LIBRARY})
+endif()
+
+# mingw's libstdc++ is stricter than clang's libc++ about transitive
+# includes — sources rely on headers pulled in indirectly on macOS.
+# Force-include the common std headers for Windows builds only; the macOS
+# build is completely unaffected.
+if(CMAKE_SYSTEM_NAME STREQUAL "Windows")
+    target_compile_options(${PROJECT_NAME} PRIVATE
+        "-include${CMAKE_CURRENT_SOURCE_DIR}/cmake/forced_std_includes.h")
 endif()
 
 add_custom_command(TARGET ${PROJECT_NAME} POST_BUILD

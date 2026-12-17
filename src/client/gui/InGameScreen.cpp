@@ -513,6 +513,12 @@ InGameScreen::InGameScreen(Render::Window& window,
             chunkLoadQueue->entityVariantUpdates.push_back(
                 {packet.entityId, packet.variant});
         });
+    integratedClient_->getNetworkHandler()->setEntityBeamTargetCallback(
+        [chunkLoadQueue](const auto& packet) {
+            std::lock_guard<std::mutex> lock(chunkLoadQueue->mutex);
+            chunkLoadQueue->entityBeamTargetUpdates.push_back(
+                {packet.entityId, packet.has, packet.x, packet.y, packet.z});
+        });
     integratedClient_->getNetworkHandler()->setEntityEmoteCallback(
         [chunkLoadQueue](const auto& packet) {
             std::lock_guard<std::mutex> lock(chunkLoadQueue->mutex);
@@ -581,12 +587,12 @@ InGameScreen::InGameScreen(Render::Window& window,
         });
     integratedClient_->getNetworkHandler()->setWorldTimeCallback(
         [chunkLoadQueue](std::int64_t /*time*/, std::int64_t timeOfDay) {
-            // Java WorldInfo.setTimeOfDay: timeOfDay may arrive negative
-            // (day-night flag packed into the sign); normalise to [0,24000).
-            double t = std::fmod(static_cast<double>(timeOfDay), 24000.0);
-            if (t < 0.0) t += 24000.0;
+            // Store the raw value — applyWorldTimeUpdate normalizes for the
+            // day cycle but keeps the unbounded value for the moon phase
+            // (Java DimensionType.method_28531 divides by 24000).
             std::lock_guard<std::mutex> lock(chunkLoadQueue->mutex);
-            chunkLoadQueue->worldTimeOfDay = t;
+            chunkLoadQueue->worldTimeOfDay =
+                static_cast<double>(timeOfDay);
         });
     integratedClient_->getNetworkHandler()->setWeatherCallback(
         [chunkLoadQueue](int reason, float value) {
@@ -626,7 +632,7 @@ InGameScreen::InGameScreen(Render::Window& window,
             std::lock_guard<std::mutex> lock(chunkLoadQueue->mutex);
             chunkLoadQueue->bossBarUpdates.push_back(
                 {packet.uuid, packet.action, packet.title, packet.health, packet.color,
-                 packet.style});
+                 packet.style, packet.flags});
         });
     integratedClient_->getNetworkHandler()->setScoreboardDisplayCallback(
         [chunkLoadQueue](const auto& packet) {
@@ -841,33 +847,27 @@ void InGameScreen::setClientViewDistance(int distance) {
 }
 
 void InGameScreen::tick() {
+    auto& profiler = util::FrameProfiler::instance();
+    // Once per second roll the accumulated frame-profiler timings into the
+    // tree the pie chart displays (Java resets its profiler every frame;
+    // our 1s window keeps the percentages stable like the old flat map).
+    const auto windowNow = std::chrono::steady_clock::now();
+    if (windowNow - debugPieWindowStart_ >= std::chrono::seconds(1)) {
+        debugPieWindowStart_ = windowNow;
+        debugPieTree_ = profiler.snapshot();
+        profiler.reset();
+    }
+    // Java clientTick profiler sections: the first markPhase pushes a
+    // child of "tick" (pushed by MinecraftClient::run); each later call
+    // swaps to a sibling, matching ProfilerSystem.swap semantics.
+    bool profOpen = false;
     const char* tickPhase = "entry";
-    // Profiler (F3+2 pie chart): attribute elapsed time to each phase and
-    // roll the totals into debugPieSlices_ once per second.
     auto markPhase = [&](const char* name) {
-        const auto now = std::chrono::steady_clock::now();
-        if (!debugPhaseName_.empty()) {
-            // Clamp the span at the previous tick's end: without this the
-            // last phase ("rechunk") would absorb all render/idle time
-            // until the next tick starts.
-            auto accEnd = now;
-            if (debugTickBoundary_ > debugPhaseStart_ && debugTickBoundary_ < now)
-                accEnd = debugTickBoundary_;
-            debugPhaseMs_[debugPhaseName_] += std::chrono::duration<double, std::milli>(
-                accEnd - debugPhaseStart_).count();
-        }
-        if (now - debugPieWindowStart_ >= std::chrono::seconds(1)) {
-            debugPieWindowStart_ = now;
-            debugPieSlices_.assign(debugPhaseMs_.begin(), debugPhaseMs_.end());
-            std::sort(debugPieSlices_.begin(), debugPieSlices_.end(),
-                      [](const auto& a, const auto& b) { return a.second > b.second; });
-            debugPhaseMs_.clear();
-        }
-        debugPhaseName_ = name;
-        debugPhaseStart_ = now;
+        if (profOpen) profiler.swap(name);
+        else { profiler.push(name); profOpen = true; }
         tickPhase = name;
     };
-    markPhase("entry");
+    markPhase("pendingConnection");
     try {
     // A non-pausing screen (inventory) may be open: the world keeps ticking,
     // but player input is frozen while the cursor is unlocked.
@@ -883,6 +883,7 @@ void InGameScreen::tick() {
     // servers re-sync via WorldTimeUpdateS2CPacket; single-player just
     // runs the cycle locally.
     worldTimeTicks_ = std::fmod(worldTimeTicks_ + 1.0, 24000.0);
+    worldTimeTotal_ += 1.0;
     // Sleep overlay lifetime (~5s at 20 TPS): fade in, hold, fade out.
     // if (sleepOverlayTicks_ >= 0.0) {
     //     sleepOverlayTicks_ += 1.0;
@@ -893,7 +894,7 @@ void InGameScreen::tick() {
     // reason 7/8 packets override with the server's exact value anyway.
     rainLevel_ += std::clamp(rainTarget_ - rainLevel_, -0.01f, 0.01f);
     thunderLevel_ += std::clamp(thunderTarget_ - thunderLevel_, -0.01f, 0.01f);
-    markPhase("portal-death-input");
+    markPhase("keyboard");
 
     // Client-side status-effect bookkeeping: durations tick down once per
     // client tick; visual strengths ease toward their targets.
@@ -957,7 +958,24 @@ void InGameScreen::tick() {
     // when no F3+key combo fired during the hold (switchF3State).
     const bool f3Down = window_.isKeyDown(GLFW_KEY_F3);
     if (f3WasDown_ && !f3Down) {
-        if (!f3ComboUsed_) debugOverlay_ = !debugOverlay_;
+        if (!f3ComboUsed_) {
+            debugOverlay_ = !debugOverlay_;
+            // Java Keyboard.onKey F3-release: debugProfilerEnabled =
+            // debugEnabled && hasShiftDown (pie chart), debugTpsEnabled =
+            // debugEnabled && hasAltDown (FPS/TPS graphs). Both clear while
+            // the debug HUD is off, so the overlays only exist alongside it.
+            if (debugOverlay_) {
+                if (window_.isKeyDown(GLFW_KEY_LEFT_SHIFT) ||
+                    window_.isKeyDown(GLFW_KEY_RIGHT_SHIFT))
+                    showProfilerPie_ = true;
+                if (window_.isKeyDown(GLFW_KEY_LEFT_ALT) ||
+                    window_.isKeyDown(GLFW_KEY_RIGHT_ALT))
+                    showFpsGraph_ = true;
+            } else {
+                showProfilerPie_ = false;
+                showFpsGraph_ = false;
+            }
+        }
         f3ComboUsed_ = false;
     }
     f3WasDown_ = f3Down;
@@ -1014,7 +1032,7 @@ void InGameScreen::tick() {
         integratedClient_->getNetworkHandler()->sendPacket(packet);
         lastSneakCommand_ = player_.isSneaking();
     }
-    markPhase("movement-sim");
+    markPhase("level");
     // After a long teleport the player can sit outside the snapshot bounds
     // while the new area's chunks are still streaming in — collision would
     // see air everywhere and the player would fall into the void (or get
@@ -1034,7 +1052,9 @@ void InGameScreen::tick() {
     // Java LivingEntity.tick decrements hurtTime every tick regardless of
     // whether the movement sim ran (out-of-snapshot teleports included).
     player_.tickHurtTime();
+    markPhase("particles");
     fx_.updateFireworkRockets();
+    markPhase("level");
 
     // --- Stat recording (Java Stats.custom + ClientPlayerEntity.tick) ---
     stat::recordCustom("minecraft:play_one_minute");
@@ -1083,7 +1103,7 @@ void InGameScreen::tick() {
     // Out of bounds: skip the movement sim but KEEP velocity — Java keeps
     // server velocity across teleports, and wiping it here eats knockback
     // received while arena chunks are still streaming in.
-    markPhase("abilities");
+    markPhase("level");
     // Java ClientPlayerEntity.sendMovementPackets: ability changes (creative
     // fly toggle) are reported via UpdatePlayerAbilitiesC2SPacket.
     if (integratedClient_ &&
@@ -1102,7 +1122,7 @@ void InGameScreen::tick() {
             abilitiesReported_ = true;
         }
     }
-    markPhase("animals");
+    markPhase("level");
     entity::ai::AiContext animalContext;
     animalContext.collides = [this](const Math::Box& box) {
         return !clientWorld_->doesNotCollide(box);
@@ -1309,7 +1329,7 @@ void InGameScreen::tick() {
             else it = itemNetTargets_.erase(it);
         }
     }
-    markPhase("send-movement-packets");
+    markPhase("pendingConnection");
     // Java ClientPlayerEntity.sendMovementPackets: while riding a
     // vehicle the client sends VehicleMoveC2SPacket (vehicle transform)
     // + PlayerInputC2SPacket every tick instead of player movement.
@@ -1429,7 +1449,7 @@ void InGameScreen::tick() {
     // }
     // Dimension change first: packets queued behind it belong to the new
     // dimension and must not be filtered against the old one.
-    markPhase("apply-dimension-blocks-entities");
+    markPhase("level");
     applyDimensionChange();
     chunkManager_->applyBlockUpdates();
     applyEntityDamageUpdates();
@@ -1438,7 +1458,9 @@ void InGameScreen::tick() {
     applyEntityHeadYawUpdates();
     // Java EnderDragonEntity.field_7031 ticks at 20 TPS client-side too —
     // drives the death-beam progress and bounds the corpse animation.
+    markPhase("particles");
     fx_.tickDragonDeath();
+    markPhase("level");
     applyEntityStatusUpdates();
     applyStatUpdates();
     updateRemotePlayerLimbs();
@@ -1449,8 +1471,9 @@ void InGameScreen::tick() {
     applyEntitySpawnUpdates();
     applyEntityDespawnUpdates();
     applyEntityVariantUpdates();
+    applyEntityBeamTargetUpdates();
     applyEntityEmoteUpdates();
-    markPhase("apply-inventory-held-dropped-bossbar");
+    markPhase("level");
     applyInventorySlotUpdates();
     applyHeldItemUpdate();
     applyDroppedItemSpawnUpdates();
@@ -1463,7 +1486,7 @@ void InGameScreen::tick() {
     applyTitleUpdates();
     applyScoreboardUpdates();
     applyAdvancementUpdates();
-    markPhase("apply-chest-crafting");
+    markPhase("level");
     applyOpenChestUpdates();
     applyContainerInventoryUpdates();
     applyContainerSlotUpdates();
@@ -1472,7 +1495,7 @@ void InGameScreen::tick() {
     applyOpenCraftingUpdates();
     applyCraftingResultUpdates();
     applyCraftingCursorUpdates();
-    markPhase("apply-players-list-equipment-chat");
+    markPhase("level");
     applyRemotePlayerSpawns();
     applyPlayerListUpdates();
     applyEquipmentUpdates();
@@ -1480,22 +1503,30 @@ void InGameScreen::tick() {
 
     // Java ClientPlayerInteractionManager.tick: hold-to-attack repeat and
     // block-breaking progress live in the interaction manager now.
-    markPhase("attack-mining");
+    markPhase("gameMode");
     interactionManager_->tick(uiOpen,
         window_.isMouseButtonDown(GLFW_MOUSE_BUTTON_LEFT));
 
     // Tick HUD
-    markPhase("hud");
+    markPhase("gui");
     if (inGameHud_) {
         inGameHud_->tick();
     }
 
-    markPhase("rechunk");
+    // Java clientTick sections with no JavaStone counterpart yet (texture
+    // atlas tick, gameRenderer.tick, animateTick, key-event dispatch) —
+    // emitted empty so the profiler tree carries every 1.16 field.
+    markPhase("textures");
+    markPhase("Keybindings");
+    markPhase("gameRenderer");
+    markPhase("animateTick");
+    markPhase("levelRenderer");
     chunkManager_->tick(player_.getX(), player_.getZ(), clientViewDistance_,
                         gameRenderer_ && gameRenderer_->isMeshPending());
     unloadChunksOutsideViewDistance();
-    debugTickBoundary_ = std::chrono::steady_clock::now();
+    if (profOpen) profiler.pop();
     } catch (const std::exception& e) {
+        if (profOpen) profiler.pop();
         ::util::Logger::error("Tick",
             std::string("phase=") + tickPhase + " threw: " + e.what());
         throw;
@@ -2199,6 +2230,20 @@ void InGameScreen::applyEntitySpawnUpdates() {
         }
         if (auto* horse = dynamic_cast<entity::HorseEntity*>(animal.get()))
             horse->parseVariantFields();
+        // A beam-target packet that beat the spawn applies now
+        // (EndCrystalEntity only — the dragon respawn sequence).
+        if (const auto beamIt = pendingBeamTargets_.find(update.entityId);
+            beamIt != pendingBeamTargets_.end()) {
+            if (auto* crystal =
+                    dynamic_cast<entity::EndCrystalEntity*>(animal.get())) {
+                if (beamIt->second[0])
+                    crystal->setBeamTarget(beamIt->second[1], beamIt->second[2],
+                                           beamIt->second[3]);
+                else
+                    crystal->clearBeamTarget();
+            }
+            pendingBeamTargets_.erase(beamIt);
+        }
         if (const auto velocity =
                 pendingEntityVelocities_.find(update.entityId);
             velocity != pendingEntityVelocities_.end()) {
@@ -2252,6 +2297,32 @@ void InGameScreen::applyEntityVariantUpdates() {
     }
 }
 
+void InGameScreen::applyEntityBeamTargetUpdates() {
+    std::deque<ChunkLoadQueue::EntityBeamTargetUpdate> updates;
+    {
+        std::lock_guard<std::mutex> lock(chunkLoadQueue_->mutex);
+        updates.swap(chunkLoadQueue_->entityBeamTargetUpdates);
+    }
+    for (const auto& update : updates) {
+        const auto animal = std::find_if(passiveAnimals_.begin(), passiveAnimals_.end(),
+            [&](const auto& candidate) {
+                return candidate && candidate->getId() == update.entityId;
+            });
+        if (animal != passiveAnimals_.end()) {
+            if (auto* crystal =
+                    dynamic_cast<entity::EndCrystalEntity*>((*animal).get())) {
+                if (update.has) crystal->setBeamTarget(update.x, update.y, update.z);
+                else crystal->clearBeamTarget();
+            }
+        } else {
+            // Spawn packet hasn't been applied yet — hold the target so
+            // the beam is right from the first rendered frame.
+            pendingBeamTargets_[update.entityId] =
+                {update.has ? 1 : 0, update.x, update.y, update.z};
+        }
+    }
+}
+
 void InGameScreen::applyEntityEmoteUpdates() {
     std::deque<ChunkLoadQueue::EntityEmoteUpdate> updates;
     {
@@ -2297,6 +2368,7 @@ void InGameScreen::applyEntityDespawnUpdates() {
         animalNetTargets_.erase(id);
         itemNetTargets_.erase(id);
         pendingEntityVariants_.erase(id);
+        pendingBeamTargets_.erase(id);
         pendingEntityVelocities_.erase(id);
         remotePlayers_.erase(id);
         pendingEquipment_.erase(id);
@@ -2684,7 +2756,10 @@ void InGameScreen::applyWorldTimeUpdate() {
         //         *timeOfDay - worldTimeTicks_ + 24000.0, 24000.0);
         //     if (delta > 4000.0) sleepOverlayTicks_ = 0.0;
         // }
-        worldTimeTicks_ = *timeOfDay;
+        worldTimeTotal_ = *timeOfDay;
+        double t = std::fmod(*timeOfDay, 24000.0);
+        if (t < 0.0) t += 24000.0;
+        worldTimeTicks_ = t;
         worldTimeSeen_ = true;
     }
 }
@@ -3546,7 +3621,8 @@ void InGameScreen::applyBossBarUpdates() {
     }
     for (const auto& update : updates) {
         inGameHud_->applyBossBar(update.uuid, update.action, update.title,
-                                 update.health, update.color, update.style);
+                                 update.health, update.color, update.style,
+                                 update.flags);
     }
 }
 
@@ -3782,6 +3858,7 @@ void InGameScreen::applyDimensionChange() {
     itemNetTargets_.clear();
     serverSpawnedAnimalIds_.clear();
     pendingEntityVariants_.clear();
+    pendingBeamTargets_.clear();
     receivedEntityPositions_ = false;
     receivedEntitySpawns_ = false;
     {
@@ -3796,6 +3873,9 @@ void InGameScreen::applyDimensionChange() {
         chunkLoadQueue_->droppedItemSpawns.clear();
         chunkLoadQueue_->experienceOrbSpawns.clear();
         chunkLoadQueue_->itemFrameUpdates.clear();
+        chunkLoadQueue_->entityVariantUpdates.clear();
+        chunkLoadQueue_->entityBeamTargetUpdates.clear();
+        chunkLoadQueue_->entityEmoteUpdates.clear();
         pendingItemFrameUpdates_.clear();
         // Held spawns for the OLD dimension are stale (the server resends
         // the new dimension's entities via resendEntitiesForDimension);
@@ -3860,11 +3940,16 @@ void InGameScreen::unloadChunksOutsideViewDistance() {
 }
 
 void InGameScreen::renderWorld() {
+    auto& profiler = util::FrameProfiler::instance();
     // Screen-facing packet queues drain every rendered frame — tick() also
     // calls this, but GUIs must not wait up to 50 ms for a slot/result
     // update while a container screen is open.
     drainScreenSync();
     if (gameRenderer_ && snapshot_) {
+        // Java GameRenderer.renderWorld runs inside the "level" profiler
+        // section; "pick" (updateTargetedEntity raycast) and "center" are
+        // its first children.
+        profiler.push("level");
         if (gameOptions_.mipmapLevels != appliedMipmaps_) {
             appliedMipmaps_ = gameOptions_.mipmapLevels;
             gameRenderer_->setMipmaps(appliedMipmaps_);
@@ -3875,8 +3960,12 @@ void InGameScreen::renderWorld() {
             player_.getYaw(), player_.getPitch(), cameraPerspective_);
         const double camX = cam.x, camY = cam.y, camZ = cam.z;
         const float camYaw = cam.yaw, camPitch = cam.pitch;
+        profiler.push("pick");
         const auto target = interactionManager_->raycastBlock(
             interactionManager_->getReachDistance());
+        profiler.pop();
+        profiler.push("center");
+        profiler.pop();
 
         // Frame-rate easing toward the latest server transform. tick()
         // only runs at 20 Hz, so without this remote animals step between
@@ -3993,6 +4082,7 @@ void InGameScreen::renderWorld() {
             : Render::RemotePlayerView{};
         Render::RenderEnvironment renderEnv;
         renderEnv.env.timeOfDayTicks = worldTimeTicks_;
+        renderEnv.env.totalTimeTicks = worldTimeTotal_;
         renderEnv.env.rainLevel = rainLevel_;
         renderEnv.env.thunderLevel = thunderLevel_;
         renderEnv.env.dimension = dimension_;
@@ -4002,8 +4092,15 @@ void InGameScreen::renderWorld() {
         renderEnv.dynamicLighting = gameOptions_.dynamicLighting &&
             !::world::activeIsDebugWorld();
         renderEnv.smoothLighting = gameOptions_.smoothLighting;
+        renderEnv.fancyGraphics = gameOptions_.fancyGraphics;
         renderEnv.env.weatherEffects = gameOptions_.skyTimeEffects;
         fx_.updateExplosionParticles(gameRenderer_.get());
+        // Java GameRenderer.renderWorld -> InGameOverlayRenderer:
+        // renderFireOverlay runs in first person only and never for
+        // spectators, gated on player.isOnFire (fireTicks > 0).
+        gameRenderer_->setFireOverlay(
+            ::client::StatusEffects::fireTicks() > 0 &&
+            cameraPerspective_ == 0 && gameMode_ != "spectator");
         {
             const auto* death = fx_.dragonDeath();
             gameRenderer_->updateDragonDeathBeams(passiveAnimals_,
@@ -4040,6 +4137,7 @@ void InGameScreen::renderWorld() {
                           interactionManager_->blockBreakingProgress() * 10.0), 0, 9),
                       showEntityHitboxes_);
         chunkManager_->setInitialMeshSubmitted();
+        profiler.pop();  // "level"
     }
 }
 
@@ -4075,9 +4173,14 @@ void InGameScreen::render(const DrawContext& context, double /*mouseX*/, double 
     }
     debugLastFrameTime_ = fpsNow;
 
-    // Render the 3-D world
+    // Render the 3-D world — renderWorld() sections itself as Java's
+    // gameRenderer→level (pick/center/camera/world passes/hand).
     renderWorld();
     updateWorldIcon();
+    // Java gameRenderer→gui: everything after the world pass (nametags,
+    // HUD, overlays, screens) is the gui profiler section.
+    auto& profiler = util::FrameProfiler::instance();
+    profiler.push("gui");
 
     // Nametags above remote players (Java renders the profile name over
     // the head within ~64 blocks). Screen-space text projected through the
@@ -4166,23 +4269,9 @@ void InGameScreen::render(const DrawContext& context, double /*mouseX*/, double 
         context.fill(0, 0, width_, height_, alpha);
     }
 
-    // On-fire overlay (Java 1.14 renders flame billboards on the entity;
-    // we approximate with the animated fire_0 strip tiled fullscreen).
-    // fire_0.png is a 16x512 strip — 32 frames at ~20 fps.
-    if (::client::StatusEffects::fireTicks() > 0 && context.image) {
-        const auto nowMs = std::chrono::duration_cast<std::chrono::milliseconds>(
-            std::chrono::steady_clock::now().time_since_epoch()).count();
-        const int frame = static_cast<int>(nowMs / 50) % 32;
-        const unsigned int tint = 0xccffffffu;
-        constexpr int tile = 96;
-        for (int ty = 0; ty < height_; ty += tile) {
-            for (int tx = 0; tx < width_; tx += tile) {
-                context.image("minecraft/textures/block/fire_0.png",
-                              tx, ty, tile, tile,
-                              0, frame * 16, 16, 16, 16, 512, tint);
-            }
-        }
-    }
+    // On-fire overlay is rendered in the world pass by
+    // FireOverlayRenderer (Java InGameOverlayRenderer.renderFireOverlay —
+    // two view-space quads textured with the fire_1 animation strip).
 
     // Render hotbar and HUD
     if (inGameHud_) {
@@ -4197,10 +4286,8 @@ void InGameScreen::render(const DrawContext& context, double /*mouseX*/, double 
     if (debugOverlay_) {
         renderDebugOverlay(context);
     }
-    // F3+2 profiler pie / F3+3 FPS graph run independently of the F3
-    // text overlay, like Java's debug keybinds.
-    if (showProfilerPie_) renderProfilerPie(context);
-    if (showFpsGraph_) renderFpsGraph(context);
+    // Profiler pie / FPS graph draw in MinecraftClient::run inside the
+    // "fpsPie" section (Java drawProfilerResults), not here.
 
     // Sleep overlay: fade to black while the bed skips the night, then
     // fade back — triggered by the server's time jump (see
@@ -4266,6 +4353,7 @@ void InGameScreen::render(const DrawContext& context, double /*mouseX*/, double 
         if (context.text) context.text(display, 4, chatY, 0xffffffffu, false, chatFontScale);
     }
 
+    profiler.pop();  // "gui"
 }
 
 void InGameScreen::renderPlayerList(const DrawContext& context) {
@@ -4484,16 +4572,70 @@ void InGameScreen::renderDebugOverlay(const DrawContext& context) {
     }
 }
 
-// F3+2 profiler: rasterize debugPieSlices_ (ms per tick phase over the
-// last second) into a pie chart with a legend, like Java's profiler.
+void InGameScreen::renderProfilerCharts(const DrawContext& context) {
+    if (showProfilerPie_) renderProfilerPie(context);
+    if (showFpsGraph_) renderFpsGraph(context);
+}
+
+// Java MinecraftClient.drawProfilerResults: the profiler pie sits
+// bottom-right inside a translucent backdrop, legend rows below the pie.
+// debugPieTree_ is the last completed 1s window's section tree (Java's
+// ProfilerResult); debugPiePath_ drills into children like
+// openProfilerSection. Slice percentages show both
+// parentSectionUsagePercentage and totalUsagePercentage columns.
+namespace {
+const util::FrameProfiler::Node* profilerNodeAtPath(
+    const util::FrameProfiler::Node& root, const std::string& path) {
+    const util::FrameProfiler::Node* node = &root;
+    std::size_t pos = 0;
+    while (pos <= path.size()) {
+        const std::size_t sep = path.find('\x1e', pos);
+        const std::string segment = path.substr(
+            pos, sep == std::string::npos ? std::string::npos : sep - pos);
+        if (segment.empty()) break;
+        const auto it = std::find_if(node->children.begin(),
+            node->children.end(),
+            [&](const util::FrameProfiler::Node& child) {
+                return child.name == segment;
+            });
+        if (it == node->children.end()) return nullptr;
+        node = &*it;
+        if (sep == std::string::npos) break;
+        pos = sep + 1;
+    }
+    return node;
+}
+} // namespace
+
 void InGameScreen::renderProfilerPie(const DrawContext& context) {
-    if (!context.fill || !context.text || debugPieSlices_.empty()) return;
-    constexpr int kRadius = 56;
-    const int cx = 8 + kRadius;
-    const int cy = height_ / 2;
-    double total = 0.0;
-    for (const auto& slice : debugPieSlices_) total += slice.second;
-    if (total <= 0.0) return;
+    if (!context.fill || !context.text || debugPieTree_.children.empty()) return;
+    int fbW = 0, fbH = 0;
+    window_.getFramebufferSize(fbW, fbH);
+    if (fbW <= 0 || fbH <= 0 || height_ <= 0) return;
+    const double px = static_cast<double>(fbH) / height_;  // fb px per gui px
+    // Enlarged vs Java's 160x80 (fb px): 256x128 keeps the 2:1 ellipse.
+    const double rx = 256.0 / px;
+    const double ry = 128.0 / px;
+    if (rx < 12.0 || ry < 6.0) return;
+
+    // Resolve the drilled-in section; root shows the frame's top-level
+    // sections (scheduledExecutables, tick, sound, render, gameRenderer,
+    // toasts, fpsPie, blit, updateDisplay, yield — Java's ProfilerResult).
+    const util::FrameProfiler::Node* node = profilerNodeAtPath(
+        debugPieTree_, debugPiePath_);
+    if (!node) { debugPiePath_.clear(); node = &debugPieTree_; }
+    const std::vector<util::FrameProfiler::Node>& slices = node->children;
+    if (slices.empty()) return;
+    const std::string sectionName = debugPiePath_.empty()
+        ? "ROOT" : node->name;
+
+    double parentTotal = node->totalMs;
+    if (parentTotal <= 0.0) {
+        for (const auto& slice : slices) parentTotal += slice.totalMs;
+    }
+    double rootTotal = 0.0;
+    for (const auto& slice : debugPieTree_.children) rootTotal += slice.totalMs;
+    if (parentTotal <= 0.0 || rootTotal <= 0.0) return;
 
     static const unsigned int kPalette[] = {
         0xffff5555u, 0xff55ff55u, 0xff5555ffu, 0xffffff55u, 0xffff55ffu,
@@ -4502,55 +4644,109 @@ void InGameScreen::renderProfilerPie(const DrawContext& context) {
     };
     constexpr int kPaletteSize = sizeof(kPalette) / sizeof(kPalette[0]);
 
-    // Per-row run-length spans: for each pixel column, atan2 gives the
-    // angle from 12 o'clock clockwise; cumulative slice fractions pick
-    // the color.
-    for (int dy = -kRadius; dy <= kRadius; ++dy) {
-        const double half = std::sqrt(std::max(
-            0.0, static_cast<double>(kRadius * kRadius - dy * dy)));
-        const int x0 = static_cast<int>(std::lround(cx - half));
-        const int x1 = static_cast<int>(std::lround(cx + half));
-        int runStart = x0;
+    // Legend rows: "[N] name" left; parent% and total% right columns
+    // (Java draws both — identical at root, distinct when drilled down).
+    // Text renders at 2x gui scale for readability.
+    constexpr int kTextScale = 2;
+    const int maxRows = static_cast<int>(
+        std::min<std::size_t>(slices.size(), 10));
+    const int rowH = 18;
+    const int padX = 10, padTop = 8, padBottom = 8, titleH = 22, pieGap = 10;
+    const int pctColW = 56;
+    int widest = 0;
+    for (int i = 0; i < maxRows; ++i) {
+        char label[96];
+        std::snprintf(label, sizeof(label), "[%d] %s", i + 1,
+                      slices[i].name.c_str());
+        widest = std::max(widest,
+            context.textWidth(label, kTextScale) + pctColW * 2 + 20);
+    }
+    const int bgW = std::max(static_cast<int>(rx * 2.0), widest) + padX * 2;
+    const int bgH = padTop + titleH + static_cast<int>(ry * 2.0) + pieGap +
+                    maxRows * rowH + padBottom;
+    // Anchor the pie's right edge ~14 gui px from the screen edge.
+    const int anchorX = static_cast<int>(std::lround(width_ - rx - 14.0));
+    int bgX = static_cast<int>(std::lround(anchorX - bgW * 0.5));
+    bgX = std::clamp(bgX, 4, std::max(4, width_ - bgW - 4));
+    const int bgY = std::max(4, height_ - 4 - bgH);
+    const int pieCx = bgX + bgW / 2;
+    const int pieCy = bgY + padTop + titleH + static_cast<int>(ry);
+    const int legendTop = pieCy + static_cast<int>(ry) + pieGap;
+    const int pctRight = bgX + bgW - padX;
+    const int pctMid = pctRight - pctColW;
+
+    context.fill(bgX, bgY, bgW, bgH, 0xc8000000u);
+
+    // Title: section name ("ROOT" at top level) + total ms — Java shows the
+    // section's totalUsagePercentage, but root's is always ~100%, so the
+    // window's wall-time is more useful here.
+    context.text(sectionName, bgX + padX, bgY + padTop, 0xffffffffu, false, kTextScale);
+    char totalLabel[32];
+    std::snprintf(totalLabel, sizeof(totalLabel), "%.1f ms", parentTotal);
+    context.text(totalLabel, pctRight -
+                 context.textWidth(totalLabel, kTextScale), bgY + padTop,
+                 0xffffffffu, false, kTextScale);
+
+    // Ellipse rasterization: for each pixel row, atan2(dx, -dy) gives the
+    // angle from 12 o'clock clockwise; cumulative slice fractions pick the
+    // wedge color (Java draws parametric ellipse arcs — visually identical).
+    const int y0 = static_cast<int>(std::ceil(pieCy - ry));
+    const int y1 = static_cast<int>(std::floor(pieCy + ry));
+    for (int y = y0; y <= y1; ++y) {
+        const double ndy = (y - pieCy) / ry;
+        if (ndy < -1.0 || ndy > 1.0) continue;
+        const double half = rx * std::sqrt(1.0 - ndy * ndy);
+        const int x0 = static_cast<int>(std::lround(pieCx - half));
+        const int x1 = static_cast<int>(std::lround(pieCx + half));
+        int runStart = -1;
         unsigned int runColor = 0;
-        for (int dx = x0; dx <= x1; ++dx) {
-            double angle = std::atan2(static_cast<double>(dx - cx),
-                                      static_cast<double>(-dy));
+        for (int x = x0; x <= x1; ++x) {
+            double angle = std::atan2(static_cast<double>(x - pieCx),
+                                      static_cast<double>(-(y - pieCy)));
             if (angle < 0.0) angle += 2.0 * M_PI;
             const double frac = angle / (2.0 * M_PI);
             double acc = 0.0;
-            std::size_t idx = debugPieSlices_.size() - 1;
-            for (std::size_t i = 0; i < debugPieSlices_.size(); ++i) {
-                acc += debugPieSlices_[i].second / total;
+            std::size_t idx = slices.size() - 1;
+            for (std::size_t i = 0; i < slices.size(); ++i) {
+                acc += slices[i].totalMs / parentTotal;
                 if (frac < acc) { idx = i; break; }
             }
             const unsigned int color = kPalette[idx % kPaletteSize];
-            if (runStart < 0) { runStart = dx; runColor = color; }
+            if (runStart < 0) { runStart = x; runColor = color; }
             else if (color != runColor) {
-                context.fill(runStart, cy + dy, dx - runStart, 1, runColor);
-                runStart = dx;
+                context.fill(runStart, y, x - runStart, 1, runColor);
+                runStart = x;
                 runColor = color;
             }
         }
         if (runStart >= 0 && x1 >= runStart)
-            context.fill(runStart, cy + dy, x1 - runStart + 1, 1, runColor);
+            context.fill(runStart, y, x1 - runStart + 1, 1, runColor);
     }
 
-    // Legend: color square + "name: pct% (ms)" like Java's profiler list.
-    const int legendX = cx + kRadius + 14;
-    const int rowH = 18;
-    const int maxRows = std::min<std::size_t>(debugPieSlices_.size(), 14);
-    int ly = cy - (maxRows * rowH) / 2;
-    for (std::size_t i = 0; i < maxRows; ++i, ly += rowH) {
-        const auto& slice = debugPieSlices_[i];
+    for (int i = 0; i < maxRows; ++i) {
+        const auto& slice = slices[i];
         const unsigned int color = kPalette[i % kPaletteSize];
-        context.fill(legendX, ly + 4, 12, 12, color);
-        const double pct = slice.second / total * 100.0;
-        std::string name = slice.first;
-        if (name.size() > 28) name.resize(28);
+        const int ly = legendTop + i * rowH;
         char label[96];
-        std::snprintf(label, sizeof(label), "%s: %.1f%% (%.1f ms)",
-                      name.c_str(), pct, slice.second);
-        context.text(label, legendX + 16, ly, 0xffffffffu, false, 2);
+        std::snprintf(label, sizeof(label), "[%d] %s", i + 1, slice.name.c_str());
+        // Truncate the name so the percent columns never collide.
+        const int pctW = context.textWidth("100.0%", kTextScale);
+        const int maxNameW = pctMid - (bgX + padX) - 8;
+        while (context.textWidth(label, kTextScale) > maxNameW) {
+            const std::size_t len = std::strlen(label);
+            if (len <= 4) break;
+            label[len - 1] = '\0';
+        }
+        context.text(label, bgX + padX, ly, color, false, kTextScale);
+        char pct[24];
+        std::snprintf(pct, sizeof(pct), "%.1f%%",
+                      slice.totalMs / parentTotal * 100.0);
+        context.text(pct, pctMid - context.textWidth(pct, kTextScale), ly,
+                     color, false, kTextScale);
+        std::snprintf(pct, sizeof(pct), "%.1f%%",
+                      slice.totalMs / rootTotal * 100.0);
+        context.text(pct, pctRight - context.textWidth(pct, kTextScale), ly,
+                     color, false, kTextScale);
     }
 }
 
@@ -4653,8 +4849,9 @@ bool InGameScreen::keyPressed(int key) {
         if (gameRenderer_) gameRenderer_->refreshAllChunks();
         return true;
     }
-    // F3+1/2/3 (modern Java debug keybinds): reduced debug info, profiler
-    // pie chart, and FPS history graph. Must precede the hotbar 1-9 check.
+    // F3+1/2/3: convenience aliases (1.16 itself uses Shift/Alt+F3, handled
+    // on F3 release in tick) for reduced debug info, profiler pie chart, and
+    // FPS history graph. Must precede the hotbar 1-9 check.
     if (window_.isKeyDown(GLFW_KEY_F3)) {
         if (key == GLFW_KEY_1) {
             f3Combo();
@@ -4669,6 +4866,35 @@ bool InGameScreen::keyPressed(int key) {
         if (key == GLFW_KEY_3) {
             f3Combo();
             showFpsGraph_ = !showFpsGraph_;
+            return true;
+        }
+        // Java handleProfilerKeyPress: digits 0-9 navigate profiler sections
+        // while the chart is up — 0 pops back to the parent section, 1-9
+        // select the Nth child of the currently displayed section.
+        if (showProfilerPie_ &&
+            key >= GLFW_KEY_0 && key <= GLFW_KEY_9) {
+            f3Combo();
+            const int digit = key - GLFW_KEY_0;
+            if (digit == 0) {
+                const std::size_t sep = debugPiePath_.find_last_of('\x1e');
+                debugPiePath_.resize(
+                    sep == std::string::npos ? 0 : sep);
+            } else {
+                const auto* node = profilerNodeAtPath(
+                    debugPieTree_, debugPiePath_);
+                const auto& kids =
+                    node ? node->children : debugPieTree_.children;
+                if (digit - 1 < static_cast<int>(kids.size())) {
+                    if (!debugPiePath_.empty()) debugPiePath_ += '\x1e';
+                    debugPiePath_ += kids[digit - 1].name;
+                }
+            }
+            return true;
+        }
+        // With only the FPS graph up, digits still must not hit the hotbar
+        // (Java reserves them whenever the profiler result exists).
+        if (showFpsGraph_ && key >= GLFW_KEY_0 && key <= GLFW_KEY_9) {
+            f3Combo();
             return true;
         }
     }

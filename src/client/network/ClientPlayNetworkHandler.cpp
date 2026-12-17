@@ -30,6 +30,7 @@
 #include "network/JavaItemMap.h"
 #include "inventory/ItemRegistry.h"
 #include "network/packet/EntityVariantS2CPacket.h"
+#include "network/packet/EntityBeamTargetS2CPacket.h"
 #include "network/packet/ResourcePackSendS2CPacket.h"
 #include "network/packet/MapUpdateS2CPacket.h"
 #include "network/packet/StatusEffectsS2CPacket.h"
@@ -176,6 +177,8 @@ if (auto chatPacket = dynamic_cast<const ::network::packet::s2c::play::ChatMessa
         onOpenWrittenBook(*openBook);
     } else if (auto entityVariant = dynamic_cast<const ::network::packet::s2c::play::EntityVariantS2CPacket*>(&packet)) {
         onEntityVariant(*entityVariant);
+    } else if (auto entityBeamTarget = dynamic_cast<const ::network::packet::s2c::play::EntityBeamTargetS2CPacket*>(&packet)) {
+        onEntityBeamTarget(*entityBeamTarget);
     } else if (auto entityEmote = dynamic_cast<const ::network::packet::s2c::play::EntityEmoteS2CPacket*>(&packet)) {
         onEntityEmote(*entityEmote);
     } else if (auto passengers = dynamic_cast<const ::network::packet::s2c::play::SetPassengersS2CPacket*>(&packet)) {
@@ -366,6 +369,10 @@ void ClientPlayNetworkHandler::onOpenWrittenBook(const ::network::packet::s2c::p
 
 void ClientPlayNetworkHandler::onEntityVariant(const ::network::packet::s2c::play::EntityVariantS2CPacket& p) {
         if (entityVariantCallback_) entityVariantCallback_(p);
+}
+
+void ClientPlayNetworkHandler::onEntityBeamTarget(const ::network::packet::s2c::play::EntityBeamTargetS2CPacket& p) {
+        if (entityBeamTargetCallback_) entityBeamTargetCallback_(p);
 }
 
 void ClientPlayNetworkHandler::onEntityEmote(const ::network::packet::s2c::play::EntityEmoteS2CPacket& p) {
@@ -746,6 +753,11 @@ void ClientPlayNetworkHandler::setOpenWrittenBookCallback(
 void ClientPlayNetworkHandler::setEntityVariantCallback(
     std::function<void(const ::network::packet::s2c::play::EntityVariantS2CPacket&)> callback) {
     entityVariantCallback_ = std::move(callback);
+}
+
+void ClientPlayNetworkHandler::setEntityBeamTargetCallback(
+    std::function<void(const ::network::packet::s2c::play::EntityBeamTargetS2CPacket&)> callback) {
+    entityBeamTargetCallback_ = std::move(callback);
 }
 
 void ClientPlayNetworkHandler::setEntityEmoteCallback(

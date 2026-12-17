@@ -44,6 +44,10 @@ void GameRenderer::setExplosionParticles(std::vector<ExplosionParticleView> part
     if (worldRenderer_) worldRenderer_->setExplosionParticles(std::move(particles));
 }
 
+void GameRenderer::setFireOverlay(bool active) {
+    if (worldRenderer_) worldRenderer_->setFireOverlay(active);
+}
+
 void GameRenderer::setDragonDeathBeams(bool active, double x, double y, double z,
                                        float progress) {
     if (worldRenderer_)

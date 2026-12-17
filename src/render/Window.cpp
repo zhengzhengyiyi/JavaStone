@@ -1,6 +1,10 @@
 #include "render/Window.h"
 #include <GLFW/glfw3.h>
 
+#if !defined(__APPLE__)
+#include <GL/glew.h>
+#endif
+
 #include <stdexcept>
 #include <utility>
 
@@ -34,6 +38,15 @@ Window::Window(int width, int height, const char* title, bool fullscreen) : m_wi
         throw std::runtime_error("Failed to create GLFW window");
     }
     glfwMakeContextCurrent(m_window);
+#if !defined(__APPLE__)
+    // GLEW must initialize against a live context before any gl* call —
+    // macOS uses the system GL loader instead.
+    if (glewInit() != GLEW_OK) {
+        glfwDestroyWindow(m_window);
+        glfwTerminate();
+        throw std::runtime_error("Failed to initialize GLEW");
+    }
+#endif
     glfwSetWindowUserPointer(m_window, this);
     glfwSetKeyCallback(m_window, &Window::onKey);
     glfwSetCharCallback(m_window, &Window::onCharacter);
@@ -150,7 +163,26 @@ bool Window::isMouseButtonDown(int button) const {
 }
 
 bool Window::isKeyDown(int key) const {
-    return glfwGetKey(m_window, key) == GLFW_PRESS;
+    // Modifier keys are answered from keysDown_ (fed by key callback
+    // events): glfwGetKey reports LEFT/RIGHT_SHIFT unreliably on macOS —
+    // presses get swallowed, which left sneak dead — and the shared
+    // modifiers_ bitmask cannot tell left from right (right Shift must
+    // not sneak; only keySneak's bound key may).
+    switch (key) {
+        case GLFW_KEY_LEFT_SHIFT:
+        case GLFW_KEY_RIGHT_SHIFT:
+        case GLFW_KEY_LEFT_CONTROL:
+        case GLFW_KEY_RIGHT_CONTROL:
+        case GLFW_KEY_LEFT_ALT:
+        case GLFW_KEY_RIGHT_ALT:
+        case GLFW_KEY_LEFT_SUPER:
+        case GLFW_KEY_RIGHT_SUPER:
+            return keysDown_.count(key) != 0 ||
+                   glfwGetKey(m_window, key) == GLFW_PRESS;
+        default:
+            return keysDown_.count(key) != 0 ||
+                   glfwGetKey(m_window, key) == GLFW_PRESS;
+    }
 }
 
 std::vector<int> Window::consumeKeyPresses() {
@@ -190,8 +222,14 @@ void Window::pollEvents() {
 void Window::onKey(GLFWwindow* window, int key, int, int action, int modifiers) {
     auto* instance = static_cast<Window*>(glfwGetWindowUserPointer(window));
     if (instance) instance->modifiers_ = modifiers;
-    if (action != GLFW_PRESS) return;
-    if (instance) instance->keyPresses_.push_back(key);
+    if (!instance) return;
+    if (action == GLFW_RELEASE) {
+        instance->keysDown_.erase(key);
+    } else {
+        // PRESS and REPEAT both mean held.
+        instance->keysDown_.insert(key);
+        if (action == GLFW_PRESS) instance->keyPresses_.push_back(key);
+    }
 }
 
 void Window::onCharacter(GLFWwindow* window, unsigned int codepoint) {
@@ -233,7 +271,10 @@ void Window::onFocus(GLFWwindow* window, int focused) {
     // Focus loss can swallow key releases — drop the cached modifier
     // state so a held modifier can't stick "down" (same class of bug as
     // the system-shortcut case isKeyDownGlobal guards against).
-    if (instance && !focused) instance->modifiers_ = 0;
+    if (instance && !focused) {
+        instance->modifiers_ = 0;
+        instance->keysDown_.clear();
+    }
 }
 
 }

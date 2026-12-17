@@ -47,7 +47,7 @@ public:
     // BossBarS2CPacket. applyBossBar mirrors the packet actions.
     void applyBossBar(std::int64_t uuid, std::uint8_t action,
                       const std::string& title, float health, std::uint8_t color,
-                      std::uint8_t style = 0);
+                      std::uint8_t style = 0, std::uint8_t flags = 0);
 
     // Java InGameHud.renderScoreboardSidebar: one row per score of the
     // objective shown in display slot 1. name is a §-formatted string.
@@ -100,6 +100,7 @@ private:
         float health = 1.0f;
         std::uint8_t color = 0;
         std::uint8_t style = 0;   // BossBarS2CPacket::Style
+        std::uint8_t flags = 0;   // darkenSky|dragonMusic|thickenFog
     };
     std::map<std::int64_t, BossBarEntry> bossBars_;
     std::string scoreboardTitle_;

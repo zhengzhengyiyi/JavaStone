@@ -799,6 +799,22 @@ void PassiveAnimalRenderer::render(const std::array<float, 16>& viewProjection,
                               cameraX, cameraY, cameraZ);
         }
     }
+    // Java EndCrystalEntityRenderer: a crystal with BEAM_TARGET draws its
+    // beam to that BlockPos center (dragon respawn sequence — fountain,
+    // then each spike in turn). Independent of the heal beam above.
+    for (const auto* crystal : crystals) {
+        if (!crystal || crystal->isDead()) continue;
+        const auto* endCrystal =
+            dynamic_cast<const entity::EndCrystalEntity*>(crystal);
+        if (!endCrystal) continue;
+        const auto& target = endCrystal->getBeamTarget();
+        if (!target) continue;
+        renderCrystalBeamTo(*crystal,
+                            static_cast<double>((*target)[0]) + 0.5,
+                            static_cast<double>((*target)[1]) + 0.5,
+                            static_cast<double>((*target)[2]) + 0.5,
+                            viewProjection, cameraX, cameraY, cameraZ);
+    }
     for (const auto* fireball : fireballs) {
         if (fireball && !fireball->isDead()) {
             renderFireball(*fireball, viewProjection, cameraX, cameraY, cameraZ);
@@ -1142,9 +1158,18 @@ void PassiveAnimalRenderer::renderCrystalBeam(
     const entity::PassiveAnimalEntity& dragon,
     const std::array<float, 16>& viewProjection,
     double cameraX, double cameraY, double cameraZ) {
+    renderCrystalBeamTo(crystal, dragon.getX(), dragon.getY() + 1.5,
+                        dragon.getZ(), viewProjection, cameraX, cameraY,
+                        cameraZ);
+}
+
+void PassiveAnimalRenderer::renderCrystalBeamTo(
+    const entity::PassiveAnimalEntity& crystal,
+    double ex, double ey, double ez,
+    const std::array<float, 16>& viewProjection,
+    double cameraX, double cameraY, double cameraZ) {
     fxVertices_.clear();
     const double sx = crystal.getX(), sy = crystal.getY() + 1.0, sz = crystal.getZ();
-    const double ex = dragon.getX(), ey = dragon.getY() + 1.5, ez = dragon.getZ();
     double dx = ex - sx, dy = ey - sy, dz = ez - sz;
     const double len = std::sqrt(dx * dx + dy * dy + dz * dz);
     if (len < 0.5) return;

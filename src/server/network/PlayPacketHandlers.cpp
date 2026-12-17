@@ -152,7 +152,8 @@ struct SpreadPile {
         const int bz = static_cast<int>(std::floor(z));
         const auto& def =
             block::Blocks::fromRawId(world.getBlock(bx, y, bz));
-        return !def.fluid && def.name != "minecraft:fire";
+        return !def.fluid && def.name != "minecraft:fire" &&
+               def.name != "minecraft:soul_fire";
     }
 
     void setPileLocation(std::mt19937& rng,

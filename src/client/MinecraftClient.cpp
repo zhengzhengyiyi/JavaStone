@@ -1,6 +1,7 @@
 #include "client/MinecraftClient.h"
 #include "client/remote/RemoteControl.h"
 #include "client/remote/RemoteControlServer.h"
+#include "util/FrameProfiler.h"
 #include "util/JavastonePak.h"
 #include "util/Logger.h"
 #include "client/IntegratedClient.h"
@@ -50,6 +51,7 @@
 #elif defined(_WIN32)
 #include <windows.h>
 #include <psapi.h>
+#include <GL/glew.h>
 #elif defined(__linux__)
 #include <unistd.h>
 #include <GL/glew.h>
@@ -490,6 +492,7 @@ void MinecraftClient::run() {
 	auto frameDeadline = std::chrono::steady_clock::now();
 
 	while (!window.shouldClose()) {
+		auto& profiler = util::FrameProfiler::instance();
 		// GL bootstrap must run on the render thread; it is the first
 		// monitored startup task so the splash covers it like the rest.
 		if (!rendererReady) {
@@ -508,6 +511,8 @@ void MinecraftClient::run() {
 
 		// Drain any deferred screen transition from the previous frame.
 		// This avoids destroying the screen that owns the currently-executing callback.
+		// Java MinecraftClient.run: profiler "scheduledExecutables" wraps runTasks.
+		profiler.push("scheduledExecutables");
 		if (pendingScreenAction_) {
 			auto action = std::move(pendingScreenAction_);
 			pendingScreenAction_ = nullptr;
@@ -518,6 +523,7 @@ void MinecraftClient::run() {
 				throw;
 			}
 		}
+		profiler.pop();
 
 		// TODO: MAIN LOOP
 		// CRASH REPORT FIRST
@@ -564,7 +570,11 @@ void MinecraftClient::run() {
 		previousTickTime = currentTickTime;
 		elapsed = std::min(elapsed, std::chrono::duration_cast<decltype(elapsed)>(std::chrono::milliseconds(250)));
 		tickAccumulator += elapsed;
+		// Java MinecraftClient.run: "tick" wraps the catch-up loop;
+		// visit("clientTick") marks each simulated tick inside it.
+		profiler.push("tick");
 		while (tickAccumulator >= tickInterval) {
+			profiler.visit("clientTick");
 			try {
 				tick();
 			} catch (const std::exception& e) {
@@ -573,14 +583,38 @@ void MinecraftClient::run() {
 			}
 			tickAccumulator -= tickInterval;
 		}
+		profiler.pop();
+
+		// Java: "sound" wraps soundManager.updateListenerPosition — we have
+		// no positional audio, so the section stays ~0 like vanilla's.
+		profiler.push("sound");
+		profiler.pop();
+
+		// Java: "render" wraps clear+beginWrite+display state; the
+		// gameRenderer/toasts/fpsPie swaps then become ROOT sections
+		// (ProfilerSystem.swap pops "render" — same as vanilla).
+		profiler.push("render");
 		renderer.clear();
 		renderer.beginGui(screenWidth_, screenHeight_);
+		profiler.push("display");
+		profiler.pop();
+		profiler.swap("gameRenderer");
 		try {
 			render();
 		} catch (const std::exception& e) {
 			::util::Logger::error("Client", std::string("render threw: ") + e.what());
 			throw;
 		}
+		profiler.swap("toasts");
+		profiler.pop();  // "toasts" (no toast manager — ~0 like vanilla)
+		// Java drawProfilerResults: the pie + FPS graph draw inside "fpsPie".
+		if (const auto inGame = activeInGameScreen_.lock();
+		    inGame && inGame->profilerChartsVisible()) {
+			profiler.push("fpsPie");
+			inGame->renderProfilerCharts(drawContext_);
+			profiler.pop();
+		}
+		profiler.push("blit");
 		renderer.flushGui();
 
 		// JS_SCREENSHOT=<file.ppm> JS_SCREENSHOT_FRAME=<n>: dump the
@@ -612,11 +646,13 @@ void MinecraftClient::run() {
 				                     std::string(shotPath));
 			}
 		}
+		profiler.swap("updateDisplay");
 		window.swapBuffers();
 
 		// Frame pacing: honor gameOptions_.maxFps (<=0 means uncapped). Sleep
 		// until ~0.5ms before the deadline, then spin the remainder so the
-		// cap is accurate despite sleep granularity.
+		// cap is accurate despite sleep granularity. Java's "yield" section.
+		profiler.swap("yield");
 		if (gameOptions_.maxFps > 0) {
 			const auto frameDuration =
 				std::chrono::nanoseconds(1000000000LL / gameOptions_.maxFps);
@@ -629,6 +665,11 @@ void MinecraftClient::run() {
 			}
 			frameDeadline = std::max(now, frameDeadline) + frameDuration;
 		}
+		profiler.pop();  // "yield"
+		// Java's fpsUpdate section (fps counter bookkeeping) — ~0 here since
+		// our FPS sampling lives inside the screen render.
+		profiler.push("fpsUpdate");
+		profiler.pop();
 
 		// Show title screen after splash completes
 		if (splashScreenCompleted_ && !currentScreen_) {

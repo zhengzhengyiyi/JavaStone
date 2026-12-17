@@ -23,9 +23,9 @@ public:
 
     virtual ~Input() = default;
 
-    // Java Input.tick(boolean sneaking): KeyboardInput rescales movement by
-    // 0.3 while sneaking; the base implementation is a no-op.
-    virtual void tick(bool sneaking);
+    // Java Input.tick(boolean slowDown): KeyboardInput rescales movement by
+    // 0.3 while the sneak key is held; the base implementation is a no-op.
+    virtual void tick(bool slowDown);
 
     // Java Input.getMovementInput -> Vec2f(movementSideways, movementForward).
     Core::Vec2 getMovementInput() const {

@@ -64,6 +64,12 @@ private:
                            const entity::PassiveAnimalEntity& dragon,
                            const std::array<float, 16>& viewProjection,
                            double cameraX, double cameraY, double cameraZ);
+    // Java EnderCrystalEntityRenderer: when BEAM_TARGET is set (dragon
+    // respawn sequence), the beam runs crystal -> blockPos+0.5 instead.
+    void renderCrystalBeamTo(const entity::PassiveAnimalEntity& crystal,
+                             double tx, double ty, double tz,
+                             const std::array<float, 16>& viewProjection,
+                             double cameraX, double cameraY, double cameraZ);
     // Blaze small fireball: camera-facing billboard quad.
     void renderFireball(const entity::PassiveAnimalEntity& fireball,
                         const std::array<float, 16>& viewProjection,

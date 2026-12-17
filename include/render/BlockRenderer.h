@@ -18,6 +18,7 @@
 namespace Render {
 
 class ShaderProgram;
+class SkyRenderer;
 class TextureManager;
 
 class BlockRenderer {
@@ -37,10 +38,14 @@ public:
     // 1-4 enables mipmapped minification for the packed block atlas.
     void setMipmaps(int levels);
     void setBreakingOverlay(int x, int y, int z, int stage);
+    // Non-owning: WorldRenderer owns the SkyRenderer and installs it here
+    // so the celestial pass can run between the sky dome and the terrain.
+    void setSkyRenderer(SkyRenderer* skyRenderer) { skyRenderer_ = skyRenderer; }
     void render(std::shared_ptr<const network::WorldSnapshot> world, int width, int height,
                 const RenderEnvironment& renderEnv, float cameraPitch,
                 const Camera::Matrix4& viewProjection,
-                const CameraOffset& camOffset = {});
+                const CameraOffset& camOffset = {},
+                float cameraYaw = 0.0f, float fieldOfView = 70.0f);
     void shutdown();
 
     // True while a background mesh build is in progress
@@ -95,6 +100,7 @@ public:
 private:
     std::unique_ptr<ShaderProgram> program_;
     std::unique_ptr<ShaderProgram> skyProgram_;
+    SkyRenderer* skyRenderer_ = nullptr;
     std::unique_ptr<TextureManager> textures_;
     std::filesystem::path assetRoot_;
     unsigned int vertexArray_ = 0;
