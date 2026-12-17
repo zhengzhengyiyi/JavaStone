@@ -46,18 +46,23 @@ fi
 export VCPKG_ROOT
 
 echo "==> vcpkg root: $VCPKG_ROOT"
-# Prefer the repo's own binary (built by bootstrap-vcpkg on first use);
-# fall back to a brew-installed vcpkg on PATH.
-if [ ! -x "$VCPKG_ROOT/vcpkg" ] && [ ! -f "$VCPKG_ROOT/vcpkg" ]; then
-    if command -v vcpkg >/dev/null 2>&1; then
-        VCPKG_BIN="$(command -v vcpkg)"
-    else
-        echo "==> bootstrapping vcpkg binary"
-        "$VCPKG_ROOT/bootstrap-vcpkg.sh" -disableMetrics
-        VCPKG_BIN="$VCPKG_ROOT/vcpkg"
-    fi
-else
+# Prefer the repo's own binary — it always uses VCPKG_ROOT. A vcpkg found
+# on PATH (e.g. the macOS runner image's /usr/local/share/vcpkg) may ignore
+# VCPKG_ROOT and install into its own tree, so bootstrap ours if missing.
+if [ ! -x "$VCPKG_ROOT/vcpkg" ]; then
+    echo "==> bootstrapping vcpkg binary"
+    "$VCPKG_ROOT/bootstrap-vcpkg.sh" -disableMetrics
+fi
+if [ -x "$VCPKG_ROOT/vcpkg" ]; then
     VCPKG_BIN="$VCPKG_ROOT/vcpkg"
+    VCPKG_ARGS=()
+elif command -v vcpkg >/dev/null 2>&1; then
+    VCPKG_BIN="$(command -v vcpkg)"
+    # A PATH vcpkg (e.g. /usr/local/share/vcpkg on CI images) ignores
+    # VCPKG_ROOT unless told otherwise — keep installs in our clone.
+    VCPKG_ARGS=(--vcpkg-root "$VCPKG_ROOT")
+else
+    die "no usable vcpkg binary under $VCPKG_ROOT"
 fi
 
 # --- 3. deps for the mingw triplet ------------------------------------------
@@ -72,7 +77,7 @@ for port in $VCPKG_PORT; do
 done
 if [ "$need_install" = 1 ] || [ "${1:-}" = "--deps" ]; then
     echo "==> installing vcpkg packages ($TRIPLET): $VCPKG_PORT"
-    "$VCPKG_BIN" install --triplet "$TRIPLET" $VCPKG_PORT
+    "$VCPKG_BIN" install "${VCPKG_ARGS[@]}" --triplet "$TRIPLET" $VCPKG_PORT
 fi
 
 INSTALLED="$VCPKG_ROOT/installed/$TRIPLET"

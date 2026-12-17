@@ -7,15 +7,26 @@ on:
     branches: [main]
   workflow_dispatch:
 
+# Self-hosted runner on the dev Mac — the repo's assets/+data/ are
+# gitignored, so each job copies them from the main checkout after
+# actions/checkout produces a clean clone.
+
+env:
+  # Directory containing assets/ + data/ on the runner machine.
+  # Override per-repo in Settings > Secrets and variables > Variables.
+  JAVASTONE_ASSETS_DIR: ${{ vars.JAVASTONE_ASSETS_DIR }}
+
 jobs:
-  # Native macOS build — same commands as a local dev build.
   macos:
-    runs-on: macos-latest
+    runs-on: [self-hosted, macOS, ARM64]
     steps:
       - uses: actions/checkout@v4
 
-      - name: Install dependencies
-        run: brew install glfw libpng zlib
+      - name: Restore game assets
+        run: |
+          SRC="${JAVASTONE_ASSETS_DIR:-$HOME/Desktop/javastone}"
+          cp -R "$SRC/assets" assets
+          cp -R "$SRC/data" data
 
       - name: Configure
         run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
@@ -30,25 +41,16 @@ jobs:
           path: build/bin/JavaStone
           if-no-files-found: error
 
-  # Windows build via mingw-w64 cross-compile on macOS — uses the same
-  # tools/build_windows.sh a developer would run locally, so CI exercises
-  # the exact supported path (vcpkg x64-mingw-dynamic + mingw toolchain).
   windows:
-    runs-on: macos-latest
+    runs-on: [self-hosted, macOS, ARM64]
     steps:
       - uses: actions/checkout@v4
 
-      - name: Install mingw-w64 + pkg-config
-        run: brew install mingw-w64 pkgconf
-
-      # Cache the vcpkg clone + installed ports so repeat builds skip the
-      # ~1 GB clone and the glfw3/libpng/zlib/glew port compilation.
-      - name: Cache vcpkg
-        uses: actions/cache@v4
-        with:
-          path: ~/vcpkg
-          key: vcpkg-mingw-${{ hashFiles('tools/build_windows.sh') }}
-          restore-keys: vcpkg-mingw-
+      - name: Restore game assets
+        run: |
+          SRC="${JAVASTONE_ASSETS_DIR:-$HOME/Desktop/javastone}"
+          cp -R "$SRC/assets" assets
+          cp -R "$SRC/data" data
 
       - name: Build Windows exe
         run: tools/build_windows.sh
