@@ -24,6 +24,11 @@ if(NOT glfw3_FOUND)
 endif()
 find_package(PNG REQUIRED)
 find_package(ZLIB REQUIRED)
+# vcpkg's static zlib config exports ZLIB::ZLIBSTATIC only; PNG's interface
+# and our link line expect ZLIB::ZLIB. Alias it when the shared name is absent.
+if(NOT TARGET ZLIB::ZLIB AND TARGET ZLIB::ZLIBSTATIC)
+    add_library(ZLIB::ZLIB ALIAS ZLIB::ZLIBSTATIC)
+endif()
 find_package(Python3 COMPONENTS Interpreter REQUIRED)
 # Render sources include <GL/glew.h> on every non-Apple platform (Windows,
 # Linux) — opengl32 only exports GL 1.1 there, so the loader lib is required.

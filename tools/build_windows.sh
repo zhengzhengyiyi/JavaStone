@@ -6,13 +6,13 @@
 #   tools/build_windows.sh            # configure (if needed) + build
 #   tools/build_windows.sh --deps     # only install vcpkg deps
 #
-# Produces:  build-win/bin/JavaStone.exe  (+ required DLLs alongside)
+# Produces:  build-win/bin/JavaStone.exe  (fully static — single file)
 
 set -euo pipefail
 cd "$(dirname "$0")/.."
 ROOT="$(pwd)"
 BUILD_DIR="$ROOT/build-win"
-TRIPLET="x64-mingw-dynamic"
+TRIPLET="x64-mingw-static"
 VCPKG_PORT="glfw3 libpng zlib glew"
 
 die() { echo "error: $*" >&2; exit 1; }
@@ -77,7 +77,7 @@ for port in $VCPKG_PORT; do
 done
 if [ "$need_install" = 1 ] || [ "${1:-}" = "--deps" ]; then
     echo "==> installing vcpkg packages ($TRIPLET): $VCPKG_PORT"
-    "$VCPKG_BIN" install "${VCPKG_ARGS[@]}" --triplet "$TRIPLET" $VCPKG_PORT
+    "$VCPKG_BIN" install ${VCPKG_ARGS[@]+"${VCPKG_ARGS[@]}"} --triplet "$TRIPLET" $VCPKG_PORT
 fi
 
 INSTALLED="$VCPKG_ROOT/installed/$TRIPLET"
@@ -98,25 +98,8 @@ cmake --build "$BUILD_DIR" --config Release -j"$(sysctl -n hw.ncpu 2>/dev/null |
 EXE="$BUILD_DIR/bin/JavaStone.exe"
 [ -f "$EXE" ] || die "expected output missing: $EXE"
 
-# Dynamic triplet: copy the runtime DLLs next to the exe so it runs
-# standalone on Windows.
-if [ -d "$INSTALLED/bin" ]; then
-    cp -n "$INSTALLED"/bin/*.dll "$BUILD_DIR/bin/" 2>/dev/null || true
-fi
-# Static mingw runtime flags cover libgcc/libstdc++; libwinpthread-1.dll is
-# still dynamic. Locate it via the compiler, then fall back to globbing the
-# brew toolchain dirs (sysroot layout differs across mingw-w64 packages).
-WINPTHREAD="$(x86_64-w64-mingw32-g++ -print-file-name=libwinpthread-1.dll 2>/dev/null)"
-if [ -f "$WINPTHREAD" ]; then
-    cp -n "$WINPTHREAD" "$BUILD_DIR/bin/"
-else
-    for dll in \
-        "$(x86_64-w64-mingw32-g++ -print-sysroot)/x86_64-w64-mingw32/bin"/*.dll \
-        "$(x86_64-w64-mingw32-g++ -print-sysroot)/../bin"/*.dll; do
-        [ -f "$dll" ] && cp -n "$dll" "$BUILD_DIR/bin/" 2>/dev/null || true
-    done
-fi
-
+# Static triplet + -static link flags: the exe is fully self-contained —
+# no vcpkg or mingw runtime DLLs needed alongside it.
 echo
 echo "Done: $EXE"
-echo "DLLs copied to: $BUILD_DIR/bin/"
+echo "Single-file build — no DLLs required."
