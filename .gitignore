@@ -1,5 +1,8 @@
+# build folders
 build/
 build-win/
+
+# build artifacts
 bin/
 lib/
 *.o
@@ -13,6 +16,7 @@ lib/
 /javastone/
 /minecraft/
 .devin/
+.windsurf/
 
 minecraftsource/
 assets/
