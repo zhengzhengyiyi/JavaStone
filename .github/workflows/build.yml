@@ -10,7 +10,7 @@ on:
 jobs:
   # Native macOS build — same commands as a local dev build.
   macos:
-    runs-on: macos-14
+    runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
 
@@ -34,7 +34,7 @@ jobs:
   # tools/build_windows.sh a developer would run locally, so CI exercises
   # the exact supported path (vcpkg x64-mingw-dynamic + mingw toolchain).
   windows:
-    runs-on: macos-14
+    runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
 
