@@ -21,4 +21,7 @@ lib/
 minecraftsource/
 assets/
 data/
+/assets
+/data
+/minecraftsource
 /tmp/

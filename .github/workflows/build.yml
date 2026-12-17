@@ -8,8 +8,10 @@ on:
   workflow_dispatch:
 
 # Self-hosted runner on the dev Mac — the repo's assets/+data/ are
-# gitignored, so each job copies them from the main checkout after
-# actions/checkout produces a clean clone.
+# gitignored, so each job copies them from ~/javastone-assets after
+# actions/checkout produces a clean clone. (~/javastone-assets is a
+# real directory outside TCC-protected ~/Desktop; the repo's own
+# assets/, data/, minecraftsource are symlinks to it.)
 
 env:
   # Directory containing assets/ + data/ on the runner machine.
@@ -24,7 +26,7 @@ jobs:
 
       - name: Restore game assets
         run: |
-          SRC="${JAVASTONE_ASSETS_DIR:-$HOME/Desktop/javastone}"
+          SRC="${JAVASTONE_ASSETS_DIR:-$HOME/javastone-assets}"
           cp -R "$SRC/assets" assets
           cp -R "$SRC/data" data
 
@@ -48,7 +50,7 @@ jobs:
 
       - name: Restore game assets
         run: |
-          SRC="${JAVASTONE_ASSETS_DIR:-$HOME/Desktop/javastone}"
+          SRC="${JAVASTONE_ASSETS_DIR:-$HOME/javastone-assets}"
           cp -R "$SRC/assets" assets
           cp -R "$SRC/data" data
 
